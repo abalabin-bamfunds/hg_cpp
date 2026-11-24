@@ -190,6 +190,48 @@ def test_copy_with_preserves_a_generic_dataclass_schema_across_a_graph_boundary(
     ]
 
 
+def test_copy_with_forwards_inherited_fields_in_schema_order():
+    @dataclass(frozen=True)
+    class Measurement:
+        value: hg.TS[int]
+
+    @dataclass(frozen=True)
+    class Quantity(Measurement):
+        unit: hg.TS[int]
+
+    @hg.compute_node
+    def observe(original: hg.TSB[Quantity], updated: hg.TSB[Quantity], reordered: hg.TSB[Quantity]) -> hg.TS[
+        tuple[int, int, int, int, int, int]
+    ]:
+        return (
+            original.value.value,
+            original.unit.value,
+            updated.value.value,
+            updated.unit.value,
+            reordered.value.value,
+            reordered.unit.value,
+        )
+
+    @hg.graph
+    def graph(
+        value: hg.TS[int], unit: hg.TS[int], replacement_value: hg.TS[int], replacement_unit: hg.TS[int]
+    ) -> hg.TS[tuple[int, int, int, int, int, int]]:
+        pair = hg.operators.combine[hg.TSB[Quantity]](unit=unit, value=value)
+        updated = pair.copy_with(unit=replacement_unit)
+        reordered = pair.copy_with(unit=replacement_unit, value=replacement_value)
+
+        assert list(hg.reflection.fields(pair)) == ["value", "unit"]
+        assert list(hg.reflection.fields(updated)) == ["value", "unit"]
+        assert list(hg.reflection.fields(reordered)) == ["value", "unit"]
+        return observe(pair, updated, reordered)
+
+    assert hg.run_graph(graph, [1, None, 2], [10, None, None], [100, None, None], [1000, None, 3000]) == [
+        (1, 10, 1, 1000, 100, 1000),
+        None,
+        (2, 10, 2, 3000, 100, 3000),
+    ]
+
+
 def test_copy_with_free_bundle_does_not_add_a_runtime_node():
     @hg.schema
     class Pair:

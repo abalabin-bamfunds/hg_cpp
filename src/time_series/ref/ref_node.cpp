@@ -11,7 +11,9 @@
 #include <hg/node/runtime_signature_node_template.hpp>
 #include <hg/time_series/ref/ref_provider.hpp>
 #include <hg/time_series/ref/ref_runtime_type.hpp>
+#include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/type/time_series_reference_type.hpp>
+#include <hg/type/time_series_bundle_type.hpp>
 
 #include <algorithm>
 #include <memory>
@@ -136,7 +138,12 @@ WiringPoint materialize_reference(WiringPoint argument, const TimeSeriesType &re
         if (const auto input = argument.record()->input_binding(argument.type()); input && input->is_borrowed()) {
             throw WiringError{"a borrowed input cannot be materialized as a reference"};
         }
-        if (!requested_reference->target_type().accepts(argument.type())) {
+        const auto *source_bundle = type_cast<TimeSeriesBundleType>(&argument.type());
+        const auto *target_bundle = type_cast<TimeSeriesBundleType>(&requested_reference->target_type());
+        if (source_bundle != nullptr && target_bundle != nullptr &&
+            !has_matching_time_series_bundle_order(*source_bundle, *target_bundle)) {
+            argument = make_free_time_series_bundle(argument, *target_bundle);
+        } else if (!requested_reference->target_type().accepts(argument.type())) {
             argument = argument.record()->wiring().materialize(argument, requested_reference->target_type());
         }
         if (type_cast<TimeSeriesReferenceType>(&argument.type()) != nullptr) {

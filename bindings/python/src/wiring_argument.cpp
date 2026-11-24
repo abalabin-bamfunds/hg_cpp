@@ -206,23 +206,23 @@ nb::object PythonWiringPoint::copy_with(nb::kwargs replacements) const {
         throw nb::type_error("copy_with requires a TSB wiring point");
     }
 
-    auto fields = nb::dict{};
     for (const auto &[key, value] : replacements) {
         const auto field_name = nb::cast<std::string>(key);
         if (!bundle->find_item_index(util::symbol{field_name})) {
             throw nb::type_error(("copy_with received unknown TSB field " + field_name).c_str());
         }
-        fields[nb::str{field_name.c_str()}] = value;
     }
 
+    auto fields = nb::dict{};
     for (auto index = std::size_t{}; index < bundle->item_count(); ++index) {
         const auto field_name = bundle->item_name(index).text();
         const auto python_name = nb::str{field_name.data(), field_name.size()};
-        const auto contains = PyDict_Contains(fields.ptr(), python_name.ptr());
+        const auto contains = PyDict_Contains(replacements.ptr(), python_name.ptr());
         if (contains < 0) {
             nb::raise_python_error();
         }
         if (contains != 0) {
+            fields[python_name] = replacements[python_name];
             continue;
         }
 

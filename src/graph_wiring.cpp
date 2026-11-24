@@ -18,6 +18,7 @@
 
 #include "wiring_storage.hpp"
 #include "time_series/ref/ref_node.hpp"
+#include <hg/time_series/tsb/details/wiring.hpp>
 #include "operator_resolution_cache.hpp"
 
 #include <algorithm>
@@ -335,6 +336,12 @@ WiringPoint WiringPoint::as(const Type &type) const {
     }
     if (type.accepts(this->type())) {
         const auto *target_type = type_cast<TimeSeriesType>(&type);
+        const auto *source_bundle = type_cast<TimeSeriesBundleType>(&this->type());
+        const auto *target_bundle = type_cast<TimeSeriesBundleType>(&type);
+        if (source_bundle != nullptr && target_bundle != nullptr &&
+            !details::has_matching_time_series_bundle_order(*source_bundle, *target_bundle)) {
+            return details::make_free_time_series_bundle(*this, *target_bundle);
+        }
         if (target_type != nullptr && details::variadic_wiring_record(*this) != nullptr) {
             return record_->wiring().register_record(
                 std::make_unique<details::CollectionWiringViewRecord>(*this));
@@ -572,12 +579,21 @@ std::optional<WiringPoint> GraphWiring::validate_resolved_result(
             expected_output = signature.output;
         }
 
-        if (expected_output != nullptr && !expected_output->accepts(output->type())) {
-            auto mismatch = call_context;
-            mismatch.expected_type = expected_output->format_name();
-            mismatch.actual_type = output->type().format_name();
-            throw WiringError{"a wiring-template result does not satisfy its resolved output type"}
-                .with_context(std::move(mismatch));
+        if (expected_output != nullptr) {
+            if (!expected_output->accepts(output->type())) {
+                auto mismatch = call_context;
+                mismatch.expected_type = expected_output->format_name();
+                mismatch.actual_type = output->type().format_name();
+                throw WiringError{"a wiring-template result does not satisfy its resolved output type"}
+                    .with_context(std::move(mismatch));
+            }
+
+            const auto *expected_bundle = type_cast<TimeSeriesBundleType>(expected_output);
+            const auto *actual_bundle = type_cast<TimeSeriesBundleType>(&output->type());
+            if (expected_bundle != nullptr && actual_bundle != nullptr &&
+                !details::has_matching_time_series_bundle_order(*actual_bundle, *expected_bundle)) {
+                output = output->as(*expected_output);
+            }
         }
 
         return output;
@@ -1354,6 +1370,12 @@ void GraphWiring::provide_inherited_time_series(const details::NestedBindingIden
     }
 
     auto context = WiringContext{*this};
+    const auto *provider_bundle = type_cast<TimeSeriesBundleType>(&provider.type());
+    const auto *target_bundle = type_cast<TimeSeriesBundleType>(&type);
+    if (provider_bundle != nullptr && target_bundle != nullptr &&
+        !details::has_matching_time_series_bundle_order(*provider_bundle, *target_bundle)) {
+        provider = provider.as(type);
+    }
     auto reference = details::materialize_late_inherited_reference(provider, found->boundary_input_type());
     if (!found->boundary_input_type().accepts(reference.type())) {
         throw WiringError{"the inherited time series provider has an incompatible type"};

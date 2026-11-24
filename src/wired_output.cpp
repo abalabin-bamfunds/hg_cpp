@@ -5,6 +5,7 @@
 #include <hg/graph/wiring_arguments.hpp>
 #include <hg/graph/wiring_error.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
+#include <hg/time_series/tsb/details/wiring.hpp>
 #include "time_series/ref/ref_node.hpp"
 
 #include <algorithm>
@@ -168,6 +169,9 @@ class SelectedMaterialisationFormWiringRecord final : public details::WiringReco
 
 const TimeSeriesType *reference_source_form(WiringPoint source, const TimeSeriesReferenceType &target) {
     if (source.has_default_materialisation() && target.target_type().accepts(source.type())) {
+        if (!details::has_matching_time_series_bundle_order(source.type(), target.target_type())) {
+            return &target.target_type();
+        }
         return &source.type();
     }
 
@@ -292,6 +296,7 @@ WiringPoint GraphWiring::materialisation_form(WiringPoint point, const TimeSerie
     if (!point.has_output() || &point.graph() != this || !point.record()->graph_owned()) {
         throw WiringError{"a selected materialisation form requires a graph-owned point"};
     }
+    const auto source_point = point;
     const auto *target_reference = type_cast<TimeSeriesReferenceType>(&target_type);
     const auto *source_reference = type_cast<TimeSeriesReferenceType>(&point.type());
     if (point.has_default_materialisation() && target_type.accepts(point.type()) &&
@@ -355,9 +360,18 @@ WiringPoint GraphWiring::materialisation_form(WiringPoint point, const TimeSerie
         return details::WiringRecord::point(*existing->result);
     }
 
+    if (reference_source_target != nullptr) {
+        const auto *source_bundle = type_cast<TimeSeriesBundleType>(&point.type());
+        const auto *target_bundle = type_cast<TimeSeriesBundleType>(&reference_source_target->target_type());
+        if (source_bundle != nullptr && target_bundle != nullptr &&
+            !details::has_matching_time_series_bundle_order(*source_bundle, *target_bundle)) {
+            point = details::make_free_time_series_bundle(point, *target_bundle);
+        }
+    }
+
     auto result = register_record(std::make_unique<SelectedMaterialisationFormWiringRecord>(
         point, *selected_type, reference_source_target));
-    selected_materialisation_forms_.push_back({point.record(), selected_type, result.record()});
+    selected_materialisation_forms_.push_back({source_point.record(), selected_type, result.record()});
     return result;
 }
 

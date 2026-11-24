@@ -6,6 +6,8 @@
 #include <hg/operators.hpp>
 #include <hg/reduce.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/service.hpp>
+#include <hg/service_catalogue.hpp>
 #include <hg/switch.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
@@ -22,6 +24,27 @@ namespace {
 template <template <typename, auto...> typename Field> struct CollectionFields {
     Field<TSD<i64, TS<i64>>> left;
     Field<TSD<i64, TS<i64>>> right;
+};
+
+template <template <typename, auto...> typename Field> struct CapturedOrder {
+    Field<TS<i64>> value;
+    Field<TSS<i64>> keys;
+    Field<TS<bool>> ready;
+};
+
+template <template <typename, auto...> typename Field> struct SameTypeOrder {
+    Field<TS<i64>> left;
+    Field<TS<i64>> right;
+};
+
+template <template <typename, auto...> typename Field> struct NestedOrder {
+    Field<TS<i64>> first;
+    Field<TS<i64>> second;
+};
+
+template <template <typename, auto...> typename Field> struct OuterOrder {
+    Field<TSB<NestedOrder>> child;
+    Field<TS<i64>> marker;
 };
 
 const auto add_values = node([](i64 left, i64 right) { return left + right; });
@@ -63,6 +86,87 @@ TEST_CASE("a nested graph reads independent collection fields from a free bundle
                                   {{{2, 20}}, literal::SKIP, {{2, 22}}});
 
     CHECK(actual.equals<i64>({30, 31, 33}));
+}
+
+TEST_CASE("a reference service returns reordered fields from a free bundle",
+          "[feature:service][series:tsb][series:tss][representation:free][schema:named]") {
+    const auto states = reference_service<auto()->TSB<CapturedOrder>>{"reordered_states"};
+    const auto verify = [&](auto implementation) {
+        auto catalogue = ServiceCatalogue{};
+        const auto tested = [&](wp<TS<i64>> value, wp<TSS<i64>> keys, wp<TS<bool>> ready) {
+            catalogue.register_impl(states, implementation, value, keys, ready);
+            return states();
+        };
+        const auto actual = run_graph(tested, GraphRunOptions{.services = &catalogue}, {10}, {{1, 2}}, {true});
+        CHECK(actual.equals({{{"value", 10}, {"keys", {1, 2}}, {"ready", true}}}));
+    };
+
+    SECTION("typed combine") {
+        const auto implementation = graph([](wp<TS<i64>> value, wp<TSS<i64>> keys, wp<TS<bool>> ready) {
+            const auto combined = operators::combine[type<TSB<CapturedOrder>>]("ready"_n = ready, "value"_n = value,
+                                                                                "keys"_n = keys);
+            const auto *type = type_cast<TimeSeriesBundleType>(&combined.type());
+            REQUIRE(type != nullptr);
+            CHECK(type->item_name(0).text() == "value");
+            CHECK(type->item_name(1).text() == "keys");
+            CHECK(type->item_name(2).text() == "ready");
+            return combined;
+        });
+        verify(implementation);
+    }
+
+    SECTION("anonymous free bundle") {
+        const auto implementation = graph([](wp<TS<i64>> value, wp<TSS<i64>> keys, wp<TS<bool>> ready) {
+            return bundle("ready"_n = ready, "value"_n = value, "keys"_n = keys);
+        });
+        verify(implementation);
+    }
+}
+
+TEST_CASE("a reference service returns same-typed fields in declared order",
+          "[feature:service][series:tsb][representation:free][schema:named]") {
+    const auto states = reference_service<auto()->TSB<SameTypeOrder>>{"same_type_states"};
+    const auto implementation = graph([](wp<TS<i64>> left, wp<TS<i64>> right) {
+        return bundle("right"_n = right, "left"_n = left);
+    });
+    auto catalogue = ServiceCatalogue{};
+
+    const auto tested = [&](wp<TS<i64>> left, wp<TS<i64>> right) {
+        catalogue.register_impl(states, implementation, left, right);
+        return states();
+    };
+    const auto actual = run_graph(tested, GraphRunOptions{.services = &catalogue}, {10}, {20});
+
+    CHECK(actual.equals({{{"left", 10}, {"right", 20}}}));
+}
+
+TEST_CASE("a reordered typed TSB exposes nested fields in declaration order",
+          "[feature:wiring][series:tsb][representation:free][schema:named][shape:nested]") {
+    const auto observe = node([](i64 first, i64 second, i64 marker) { return first * 100 + second * 10 + marker; });
+    const auto tested = [&](wp<TS<i64>> first, wp<TS<i64>> second, wp<TS<i64>> marker) {
+        const auto child = bundle("second"_n = second, "first"_n = first);
+        const auto source = bundle("marker"_n = marker, "child"_n = child);
+        const auto value = wp<TSB<OuterOrder>>{source};
+        const auto nested = value->child;
+
+        CHECK(type_cast<TimeSeriesBundleType>(&value.type())->item_name(0).text() == "child");
+        CHECK(type_cast<TimeSeriesBundleType>(&nested.type())->item_name(0).text() == "first");
+        return observe(nested->first, nested->second, value->marker);
+    };
+
+    CHECK(run_graph(tested, {1}, {2}, {3}).equals<i64>({123}));
+}
+
+TEST_CASE("args expands a reordered typed TSB in declaration order and preserves scalars",
+          "[feature:wiring][feature:variadic-wiring][series:tsb][schema:named][representation:free]") {
+    const auto receive = graph([](wp<TS<i64>> left, i64 right) { return add_values(left, right); });
+    const auto tested = [&](wp<TS<i64>> left) {
+        const auto source = bundle("right"_n = i64{5}, "left"_n = left);
+        const auto value = wp<TSB<SameTypeOrder>>{source};
+        return receive(args(value));
+    };
+
+    CHECK(run_graph(tested, {1, 2}).equals<i64>({6, 7}));
 }
 
 TEST_CASE("mapped free bundle collection fields update independently per outer key",

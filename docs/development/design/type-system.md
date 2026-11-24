@@ -482,7 +482,12 @@ A named `TSB` uses the shared C++ schema model and nominal compatibility through
 declared schema inheritance.
 
 A named `TSB` input also accepts an unnamed, automatically bound `TSB` with a
-compatible item schema. Graph compilation maps the item offsets directly.
+compatible item schema. When the target fields keep their source positions,
+graph compilation maps the item offsets directly.
+
+TSB fields use declaration order for positional storage access. When compatible
+schemas declare fields in different orders, wiring normalizes the source to the
+target order before binding positional access or forming a reference.
 
 A TSB uses the shared `Schema` descriptor with present time series fields. A C++
 schema produces typed input and output access. It can declare time series fields

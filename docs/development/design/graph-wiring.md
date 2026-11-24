@@ -77,8 +77,10 @@ unique lowest-cost compatible reference form, otherwise a compatible value
 form. It retains that selection until consumed. Value forms then create or
 reuse the [reference-making node](time-series-references.md#wiring). The
 reference to a fixed output has a `const` root guarantee. Conversion runs no
-materialisation callback and adds no node. Compatible reference points and
-other typed views retain their original identity and actual type.
+materialisation callback and adds no runtime node. Compatible reference points
+and typed views that keep TSB field positions retain their original identity
+and actual type. A TSB view with a different declaration order uses a lazy free
+TSB in the target order.
 
 `as<TS_T>()` preserves the point's `optional` and `valid_items` annotations.
 Typed wiring-point conversions reject discarding either annotation.
@@ -149,7 +151,8 @@ it. `operators::getattr` selects a field by name from named and unnamed TSBs and
 returns `wp<>`. It also selects named scalar fields from `TS<Bundle<Schema>>`;
 the selected time series is invalid when the source or field is invalid.
 Re-annotate an unnamed TSB with `as<TSB<Schema>>()` to use the schema's C++
-field members.
+field members. If the source has a different declaration order, the typed view
+uses a lazy free TSB with fields in the target schema's order.
 
 ## Contextual literals
 

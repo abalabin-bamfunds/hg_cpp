@@ -207,6 +207,7 @@ Visual C++ (MSVC) compilers.
   implement them.
 - Prefer ranges, views, spans, structured bindings, and designated initializers
   when they make data flow clearer.
+- declare variables before use, not at the top of the function
 
 ## Review
 

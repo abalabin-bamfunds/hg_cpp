@@ -18,8 +18,12 @@ namespace details {
 class VariadicWiringOperations;
 
 [[nodiscard]] WiringPoint make_free_time_series_bundle(std::span<const WiringArgument> fields);
+[[nodiscard]] WiringPoint make_free_time_series_bundle(std::span<const WiringArgument> fields,
+                                                       const TimeSeriesBundleType &type);
+[[nodiscard]] WiringPoint make_free_time_series_bundle(WiringPoint source, const TimeSeriesBundleType &type);
 [[nodiscard]] WiringPoint materialize_time_series_bundle(std::span<const WiringArgument> fields,
                                                          const TimeSeriesBundleType &type);
+bool has_matching_time_series_bundle_order(const TimeSeriesType &source, const TimeSeriesType &target) noexcept;
 [[nodiscard]] WiringPoint time_series_bundle_field(WiringPoint bundle, std::size_t index);
 [[nodiscard]] WiringPoint time_series_bundle_field(WiringPoint bundle, util::symbol name);
 [[nodiscard]] WiringArgument time_series_bundle_argument(WiringPoint bundle, std::size_t index);

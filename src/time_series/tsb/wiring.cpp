@@ -228,15 +228,15 @@ class TimeSeriesBundleFieldWiringRecord final : public WiringRecord {
         auto &graph_wiring = wiring();
         const auto bundle = graph_wiring.materialize(bundle_, bundle_.type());
         if (const auto argument = bundle.record()->collection_argument(index_)) {
-            return graph_wiring.materialize(argument->time_series(), requested_type);
+            return graph_wiring.materialize(argument->time_series().as(requested_type), requested_type);
         }
         const auto &runtime_type = graph_wiring.output_runtime_type(bundle);
         if (!bundle.record()->has_wired_output() || !runtime_type.try_item_layout(field_)) {
             const auto field = reference_bundle_field(bundle, name_);
-            return graph_wiring.materialize(field, requested_type);
+            return graph_wiring.materialize(field.as(requested_type), requested_type);
         }
         const auto field = graph_wiring.output_item(bundle, field_, type());
-        return graph_wiring.materialize(field, requested_type);
+        return graph_wiring.materialize(field.as(requested_type), requested_type);
     }
 
     WiringPoint bundle_;
@@ -345,6 +345,26 @@ class TimeSeriesBundleVariadicWiringOperations final : public VariadicWiringOper
 
 } // namespace
 
+bool has_matching_time_series_bundle_order(const TimeSeriesType &source, const TimeSeriesType &target) noexcept {
+    const auto *source_bundle = type_cast<TimeSeriesBundleType>(&source);
+    const auto *target_bundle = type_cast<TimeSeriesBundleType>(&target);
+    if (source_bundle == nullptr || target_bundle == nullptr || !source_bundle->is_resolved() ||
+        !target_bundle->is_resolved()) {
+        return true;
+    }
+    if (target_bundle->item_count() > source_bundle->item_count()) {
+        return false;
+    }
+
+    for (auto index = std::size_t{}; index < target_bundle->item_count(); ++index) {
+        if (source_bundle->item_name(index) != target_bundle->item_name(index) ||
+            !has_matching_time_series_bundle_order(source_bundle->item_type(index), target_bundle->item_type(index))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 WiringPoint make_free_time_series_bundle(std::span<const WiringArgument> fields) {
     auto &wiring = WiringContext::current().wiring();
     auto field_types = std::vector<SchemaField>{};
@@ -371,6 +391,56 @@ WiringPoint make_free_time_series_bundle(std::span<const WiringArgument> fields)
     }
 
     return add_wiring_record(std::make_unique<FreeTimeSeriesBundleWiringRecord>(*type, std::move(owned_fields)));
+}
+
+WiringPoint make_free_time_series_bundle(std::span<const WiringArgument> fields, const TimeSeriesBundleType &type) {
+    auto &wiring = WiringContext::current().wiring();
+    auto ordered = std::vector<WiringArgument>{};
+    ordered.reserve(type.item_count());
+    for (auto index = std::size_t{}; index < type.item_count(); ++index) {
+        const auto name = type.item_name(index);
+        const auto field = std::ranges::find_if(fields, [&](const auto &argument) {
+            return argument.name() == name;
+        });
+        if (field == fields.end()) {
+            throw WiringError{"a typed free TSB requires every declared field"};
+        }
+        auto argument = field->clone(wiring.allocation());
+        argument.set_name(name);
+        argument.clear_variadic_capture_mode();
+        if (argument.is_time_series()) {
+            const auto *source_bundle = type_cast<TimeSeriesBundleType>(&argument.time_series().type());
+            const auto *target_bundle = type_cast<TimeSeriesBundleType>(&type.item_type(index));
+            if (source_bundle != nullptr && target_bundle != nullptr) {
+                argument.replace_time_series(argument.time_series().as(type.item_type(index)));
+                argument.set_resolution_type(type.item_type(index));
+            }
+        }
+        ordered.push_back(std::move(argument));
+    }
+    return add_wiring_record(std::make_unique<FreeTimeSeriesBundleWiringRecord>(type, std::move(ordered)));
+}
+
+WiringPoint make_free_time_series_bundle(WiringPoint source, const TimeSeriesBundleType &type) {
+    const auto *source_type = type_cast<TimeSeriesBundleType>(&source.type());
+    if (source_type == nullptr) {
+        throw WiringError{"a typed free TSB requires a TSB source"};
+    }
+
+    auto fields = std::vector<WiringArgument>{};
+    fields.reserve(type.item_count());
+    for (auto index = std::size_t{}; index < type.item_count(); ++index) {
+        const auto name = type.item_name(index);
+        const auto source_index = source_type->find_item_index(name);
+        if (!source_index) {
+            throw WiringError{"a TSB source does not provide a required field"};
+        }
+        auto argument = time_series_bundle_argument(source, *source_index);
+        argument.set_name(name);
+        argument.clear_variadic_capture_mode();
+        fields.push_back(std::move(argument));
+    }
+    return make_free_time_series_bundle(fields, type);
 }
 
 WiringPoint materialize_time_series_bundle(std::span<const WiringArgument> fields,
@@ -410,7 +480,8 @@ WiringPoint materialize_time_series_bundle(std::span<const WiringArgument> field
     auto &wiring = WiringContext::current().wiring();
     for (auto index = std::size_t{}; index < ordered.size(); ++index) {
         auto &argument = ordered[index];
-        const auto item = wiring.materialize(argument.time_series(), type.item_type(index));
+        auto field = argument.time_series().as(type.item_type(index));
+        const auto item = wiring.materialize(field, type.item_type(index));
         argument.replace_time_series(item);
         argument.set_resolution_type(type.item_type(index));
     }
