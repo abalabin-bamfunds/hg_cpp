@@ -50,6 +50,7 @@
 
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -59,6 +60,7 @@
 #include <vector>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <variant>
 
 enum class NativeDirection : std::int16_t { UP = -3, DOWN = 8 };
@@ -886,6 +888,15 @@ template <typename T> bool python_collection_reuses_storage(nanobind::handle inp
     return original_storage.identity == round_trip_storage.identity;
 }
 
+template <typename T> bool python_collection_cache_preserves_copy_on_write(nanobind::handle input) {
+    auto memory = hg::allocator{};
+    auto &conversions = hg::python::scalar_conversions();
+    auto value = conversions.from_python(hg::cpp_scalar_type<T>(), input, memory);
+    (void)conversions.to_python(value.view());
+    const auto storage = value.runtime_type().shared_storage(hg::details::scalar_data(value));
+    return !storage.lifetime->is_unique();
+}
+
 } // namespace
 
 NB_MODULE(_hg_test_extension, module) {
@@ -1079,6 +1090,69 @@ NB_MODULE(_hg_test_extension, module) {
     });
     module.def("python_dict_reuses_storage", [](nanobind::handle value) {
         return python_collection_reuses_storage<hg::Dict<hg::i64, hg::i64>>(value);
+    });
+    module.def("python_list_cache_preserves_copy_on_write", [](nanobind::handle value) {
+        return python_collection_cache_preserves_copy_on_write<hg::List<hg::i64>>(value);
+    });
+    module.def("release_cached_python_scalar", [](nanobind::handle factory, nanobind::handle checkpoint) {
+        auto value = nanobind::steal<nanobind::object>(PyObject_CallNoArgs(factory.ptr()));
+        if (!value) {
+            nanobind::raise_python_error();
+        }
+
+        auto memory = hg::allocator{};
+        auto &conversions = hg::python::scalar_conversions();
+        auto native = std::optional<hg::ScalarValue<>>{};
+        native.emplace(conversions.from_python(value, memory));
+        value = {};
+
+        auto checkpoint_result = nanobind::steal<nanobind::object>(PyObject_CallNoArgs(checkpoint.ptr()));
+        if (!checkpoint_result) {
+            nanobind::raise_python_error();
+        }
+
+        native.reset();
+    });
+    module.def("race_python_string_cache_release", [](nanobind::handle value) {
+        auto memory = hg::allocator{};
+        auto &conversions = hg::python::scalar_conversions();
+        const auto &type = hg::cpp_scalar_type<hg::string>();
+        const auto references = Py_REFCNT(value.ptr());
+        auto cache_consistent = true;
+        for (auto iteration = 0; iteration != 128; ++iteration) {
+            auto original = std::optional<hg::ScalarValue<>>{};
+            original.emplace(conversions.from_python(type, value, memory));
+            auto worker_value = std::optional<hg::ScalarValue<>>{};
+            worker_value.emplace(original->view());
+            original.reset();
+
+            auto gate = std::barrier{2};
+            auto worker = std::thread([native = std::move(worker_value), &gate]() mutable {
+                gate.arrive_and_wait();
+                native.reset();
+            });
+            auto join_worker = [&worker]() noexcept {
+                if (worker.joinable()) {
+                    auto release_gil = nanobind::gil_scoped_release{};
+                    worker.join();
+                }
+            };
+            auto join_on_exit = hg::util::scope_exit{join_worker};
+            gate.arrive_and_wait();
+
+            auto concurrent = std::optional<hg::ScalarValue<>>{};
+            concurrent.emplace(conversions.from_python(type, value, memory));
+            join_worker();
+            join_on_exit.release();
+            auto repeated = conversions.from_python(type, value, memory);
+            const auto concurrent_storage =
+                concurrent->runtime_type().shared_storage(hg::details::scalar_data(*concurrent));
+            const auto repeated_storage = repeated.runtime_type().shared_storage(hg::details::scalar_data(repeated));
+            cache_consistent &= concurrent_storage.identity == repeated_storage.identity;
+        }
+
+        hg::python::Object::drain_deferred_releases();
+        return cache_consistent && Py_REFCNT(value.ptr()) == references;
     });
     module.def("copy_release_python_dict_without_gil", [](nanobind::handle value) {
         auto memory = hg::allocator{};

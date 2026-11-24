@@ -994,6 +994,12 @@ identity cache owned by the Python binding. Native storage identity selects a
 retained Python object; Python object identity and the actual native runtime type
 select native storage. A hit retains live native storage without converting its
 fields or items.
+Native lookup follows the installed final-release hook to an association record.
+The Python/runtime index points to the same record. The cache owns a pool for
+these records; final native release returns each record to that pool.
+If retention fails because final release has begun, lookup removes the index
+entry while the record remains valid for its pending callback. That callback
+removes the index entry only if it still selects the same record.
 The first Python-to-native conversion still validates the supplied values.
 Returning the original schema instance preserves its Python field objects;
 native field access uses the converted fields. For example, a Python `set`
@@ -1002,7 +1008,7 @@ while native field projection returns a `frozenset`.
 
 The cache holds a native weak observation that prevents in-place mutation
 without retaining native storage. Native mutation uses copy on write while the
-observation exists. Final strong release removes both mappings and releases the
+observation exists. Final strong release removes the association and releases the
 Python reference through the normal deferred-release mechanism when the GIL is
 absent. Copies that share native storage share its cache entry. Equal values with
 distinct storage have independent entries. Inline values and unique mutable

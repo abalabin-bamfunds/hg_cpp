@@ -45,6 +45,36 @@ TEST_CASE("a collection producer retains emitted values after its input changes"
     CHECK(actual.equals({{{0, "first"}, {1, "second"}}, {{0, "third"}}}));
 }
 
+TEST_CASE("collection producers copy scalar views after the source values are released",
+          "[evaluation][feature:node-api][series:value][scalar:set][scalar:dict][scalar:string]"
+          "[feature:scalar-storage][transition:update]") {
+    const auto produce_set = node([](Out<TS<Set<string>>> output) {
+        auto first = ScalarValue<string>{std::string_view{"first"}};
+        auto second = ScalarValue<string>{std::string_view{"second"}};
+        output.set([&](auto emit) {
+            emit(first.view());
+            emit(second.view());
+        });
+    });
+    const auto produce_dictionary = node([](Out<TS<Dict<i64, string>>> output) {
+        auto key = ScalarValue<i64>{i64{1}};
+        auto value = ScalarValue<string>{std::string_view{"mapped"}};
+        output.set([&](auto emit) { emit(key.view(), value.view()); });
+    });
+    const auto inspect = node([](In<TS<Set<string>>> set, In<TS<Dict<i64, string>>> dict) {
+        auto found_first = false;
+        auto found_second = false;
+        set.value_view().for_each([&](const auto value) {
+            found_first |= value.value() == "first";
+            found_second |= value.value() == "second";
+        });
+        return found_first && found_second && dict.value_view().at(1).value() == "mapped";
+    });
+    const auto graph = [&] { return inspect(produce_set(), produce_dictionary()); };
+
+    CHECK(hg::run_graph(graph).equals<bool>({true}));
+}
+
 TEST_CASE("a collection producer supports empty values equality suppression and revalidation",
           "[evaluation][feature:node-api][series:value][scalar:set][guarantee:deduplicated]"
           "[transition:update][transition:invalidation][transition:revalidation]") {

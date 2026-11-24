@@ -244,8 +244,9 @@ class Out<TS<T, Properties...>> {
                     runtime_type.construct_initial_value(destination);
                     auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
                     for (auto &&item : values) {
-                        auto source = literal::ScalarLiteralItem{item};
-                        list.emplace_back_with(destination, memory, {&source, construct_scalar_item});
+                        using Item = std::remove_cvref_t<decltype(item)>;
+                        const auto *source = std::addressof(item);
+                        list.emplace_back_with(destination, memory, {&source, &construct_scalar_item<Item>});
                     }
                     rollback.release();
                 }
@@ -254,8 +255,9 @@ class Out<TS<T, Properties...>> {
                 auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
                 const auto &set = static_cast<const ScalarSetRuntimeType &>(runtime_type);
                 for (auto &&item : values) {
-                    auto source = literal::ScalarLiteralItem{item};
-                    (void)set.insert_with(destination, memory, {&source, construct_scalar_item});
+                    using Item = std::remove_cvref_t<decltype(item)>;
+                    const auto *source = std::addressof(item);
+                    (void)set.insert_with(destination, memory, {&source, &construct_scalar_item<Item>});
                 }
                 rollback.release();
             } else {
@@ -263,10 +265,12 @@ class Out<TS<T, Properties...>> {
                 auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
                 const auto &dict = static_cast<const ScalarDictRuntimeType &>(runtime_type);
                 for (auto &&entry : values) {
-                    auto key = literal::ScalarLiteralItem{entry.first};
-                    auto value = literal::ScalarLiteralItem{entry.second};
-                    if (!dict.try_emplace_with(destination, memory, {&key, construct_scalar_item},
-                                               {&value, construct_scalar_item})) {
+                    using Key = std::remove_cvref_t<decltype(entry.first)>;
+                    using Value = std::remove_cvref_t<decltype(entry.second)>;
+                    const auto *key = std::addressof(entry.first);
+                    const auto *value = std::addressof(entry.second);
+                    if (!dict.try_emplace_with(destination, memory, {&key, &construct_scalar_item<Key>},
+                                               {&value, &construct_scalar_item<Value>})) {
                         throw std::invalid_argument{"scalar dictionary range contains a duplicate key"};
                     }
                 }
@@ -299,16 +303,22 @@ class Out<TS<T, Properties...>> {
                 if constexpr (is_set_v<T>) {
                     static_assert(sizeof...(items) == 1);
                     const auto &set = static_cast<const ScalarSetRuntimeType &>(runtime_type);
-                    auto source = literal::ScalarLiteralItem{std::forward<decltype(items)>(items)...};
-                    (void)set.insert_with(destination, memory, {&source, construct_scalar_item});
+                    auto &&item = std::get<0>(std::forward_as_tuple(std::forward<decltype(items)>(items)...));
+                    using Item = std::remove_cvref_t<decltype(item)>;
+                    const auto *source = std::addressof(item);
+                    (void)set.insert_with(destination, memory, {&source, &construct_scalar_item<Item>});
                 } else {
                     static_assert(sizeof...(items) == 2);
                     auto entry = std::forward_as_tuple(std::forward<decltype(items)>(items)...);
-                    auto key = literal::ScalarLiteralItem{std::get<0>(entry)};
-                    auto value = literal::ScalarLiteralItem{std::get<1>(entry)};
                     const auto &dict = static_cast<const ScalarDictRuntimeType &>(runtime_type);
-                    if (!dict.try_emplace_with(destination, memory, {&key, construct_scalar_item},
-                                               {&value, construct_scalar_item})) {
+                    auto &&key = std::get<0>(entry);
+                    auto &&value = std::get<1>(entry);
+                    using Key = std::remove_cvref_t<decltype(key)>;
+                    using Value = std::remove_cvref_t<decltype(value)>;
+                    const auto *key_source = std::addressof(key);
+                    const auto *value_source = std::addressof(value);
+                    if (!dict.try_emplace_with(destination, memory, {&key_source, &construct_scalar_item<Key>},
+                                               {&value_source, &construct_scalar_item<Value>})) {
                         throw std::invalid_argument{"scalar dictionary producer contains a duplicate key"};
                     }
                 }
@@ -382,17 +392,24 @@ class Out<TS<T, Properties...>> {
                                           void *destination, allocator &memory) {
         auto &values = *static_cast<ListRangeConstructionContext<Range> *>(context)->values;
         auto &&item = std::ranges::begin(values)[index];
-        auto source = literal::ScalarLiteralItem{item};
-        construct_scalar_item(&source, runtime_type, destination, memory);
+        using Item = std::remove_cvref_t<decltype(item)>;
+        const auto *source = std::addressof(item);
+        construct_scalar_item<Item>(&source, runtime_type, destination, memory);
         return true;
     }
 
+    template <typename Source>
     static void construct_scalar_item(void *context, const ScalarRuntimeType &runtime_type, void *destination,
                                       allocator &memory) {
-        const auto &source = *static_cast<const literal::ScalarLiteralItem *>(context);
-        source.visit_scalar([&](auto *value) {
-            runtime_type.construct_from_input(destination, details::scalar_data(*value), memory);
-        });
+        const auto &source = **static_cast<const Source *const *>(context);
+        if constexpr (requires { details::scalar_data(source); }) {
+            runtime_type.construct_from_input(destination, details::scalar_data(source), memory);
+        } else {
+            auto item = literal::ScalarLiteralItem{source};
+            item.visit_scalar([&](auto *value) {
+                runtime_type.construct_from_input(destination, details::scalar_data(*value), memory);
+            });
+        }
     }
 
     void set_scalar_data(const details::ScalarData &source) const {

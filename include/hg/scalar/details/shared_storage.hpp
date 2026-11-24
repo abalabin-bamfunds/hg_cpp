@@ -36,7 +36,7 @@ class SharedStorageLifetime {
 
     SharedStorageLifetime() noexcept = default;
 
-    // The hook record must outlive this storage. Returns the installed record on collision.
+    // The hook must remain valid through its callback. Returns the installed record on collision.
     [[nodiscard]] SharedStorageFinalReleaseHook *
     install_final_release_hook(SharedStorageFinalReleaseHook *hook) noexcept {
         auto *installed = static_cast<SharedStorageFinalReleaseHook *>(nullptr);
@@ -45,6 +45,11 @@ class SharedStorageLifetime {
             return hook;
         }
         return installed;
+    }
+
+    // The returned hook remains valid while this storage has a retained owner.
+    SharedStorageFinalReleaseHook *final_release_hook() const noexcept {
+        return final_release_hook_.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] bool try_retain() noexcept {
@@ -73,6 +78,7 @@ class SharedStorageLifetime {
         }
 
         if (const auto *hook = final_release_hook_.load(std::memory_order_acquire); hook != nullptr) {
+            // A callback may destroy its record, so do not access the hook afterward.
             hook->callback(hook->context, storage);
         }
         return true;

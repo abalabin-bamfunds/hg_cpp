@@ -13,6 +13,7 @@
 #include <hg/python/gil.hpp>
 #include <hg/python/node_definition.hpp>
 #include <hg/python/node.hpp>
+#include <hg/python/object.hpp>
 #include <hg/python/scalar_conversion.hpp>
 #include <hg/scalar/builtins.hpp>
 #include <hg/scalar/value.hpp>
@@ -486,6 +487,7 @@ struct python_object_getitem_time_series_key {
 struct python_object_getattr {
     In<TS<PYOBJECT>> bundle;
     Scalar<ATTRIBUTE> name;
+    State<PyObject *> python_name;
     Out<TS<VALUE>> output;
 
     static const ScalarType *resolve(VALUE, const WiringArguments &arguments) {
@@ -506,16 +508,31 @@ struct python_object_getattr {
         return python_object_output_requirement(arguments);
     }
 
+    void start() const {
+        const auto name_value = scalar_conversions().to_python(Scalar<>::from(name));
+        auto python_name_value = nb::steal<nb::object>(PyUnicode_FromObject(name_value.ptr()));
+        if (!python_name_value) {
+            nb::raise_python_error();
+        }
+
+        *python_name = python_name_value.release().ptr();
+    }
+
+    void stop() const noexcept {
+        if (auto *value = std::exchange(*python_name, nullptr); value != nullptr) {
+            hg::python::Object::release_reference(value);
+        }
+    }
+
     void evaluate(EvaluationContext *context) const {
         const auto bundle_value = bundle.value_view();
         const auto object = scalar_conversions().to_python(Scalar<>::from(bundle_value));
-        const auto attribute = scalar_conversions().to_python(Scalar<>::from(name));
-        auto result = nb::steal<nb::object>(PyObject_GetAttr(object.ptr(), attribute.ptr()));
+        auto result = nb::steal<nb::object>(PyObject_GetAttr(object.ptr(), *python_name));
         if (!result) {
             nb::raise_python_error();
         }
         if (result.is_none()) {
-            const auto field_name = nb::cast<std::string>(attribute);
+            const auto field_name = nb::cast<std::string>(nb::handle{*python_name});
             const auto *schema = scalar_conversions().cached_python_dataclass_schema(bundle_value.type());
             const auto *field = schema == nullptr ? nullptr : schema->find(util::symbol{field_name});
             if (field != nullptr && field->optional) {

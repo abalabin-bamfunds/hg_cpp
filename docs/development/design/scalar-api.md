@@ -649,6 +649,10 @@ is destroyed. `try_retain()` succeeds only while the count is nonzero.
 Integrations that keep non-owning identities must synchronize lookup and
 final-release removal so the storage cannot be deallocated during a retention
 attempt. A weak observation cannot be accessed after its final-release callback.
+`final_release_hook()` reads the installed hook while a strong owner keeps the
+storage live. The hook record must remain valid until its callback runs. The
+callback may destroy its record; the lifetime record does not access the hook
+after the callback returns.
 
 The scalar runtime exposes the identity and lifetime record for participating
 storage. A successful retention can be adopted by an owning scalar value

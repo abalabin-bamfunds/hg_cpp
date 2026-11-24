@@ -49,6 +49,22 @@ TEST_CASE("a scalar list output accepts a C++ range",
     CHECK(hg::run_graph(graph).equals<i64>({6}));
 }
 
+TEST_CASE("a scalar list output copies scalar views from a range",
+          "[node][time_series][scalar][list][scalar:list][scalar:string][feature:state][feature:scalar-storage]") {
+    const auto source = node([](Out<TS<List<string>>> output) {
+        auto first = ScalarValue<string>{std::string_view{"first"}};
+        auto second = ScalarValue<string>{std::string_view{"second"}};
+        const auto values = std::array{first.view(), second.view()};
+        output.set(values);
+    });
+    const auto inspect = node([](In<TS<List<string>>> input) {
+        const auto values = input.value_view();
+        return values.size() == 2 && values[0].value() == "first" && values[1].value() == "second";
+    });
+
+    CHECK(hg::run_graph([&] { return inspect(source()); }).equals<bool>({true}));
+}
+
 TEST_CASE("a scalar list output accepts a mutable random-access transform view",
           "[node][time_series][scalar][list][scalar:list][feature:state][storage:variable]") {
     const auto source = node([](Out<TS<List<i64>>> output) {

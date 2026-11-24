@@ -3,6 +3,10 @@ import pytest
 import hgraph as hg
 
 
+class AttributeName(str):
+    pass
+
+
 def test_getitem_infers_python_object_result_for_scalar_key():
     class Indexed:
         def __getitem__(self, key: int) -> str:
@@ -151,6 +155,62 @@ def test_getattr_accepts_explicit_output_type_and_plain_string_name():
         return hg.operators.getattr[int](value, "count")
 
     assert hg.run_graph(graph, [Record()]) == [2]
+
+
+@pytest.mark.parametrize("attribute_name", ["name", AttributeName("name"), hg.symbol("name"), "count",
+                                             hg.symbol("count"), "K", hg.symbol("K")])
+def test_getattr_passes_an_exact_string_to_python(attribute_name):
+    seen_names = []
+
+    class Record:
+        name: int
+        count: int
+        __annotations__ = {"name": int, "count": int, "K": int}
+
+        def __init__(self):
+            self.name = 1
+            self._count = 2
+            setattr(self, "K", 3)
+
+        @property
+        def count(self):
+            return self._count
+
+        def __getattribute__(self, name):
+            if name in {"name", "count", "K"}:
+                seen_names.append(name)
+            return object.__getattribute__(self, name)
+
+    @hg.graph
+    def graph(value: hg.TS[Record]) -> hg.TS[int]:
+        return hg.operators.getattr(value, attribute_name)
+
+    expected = {"name": 1, "count": 2, "K": 3}[str(attribute_name)]
+    assert hg.run_graph(graph, [Record(), Record()]) == [expected, expected]
+    assert seen_names
+    assert all(type(name) is str for name in seen_names)
+    assert all(name is seen_names[0] for name in seen_names)
+
+
+def test_getattr_preserves_python_exception_identity():
+    error = RuntimeError("attribute lookup failed")
+
+    class Record:
+        value: int
+
+        def __getattribute__(self, name):
+            if name == "value":
+                raise error
+            return object.__getattribute__(self, name)
+
+    @hg.graph
+    def graph(value: hg.TS[Record]) -> hg.TS[int]:
+        return hg.operators.getattr(value, hg.symbol("value"))
+
+    with pytest.raises(RuntimeError, match="attribute lookup failed") as raised:
+        hg.run_graph(graph, [Record()])
+
+    assert raised.value is error
 
 
 def test_getattr_rejects_non_string_attribute_name():

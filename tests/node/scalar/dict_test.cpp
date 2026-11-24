@@ -111,6 +111,25 @@ TEST_CASE("a scalar dictionary output accepts a C++ range",
     CHECK(hg::run_graph(graph).equals<i64>({6}));
 }
 
+TEST_CASE("a scalar dictionary output copies scalar views from a range",
+          "[node][time_series][scalar][dict][scalar:dict][scalar:string][feature:state][feature:scalar-storage]") {
+    const auto source = node([](Out<TS<Dict<i64, string>>> output) {
+        auto first_key = ScalarValue<i64>{i64{1}};
+        auto first_value = ScalarValue<string>{std::string_view{"first"}};
+        auto second_key = ScalarValue<i64>{i64{2}};
+        auto second_value = ScalarValue<string>{std::string_view{"second"}};
+        const auto values = std::array{std::pair{first_key.view(), first_value.view()},
+                                       std::pair{second_key.view(), second_value.view()}};
+        output.set(values);
+    });
+    const auto inspect = node([](In<TS<Dict<i64, string>>> input) {
+        const auto values = input.value_view();
+        return values.size() == 2 && values.at(1).value() == "first" && values.at(2).value() == "second";
+    });
+
+    CHECK(hg::run_graph([&] { return inspect(source()); }).equals<bool>({true}));
+}
+
 TEST_CASE("a scalar dictionary output rejects incompatible items and rolls back duplicate keys",
           "[node][time_series][scalar][dict][scalar:dict][feature:state][feature:scalar-storage]") {
     struct invalid_range_output {

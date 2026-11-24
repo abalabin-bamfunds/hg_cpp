@@ -4,6 +4,7 @@
 #include <hg/python/type_descriptor.hpp>
 
 #include <hg/python/object.hpp>
+#include <hg/allocator.hpp>
 
 #include <hg/scalar/dispatch.hpp>
 #include <nanobind/stl/string.h>
@@ -44,9 +45,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -1116,37 +1119,29 @@ struct ScalarIdentityKeyHash {
 
 class ScalarIdentityCache {
   public:
-    ScalarIdentityCache() : hook_{&ScalarIdentityCache::release_storage, this} {}
-
     std::optional<ScalarValue<>> retain_python_value(nanobind::handle python_object,
         const ScalarRuntimeType &runtime_type) {
         const auto key = ScalarIdentityKey{python_object.ptr(), &runtime_type};
-        auto *released_python_object = static_cast<PyObject *>(nullptr);
-        {
-            const std::lock_guard lock{mutex_};
-            const auto *identity = by_python_object_.find(key);
-            if (identity == nullptr) {
-                return std::nullopt;
-            }
-
-            auto *entry = by_storage_.find(*identity);
-            if (entry->storage.lifetime->try_retain()) {
-                return ScalarValue<>::from_retained_shared(entry->storage);
-            }
-
-            released_python_object = std::exchange(entry->python_object, nullptr);
-            by_storage_.erase(*identity, memory_.memory_resource());
-            by_python_object_.erase(key, memory_.memory_resource());
+        const std::lock_guard lock{mutex_};
+        auto *const *found = by_python_object_.find(key);
+        if (found == nullptr) {
+            return std::nullopt;
         }
-        Object::release_reference(released_python_object);
-        return std::nullopt;
+
+        auto *entry = *found;
+        if (!entry->storage.lifetime->try_retain()) {
+            by_python_object_.erase(key, memory_);
+            return std::nullopt;
+        }
+
+        return ScalarValue<>::from_retained_shared(entry->storage);
     }
 
     // The caller must hold the GIL while acquiring a Python reference.
+    // The caller must keep the source storage live while this reads its hook.
     nanobind::object python_object(const SharedStorageView &storage) {
-        const std::lock_guard lock{mutex_};
-        const auto *found = by_storage_.find(storage.identity);
-        return found == nullptr ? nanobind::object{} : nanobind::borrow<nanobind::object>(found->python_object);
+        auto *entry = entry_for(storage);
+        return entry == nullptr ? nanobind::object{} : nanobind::borrow<nanobind::object>(entry->python_object);
     }
 
     // The caller must hold the GIL while acquiring Python references.
@@ -1157,30 +1152,33 @@ class ScalarIdentityCache {
 
         const auto key = ScalarIdentityKey{python_object.ptr(), storage.runtime_type};
         const std::lock_guard lock{mutex_};
-        if (const auto *found = by_storage_.find(storage.identity); found != nullptr) {
-            return nanobind::borrow<nanobind::object>(found->python_object);
+        if (auto *entry = entry_for(storage); entry != nullptr) {
+            return nanobind::borrow<nanobind::object>(entry->python_object);
         }
 
-        const auto inserted_python_entry =
-            by_python_object_.try_emplace(key, memory_.memory_resource(), storage.identity).second;
-        auto rollback_python_entry = util::scope_exit{[&]() noexcept {
-            if (inserted_python_entry) {
-                by_python_object_.erase(key, memory_.memory_resource());
+        auto *entry = entries_.new_object<Entry>();
+        auto release_entry = util::scope_exit{[&]() noexcept { entries_.delete_object(entry); }};
+        entry->owner = this;
+        entry->storage = storage;
+        entry->hook = {&ScalarIdentityCache::release_storage, entry};
+
+        const auto inserted = by_python_object_.try_emplace(key, memory_, entry).second;
+        auto rollback_index = util::scope_exit{[&]() noexcept {
+            if (inserted) {
+                by_python_object_.erase(key, memory_);
             }
         }};
-        auto *stored = by_storage_.try_emplace(storage.identity, memory_.memory_resource(), Entry{storage, {}}).first;
-        auto rollback_storage_entry = util::scope_exit{[&]() noexcept {
-            by_storage_.erase(storage.identity, memory_.memory_resource());
-        }};
-        if (storage.lifetime->install_final_release_hook(&hook_) != &hook_) {
+
+        Py_INCREF(python_object.ptr());
+        entry->python_object = python_object.ptr();
+        if (storage.lifetime->install_final_release_hook(&entry->hook) != &entry->hook) {
+            Py_DECREF(std::exchange(entry->python_object, nullptr));
             return {};
         }
 
-        Py_INCREF(python_object.ptr());
-        stored->python_object = python_object.ptr();
-        rollback_python_entry.release();
-        rollback_storage_entry.release();
-        return nanobind::borrow<nanobind::object>(stored->python_object);
+        release_entry.release();
+        rollback_index.release();
+        return nanobind::borrow<nanobind::object>(python_object);
     }
 
     void remember(const ScalarValue<> &value, nanobind::handle python_object) {
@@ -1215,41 +1213,48 @@ class ScalarIdentityCache {
 
   private:
     struct Entry {
-        SharedStorageView storage;
-        // Owns one Python reference; final release may run without the GIL.
-        PyObject *python_object;
+        ScalarIdentityCache *owner{};
+        SharedStorageView storage{};
+        PyObject *python_object{};
+        SharedStorageFinalReleaseHook hook{};
     };
 
     static void release_storage(void *context, const void *storage) noexcept {
-        static_cast<ScalarIdentityCache *>(context)->release(storage);
+        auto *entry = static_cast<Entry *>(context);
+        entry->owner->release(entry, storage);
     }
 
-    void release(const void *storage) noexcept {
+    Entry *entry_for(const SharedStorageView &storage) const noexcept {
+        auto *hook = storage.lifetime->final_release_hook();
+        if (hook == nullptr || hook->callback != &ScalarIdentityCache::release_storage) {
+            return nullptr;
+        }
+
+        auto *entry = static_cast<Entry *>(hook->context);
+        assert(entry->storage.identity == storage.identity);
+        return entry;
+    }
+
+    void release(Entry *entry, const void *storage) noexcept {
+        assert(entry->storage.identity == storage);
         auto *released_python_object = static_cast<PyObject *>(nullptr);
         {
             const std::lock_guard lock{mutex_};
-            auto *found = by_storage_.find(storage);
-            if (found == nullptr) {
-                return;
+            const auto key = ScalarIdentityKey{entry->python_object, entry->storage.runtime_type};
+            auto *const *indexed = by_python_object_.find(key);
+            if (indexed != nullptr && *indexed == entry) {
+                by_python_object_.erase(key, memory_);
             }
-
-            const auto key = ScalarIdentityKey{found->python_object, found->storage.runtime_type};
-            released_python_object = std::exchange(found->python_object, nullptr);
-            by_storage_.erase(storage, memory_.memory_resource());
-
-            const auto *reverse = by_python_object_.find(key);
-            if (reverse != nullptr && *reverse == storage) {
-                by_python_object_.erase(key, memory_.memory_resource());
-            }
+            released_python_object = std::exchange(entry->python_object, nullptr);
+            entries_.delete_object(entry);
         }
         Object::release_reference(released_python_object);
     }
 
-    allocator memory_{*std::pmr::new_delete_resource()};
     std::mutex mutex_;
-    util::hash_dictionary<const void *, Entry> by_storage_;
-    util::hash_dictionary<ScalarIdentityKey, const void *, ScalarIdentityKeyHash> by_python_object_;
-    SharedStorageFinalReleaseHook hook_;
+    std::pmr::unsynchronized_pool_resource memory_{std::pmr::new_delete_resource()};
+    allocator entries_{memory_};
+    util::hash_dictionary<ScalarIdentityKey, Entry *, ScalarIdentityKeyHash> by_python_object_;
 };
 
 ScalarIdentityCache &scalar_identity_cache() {

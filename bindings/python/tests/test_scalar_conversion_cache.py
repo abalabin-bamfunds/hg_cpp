@@ -5,9 +5,12 @@ from hgraph._hg_test_extension import (
     copy_release_python_dict_without_gil,
     normalize_nested_dict_snapshot,
     python_dict_reuses_storage,
+    python_list_cache_preserves_copy_on_write,
     python_list_reuses_storage,
     python_set_reuses_storage,
     python_tuple_reuses_storage,
+    race_python_string_cache_release,
+    release_cached_python_scalar,
 )
 
 
@@ -132,6 +135,32 @@ def test_python_collections_reuse_their_normalized_native_storage():
     assert python_list_reuses_storage((1, 2))
     assert python_set_reuses_storage(frozenset({1, 2}))
     assert python_tuple_reuses_storage((1, 2))
+
+
+def test_python_collection_cache_preserves_copy_on_write():
+    assert python_list_cache_preserves_copy_on_write([1, 2])
+
+
+def test_cached_schema_finalizer_can_reenter_scalar_conversion():
+    events = []
+
+    @hg.schema
+    class Values:
+        value: int
+
+        def __del__(self):
+            events.append(python_dict_reuses_storage({1: 2}))
+
+    def checkpoint():
+        assert events == []
+
+    release_cached_python_scalar(lambda: Values(1), checkpoint)
+
+    assert events == [True]
+
+
+def test_python_scalar_cache_remains_consistent_during_final_release():
+    assert race_python_string_cache_release("cache race " + str(object()))
 
 
 def test_nested_mutable_collection_input_is_snapshotted_and_normalized():

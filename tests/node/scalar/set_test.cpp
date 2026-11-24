@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string_view>
 #include <stdexcept>
 #include <vector>
 
@@ -102,6 +103,27 @@ TEST_CASE("a scalar set output accepts a C++ range",
     const auto graph = [&] { return size(source()); };
 
     CHECK(hg::run_graph(graph).equals<i64>({2}));
+}
+
+TEST_CASE("a scalar set output copies scalar views from a range",
+          "[node][time_series][scalar][set][scalar:set][scalar:string][feature:state][feature:scalar-storage]") {
+    const auto source = node([](Out<TS<Set<string>>> output) {
+        auto first = ScalarValue<string>{std::string_view{"first"}};
+        auto second = ScalarValue<string>{std::string_view{"second"}};
+        const auto values = std::array{first.view(), second.view()};
+        output.set(values);
+    });
+    const auto inspect = node([](In<TS<Set<string>>> input) {
+        auto found_first = false;
+        auto found_second = false;
+        input.value_view().for_each([&](const auto value) {
+            found_first |= value.value() == "first";
+            found_second |= value.value() == "second";
+        });
+        return found_first && found_second;
+    });
+
+    CHECK(hg::run_graph([&] { return inspect(source()); }).equals<bool>({true}));
 }
 
 TEST_CASE("a scalar set output rejects an incompatible scalar range",
