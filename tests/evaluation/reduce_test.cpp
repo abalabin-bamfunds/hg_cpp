@@ -67,6 +67,73 @@ TEST_CASE("reduce carries an odd item to the next level of its tree",
     CHECK(actual.equals<i64>({12, 15}));
 }
 
+TEST_CASE("compact reduce updates carried leaves at every odd level",
+          "[feature:reduce][series:tsd][shape:single-node][transition:update][odd-size]") {
+    const auto make_dictionary = node([](In<TS<i64>> count, In<TS<bool>> update,
+                                         Out<TSD<i64, TS<i64>>> output) {
+        if (*update) {
+            output[*count].set(*count + 100);
+            return;
+        }
+
+        for (auto key = i64{1}; key <= *count; ++key) {
+            output[key].set(key);
+        }
+    });
+    const auto tested = [=](wp<TS<i64>> count, wp<TS<bool>> update) {
+        return reduce(add_graph, make_dictionary(count, update));
+    };
+
+    testing::test_wiring([&] {
+        const auto candidate = details::build_reduce_graph_argument_wiring(add_graph, TS<i64>::type(), TypeMap{});
+        REQUIRE(candidate.graph.compact_graph.has_value());
+    });
+
+    for (const auto count : {i64{0}, i64{1}, i64{2}, i64{3}, i64{5}, i64{8}, i64{9}, i64{16}}) {
+        const auto initial_sum = count * (count + 1) / 2;
+        const auto actual = hg::run_graph(tested, {count, count}, {false, true});
+        if (count == 0) {
+            CHECK(actual.equals<i64>({std::nullopt, i64{100}}));
+        } else {
+            CHECK(actual.equals<i64>({initial_sum, initial_sum + 100}));
+        }
+    }
+}
+
+TEST_CASE("compact reduce matches a sum oracle across batch membership changes",
+          "[feature:reduce][series:tsd][shape:single-node][transition:removal][transition:addition][batch]") {
+    const auto make_dictionary = node([](In<TS<i64>> phase, Out<TSD<i64, TS<i64>>> output) {
+        if (*phase == 0) {
+            for (auto key = i64{1}; key <= 9; ++key) {
+                output[key].set(key);
+            }
+            return;
+        }
+
+        if (*phase == 1) {
+            output.erase(1);
+            output.erase(4);
+            output[9].set(109);
+            output[10].set(10);
+            return;
+        }
+
+        if (*phase == 2) {
+            output.erase(2);
+            output[9].set(209);
+            output[11].set(11);
+            return;
+        }
+
+        output.clear();
+    });
+    const auto tested = [=](wp<TS<i64>> phase) { return reduce(add_graph, make_dictionary(phase)); };
+
+    const auto actual = hg::run_graph(tested, {0, 1, 2, 3});
+
+    CHECK(actual.equals<i64>({45, 150, 259, std::nullopt}));
+}
+
 TEST_CASE("reduce combines final TSD items with a nested reducer",
           "[feature:reduce][feature:nested-graph][series:tsd][shape:nested][guarantee:final]") {
     const auto final_values = node([](Out<TSD<i64, TS<i64, TimeSeriesGuarantee::final>>> output) {
@@ -122,7 +189,7 @@ TEST_CASE("compact reduce does not republish an unchanged root when membership c
     });
 
     const auto suppress_item = node([](In<TS<i64>> left, In<TS<i64>> right, Out<TS<i64>> output) {
-        if (*left != 99) {
+        if (*left + *right != 106) {
             output.set(*left + *right);
         }
     });
@@ -130,7 +197,7 @@ TEST_CASE("compact reduce does not republish an unchanged root when membership c
     const auto suppress_item_with_context = node(
         [](In<TS<i64>> left, In<TS<i64>> right, In<TS<i64>, "factor"_n, context> factor,
            Out<TS<i64>> output) {
-            if (*left != 99) {
+            if (*left + *right + *factor != 106) {
                 output.set(*left + *right + *factor);
             }
         });
@@ -267,8 +334,10 @@ TEST_CASE("compact reduce timestamps a replacement input in its cycle and leaves
     auto retained_cycle_two_timestamp = false;
 
     const auto observe_inputs = node([&](In<TS<i64>> left, In<TS<i64>> right, Out<TS<i64>> output) {
-        retained_cycle_two_timestamp = retained_cycle_two_timestamp ||
-                                       (left.last_updated() == cycle_two && right.last_updated() == cycle_three);
+        retained_cycle_two_timestamp =
+            retained_cycle_two_timestamp ||
+            ((left.last_updated() == cycle_two && right.last_updated() == cycle_three) ||
+             (left.last_updated() == cycle_three && right.last_updated() == cycle_two));
         output.set(*left + *right);
     });
 
@@ -288,9 +357,9 @@ TEST_CASE("compact reduce timestamps a replacement input in its cycle and leaves
     });
 
     const auto actual = hg::run_graph(
-        tested, {{{1, 1}, {2, 2}, {3, 3}}, {{1, literal::REMOVE}}, {{3, 30}}});
+        tested, {{{1, 1}, {2, 2}, {3, 3}}, {{1, literal::REMOVE}}, {{2, 30}}});
 
-    CHECK(actual.equals<i64>({6, 5, 32}));
+    CHECK(actual.equals<i64>({6, 5, 33}));
     CHECK(retained_cycle_two_timestamp);
 }
 

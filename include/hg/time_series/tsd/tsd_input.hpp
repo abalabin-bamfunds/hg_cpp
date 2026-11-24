@@ -485,28 +485,11 @@ class In<TSD<K, Item, TimeSeriesProperties...>, Properties...>
         return dictionary_runtime_type().next_item_id(last_updated_state(), data_.data(), range, start);
     }
 
-    item_id_t next_change(ItemRange range, item_id_t start) const {
-        if (range == ItemRange::added) {
-            return next_added_id(start);
-        }
-        if (range == ItemRange::removed) {
-            return next_removed_id(start);
-        }
-        if (range == ItemRange::updated) {
-            return next_updated_id(start);
-        }
-        return next_modified_id(start);
-    }
-
     template <typename Function> void for_each_selected_id(ItemRange range, Function &&function) const {
-        if (!modified()) {
+        if (!modified() || data_.data() == nullptr) {
             return;
         }
         if (!uses_valid_items()) {
-            if (data_.data() == nullptr) {
-                return;
-            }
-
             auto callback = [&](item_id_t id) { std::invoke(function, id); };
             const auto context = std::addressof(callback);
             const auto invoke = invoke_with_id<decltype(callback)>;
@@ -523,8 +506,45 @@ class In<TSD<K, Item, TimeSeriesProperties...>, Properties...>
             return;
         }
 
-        for (auto id = next_change(range, 0); id != util::occupancy_index::npos; id = next_change(range, id + 1)) {
-            std::invoke(function, id);
+        if (range == ItemRange::added) {
+            for (auto id = next(ItemRange::added, 0); id != util::occupancy_index::npos;
+                 id = next(ItemRange::added, id + 1)) {
+                if (make_item(id).valid()) {
+                    std::invoke(function, id);
+                }
+            }
+            for (auto id = next(ItemRange::updated, 0); id != util::occupancy_index::npos;
+                 id = next(ItemRange::updated, id + 1)) {
+                if (make_item(id).valid() && !was_valid_before_change(id)) {
+                    std::invoke(function, id);
+                }
+            }
+            return;
+        }
+        if (range == ItemRange::removed) {
+            for (auto id = next(ItemRange::removed, 0); id != util::occupancy_index::npos;
+                 id = next(ItemRange::removed, id + 1)) {
+                if (was_valid_before_change(id)) {
+                    std::invoke(function, id);
+                }
+            }
+            for (auto id = next(ItemRange::updated, 0); id != util::occupancy_index::npos;
+                 id = next(ItemRange::updated, id + 1)) {
+                if (!make_item(id).valid() && was_valid_before_change(id)) {
+                    std::invoke(function, id);
+                }
+            }
+            return;
+        }
+
+        if (range == ItemRange::updated) {
+            for (auto id = next_updated_id(0); id != util::occupancy_index::npos; id = next_updated_id(id + 1)) {
+                std::invoke(function, id);
+            }
+        } else {
+            for (auto id = next_modified_id(0); id != util::occupancy_index::npos; id = next_modified_id(id + 1)) {
+                std::invoke(function, id);
+            }
         }
     }
 

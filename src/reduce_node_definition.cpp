@@ -43,7 +43,7 @@ std::unique_ptr<Signature> make_signature(const ResolvedSignature &signature) {
     for (const auto &parameter : signature.parameters) {
         parameters.push_back({parameter.name, parameter.type, parameter.activity, parameter.validity,
                               parameter.accepts_absent_scalar, details::VariadicMode::none, nullptr, false,
-                              parameter.dynamic_activity});
+                              parameter.dynamic_activity, nullptr, parameter.valid_items});
     }
     return std::make_unique<Signature>(signature.name, std::move(parameters), *signature.output);
 }
@@ -105,26 +105,51 @@ void validate_signature(const Signature &signature, std::uint32_t dictionary_par
 
 NestedReduceNodeDefinition::NestedReduceNodeDefinition(ReduceNestedGraphWiring wiring,
                                                        const ResolvedSignature &signature,
-                                                       std::uint32_t dictionary_parameter,
+                                                       std::uint32_t keys_parameter,
                                                        std::uint32_t items_parameter,
                                                        std::optional<std::uint32_t> default_parameter)
     : wiring_{std::move(wiring)}, signature_{make_signature(signature)},
-      dictionary_parameter_{dictionary_parameter}, items_parameter_{items_parameter},
+      keys_parameter_{keys_parameter}, items_parameter_{items_parameter},
       default_parameter_{default_parameter} {
     if (wiring_.wiring == nullptr || wiring_.output_node >= wiring_.wiring->nodes().size()) {
         throw std::invalid_argument{"a reduce node requires a wired binary graph"};
     }
-    validate_signature(*signature_, dictionary_parameter_, default_parameter_);
-    if (items_parameter_ >= signature_->parameter_count() ||
-        type_cast<TimeSeriesDictionaryType>(signature_->parameter(items_parameter_).type) == nullptr) {
-        throw std::invalid_argument{"a nested reduce node requires a TSD item reference input"};
+    if (keys_parameter_ >= signature_->parameter_count() || items_parameter_ >= signature_->parameter_count() ||
+        (default_parameter_ && *default_parameter_ >= signature_->parameter_count())) {
+        throw std::invalid_argument{"a nested reduce node parameter index is out of range"};
+    }
+
+    const auto *keys = type_cast<TimeSeriesSetType>(signature_->parameter(keys_parameter_).type);
+    const auto *items = type_cast<TimeSeriesDictionaryType>(signature_->parameter(items_parameter_).type);
+    const auto *item_reference = items == nullptr ? nullptr : type_cast<TimeSeriesReferenceType>(&items->value_type());
+    const auto *output_reference = type_cast<TimeSeriesReferenceType>(signature_->output());
+    if (keys == nullptr || items == nullptr || item_reference == nullptr || output_reference == nullptr ||
+        &keys->item_type() != &items->key_type()) {
+        throw std::invalid_argument{"a nested reduce node requires matching keys and a reference-backed TSD input"};
+    }
+
+    const auto &item_type = item_reference->target_type().with_guarantee_limit(TimeSeriesGuarantee::ordinary);
+    const auto &output_type = output_reference->target_type().with_guarantee_limit(TimeSeriesGuarantee::ordinary);
+    if (!item_type.accepts(output_type) || !output_type.accepts(item_type)) {
+        throw std::invalid_argument{"a nested reduce output must reference the TSD item type"};
+    }
+    if (default_parameter_) {
+        const auto *default_reference =
+            type_cast<TimeSeriesReferenceType>(signature_->parameter(*default_parameter_).type);
+        if (default_reference == nullptr) {
+            throw std::invalid_argument{"a nested reduce default must reference the TSD item type"};
+        }
+        const auto &default_type = default_reference->target_type().with_guarantee_limit(TimeSeriesGuarantee::ordinary);
+        if (!item_type.accepts(default_type) || !default_type.accepts(item_type)) {
+            throw std::invalid_argument{"a nested reduce default must reference the TSD item type"};
+        }
     }
 }
 
 NodeTemplateIdentity NestedReduceNodeDefinition::definition_identity() const {
     const auto boundaries = std::array{wiring_.input_nodes[0], wiring_.input_nodes[1]};
     return NodeTemplateIdentity::from_value(ReduceNodeIdentity{
-        graph_wiring_structure(*wiring_.wiring, boundaries, wiring_.output_node), false, dictionary_parameter_,
+        graph_wiring_structure(*wiring_.wiring, boundaries, wiring_.output_node), false, keys_parameter_,
         default_parameter_});
 }
 
@@ -147,10 +172,9 @@ NestedReduceNodeDefinition::compile(const ResolvedSignature &, allocator &memory
     }
 
     return {.nested = std::move(nested),
-            .dictionary_parameter = dictionary_parameter_,
+            .keys_parameter = keys_parameter_,
             .items_parameter = items_parameter_,
-            .default_parameter = default_parameter_,
-            .reference_output = type_cast<TimeSeriesReferenceType>(signature_->output()) != nullptr};
+            .default_parameter = default_parameter_};
 }
 
 CompactReduceNodeDefinition::CompactReduceNodeDefinition(ReduceCompactGraphWiring wiring,

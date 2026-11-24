@@ -1,6 +1,6 @@
 # Compact reduce tree
 
-Status: accepted
+Status: superseded by [dense compact reduction](0110-dense-compact-reduction.md).
 
 ## Context
 

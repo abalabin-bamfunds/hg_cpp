@@ -643,6 +643,29 @@ def test_tsd_collection_queries_accept_valid_items():
     assert hg.run_graph(empty, updates) == [False, False, False, None, False]
 
 
+def test_keys_valid_items_removes_physical_items_from_mapped_dictionaries():
+    @hg.graph
+    def identity(value: hg.TS[int]) -> hg.TS[int]:
+        return value
+
+    @hg.graph
+    def mapped_keys(values: hg.TSD[int, hg.TS[int]]) -> hg.TSS[int]:
+        return hg.operators.keys_(hg.valid_items(hg.map(identity, values)))
+
+    updates = [
+        {1: 1, 2: 2},
+        {1: 3, 2: hg.REMOVE},
+        {2: 4, 3: 5},
+        {1: hg.REMOVE, 2: hg.REMOVE},
+    ]
+    assert hg.run_graph(mapped_keys, updates) == [
+        hg.SetDelta(added={1, 2}),
+        hg.SetDelta(removed={2}),
+        hg.SetDelta(added={2, 3}),
+        hg.SetDelta(removed={1, 2}),
+    ]
+
+
 def test_tsd_set_operators_compose_with_valid_items():
     @hg.graph
     def intersection(lhs: Annotated[hg.TSD[int, hg.TS[int]], hg.valid_items],

@@ -13,6 +13,7 @@
 #include <hg/time_series/ref/ref_input.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/ts/ts_output.hpp>
+#include <hg/time_series/tss/tss_input.hpp>
 #include <hg/time_series/tsd/tsd_input.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
@@ -66,33 +67,14 @@ struct ReduceTreeNode {
     std::uint32_t flags{leaf_flag};
 
     static constexpr std::uint32_t leaf_flag = std::uint32_t{1} << 31;
-    static constexpr std::uint32_t left_changed_flag = std::uint32_t{1} << 30;
-    static constexpr std::uint32_t right_changed_flag = std::uint32_t{1} << 29;
-    static constexpr std::uint32_t left_replaced_flag = std::uint32_t{1} << 28;
-    static constexpr std::uint32_t right_replaced_flag = std::uint32_t{1} << 27;
-    static constexpr std::uint32_t evaluation_requested_flag = std::uint32_t{1} << 26;
+    static constexpr std::uint32_t changed_flag = std::uint32_t{1} << 30;
     static constexpr std::uint32_t split_bit_mask = 0x1f;
 
     bool is_leaf() const noexcept { return (flags & leaf_flag) != 0; }
     std::uint8_t split_bit() const noexcept { return static_cast<std::uint8_t>(flags & split_bit_mask); }
-    bool changed() const noexcept {
-        return (flags & (left_changed_flag | right_changed_flag | evaluation_requested_flag)) != 0;
-    }
-    void mark_input_changed(std::size_t side) noexcept {
-        flags |= side == 0 ? left_changed_flag : right_changed_flag;
-    }
-    bool input_replaced(std::size_t side) const noexcept {
-        return (flags & (side == 0 ? left_replaced_flag : right_replaced_flag)) != 0;
-    }
-    void mark_input_replaced(std::size_t side) noexcept {
-        flags |= side == 0 ? left_replaced_flag : right_replaced_flag;
-        mark_input_changed(side);
-    }
-    void request_evaluation() noexcept { flags |= evaluation_requested_flag; }
-    void clear_input_changes() noexcept {
-        flags &= ~(left_changed_flag | right_changed_flag | left_replaced_flag | right_replaced_flag |
-                   evaluation_requested_flag);
-    }
+    bool changed() const noexcept { return (flags & changed_flag) != 0; }
+    void mark_changed() noexcept { flags |= changed_flag; }
+    void clear_changed() noexcept { flags &= ~changed_flag; }
 };
 
 // Stores the valid items of a TSD in a compressed binary Patricia tree keyed by physical item ID. Each branch holds
@@ -110,45 +92,43 @@ class ReduceTree {
     const ReduceTreeNode &operator[](ReduceNodeIndex index) const noexcept { return nodes_[index]; }
     ReduceNodeIndex root() const noexcept { return root_; }
     bool empty() const noexcept { return root_ == invalid_reduce_node; }
-    bool root_changed() const noexcept { return root_changed_; }
-    void clear_root_changed() noexcept { root_changed_ = false; }
 
-    template <typename Values, typename Pairs> void insert_valid_items(const Values &values, Pairs &pairs) {
-        values.for_each_id_value([&](const auto id, const auto &item) {
-            if (item.valid()) {
+    template <typename Keys, typename Items, typename Pairs>
+    void insert_keys(const Keys &keys, const Items &items, Pairs &pairs) {
+        keys.for_each([&](const auto &key) {
+            const auto id = items.find_item_id(key);
+            if (id != util::occupancy_index::npos) {
                 insert(id, pairs);
             }
         });
     }
 
-    // Applies the current TSD changes and marks the path of each updated item.
-    template <typename Values, typename Pairs> void update(const Values &values, Pairs &pairs) {
-        if (!values.modified()) {
+    template <typename Keys, typename Items, typename Pairs>
+    void update_keys(const Keys &keys, const Items &items, Pairs &pairs) {
+        if (!keys.modified()) {
             return;
         }
-        values.for_each_removed_physical_id([&](item_id_t id) { remove(id, pairs); });
-        values.for_each_item_id_remapping([&](item_id_t old_id, item_id_t) { remove(old_id, pairs); });
 
-        values.for_each_item_id_remapping([&](item_id_t, item_id_t new_id) {
-            if (item_valid(values, new_id)) {
-                insert(new_id, pairs);
+        items.for_each_removed_physical_id([&](item_id_t id) { remove(id, pairs); });
+        keys.for_each_removed([&](const auto &key) {
+            const auto id = items.find_item_id(key);
+            if (id != util::occupancy_index::npos) {
+                remove(id, pairs);
             }
         });
-        for (auto id = values.next_added_id(0); id != util::occupancy_index::npos; id = values.next_added_id(id + 1)) {
-            if (item_valid(values, id)) {
+        keys.for_each_added([&](const auto &key) {
+            const auto id = items.find_item_id(key);
+            if (id != util::occupancy_index::npos) {
                 insert(id, pairs);
             }
-        }
-        values.for_each_updated([&](const auto &key) {
-            const auto id = values.find_item_id(key);
-            if (!item_valid(values, id)) {
-                remove(id, pairs);
-                return;
-            }
+        });
+    }
+
+    template <typename Items> void mark_updated_paths(const Items &items) {
+        items.for_each_updated([&](const auto &key) {
+            const auto id = items.find_item_id(key);
             if (const auto *leaf = leaf_by_id_.find(id)) {
                 mark_path_changed(*leaf);
-            } else {
-                insert(id, pairs);
             }
         });
     }
@@ -158,7 +138,7 @@ class ReduceTree {
         auto parent = nodes_[current].parent;
         while (parent != invalid_reduce_node) {
             auto &branch = nodes_[parent];
-            branch.mark_input_changed(branch.left == current ? 0 : 1);
+            branch.mark_changed();
             current = parent;
             parent = branch.parent;
         }
@@ -171,15 +151,9 @@ class ReduceTree {
         nodes_.release(positions_, memory);
         positions_.release(memory);
         root_ = invalid_reduce_node;
-        root_changed_ = false;
     }
 
   private:
-    template <typename Values> static bool item_valid(const Values &values, item_id_t id) {
-        const auto &runtime_type = static_cast<const TimeSeriesDictionaryRuntimeType &>(values.runtime_type());
-        return runtime_type.item(values.data(), id).last_updated.valid();
-    }
-
     static bool bit(item_id_t id, std::uint8_t bit) noexcept { return ((id >> bit) & 1U) != 0; }
 
     ReduceNodeIndex allocate_node() {
@@ -234,7 +208,6 @@ class ReduceTree {
 
         if (root_ == invalid_reduce_node) {
             root_ = leaf_index;
-            root_changed_ = true;
             release_leaf.release();
             remove_leaf_record.release();
             return;
@@ -261,8 +234,7 @@ class ReduceTree {
         auto release_new_branch = util::scope_exit{[&]() noexcept { release_branch(branch_index, pairs); }};
         auto &branch = nodes_[branch_index];
         branch.parent = parent;
-        branch.mark_input_changed(0);
-        branch.mark_input_changed(1);
+        branch.mark_changed();
         if (bit(id, split_bit)) {
             branch.left = subtree;
             branch.right = leaf_index;
@@ -275,16 +247,14 @@ class ReduceTree {
 
         if (parent == invalid_reduce_node) {
             root_ = branch_index;
-            root_changed_ = true;
         } else {
             auto &old_parent = nodes_[parent];
             if (old_parent.left == subtree) {
                 old_parent.left = branch_index;
-                old_parent.mark_input_replaced(0);
             } else {
                 old_parent.right = branch_index;
-                old_parent.mark_input_replaced(1);
             }
+            old_parent.mark_changed();
         }
 
         mark_path_changed(branch_index);
@@ -304,7 +274,6 @@ class ReduceTree {
         if (parent == invalid_reduce_node) {
             root_ = invalid_reduce_node;
             release_node(leaf_index);
-            root_changed_ = true;
             return;
         }
 
@@ -314,16 +283,14 @@ class ReduceTree {
         nodes_[sibling].parent = grandparent;
         if (grandparent == invalid_reduce_node) {
             root_ = sibling;
-            root_changed_ = true;
         } else {
             auto &ancestor = nodes_[grandparent];
             if (ancestor.left == parent) {
                 ancestor.left = sibling;
-                ancestor.mark_input_replaced(0);
             } else {
                 ancestor.right = sibling;
-                ancestor.mark_input_replaced(1);
             }
+            ancestor.mark_changed();
             mark_path_changed(sibling);
         }
 
@@ -336,27 +303,56 @@ class ReduceTree {
     util::occupancy_index positions_;
     util::sparse_bunch<ReduceTreeNode> nodes_;
     ReduceNodeIndex root_{invalid_reduce_node};
-    bool root_changed_{};
 };
 
 struct CompactReduceInput {
-    item_id_t id{};
     TimeSeriesState last_updated;
     const void *value{};
     const TimeSeriesRuntimeType *runtime_type{};
 };
 
-struct CompactReducePairState {
+struct DenseReducePairState {
+    static constexpr std::uint8_t left_input = 1U << 0;
+    static constexpr std::uint8_t right_input = 1U << 1;
+    static constexpr std::uint8_t both_inputs = left_input | right_input;
+
     CompiledGraph::ScheduleWord input_validity{};
     std::array<TimeSeriesState, 2> input_states{};
+    std::uint8_t changed_inputs{};
     bool initialized{};
     bool profile_started{};
+};
+
+struct DenseReduceLevel {
+    explicit DenseReduceLevel(std::pmr::memory_resource *memory) : pairs{memory}, dirty_pairs{memory} {}
+
+    DenseReduceLevel(const DenseReduceLevel &) = delete;
+    DenseReduceLevel &operator=(const DenseReduceLevel &) = delete;
+    DenseReduceLevel(DenseReduceLevel &&) noexcept = default;
+    DenseReduceLevel &operator=(DenseReduceLevel &&) noexcept = default;
+
+    std::pmr::vector<DenseReducePairState> pairs;
+    std::pmr::vector<std::size_t> dirty_pairs;
+};
+
+struct DenseReduceSource {
+    std::size_t level{};
+    std::size_t index{};
+    bool leaf{};
+
+    bool operator==(const DenseReduceSource &) const noexcept = default;
+};
+
+struct DenseReduceRemapping {
+    std::size_t slot{};
+    item_id_t new_id{};
 };
 
 class CompactReduceRuntime {
   public:
     explicit CompactReduceRuntime(allocator memory)
-        : memory_{memory}, tree_{memory}, compact_pair_blocks_{&memory_.memory_resource()} {}
+        : memory_{memory}, dense_levels_{&memory_.memory_resource()}, dense_item_ids_{&memory_.memory_resource()},
+          compact_pair_blocks_{&memory_.memory_resource()} {}
 
     CompactReduceRuntime(const CompactReduceRuntime &) = delete;
     CompactReduceRuntime &operator=(const CompactReduceRuntime &) = delete;
@@ -364,7 +360,7 @@ class CompactReduceRuntime {
     void evaluate(const CompiledCompactReduceGraph &compiled, CompactReduceInvocation invocation) {
         const auto values = invocation.template input<In<TSD<SCALAR, TS_T>>>(compiled.dictionary_parameter);
         if (!values.valid()) {
-            clear_compact_graph();
+            clear_dense_graph();
             initialized_ = false;
             invocation.template output<TS_T>().invalidate();
             using_default_ = false;
@@ -373,16 +369,15 @@ class CompactReduceRuntime {
 
         auto force_publish = false;
         if (!initialized_) {
-            build_compact_graph(compiled);
-            tree_.insert_valid_items(values, *this);
+            build_dense_graph(compiled, values);
             initialized_ = true;
             force_publish = true;
         } else {
-            tree_.update(values, *this);
+            update_dense_graph(values);
         }
 
-        evaluate_compact_graph(values, invocation);
-        publish_compact_result(compiled, values, invocation, force_publish);
+        evaluate_dense_graph(values, invocation);
+        publish_dense_result(compiled, values, invocation, force_publish);
     }
 
     void start(EvaluationContext &context) noexcept {
@@ -393,8 +388,11 @@ class CompactReduceRuntime {
 
     void stop() noexcept {
         if (profile_ != nullptr) {
-            for (const auto pair_index : compact_pair_positions_) {
-                stop_compact_pair(pair_index);
+            for (auto level_index = std::size_t{}; level_index < dense_levels_.size(); ++level_index) {
+                auto &level = dense_levels_[level_index];
+                for (auto pair_index = std::size_t{}; pair_index < level.pairs.size(); ++pair_index) {
+                    stop_compact_pair(level_index, pair_index);
+                }
             }
         }
         profile_ = nullptr;
@@ -402,78 +400,62 @@ class CompactReduceRuntime {
 
     void destroy() noexcept {
         profile_ = nullptr;
-        clear_compact_graph();
+        clear_dense_graph();
         memory_.delete_object(this);
     }
-
-    ReduceNodeIndex acquire_pair(ReduceNodeIndex) {
-        return compact_has_output_node_ ? allocate_compact_pair() : invalid_reduce_node;
-    }
-
-    void release_pair(ReduceNodeIndex index) noexcept { release_compact_pair(index); }
 
   private:
     template <typename Values> CompactReduceInput compact_item(const Values &values, item_id_t id) const {
         const auto &runtime_type =
             static_cast<const TimeSeriesDictionaryRuntimeType &>(values.runtime_type());
         const auto item = runtime_type.item(values.data(), id);
-        return {id, item.last_updated, item.last_updated.valid() ? item.value : nullptr, &item.runtime_type};
+        return {item.last_updated, item.last_updated.valid() ? item.value : nullptr, &item.runtime_type};
     }
 
-    ReduceNodeIndex allocate_compact_pair() {
-        auto &memory = memory_.memory_resource();
-        const auto index = compact_pair_positions_.acquire(memory);
-        try {
-            compact_pair_states_.emplace_at(index, memory);
-            initialize_compact_pair_storage(index);
-            start_compact_pair(index);
-        } catch (...) {
-            if (compact_pair_states_.get(index, compact_pair_positions_) != nullptr) {
-                compact_pair_states_.erase_at(index, memory);
-            }
-            compact_pair_positions_.reset(index);
-            throw;
-        }
-        return index;
+    static std::size_t dense_pair_ordinal(std::size_t level_index, std::size_t pair_index) noexcept {
+        assert(level_index < std::numeric_limits<std::size_t>::digits);
+        const auto odd_index = pair_index * 2 + 1;
+        assert(odd_index <= std::numeric_limits<std::size_t>::max() >> level_index);
+        const auto ordinal = (odd_index << level_index) - 1;
+        assert(static_cast<std::uint64_t>(ordinal) < (std::uint64_t{1} << 32));
+        return ordinal;
     }
 
-    void release_compact_pair(ReduceNodeIndex index) noexcept {
-        stop_compact_pair(index);
-        compact_pair_states_.erase_at(index, memory_.memory_resource());
-        compact_pair_positions_.reset(index);
+    GraphInstanceId compact_pair_graph_id(std::size_t level_index, std::size_t pair_index) const noexcept {
+        return GraphInstanceId{compact_graph_id_base_.value + dense_pair_ordinal(level_index, pair_index)};
     }
 
-    void start_compact_pair(ReduceNodeIndex index) noexcept {
+    void start_compact_pair(std::size_t level_index, std::size_t pair_index) noexcept {
         if (profile_ == nullptr) {
             return;
         }
 
-        const auto graph_id = GraphInstanceId{compact_graph_id_base_.value + index};
+        const auto graph_id = compact_pair_graph_id(level_index, pair_index);
         profile_->start_graph(graph_id, *compact_graph_->graph, parent_graph_id_, owner_node_index_, std::nullopt);
-        compact_pair_states_[index].profile_started = true;
+        dense_levels_[level_index].pairs[pair_index].profile_started = true;
     }
 
-    void stop_compact_pair(ReduceNodeIndex index) noexcept {
-        auto &pair_state = compact_pair_states_[index];
+    void stop_compact_pair(std::size_t level_index, std::size_t pair_index) noexcept {
+        auto &pair_state = dense_levels_[level_index].pairs[pair_index];
         if (!pair_state.profile_started || profile_ == nullptr) {
             return;
         }
 
-        const auto graph_id = GraphInstanceId{compact_graph_id_base_.value + index};
+        const auto graph_id = compact_pair_graph_id(level_index, pair_index);
         profile_->stop_graph(graph_id);
         pair_state.profile_started = false;
     }
 
-    std::byte *compact_pair_storage(ReduceNodeIndex index) const noexcept {
-        const auto block_index = index / compact_storage_slots_per_block_;
-        const auto block_offset = index % compact_storage_slots_per_block_;
+    std::byte *compact_pair_storage(std::size_t pair_ordinal) const noexcept {
+        const auto block_index = pair_ordinal / compact_storage_slots_per_block_;
+        const auto block_offset = pair_ordinal % compact_storage_slots_per_block_;
         assert(block_index < compact_pair_blocks_.size());
         assert(compact_pair_blocks_[block_index] != nullptr);
         return compact_pair_blocks_[block_index] + block_offset * compact_storage_stride_;
     }
 
-    void initialize_compact_pair_storage(ReduceNodeIndex index) {
-        const auto block_index = index / compact_storage_slots_per_block_;
+    void initialize_compact_pair_storage(std::size_t pair_ordinal) {
+        const auto block_index = pair_ordinal / compact_storage_slots_per_block_;
         while (compact_pair_blocks_.size() <= block_index) {
             compact_pair_blocks_.push_back(nullptr);
         }
@@ -482,21 +464,192 @@ class CompactReduceRuntime {
                 memory_.allocate_bytes(compact_storage_block_bytes_, compact_storage_alignment_));
         }
 
-        const auto storage = std::span{compact_pair_storage(index), compact_storage_size_};
+        const auto storage = std::span{compact_pair_storage(pair_ordinal), compact_storage_size_};
         RuntimeGraph::initialize_borrowed_storage(*compact_graph_->graph, storage);
     }
 
-    void build_compact_graph(const CompiledCompactReduceGraph &compiled) {
-        clear_compact_graph();
+    static std::size_t dense_level_count(std::size_t leaf_count) noexcept {
+        return leaf_count < 2 ? 0 : static_cast<std::size_t>(std::bit_width(leaf_count - 1));
+    }
+
+    static std::size_t dense_level_input_count(std::size_t leaf_count, std::size_t level_index) noexcept {
+        if (leaf_count == 0) {
+            return 0;
+        }
+        if (level_index >= std::numeric_limits<std::size_t>::digits) {
+            return 1;
+        }
+        return 1 + ((leaf_count - 1) >> level_index);
+    }
+
+    std::optional<DenseReduceSource> dense_input_source(std::size_t level_index, std::size_t input_index,
+                                                        std::size_t leaf_count) const {
+        if (level_index == 0) {
+            if (input_index >= leaf_count) {
+                return std::nullopt;
+            }
+            return DenseReduceSource{0, input_index, true};
+        }
+        return dense_output_source(level_index - 1, input_index, leaf_count);
+    }
+
+    std::optional<DenseReduceSource> dense_output_source(std::size_t level_index, std::size_t output_index,
+                                                         std::size_t leaf_count) const {
+        const auto input_count = dense_level_input_count(leaf_count, level_index);
+        const auto pair_count = input_count / 2;
+        if (output_index < pair_count) {
+            return DenseReduceSource{level_index, output_index, false};
+        }
+        if ((input_count & 1U) != 0 && output_index == pair_count) {
+            return dense_input_source(level_index, input_count - 1, leaf_count);
+        }
+        return std::nullopt;
+    }
+
+    std::optional<DenseReduceSource> dense_root_source(std::size_t leaf_count,
+                                                       const CompiledCompactReduceGraph &compact) const {
+        if (leaf_count == 0) {
+            return std::nullopt;
+        }
+        if (leaf_count == 1) {
+            return DenseReduceSource{0, 0, true};
+        }
+
+        auto level_index = dense_level_count(leaf_count) - 1;
+        auto source = dense_output_source(level_index, 0, leaf_count);
+        while (source && !source->leaf && !compact.output_node) {
+            const auto child_index = source->index * 2 + *compact.output_input;
+            source = dense_input_source(source->level, child_index, leaf_count);
+        }
+        return source;
+    }
+
+    CompactReduceInput dense_source_value(const DenseReduceSource &source, const auto &values) const {
+        if (source.leaf) {
+            return compact_item(values, dense_item_ids_[source.index]);
+        }
+
+        const auto &compiled_node = compact_graph_->graph->node(*compact_graph_->output_node);
+        const auto runtime_node = Node{compiled_node, compact_pair_storage(dense_pair_ordinal(source.level, source.index))};
+        const auto &state = runtime_node.output_last_updated();
+        return {state, state.valid() ? runtime_node.output_value() : nullptr, compact_graph_->output_runtime_type};
+    }
+
+    void mark_dense_pair_inputs(std::size_t level_index, std::size_t pair_index, std::uint8_t changed) {
+        auto &level = dense_levels_[level_index];
+        auto &pair = level.pairs[pair_index];
+        if (pair.changed_inputs == 0) {
+            level.dirty_pairs.push_back(pair_index);
+        }
+        pair.changed_inputs |= changed;
+    }
+
+    void mark_dense_input_changed(std::size_t level_index, std::size_t input_index) {
+        if (!compact_has_output_node_) {
+            return;
+        }
+
+        const auto leaf_count = dense_item_ids_.size();
+        while (level_index < dense_levels_.size()) {
+            const auto input_count = dense_level_input_count(leaf_count, level_index);
+            const auto pair_count = input_count / 2;
+            if (input_index < pair_count * 2) {
+                const auto pair_index = input_index / 2;
+                const auto mask = static_cast<std::uint8_t>((input_index & 1U) == 0
+                                                                ? DenseReducePairState::left_input
+                                                                : DenseReducePairState::right_input);
+                mark_dense_pair_inputs(level_index, pair_index, mask);
+                return;
+            }
+
+            if ((input_count & 1U) == 0 || input_index != pair_count * 2) {
+                return;
+            }
+            input_index = pair_count;
+            ++level_index;
+        }
+    }
+
+    void append_dense_leaf(item_id_t id, std::pmr::vector<std::size_t> &changed_slots) {
+        if (dense_slot_by_id_.contains(id)) {
+            return;
+        }
+
+        const auto slot = dense_item_ids_.size();
+        dense_item_ids_.push_back(id);
+        auto rollback_id = util::scope_exit{[&]() noexcept { dense_item_ids_.pop_back(); }};
+        const auto inserted = dense_slot_by_id_.try_emplace(id, memory_.memory_resource(), slot).second;
+        if (!inserted) {
+            return;
+        }
+        auto rollback_mapping = util::scope_exit{[&]() noexcept {
+            dense_slot_by_id_.erase(id, memory_.memory_resource());
+        }};
+        changed_slots.push_back(slot);
+        rollback_mapping.release();
+        rollback_id.release();
+    }
+
+    void remove_dense_leaf(item_id_t id, std::pmr::vector<std::size_t> &changed_slots) {
+        const auto *found = dense_slot_by_id_.find(id);
+        if (found == nullptr) {
+            return;
+        }
+
+        const auto slot = *found;
+        const auto last_slot = dense_item_ids_.size() - 1;
+        if (slot != last_slot) {
+            changed_slots.push_back(slot);
+        }
+        dense_slot_by_id_.erase(id, memory_.memory_resource());
+        if (slot != last_slot) {
+            const auto moved_id = dense_item_ids_[last_slot];
+            dense_item_ids_[slot] = moved_id;
+            *dense_slot_by_id_.find(moved_id) = slot;
+        }
+        dense_item_ids_.pop_back();
+    }
+
+    void apply_dense_remappings(const auto &values, std::pmr::vector<std::size_t> &changed_slots) {
+        auto remappings = std::pmr::vector<DenseReduceRemapping>{&memory_.memory_resource()};
+        values.for_each_item_id_remapping([&](item_id_t old_id, item_id_t new_id) {
+            if (old_id == new_id) {
+                return;
+            }
+            if (const auto *slot = dense_slot_by_id_.find(old_id)) {
+                remappings.push_back({*slot, new_id});
+            }
+        });
+
+        for (const auto &remapping : remappings) {
+            dense_slot_by_id_.erase(dense_item_ids_[remapping.slot], memory_.memory_resource());
+        }
+        for (const auto &remapping : remappings) {
+            dense_item_ids_[remapping.slot] = remapping.new_id;
+            const auto inserted =
+                dense_slot_by_id_.try_emplace(remapping.new_id, memory_.memory_resource(), remapping.slot).second;
+            if (!inserted) {
+                throw std::logic_error{"sampled TSD item ID remapping is not one-to-one"};
+            }
+            changed_slots.push_back(remapping.slot);
+        }
+        for (const auto &remapping : remappings) {
+            if (!compact_item(values, remapping.new_id).last_updated.valid()) {
+                remove_dense_leaf(remapping.new_id, changed_slots);
+            }
+        }
+    }
+
+    void build_dense_graph(const CompiledCompactReduceGraph &compiled, const auto &values) {
+        clear_dense_graph();
         compact_graph_ = &compiled;
         compact_has_output_node_ = compact_graph_->output_node.has_value();
+        dense_root_changed_ = true;
         if (compact_has_output_node_) {
             compact_storage_size_ = RuntimeGraph::borrowed_storage_size(*compact_graph_->graph);
             compact_storage_alignment_ = RuntimeGraph::borrowed_storage_alignment(*compact_graph_->graph);
-            compact_graph_id_base_ = GraphInstanceIdAllocator::reserve(std::uint64_t{1} << 32).at(0);
-        }
-        if (compact_has_output_node_) {
-            if (compact_storage_size_ > std::numeric_limits<std::size_t>::max() - (compact_storage_alignment_ - 1)) {
+            if (compact_storage_size_ >
+                std::numeric_limits<std::size_t>::max() - (compact_storage_alignment_ - 1)) {
                 throw std::length_error{"reduce compact graph storage is too large"};
             }
             compact_storage_stride_ = (compact_storage_size_ + compact_storage_alignment_ - 1) &
@@ -511,17 +664,33 @@ class CompactReduceRuntime {
                 throw std::length_error{"reduce compact graph storage is too large"};
             }
             compact_storage_block_bytes_ = compact_storage_slots_per_block_ * compact_storage_stride_;
+            compact_graph_id_base_ = GraphInstanceIdAllocator::reserve(std::uint64_t{1} << 32).at(0);
         }
+
+        values.for_each_id_value([&](item_id_t id, const auto &item) {
+            if (!item.valid()) {
+                return;
+            }
+            if (dense_slot_by_id_.contains(id)) {
+                throw std::logic_error{"a TSD contains duplicate physical item IDs"};
+            }
+            dense_slot_by_id_.try_emplace(id, memory_.memory_resource(), dense_item_ids_.size());
+            dense_item_ids_.push_back(id);
+        });
+        resize_dense_levels(0, dense_item_ids_.size());
     }
 
-    void clear_compact_graph() noexcept {
+    void clear_dense_graph() noexcept {
         auto &memory = memory_.memory_resource();
-        for (const auto pair_index : compact_pair_positions_) {
-            stop_compact_pair(pair_index);
+        for (auto level_index = std::size_t{}; level_index < dense_levels_.size(); ++level_index) {
+            auto &level = dense_levels_[level_index];
+            for (auto pair_index = std::size_t{}; pair_index < level.pairs.size(); ++pair_index) {
+                stop_compact_pair(level_index, pair_index);
+            }
         }
-        tree_.clear();
-        compact_pair_states_.release(compact_pair_positions_, memory);
-        compact_pair_positions_.release(memory);
+        dense_levels_.clear();
+        dense_item_ids_.clear();
+        dense_slot_by_id_.release(memory);
         for (auto *block : compact_pair_blocks_) {
             if (block != nullptr) {
                 memory_.deallocate_bytes(block, compact_storage_block_bytes_, compact_storage_alignment_);
@@ -536,58 +705,169 @@ class CompactReduceRuntime {
         compact_graph_ = nullptr;
         initialized_ = false;
         compact_has_output_node_ = false;
+        dense_root_changed_ = false;
     }
 
-    template <typename Values>
-    CompactReduceInput compact_tree_output(ReduceNodeIndex index, const Values &values,
-                                           const CompiledCompactReduceGraph &compact) const {
-        auto current = index;
-        while (!tree_[current].is_leaf() && !compact.output_node) {
-            const auto &branch = tree_[current];
-            current = *compact.output_input == 0 ? branch.left : branch.right;
+    static bool same_dense_root_source(const std::optional<DenseReduceSource> &left, item_id_t left_item_id,
+                                       const std::optional<DenseReduceSource> &right,
+                                       item_id_t right_item_id) noexcept {
+        if (left.has_value() != right.has_value()) {
+            return false;
         }
-        const auto &tree_node = tree_[current];
-        if (tree_node.is_leaf()) {
-            return compact_item(values, tree_node.item_id);
+        if (!left) {
+            return true;
         }
-
-        const auto &compiled_node = compact.graph->node(*compact.output_node);
-        const auto runtime_node = Node{compiled_node, compact_pair_storage(tree_node.pair_index)};
-        const auto &state = runtime_node.output_last_updated();
-        return {invalid_reduce_node, state, state.valid() ? runtime_node.output_value() : nullptr,
-                compact.output_runtime_type};
+        if (left->leaf != right->leaf) {
+            return false;
+        }
+        if (left->leaf) {
+            return left_item_id == right_item_id;
+        }
+        return left->level == right->level && left->index == right->index;
     }
 
-    bool evaluate_compact_branch(ReduceNodeIndex index, const CompiledCompactReduceGraph &compiled,
-                                 const auto &values, CompactReduceInvocation invocation) {
-        auto &branch = tree_[index];
+    void update_dense_graph(const auto &values) {
+        if (!values.modified()) {
+            return;
+        }
+
+        const auto previous_leaf_count = dense_item_ids_.size();
+        const auto previous_root = dense_root_source(previous_leaf_count, *compact_graph_);
+        const auto previous_root_item_id = previous_root && previous_root->leaf
+                                               ? dense_item_ids_[previous_root->index]
+                                               : item_id_t{};
+        auto changed_slots = std::pmr::vector<std::size_t>{&memory_.memory_resource()};
+        values.for_each_removed_physical_id([&](item_id_t id) { remove_dense_leaf(id, changed_slots); });
+        apply_dense_remappings(values, changed_slots);
+
+        for (auto id = values.next_added_id(0); id != util::occupancy_index::npos;
+             id = values.next_added_id(id + 1)) {
+            if (compact_item(values, id).last_updated.valid()) {
+                append_dense_leaf(id, changed_slots);
+            }
+        }
+        values.for_each_updated([&](const auto &key) {
+            const auto id = values.find_item_id(key);
+            if (id == util::occupancy_index::npos) {
+                return;
+            }
+            const auto item = compact_item(values, id);
+            const auto *slot = dense_slot_by_id_.find(id);
+            if (!item.last_updated.valid()) {
+                remove_dense_leaf(id, changed_slots);
+            } else if (slot != nullptr) {
+                changed_slots.push_back(*slot);
+            } else {
+                append_dense_leaf(id, changed_slots);
+            }
+        });
+
+        const auto leaf_count = dense_item_ids_.size();
+        resize_dense_levels(previous_leaf_count, leaf_count);
+        for (const auto slot : changed_slots) {
+            if (slot < leaf_count) {
+                mark_dense_input_changed(0, slot);
+            }
+        }
+
+        const auto current_root = dense_root_source(leaf_count, *compact_graph_);
+        const auto current_root_item_id = current_root && current_root->leaf ? dense_item_ids_[current_root->index]
+                                                                            : item_id_t{};
+        dense_root_changed_ = !same_dense_root_source(previous_root, previous_root_item_id, current_root,
+                                                      current_root_item_id);
+    }
+
+    void resize_dense_levels(std::size_t previous_leaf_count, std::size_t leaf_count) {
+        if (previous_leaf_count == leaf_count) {
+            return;
+        }
+        if (!compact_has_output_node_) {
+            return;
+        }
+
+        const auto level_count = dense_level_count(leaf_count);
+        auto &memory = memory_.memory_resource();
+        dense_levels_.reserve(level_count);
+        while (dense_levels_.size() < level_count) {
+            dense_levels_.emplace_back(&memory);
+        }
+
+        for (auto level_index = std::size_t{}; level_index < level_count; ++level_index) {
+            auto &level = dense_levels_[level_index];
+            level.dirty_pairs.clear();
+            const auto previous_pair_count = level.pairs.size();
+            const auto pair_count = dense_level_input_count(leaf_count, level_index) / 2;
+            while (level.pairs.size() > pair_count) {
+                stop_compact_pair(level_index, level.pairs.size() - 1);
+                level.pairs.pop_back();
+            }
+            while (level.pairs.size() < pair_count) {
+                const auto pair_index = level.pairs.size();
+                level.pairs.emplace_back();
+                auto &pair = level.pairs.back();
+                initialize_compact_pair_storage(dense_pair_ordinal(level_index, pair_index));
+                pair.changed_inputs = DenseReducePairState::both_inputs;
+                level.dirty_pairs.push_back(pair_index);
+                start_compact_pair(level_index, pair_index);
+            }
+
+            const auto common_pair_count = std::min(previous_pair_count, pair_count);
+            if (common_pair_count == 0) {
+                continue;
+            }
+
+            // A leaf-count change can alter a carried source only for the final common pair at each level.
+            const auto pair_index = common_pair_count - 1;
+            for (auto side = std::size_t{}; side < 2; ++side) {
+                const auto input_index = pair_index * 2 + side;
+                const auto previous_source = dense_input_source(level_index, input_index, previous_leaf_count);
+                const auto current_source = dense_input_source(level_index, input_index, leaf_count);
+                if (previous_source != current_source) {
+                    const auto mask = static_cast<std::uint8_t>(side == 0 ? DenseReducePairState::left_input
+                                                                          : DenseReducePairState::right_input);
+                    mark_dense_pair_inputs(level_index, pair_index, mask);
+                }
+            }
+        }
+
+        while (dense_levels_.size() > level_count) {
+            const auto level_index = dense_levels_.size() - 1;
+            auto &level = dense_levels_.back();
+            for (auto pair_index = std::size_t{}; pair_index < level.pairs.size(); ++pair_index) {
+                stop_compact_pair(level_index, pair_index);
+            }
+            dense_levels_.pop_back();
+        }
+    }
+
+    bool evaluate_dense_pair(const auto &values, CompactReduceInvocation invocation, std::size_t level_index,
+                             std::size_t pair_index) {
+        const auto &compact = *compact_graph_;
+        auto &pair = dense_levels_[level_index].pairs[pair_index];
+        const auto pair_ordinal = dense_pair_ordinal(level_index, pair_index);
+        const auto storage = std::span{compact_pair_storage(pair_ordinal), compact_storage_size_};
+        const auto &compiled_output = compact.graph->node(*compact.output_node);
+        const auto output = Node{compiled_output, storage.data()};
+        auto runtime = RuntimeGraph{*compact.graph, memory_, storage, invocation.context().global_state(),
+                                    compact_pair_graph_id(level_index, pair_index),
+                                    pair.initialized ? std::optional{pair.input_validity} : std::nullopt};
+
+        const auto leaf_count = dense_item_ids_.size();
+        const auto left_source = dense_input_source(level_index, pair_index * 2, leaf_count);
+        const auto right_source = dense_input_source(level_index, pair_index * 2 + 1, leaf_count);
+        if (!left_source || !right_source) {
+            throw std::logic_error{"compact reduce pair has no input source"};
+        }
+        const auto left = dense_source_value(*left_source, values);
+        const auto right = dense_source_value(*right_source, values);
         const auto evaluation_time = invocation.context().evaluation_time();
-        if (branch.is_leaf()) {
-            return compact_item(values, branch.item_id).last_updated.time() == evaluation_time;
-        }
-
-        if (!branch.changed()) {
-            const auto &compiled_node = compiled.graph->node(*compiled.output_node);
-            const auto runtime_node = Node{compiled_node, compact_pair_storage(branch.pair_index)};
-            return runtime_node.output_last_updated().time() == evaluation_time;
-        }
-
-        const auto left_changed = evaluate_compact_branch(branch.left, compiled, values, invocation);
-        const auto right_changed = evaluate_compact_branch(branch.right, compiled, values, invocation);
-        const auto &compact = compiled;
-        auto &pair_state = compact_pair_states_[branch.pair_index];
-        const auto left = compact_tree_output(branch.left, values, compact);
-        const auto right = compact_tree_output(branch.right, values, compact);
-        const auto storage = std::span{compact_pair_storage(branch.pair_index), compact_storage_size_};
-        const auto graph_id = GraphInstanceId{compact_graph_id_base_.value + branch.pair_index};
-        auto runtime = RuntimeGraph{*compact.graph, memory_, storage, invocation.context().global_state(), graph_id,
-                                   pair_state.initialized ? std::optional{pair_state.input_validity} : std::nullopt};
         auto runtime_graph_inputs = std::array<RuntimeGraphInput, 2>{};
-        const auto bind_input = [&](std::size_t side, std::size_t binding_index,
-                                    const CompactReduceInput &input, bool child_replaced, bool child_changed) {
-            auto &state = pair_state.input_states[side];
+        const auto bind_input = [&](const CompactReduceInput &input, std::size_t side, std::size_t binding_index) {
+            const auto mask = static_cast<std::uint8_t>(side == 0 ? DenseReducePairState::left_input
+                                                                  : DenseReducePairState::right_input);
+            auto &state = pair.input_states[side];
             auto change = RuntimeGraphInputChange::unchanged;
-            if (child_replaced || !pair_state.initialized || child_changed) {
+            if ((pair.changed_inputs & mask) != 0) {
                 if (input.last_updated.valid()) {
                     change = state.valid() ? RuntimeGraphInputChange::update : RuntimeGraphInputChange::revalidation;
                     state.publish(evaluation_time);
@@ -598,43 +878,59 @@ class CompactReduceRuntime {
             }
             runtime_graph_inputs[binding_index] = RuntimeGraphInput{&state, input.value, input.runtime_type, change};
         };
-        bind_input(0, compact.input_indices[0], left, branch.input_replaced(0), left_changed);
-        bind_input(1, compact.input_indices[1], right, branch.input_replaced(1), right_changed);
+        bind_input(left, 0, compact.input_indices[0]);
+        bind_input(right, 1, compact.input_indices[1]);
         if (!runtime.evaluate(invocation.context(), runtime_graph_inputs.data())) {
             throw std::logic_error{"a borrowed reduce graph cannot pend evaluation"};
         }
-        const auto &compiled_node = compact.graph->node(*compact.output_node);
-        const auto runtime_node = Node{compiled_node, storage.data()};
-        pair_state.input_validity = runtime.input_validity();
-        pair_state.initialized = true;
-        branch.clear_input_changes();
-        return runtime_node.output_last_updated().time() == evaluation_time;
+
+        pair.input_validity = runtime.input_validity();
+        pair.initialized = true;
+        pair.changed_inputs = 0;
+        return output.output_last_updated().time() == evaluation_time;
     }
 
-    void evaluate_compact_graph(const auto &values, CompactReduceInvocation invocation) {
-        if (tree_.empty() || !compact_has_output_node_) {
+    void evaluate_dense_graph(const auto &values, CompactReduceInvocation invocation) {
+        if (!compact_has_output_node_ || dense_item_ids_.size() < 2) {
             return;
         }
-        evaluate_compact_branch(tree_.root(), *compact_graph_, values, invocation);
+
+        for (auto level_index = std::size_t{}; level_index < dense_levels_.size(); ++level_index) {
+            auto &level = dense_levels_[level_index];
+            for (auto queue_index = std::size_t{}; queue_index < level.dirty_pairs.size(); ++queue_index) {
+                const auto pair_index = level.dirty_pairs[queue_index];
+                if (evaluate_dense_pair(values, invocation, level_index, pair_index)) {
+                    mark_dense_input_changed(level_index + 1, pair_index);
+                }
+            }
+            level.dirty_pairs.clear();
+        }
     }
 
-    void publish_compact_result(const CompiledCompactReduceGraph &compiled, const auto &values,
-                                CompactReduceInvocation invocation, bool force) {
+    void publish_dense_result(const CompiledCompactReduceGraph &compiled, const auto &values,
+                              CompactReduceInvocation invocation, bool force) {
         auto output = invocation.template output<TS_T>();
-        if (tree_.empty()) {
-            tree_.clear_root_changed();
+        if (dense_item_ids_.empty()) {
+            dense_root_changed_ = false;
             publish_empty_result(compiled, invocation, output);
             return;
         }
 
-        const auto sample = compact_tree_output(tree_.root(), values, compiled);
+        const auto root = dense_root_source(dense_item_ids_.size(), compiled);
+        if (!root) {
+            output.invalidate();
+            using_default_ = false;
+            dense_root_changed_ = false;
+            return;
+        }
+        const auto sample = dense_source_value(*root, values);
         if (!sample.last_updated.valid()) {
             output.invalidate();
             using_default_ = false;
-            tree_.clear_root_changed();
+            dense_root_changed_ = false;
             return;
         }
-        if (!force && !tree_.root_changed() &&
+        if (!force && !dense_root_changed_ &&
             sample.last_updated.time() != invocation.context().evaluation_time()) {
             return;
         }
@@ -643,7 +939,7 @@ class CompactReduceRuntime {
         const auto value = Scalar<>::from(value_type.scalar_runtime_type(), sample.value);
         output.visit([&](Out<TS<SCALAR>> *target) { target->set_value(value); }, ddv::noop);
         using_default_ = false;
-        tree_.clear_root_changed();
+        dense_root_changed_ = false;
     }
 
     template <typename Output>
@@ -667,9 +963,9 @@ class CompactReduceRuntime {
     }
 
     allocator memory_;
-    ReduceTree tree_;
-    util::occupancy_index compact_pair_positions_;
-    util::sparse_bunch<CompactReducePairState> compact_pair_states_;
+    std::pmr::vector<DenseReduceLevel> dense_levels_;
+    std::pmr::vector<item_id_t> dense_item_ids_;
+    util::hash_dictionary<item_id_t, std::size_t> dense_slot_by_id_;
     std::pmr::vector<std::byte *> compact_pair_blocks_;
     const CompiledCompactReduceGraph *compact_graph_{};
     EvaluationProfile *profile_{};
@@ -684,6 +980,7 @@ class CompactReduceRuntime {
     bool initialized_{};
     bool using_default_{};
     bool compact_has_output_node_{};
+    bool dense_root_changed_{};
 };
 
 struct NestedReducePair {
@@ -709,27 +1006,36 @@ class NestedReduceRuntime {
 
     bool evaluate(const CompiledNestedReduceGraph &compiled, NestedReduceInvocation invocation) {
         auto &context = invocation.context();
-        const auto values = invocation.template input<In<TSD<SCALAR, TS_T>>>(compiled.dictionary_parameter);
-        if (!values.valid()) {
+        const auto keys = invocation.template input<In<TSS<SCALAR>>>(compiled.keys_parameter);
+        if (!keys.valid()) {
             clear(context);
-            invocation.template output<TS_T>().invalidate();
-            published_reference_ = {};
-            using_default_ = false;
+            invocation.template output<REF<TS_T>>().invalidate();
+            return true;
+        }
+
+        const auto items = invocation.template input<In<TSD<SCALAR, REF<TS_T>>>>(compiled.items_parameter);
+        if (!items.valid()) {
+            clear(context);
+            invocation.template output<REF<TS_T>>().invalidate();
             return true;
         }
 
         // A pending evaluation resumes in the same cycle, after the tree has applied its changes.
         if (!pending_) {
+            if (items.has_item_id_remapping()) {
+                clear(context);
+            }
+
             auto pairs = Pairs{*this, context};
             if (!initialized_) {
-                tree_.insert_valid_items(values, pairs);
+                tree_.insert_keys(keys, items, pairs);
                 initialized_ = true;
             } else {
-                tree_.update(values, pairs);
+                tree_.update_keys(keys, items, pairs);
             }
+            tree_.mark_updated_paths(items);
         }
 
-        const auto items = invocation.template input<In<TSD<SCALAR, REF<TS_T>>>>(compiled.items_parameter);
         pending_ = !tree_.empty() && !evaluate_branch(tree_.root(), compiled, items, invocation);
         if (pending_) {
             return false;
@@ -804,7 +1110,7 @@ class NestedReduceRuntime {
         if (branch == invalid_reduce_node) {
             return;
         }
-        tree_[branch].request_evaluation();
+        tree_[branch].mark_changed();
         tree_.mark_path_changed(branch);
     }
 
@@ -877,87 +1183,44 @@ class NestedReduceRuntime {
         if (!graph.evaluate(context)) {
             return false;
         }
-        branch.clear_input_changes();
+        branch.clear_changed();
         return true;
     }
 
-    template <typename Output>
     bool publish_empty_result(const CompiledNestedReduceGraph &compiled, NestedReduceInvocation invocation,
-                              Output &output) {
+                              Out<REF<TS_T>> &output) {
         if (compiled.default_parameter) {
-            if (compiled.reference_output) {
-                const auto reference = invocation.template input<In<REF<TS_T>>>(*compiled.default_parameter).value();
-                return publish_reference_result(reference, invocation, output, false);
-            }
-
-            const auto fallback = invocation.scalar(*compiled.default_parameter);
-            if (!fallback.has_value()) {
-                output.invalidate();
-                using_default_ = false;
-                return true;
-            }
-            if (!using_default_) {
-                output.visit([&](Out<TS<SCALAR>> *value) { value->set_value(fallback.value()); }, ddv::noop);
-            }
-            using_default_ = true;
+            const auto fallback = invocation.template input<In<REF<TS_T>, optional>>(*compiled.default_parameter);
+            return publish_reference_result(fallback.valid() ? fallback.value() : Reference{}, output);
         } else {
             output.invalidate();
-            using_default_ = false;
         }
         return true;
     }
 
-    template <typename Output>
-    bool publish_reference_result(Reference reference, NestedReduceInvocation invocation, Output &output, bool force) {
+    bool publish_reference_result(Reference reference, Out<REF<TS_T>> &output) {
         if (!reference) {
             output.invalidate();
-            using_default_ = false;
             return true;
         }
 
-        const auto resolved = ResolvedTimeSeries::resolve(reference);
-        const auto current_reference = output.valid() ? *static_cast<const Reference *>(output.data()) : Reference{};
-        if (!force && current_reference == reference &&
-            resolved.last_updated.time() != invocation.context().evaluation_time()) {
+        if (output.valid() && output.value() == reference) {
             return true;
         }
 
-        output.visit([&](Out<REF<TS_T>> *target) { target->set_value(reference); }, ddv::noop);
-        using_default_ = false;
+        output.set_value(reference);
         return true;
     }
 
     template <typename Items>
     bool publish_result(const CompiledNestedReduceGraph &compiled, NestedReduceInvocation invocation,
                         const Items &items) {
-        auto output = invocation.template output<TS_T>();
+        auto output = invocation.template output<REF<TS_T>>();
         if (tree_.empty()) {
-            published_reference_ = {};
             return publish_empty_result(compiled, invocation, output);
         }
 
-        const auto reference = this->reference(tree_.root(), compiled, items);
-        const auto force = reference != published_reference_;
-        published_reference_ = reference;
-        if (compiled.reference_output) {
-            return publish_reference_result(reference, invocation, output, force);
-        }
-
-        const auto resolved = reference ? ResolvedTimeSeries::resolve(reference) : ResolvedTimeSeries{};
-        if (!resolved.valid()) {
-            output.invalidate();
-            using_default_ = false;
-            return true;
-        }
-        if (!force && resolved.last_updated.time() != invocation.context().evaluation_time()) {
-            return true;
-        }
-
-        const auto &value_type = static_cast<const TimeSeriesValueRuntimeType &>(*resolved.runtime_type);
-        const auto value = Scalar<>::from(value_type.scalar_runtime_type(), resolved.storage);
-        output.visit([&](Out<TS<SCALAR>> *target) { target->set_value(value); }, ddv::noop);
-        using_default_ = false;
-        return true;
+        return publish_reference_result(this->reference(tree_.root(), compiled, items), output);
     }
 
     allocator memory_;
@@ -966,10 +1229,8 @@ class NestedReduceRuntime {
     util::occupancy_index pair_positions_;
     util::sparse_bunch<NestedReducePair> pairs_;
     std::pmr::vector<ReduceNodeIndex> retired_pairs_;
-    Reference published_reference_;
     bool initialized_{};
     bool pending_{};
-    bool using_default_{};
 };
 
 class CompactReduceNodeTemplate : public details::CompactReduceNodeDefinition {
@@ -1041,11 +1302,11 @@ class NestedReduceNodeTemplate : public details::NestedReduceNodeDefinition {
 
 std::unique_ptr<NodeTemplate> make_nested_reduce_node(ReduceNestedGraphWiring wiring,
                                                       const ResolvedSignature &signature,
-                                                      std::uint32_t dictionary_parameter,
+                                                      std::uint32_t keys_parameter,
                                                       std::uint32_t items_parameter,
                                                       std::optional<std::uint32_t> default_parameter) {
     return std::make_unique<RuntimeSignatureNodeTemplate<NestedReduceNodeTemplate>>(NestedReduceNodeTemplate{
-        std::move(wiring), signature, dictionary_parameter, items_parameter, default_parameter});
+        std::move(wiring), signature, keys_parameter, items_parameter, default_parameter});
 }
 
 std::unique_ptr<NodeTemplate> make_compact_reduce_node(ReduceCompactGraphWiring wiring,

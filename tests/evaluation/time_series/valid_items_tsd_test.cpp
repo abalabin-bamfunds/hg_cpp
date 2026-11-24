@@ -11,6 +11,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <span>
@@ -486,6 +487,61 @@ TEST_CASE("valid_items exposes filtered change cursors and key lookups",
     CHECK(removed_keys.equals<i64>({0, 0, 1}));
     CHECK(updated_keys.equals<i64>({0, 1, 2}));
     CHECK(modified_keys.equals<i64>({1, 3, 2}));
+}
+
+TEST_CASE("valid_items bulk change iteration matches cursor results for mixed changes",
+          "[evaluation][series:tsd][binding:direct][feature:validity][input-guarantee:valid-items]"
+          "[transition:update][transition:addition][transition:revalidation][transition:invalidation]"
+          "[transition:removal]") {
+    const auto inspect = node([](In<TS<i64>> phase, In<TSD<i64, TS<i64>>, valid_items, optional> input) {
+        const auto compare = [&](auto for_each, auto next) {
+            auto iterated = std::vector<i64>{};
+            for_each([&](const auto &key) { iterated.push_back(*key); });
+
+            auto cursor = std::vector<i64>{};
+            for (auto id = next(0); id != util::occupancy_index::npos; id = next(id + 1)) {
+                cursor.push_back(*input.key_at(id));
+            }
+
+            std::ranges::sort(iterated);
+            std::ranges::sort(cursor);
+            CHECK(iterated == cursor);
+            CHECK(std::ranges::adjacent_find(iterated) == iterated.end());
+            return iterated;
+        };
+
+        const auto added = compare([&](auto function) { input.for_each_added(function); },
+                                   [&](item_id_t id) { return input.next_added_id(id); });
+        const auto removed = compare([&](auto function) { input.for_each_removed(function); },
+                                     [&](item_id_t id) { return input.next_removed_id(id); });
+        const auto updated = compare([&](auto function) { input.for_each_updated(function); },
+                                     [&](item_id_t id) { return input.next_updated_id(id); });
+        const auto modified = compare([&](auto function) { input.for_each_modified(function); },
+                                      [&](item_id_t id) { return input.next_modified_id(id); });
+
+        if (*phase == 1) {
+            CHECK(added == std::vector<i64>{2, 5});
+            CHECK(removed == std::vector<i64>{1, 3});
+            CHECK(updated == std::vector<i64>{4});
+            CHECK(modified == std::vector<i64>{2, 4, 5});
+        } else if (*phase == 2) {
+            CHECK(added.empty());
+            CHECK(removed == std::vector<i64>{2, 4, 5});
+            CHECK(updated.empty());
+            CHECK(modified.empty());
+        }
+
+        return *phase;
+    });
+
+    const auto graph = [&](wp<TS<i64>> phase, wp<TSD<i64, TS<i64>>> input) { return inspect(phase, input); };
+    const auto actual = hg::run_graph(graph, {0, 1, 2},
+                                      {{{1, 10}, {2, literal::INVALID}, {3, 30}, {4, 40}},
+                                       {{1, literal::INVALID}, {2, 20}, {3, literal::REMOVE}, {4, 41}, {5, 50},
+                                        {6, literal::INVALID}},
+                                       literal::INVALID});
+
+    CHECK(actual.equals<i64>({0, 1, 2}));
 }
 
 TEST_CASE("valid_items key lookups classify revalidation, invalidation, and item updates",

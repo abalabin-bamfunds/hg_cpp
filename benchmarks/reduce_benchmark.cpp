@@ -49,7 +49,7 @@ using namespace hg::literals;
 
 using clock_type = std::chrono::steady_clock;
 
-enum class UpdateKind { sparse, burst, remove, restore };
+enum class UpdateKind { sparse, burst_1_percent, burst_10_percent, full_refresh, remove, restore };
 
 struct Update {
     UpdateKind kind;
@@ -88,12 +88,13 @@ struct Workload {
 };
 
 Workload build_workload(std::size_t item_count, std::size_t samples, std::size_t lifecycle_rounds) {
-    const auto batch_size = item_count / 100;
+    const auto one_percent = item_count / 100;
+    const auto ten_percent = item_count / 10;
     auto workload = Workload{.item_count = item_count,
                              .updates = {},
                              .expected_sums = {},
                              .expected_checksum = {}};
-    workload.updates.reserve(samples * 2 + lifecycle_rounds * 2);
+    workload.updates.reserve(samples * 4 + lifecycle_rounds * 2);
     workload.expected_sums.reserve(workload.updates.capacity() + 1);
 
     auto values = std::vector<std::int64_t>(item_count);
@@ -118,30 +119,46 @@ Workload build_workload(std::size_t item_count, std::size_t samples, std::size_t
     }
 
     for (auto sample = std::size_t{}; sample < samples; ++sample) {
-        const auto first_key = sample * batch_size;
-        for (auto offset = std::size_t{}; offset < batch_size; ++offset) {
+        const auto first_key = sample * one_percent;
+        for (auto offset = std::size_t{}; offset < one_percent; ++offset) {
             const auto key = first_key + offset;
             values[key] += 17;
             total += 17;
         }
-        workload.updates.push_back({UpdateKind::burst, first_key, batch_size});
+        workload.updates.push_back({UpdateKind::burst_1_percent, first_key, one_percent});
+        record();
+    }
+
+    for (auto sample = std::size_t{}; sample < samples; ++sample) {
+        const auto first_key = (sample % 10) * ten_percent;
+        for (auto offset = std::size_t{}; offset < ten_percent; ++offset) {
+            const auto key = first_key + offset;
+            values[key] += 17;
+            total += 17;
+        }
+        workload.updates.push_back({UpdateKind::burst_10_percent, first_key, ten_percent});
+        record();
+    }
+
+    for (auto sample = std::size_t{}; sample < samples; ++sample) {
+        workload.updates.push_back({UpdateKind::full_refresh, 0, item_count});
         record();
     }
 
     for (auto round = std::size_t{}; round < lifecycle_rounds; ++round) {
-        const auto first_key = round * batch_size;
-        for (auto offset = std::size_t{}; offset < batch_size; ++offset) {
+        const auto first_key = round * one_percent;
+        for (auto offset = std::size_t{}; offset < one_percent; ++offset) {
             const auto key = first_key + offset;
             total -= values[key];
         }
-        workload.updates.push_back({UpdateKind::remove, first_key, batch_size});
+        workload.updates.push_back({UpdateKind::remove, first_key, one_percent});
         record();
 
-        for (auto offset = std::size_t{}; offset < batch_size; ++offset) {
+        for (auto offset = std::size_t{}; offset < one_percent; ++offset) {
             const auto key = first_key + offset;
             total += values[key];
         }
-        workload.updates.push_back({UpdateKind::restore, first_key, batch_size});
+        workload.updates.push_back({UpdateKind::restore, first_key, one_percent});
         record();
     }
 
@@ -211,8 +228,12 @@ struct ReduceSource {
                 ++active_control->values[key];
                 output[item_key].set(active_control->values[key]);
                 break;
-            case UpdateKind::burst:
+            case UpdateKind::burst_1_percent:
+            case UpdateKind::burst_10_percent:
                 active_control->values[key] += 17;
+                output[item_key].set(active_control->values[key]);
+                break;
+            case UpdateKind::full_refresh:
                 output[item_key].set(active_control->values[key]);
                 break;
             case UpdateKind::remove:
@@ -413,9 +434,18 @@ Arguments parse_arguments(int argument_count, char **argument_values) {
     // Values stay positive, so the reducer sum bounds each individual value too.
     const auto initial_sum = initial_sum_factor * next_sum_factor;
     const auto remaining_sum = max_sum - initial_sum;
-    const auto burst_item_count = static_cast<std::uint64_t>(result.samples) * (item_count / 100);
+    const auto one_percent_items = static_cast<std::uint64_t>(result.samples) * (item_count / 100);
+    const auto ten_percent_items = static_cast<std::uint64_t>(result.samples) * (item_count / 10);
     const auto sparse_increase = static_cast<std::uint64_t>(result.samples);
-    if (burst_item_count > remaining_sum / 17 || sparse_increase > remaining_sum - burst_item_count * 17) {
+    if (one_percent_items > remaining_sum / 17) {
+        throw std::invalid_argument{"workload can overflow signed 64-bit values or sums"};
+    }
+    auto remaining_after_one_percent = remaining_sum - one_percent_items * 17;
+    if (ten_percent_items > remaining_after_one_percent / 17) {
+        throw std::invalid_argument{"workload can overflow signed 64-bit values or sums"};
+    }
+    auto remaining_after_ten_percent = remaining_after_one_percent - ten_percent_items * 17;
+    if (sparse_increase > remaining_after_ten_percent) {
         throw std::invalid_argument{"workload can overflow signed 64-bit values or sums"};
     }
     return result;
@@ -449,16 +479,22 @@ int run(const Arguments &arguments) {
     const auto populated_rss = current_rss();
 
     auto sparse_samples = std::vector<std::uint64_t>{};
-    auto burst_samples = std::vector<std::uint64_t>{};
+    auto one_percent_samples = std::vector<std::uint64_t>{};
+    auto ten_percent_samples = std::vector<std::uint64_t>{};
+    auto full_refresh_samples = std::vector<std::uint64_t>{};
     auto removal_samples = std::vector<std::uint64_t>{};
     auto restoration_samples = std::vector<std::uint64_t>{};
     sparse_samples.reserve(arguments.samples);
-    burst_samples.reserve(arguments.samples);
+    one_percent_samples.reserve(arguments.samples);
+    ten_percent_samples.reserve(arguments.samples);
+    full_refresh_samples.reserve(arguments.samples);
     removal_samples.reserve(arguments.lifecycle_rounds);
     restoration_samples.reserve(arguments.lifecycle_rounds);
 
     const auto sparse_end = arguments.samples;
-    const auto burst_end = sparse_end + arguments.samples;
+    const auto one_percent_end = sparse_end + arguments.samples;
+    const auto ten_percent_end = one_percent_end + arguments.samples;
+    const auto full_refresh_end = ten_percent_end + arguments.samples;
     for (auto index = std::size_t{}; index < workload.updates.size(); ++index) {
         const auto start = clock_type::now();
         runtime->evaluate(start_time + std::chrono::microseconds{static_cast<std::int64_t>(index + 1)});
@@ -467,9 +503,13 @@ int run(const Arguments &arguments) {
 
         if (index < sparse_end) {
             sparse_samples.push_back(elapsed);
-        } else if (index < burst_end) {
-            burst_samples.push_back(elapsed);
-        } else if ((index - burst_end) % 2 == 0) {
+        } else if (index < one_percent_end) {
+            one_percent_samples.push_back(elapsed);
+        } else if (index < ten_percent_end) {
+            ten_percent_samples.push_back(elapsed);
+        } else if (index < full_refresh_end) {
+            full_refresh_samples.push_back(elapsed);
+        } else if ((index - full_refresh_end) % 2 == 0) {
             removal_samples.push_back(elapsed);
         } else {
             restoration_samples.push_back(elapsed);
@@ -491,8 +531,13 @@ int run(const Arguments &arguments) {
               << "  \"source_mode\": \"" << (arguments.with_reduce ? "reduce" : "source_only") << "\",\n"
               << "  \"item_count\": " << arguments.item_count << ",\n"
               << "  \"workload\": {\"sparse_one_key_ticks\": " << arguments.samples
-              << ", \"burst_ticks\": " << arguments.samples << ", \"burst_items_per_tick\": "
-              << arguments.item_count / 100 << ", \"remove_restore_pairs\": " << arguments.lifecycle_rounds
+              << ", \"sparse_items_per_tick\": 1, \"burst_1_percent_ticks\": " << arguments.samples
+              << ", \"burst_1_percent_items_per_tick\": " << arguments.item_count / 100
+              << ", \"burst_10_percent_ticks\": " << arguments.samples
+              << ", \"burst_10_percent_items_per_tick\": " << arguments.item_count / 10
+              << ", \"full_refresh_ticks\": " << arguments.samples
+              << ", \"full_refresh_items_per_tick\": " << arguments.item_count
+              << ", \"remove_restore_pairs\": " << arguments.lifecycle_rounds
               << ", \"lifecycle_items_per_tick\": " << arguments.item_count / 100 << "},\n"
               << "  \"timing_ns\": {\"wiring_and_compile\": " << wiring_nanoseconds
               << ", \"runtime_construction\": " << runtime_construction_ns
@@ -500,7 +545,11 @@ int run(const Arguments &arguments) {
               << ",\n";
     print_distribution("sparse_one_key", summarize(std::move(sparse_samples)));
     std::cout << ",\n  ";
-    print_distribution("burst_1_percent", summarize(std::move(burst_samples)));
+    print_distribution("burst_1_percent", summarize(std::move(one_percent_samples)));
+    std::cout << ",\n  ";
+    print_distribution("burst_10_percent", summarize(std::move(ten_percent_samples)));
+    std::cout << ",\n  ";
+    print_distribution("full_refresh", summarize(std::move(full_refresh_samples)));
     std::cout << ",\n  ";
     print_distribution("remove_1_percent", summarize(std::move(removal_samples)));
     std::cout << ",\n  ";

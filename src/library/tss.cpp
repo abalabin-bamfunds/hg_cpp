@@ -8,6 +8,7 @@
 #include <hg/scalar/dict/scalar.hpp>
 #include <hg/scalar/set/scalar.hpp>
 #include <hg/time_series/item_id.hpp>
+#include <hg/time_series/details/valid_item_keys.hpp>
 #include <hg/time_series/ref/ref_input.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
 #include <hg/type/time_series_dict_type.hpp>
@@ -161,14 +162,7 @@ struct tss_overloads {
         Out<TSS<K>> output;
 
         void evaluate() const {
-            if (!output.valid() || dictionary.became_valid()) {
-                output.clear();
-                dictionary.for_each_key([&](const auto &key) { output.insert(key); });
-                return;
-            }
-
-            dictionary.for_each_added_key([&](const auto &key) { output.insert(key); });
-            dictionary.for_each_removed_key([&](const auto &key) { output.erase(key); });
+            hg::details::update_valid_item_keys(dictionary, output);
         }
     };
     overload<keys_, keys_tsd_valid_items_impl> keys_tsd_valid_items;

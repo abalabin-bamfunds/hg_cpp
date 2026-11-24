@@ -355,6 +355,7 @@ TEST_CASE("compact reduce profiles pair-slot reuse as stop then start of the sam
             output[3].set(30);
         } else if (*input == 2) {
             output.erase(2);
+        } else if (*input == 3) {
             output[4].set(40);
         }
     });
@@ -384,6 +385,7 @@ TEST_CASE("compact reduce profiles pair-slot reuse as stop then start of the sam
     runtime.start(time(1), profile);
     runtime.evaluate(time(2), profile);
     runtime.evaluate(time(3), profile);
+    runtime.evaluate(time(4), profile);
     runtime.stop(profile);
     profile.finish();
 

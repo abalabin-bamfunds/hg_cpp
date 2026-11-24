@@ -18,6 +18,7 @@ namespace details {
 struct DefaultReduceWiring {
     ReduceGraphWiring graph;
     ResolvedSignature outer_signature;
+    ResolvedSignature nested_signature;
     std::vector<WiringArgument> outer_arguments;
     std::uint32_t dictionary_parameter{};
     std::optional<std::uint32_t> items_parameter;

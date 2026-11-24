@@ -1,4 +1,5 @@
 import operator
+from datetime import timedelta
 from typing import TypeVar
 
 import pytest
@@ -188,6 +189,156 @@ def test_reduce_observes_updates_through_reference_backed_items(use_callable):
         return hg.reduce(reducer, make_references(trigger, left, right))
 
     assert hg.run_graph(graph, [1, 2, 3], [10, 20, 30], [1, 2, 3]) == [11, 22, 33]
+
+
+def test_reduce_tracks_membership_removed_from_mapped_dictionaries():
+    @hg.graph
+    def identity(value: hg.TS[int]) -> hg.TS[int]:
+        return value
+
+    @hg.graph
+    def mapped(values: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
+        return hg.reduce(lambda left, right: left + right, hg.map(identity, values), default=0)
+
+    @hg.graph
+    def total(values: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
+        return hg.reduce(lambda left, right: left + right, values, default=0)
+
+    @hg.graph
+    def nested(values: hg.TSD[int, hg.TSD[int, hg.TS[int]]]) -> hg.TS[int]:
+        totals = hg.map(total, values)
+        return hg.reduce(lambda left, right: left + right, totals, default=0)
+
+    updates = [{1: 1, 2: 2}, {1: 3, 2: hg.REMOVE}, {2: 4, 3: 5}, {1: hg.REMOVE, 2: hg.REMOVE}]
+    assert hg.run_graph(mapped, updates) == [3, 3, 12, 5]
+    assert hg.run_graph(
+        nested,
+        [
+            {1: {1: 1, 2: 2}, 2: {1: 10}},
+            {1: {2: 5}, 2: {1: 20}},
+            {1: hg.REMOVE, 2: {1: 30}},
+            {2: hg.REMOVE},
+        ],
+    ) == [13, 26, 30, 0]
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        pytest.param([{1: 1, 2: 2}], [None, None, 3], id="pair"),
+        pytest.param([{1: 1, 2: 2, 3: 3, 4: 4}], [None, None, None, None, 10], id="two-level-tree"),
+        pytest.param([{1: 1, 2: 2}, {2: hg.REMOVE}, None], [None, 1, None], id="retired-pair"),
+    ],
+)
+def test_reduce_inner_timers_wake_the_tree_and_retired_pairs_do_not_publish(values, expected):
+    @hg.graph
+    def delayed_add(left: hg.TS[int], right: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.delay(left + right, timedelta(microseconds=2))
+
+    @hg.graph
+    def reduction(items: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
+        return hg.reduce(delayed_add, items, default=99)
+
+    assert hg.run_graph(reduction, values) == expected
+
+
+@pytest.mark.parametrize("singleton", [False, True], ids=["paired-items", "singleton"])
+def test_reduce_follows_retargeted_reference_items(singleton):
+    @hg.compute_node
+    def route_item(
+        use_second: hg.TS[bool],
+        first: hg.REF[hg.TS[int]],
+        second: hg.REF[hg.TS[int]],
+        sibling: hg.REF[hg.TS[int]],
+    ) -> hg.TSD[int, hg.REF[hg.TS[int]]]:
+        return {1: second.value if use_second.value else first.value, 2: sibling.value}
+
+    @hg.compute_node
+    def route_singleton(
+        use_second: hg.TS[bool], first: hg.REF[hg.TS[int]], second: hg.REF[hg.TS[int]]
+    ) -> hg.TSD[int, hg.REF[hg.TS[int]]]:
+        return {1: second.value if use_second.value else first.value}
+
+    @hg.graph
+    def paired(
+        use_second: hg.TS[bool], first: hg.TS[int], second: hg.TS[int], sibling: hg.TS[int]
+    ) -> hg.TS[int]:
+        return hg.reduce(lambda left, right: left + right, route_item(use_second, first, second, sibling), default=99)
+
+    @hg.graph
+    def single(use_second: hg.TS[bool], first: hg.TS[int], second: hg.TS[int]) -> hg.TS[int]:
+        return hg.reduce(lambda left, right: left + right, route_singleton(use_second, first, second), default=99)
+
+    if singleton:
+        actual = hg.run_graph(single, [False, True, None], [10, None, 100], [20, None, 25])
+        assert actual == [10, 20, 25]
+    else:
+        actual = hg.run_graph(paired, [False, True, None], [10, None, 100], [20, None, 25], [1, None, None])
+        assert actual == [11, 21, 26]
+
+
+@pytest.mark.parametrize(
+    "replacement, update, expected",
+    [
+        pytest.param({3: 100, 4: 1000}, {3: 1100}, [11, 1100, 2100], id="disjoint-keys-reused-ids"),
+        pytest.param({2: 1000, 1: 100}, {2: 1100}, [11, 1100, 1200], id="same-keys-reordered"),
+        pytest.param({3: 100, 2: 1000}, {3: 1100}, [11, 1100, 2100], id="retained-key-same-id"),
+        pytest.param({2: 100, 3: 1000}, {2: 1100}, [11, 1100, 2100], id="retained-key-remapped-id"),
+        pytest.param(
+            {1: hg.INVALID, 2: 100}, {1: 1000}, [11, 100, 1100], id="valid-membership-changed"
+        ),
+        pytest.param(
+            {2: 100, 1: hg.INVALID}, {1: 1000}, [11, 100, 1100], id="valid-membership-changed-reordered"
+        ),
+        pytest.param(
+            {1: hg.INVALID, 2: hg.INVALID}, {1: 1000}, [11, 99, 1000], id="all-items-invalid"
+        ),
+    ],
+)
+def test_reduce_rebuilds_membership_when_dictionary_reference_changes(replacement, update, expected):
+    @hg.compute_node
+    def select_dictionary(
+        use_second: hg.TS[bool],
+        first: hg.REF[hg.TSD[int, hg.TS[int]]],
+        second: hg.REF[hg.TSD[int, hg.TS[int]]],
+    ) -> hg.REF[hg.TSD[int, hg.TS[int]]]:
+        return second.value if use_second.value else first.value
+
+    @hg.graph
+    def reduction(
+        use_second: hg.TS[bool],
+        first: hg.TSD[int, hg.TS[int]],
+        second: hg.TSD[int, hg.TS[int]],
+    ) -> hg.TS[int]:
+        return hg.reduce(
+            lambda left, right: left + right,
+            select_dictionary(use_second, first, second),
+            default=99,
+        )
+
+    actual = hg.run_graph(reduction, [False, True, None], [{1: 1, 2: 10}, None, None], [replacement, None, update])
+    assert actual == expected
+
+
+def test_reduce_does_not_use_empty_default_for_an_invalid_nonempty_result():
+    @hg.compute_node
+    def dictionary_reference(
+        value: hg.REF[hg.TSD[int, hg.TS[int]]],
+    ) -> hg.REF[hg.TSD[int, hg.TS[int]]]:
+        return value.value
+
+    @hg.graph
+    def combine(left: hg.TS[int], right: hg.TS[int]) -> hg.TS[int]:
+        total = left + right
+        selected = hg.operators.if_(total != 0, total)
+        return hg.operators.getattr(selected, hg.symbol("true_value"))
+
+    @hg.graph
+    def reduction(values: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
+        return hg.reduce(combine, dictionary_reference(values), default=99)
+
+    actual = hg.run_graph(reduction, [{1: 1, 2: 2}, {1: -2}, {1: 4}, {1: hg.REMOVE, 2: hg.REMOVE}, hg.INVALID, {}])
+    assert actual == [3, None, 6, 99, None, 99]
 
 
 @pytest.mark.parametrize("use_callable", [False, True])

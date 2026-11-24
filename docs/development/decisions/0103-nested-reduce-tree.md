@@ -1,6 +1,6 @@
 # Nested reduce tree
 
-Status: accepted
+Status: superseded by [nested reduce membership and subscriptions](0109-nested-reduce-membership-and-subscriptions.md).
 
 ## Context
 
