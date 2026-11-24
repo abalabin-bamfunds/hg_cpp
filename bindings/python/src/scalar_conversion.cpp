@@ -610,10 +610,15 @@ ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle valu
     return ScalarValue<>{value_view, memory};
 }
 
-ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle value, allocator &memory,
+ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle value, allocator &,
                                const PythonScalarConversions &conversions) {
     if (PyTuple_Check(value.ptr()) == 0 && PyList_Check(value.ptr()) == 0) {
         PyErr_SetString(PyExc_TypeError, "expected a tuple or list for a scalar list");
+        nanobind::raise_python_error();
+    }
+
+    const auto size = PySequence_Size(value.ptr());
+    if (size < 0) {
         nanobind::raise_python_error();
     }
 
@@ -621,21 +626,28 @@ ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle valu
     struct Construction {
         nanobind::handle value;
         const PythonScalarConversions *conversions;
-    } construction{value, &conversions};
+        std::size_t size;
+    } construction{value, &conversions, static_cast<std::size_t>(size)};
     const auto construct = [](void *context, const ScalarRuntimeType &runtime_type, void *destination,
                               allocator &memory) {
-        const auto &input = *static_cast<const Construction *>(context);
+        auto &input = *static_cast<Construction *>(context);
         const auto &list_runtime = static_cast<const ScalarListRuntimeType &>(runtime_type);
-        runtime_type.construct_runtime_value(destination, memory);
-        auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
-
-        for (const auto item : nanobind::borrow<nanobind::iterable>(input.value)) {
-            auto converted = input.conversions->from_python(list_runtime.item_runtime_type().type(), item, memory);
-            list_runtime.append(destination, details::scalar_data(converted), memory);
-        }
-        rollback.release();
+        const auto construct_item = [](void *item_context, std::size_t index,
+                                       const ScalarRuntimeType &item_runtime, void *item_destination,
+                                       allocator &item_memory) {
+            const auto &input = *static_cast<const Construction *>(item_context);
+            auto item = nanobind::steal<nanobind::object>(
+                PySequence_GetItem(input.value.ptr(), static_cast<Py_ssize_t>(index)));
+            if (!item) {
+                nanobind::raise_python_error();
+            }
+            auto converted = input.conversions->from_python(item_runtime.type(), item, item_memory);
+            details::scalar_data(converted).copy_construct(item_destination, item_runtime, item_memory);
+            return true;
+        };
+        list_runtime.construct_items_with(destination, memory, input.size, {&input, construct_item});
     };
-    return ScalarValue<>::from_construction(runtime_type, {&construction, construct}, memory);
+    return ScalarValue<>::from_construction(runtime_type, {&construction, construct});
 }
 
 ScalarValue<> from_python_set(const SetScalarType &type, nanobind::handle value, allocator &memory,

@@ -110,15 +110,18 @@ void construct_scalar_source(const ScalarRuntimeType &runtime_type, void *destin
         }
 
         const auto &list_runtime_type = static_cast<const ScalarListRuntimeType &>(runtime_type);
-        list_runtime_type.construct_runtime_value(destination, memory);
-        auto rollback = util::scope_exit{[&]() noexcept { list_runtime_type.destroy(destination, memory); }};
-        for (const auto &item : source) {
-            using Item = std::remove_cvref_t<decltype(item)>;
-            auto item_context = ScalarSourceConstructionContext<Item>{item};
-            list_runtime_type.emplace_back_with(
-                destination, memory, {&item_context, &ScalarSourceConstructionContext<Item>::callback});
-        }
-        rollback.release();
+        struct Context {
+            const Value *source;
+        } context{std::addressof(source)};
+        const auto construct_item = [](void *context, std::size_t index, const ScalarRuntimeType &item_runtime_type,
+                                       void *item_destination, allocator &item_memory) {
+            const auto &range = *static_cast<const Context *>(context)->source;
+            const auto &item = std::ranges::data(range)[index];
+            construct_scalar_source(item_runtime_type, item_destination, item, item_memory);
+            return true;
+        };
+        list_runtime_type.construct_items_with(destination, memory, std::ranges::size(source),
+                                               {&context, construct_item});
     }
 }
 

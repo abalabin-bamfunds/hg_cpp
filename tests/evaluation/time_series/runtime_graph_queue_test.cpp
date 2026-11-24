@@ -1638,6 +1638,7 @@ TEST_CASE("batch queues append copied handle values and encode nested scalar lis
           "[evaluation][feature:time-series-storage][series:value][scalar:list][scalar:i64][queue][batch]") {
     auto batch_values = std::vector<std::vector<i64>>{};
     auto nested_values = std::vector<std::vector<std::vector<i64>>>{};
+    auto retained_first_batch = std::optional<ScalarValue<List<i64>>>{};
     const auto batch_queue = queue<TS<List<i64>>>(start = [](Queue) {}, mode = QueueMode::batch);
 
     const auto nested_queue = queue<TS<List<List<i64>>>>(start = [](Queue) {}, mode = QueueMode::batch);
@@ -1649,6 +1650,9 @@ TEST_CASE("batch queues append copied handle values and encode nested scalar lis
             values.push_back(list[index].value());
         }
         batch_values.push_back(std::move(values));
+        if (batch_values.size() == 1) {
+            retained_first_batch.emplace(list);
+        }
     });
 
     const auto nested_sink = node([&](In<TS<List<List<i64>>>> input) {
@@ -1700,6 +1704,20 @@ TEST_CASE("batch queues append copied handle values and encode nested scalar lis
     REQUIRE(batch.write(::literal::TimeSeriesLiteral(i64{50})));
     runtime.evaluate(time(3));
     CHECK(batch_values == std::vector<std::vector<i64>>{{10, 20, 30}, {40, 50}});
+    CHECK(nested_values == std::vector<std::vector<std::vector<i64>>>{{{1, 2}, {3}}});
+
+    REQUIRE(retained_first_batch.has_value());
+    const auto retained = retained_first_batch->view();
+    REQUIRE(retained.size() == 3);
+    CHECK(retained[0].value() == 10);
+    CHECK(retained[1].value() == 20);
+    CHECK(retained[2].value() == 30);
+
+    retained_first_batch.reset();
+    REQUIRE(batch.write(::literal::TimeSeriesLiteral(i64{60})));
+    REQUIRE(batch.write(::literal::TimeSeriesLiteral(i64{70})));
+    runtime.evaluate(time(4));
+    CHECK(batch_values == std::vector<std::vector<i64>>{{10, 20, 30}, {40, 50}, {60, 70}});
     CHECK(nested_values == std::vector<std::vector<std::vector<i64>>>{{{1, 2}, {3}}});
     runtime.stop();
 }

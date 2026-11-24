@@ -347,6 +347,28 @@ read value. `Scalar<List<SCALAR>>` remains a generic structural view and does
 not expose a concrete `List<SCALAR>` value. `ScalarValue<List<T>>` owns the list
 and its items.
 
+Owning Lists use shared storage with an atomic reference count. An owning copy
+using the same runtime type retains that storage without copying items. A
+compatible different runtime type reconstructs items in its destination layout.
+Borrowed List views preserve their actual runtime type and perform no retain
+or release. Replacing a time-series List preserves owning copies of its previous
+value.
+
+List construction reuses the active scalar allocation pool when its allocator
+matches the supplied allocator. Storage retains that pool until its final
+release. Otherwise, construction allocates directly through the supplied
+allocator, using `allocator{}` when none is supplied. It creates no private pool.
+The recorded resource follows the [ownership contract](#ownership).
+
+Runtime mutation methods append in place when storage has one owner and construct
+replacement storage when it is shared. They allocate through the recorded
+resource. Final release visits items only when their runtime type requires
+destruction.
+
+`ScalarListRuntimeType::construct_items_with` constructs a List of a known size
+using `ScalarFieldConstruction` in index order. Every item is required. A missing
+item or exception destroys completed items before returning control to the caller.
+
 ## Collections
 
 `Set<T>` declares a homogeneous scalar set type and is also its borrowed
@@ -362,6 +384,12 @@ mutation operations. `State` exposes these views during a node invocation. An
 operation that can allocate or release memory uses the active `hg::allocator`.
 Looking up a nested collection through a mutable list or dictionary
 returns its mutable view.
+
+Mutable List state uses unique storage, including Lists nested through mutable
+List items or dictionary values. Copying that state into an owning scalar creates
+an independent snapshot. A mutable child view taken before the snapshot can still
+be modified without changing it. `GlobalState::set()` also constructs independent
+mutable storage before exposing it through `mutable_at()`.
 
 `Scalar<Dict<K, V>>::find(key)` returns an optional borrowed `Scalar<V>` and
 performs one key lookup. A dictionary cursor returns key and mapped-value
@@ -584,7 +612,10 @@ These operations are extension-facing APIs. Node code uses the typed value
 interfaces. A borrowed descriptor retains no ownership; its payload must remain
 valid for the operation that consumes it.
 
-Canonical `List<T>`, `Set<T>`, and `Dict<K, V>` storage copy each stored value
+List reconstruction copies items through the destination item runtime type.
+An owning copy of the same immutable List runtime retains the existing storage.
+
+Canonical `Set<T>` and `Dict<K, V>` storage copy each stored value
 through `scalar_storage_traits<T>::copy_construct` when provided. Otherwise,
 HG uses the provider-selected canonical runtime's copy operation when the trait
 defines `runtime_type(const ScalarType&)`; generated canonical runtimes use
@@ -659,6 +690,12 @@ An owning copy of mutable borrowed data must capture independent value storage.
 An immutable representation can retain shared storage. Selecting a runtime does
 not retain the source or perform the copy; construction supplies the ownership
 required by the selected representation.
+
+`ScalarRuntimeType::runtime_type_for_mutation()` selects storage for mutable
+node and global state. The default returns the same runtime. A runtime with
+shared immutable storage selects a mutable representation when nested mutable
+views require independent storage. That representation's owning-copy selector
+returns the immutable runtime, preserving snapshot independence.
 
 A provider can describe the actual value behind a C++ read view by adding
 `static ScalarData borrow_value(const value_type &value)` to

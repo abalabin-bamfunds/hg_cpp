@@ -1,9 +1,10 @@
 #pragma once
 
 #include <hg/scalar/details/value_access.hpp>
+#include <hg/scalar/list/details/storage.hpp>
+#include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/storage_traits.hpp>
 #include <hg/scalar/declaration.hpp>
-#include <hg/util/runtime_bunch.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -15,28 +16,6 @@
 namespace hg {
 
 template <typename T> class MutableList;
-class ScalarListRuntimeType;
-
-namespace details {
-
-struct scalar_list_storage {
-    static constexpr bool supports_byte_copy_initialization = true;
-
-    util::runtime_contiguous_bunch items;
-
-    void swap(scalar_list_storage &other) noexcept { items.swap(other.items); }
-};
-
-template <typename T> inline constexpr util::runtime_item_layout scalar_list_item_layout{
-    sizeof(scalar_stored_t<T>), alignof(scalar_stored_t<T>)};
-
-template <bool HasAlternativeItemLayouts> struct list_runtime_type {};
-
-template <> struct list_runtime_type<true> {
-    const ScalarListRuntimeType *value{};
-};
-
-} // namespace details
 
 template <typename T> class List {
     using ItemTraits = scalar_storage_traits<T>;
@@ -50,7 +29,7 @@ template <typename T> class List {
     List() = delete;
 
     std::size_t size() const noexcept { return storage_->items.size(); }
-    bool empty() const noexcept { return storage_->items.empty(); }
+    bool empty() const noexcept { return size() == 0; }
 
     value_type operator[](std::size_t index) const;
 
@@ -81,6 +60,11 @@ template <typename T> class List {
     const_iterator begin() const noexcept { return {this, 0}; }
     const_iterator end() const noexcept { return {this, size()}; }
 
+    const ScalarListRuntimeType &runtime_type() const noexcept {
+        return *runtime_type_;
+    }
+    details::ScalarData data() const noexcept { return runtime_type().borrow_view(storage_); }
+
     friend bool operator==(const List &left, const List &right) {
         if (left.size() != right.size()) {
             return false;
@@ -100,23 +84,13 @@ template <typename T> class List {
     template <typename> friend class Scalar;
     friend class MutableList<T>;
 
-    explicit List(const Storage &storage) noexcept requires(!has_alternative_item_layouts) : storage_(&storage) {}
-    List(const Storage &storage, const ScalarListRuntimeType &runtime_type) noexcept
-        requires(has_alternative_item_layouts)
-        : storage_(&storage), runtime_type_{&runtime_type} {}
-
-    const Storage &storage() const noexcept { return *storage_; }
-    const void *item_data(std::size_t index) const noexcept {
-        return storage_->items.get(static_cast<std::uint32_t>(index), details::scalar_list_item_layout<T>);
-    }
+    explicit List(details::ScalarData value) noexcept
+        : storage_{static_cast<const Storage *>(
+              static_cast<const ScalarListRuntimeType &>(value.runtime_type()).view_storage(value))},
+          runtime_type_{&static_cast<const ScalarListRuntimeType &>(value.runtime_type())} {}
 
     const Storage *storage_{};
-#if defined(_MSC_VER)
-    [[msvc::no_unique_address]]
-#else
-    [[no_unique_address]]
-#endif
-    details::list_runtime_type<has_alternative_item_layouts> runtime_type_{};
+    const ScalarListRuntimeType *runtime_type_{};
 };
 
 template <details::scalar_variable Variable> class List<Variable> {
@@ -132,12 +106,15 @@ template <typename T> struct is_list<List<T>> : std::true_type {};
 template <typename T> inline constexpr bool is_list_v = is_list<T>::value;
 
 template <typename T> auto List<T>::operator[](std::size_t index) const -> value_type {
-    if constexpr (details::scalar_storage_supports_alternative_layouts<T>) {
-        const auto item = runtime_type_.value->item_runtime_type().borrow(runtime_type_.value->item(storage_, index));
+    if constexpr (has_alternative_item_layouts) {
+        const auto &item_runtime_type = runtime_type().item_runtime_type();
+        const auto item_layout = util::runtime_item_layout{item_runtime_type.size(), item_runtime_type.alignment()};
+        const auto item = item_runtime_type.borrow(
+            storage_->items.get(static_cast<std::uint32_t>(index), item_layout));
         return details::scalar_data_value<T>(item);
     } else {
-        return scalar_storage_traits<T>::read(
-            *static_cast<const typename scalar_storage_traits<T>::stored_type *>(item_data(index)));
+        return ItemTraits::read(*static_cast<const typename ItemTraits::stored_type *>(storage_->items.get(
+            static_cast<std::uint32_t>(index), details::scalar_list_item_layout<T>)));
     }
 }
 
@@ -155,4 +132,4 @@ template <typename T> struct std::hash<hg::List<T>> {
     }
 };
 
-static_assert(sizeof(hg::List<int>) == sizeof(void *));
+static_assert(sizeof(hg::List<int>) == 2 * sizeof(void *));

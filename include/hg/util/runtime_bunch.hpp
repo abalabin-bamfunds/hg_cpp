@@ -155,6 +155,15 @@ class runtime_bunch_blocks {
         additional_capacity_ = 0;
     }
 
+    void release_without_destruction(const runtime_item_layout &layout, std::pmr::memory_resource &memory) noexcept {
+        first_.constructed = 0;
+        for (auto i = size_type{}; i < additional_size_; ++i) {
+            additional_[i].constructed = 0;
+        }
+
+        release(layout, memory);
+    }
+
     size_type allocated_block_count() const noexcept { return allocated_blocks_; }
 
     void swap(runtime_bunch_blocks &other) noexcept {
@@ -297,6 +306,13 @@ class runtime_contiguous_bunch {
             pop_back_with(layout, memory, destroy);
         }
         blocks_.release(layout, memory);
+    }
+
+    // Call only when the live items do not require destruction.
+    void release_without_destruction(const runtime_item_layout &layout,
+                                     std::pmr::memory_resource &memory) noexcept {
+        size_ = 0;
+        blocks_.release_without_destruction(layout, memory);
     }
 
     void *get(size_type position, const runtime_item_layout &layout) noexcept {

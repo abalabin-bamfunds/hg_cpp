@@ -186,13 +186,27 @@ template <typename T> struct state_field {
     static constexpr bool runtime_typed = false;
 };
 
+template <typename T, bool IsCollection = scalar_declaration_traits<T>::is_collection,
+          bool IsGeneric = generic_scalar_state<T>>
+struct state_storage_type {
+    using type = T;
+};
+
+template <typename T> struct state_storage_type<T, true, true> {
+    using type = scalar_stored_t<T>;
+};
+
+template <typename T> struct state_storage_type<T, true, false> {
+    using type = typename scalar_mutable_traits<T>::storage_type;
+};
+
 template <typename T> struct state_field<State<T>> {
     static constexpr bool value = true;
     static constexpr bool scalar_collection = scalar_declaration_traits<T>::is_collection;
     static constexpr bool runtime_typed = generic_scalar_state<T>;
 
     using value_type = T;
-    using storage_type = std::conditional_t<scalar_collection, scalar_stored_t<T>, T>;
+    using storage_type = typename state_storage_type<T>::type;
 };
 
 template <typename Definition, std::size_t Index> const TimeSeriesType &input_type();
@@ -973,7 +987,8 @@ aggregate_state_layout(const ResolvedSignature &,
 
                 if constexpr (state_field<Field>::runtime_typed) {
                     const auto *type = state_types[state];
-                    const auto *runtime_type = &resolve_scalar_runtime_type(*type, parameter_runtime_types);
+                    const auto *runtime_type =
+                        &resolve_scalar_runtime_type(*type, parameter_runtime_types).runtime_type_for_mutation();
                     if (!runtime_type->supports_byte_copy_initialization()) {
                         throw std::invalid_argument{"aggregate scalar state requires byte-copy initialization"};
                     }
@@ -1013,6 +1028,9 @@ void construct_aggregate_state(const NodeStateLayout &layout, [[maybe_unused]] v
 
                 if constexpr (state_field<Field>::runtime_typed) {
                     layout.generic_runtime_types[generic++]->construct_initial_value(address);
+                } else if constexpr (state_field<Field>::scalar_collection) {
+                    using Value = typename state_field<Field>::value_type;
+                    cpp_scalar_runtime_type<Value>().runtime_type_for_mutation().construct_initial_value(address);
                 } else {
                     using Value = typename state_field<Field>::storage_type;
                     std::construct_at(reinterpret_cast<Value *>(address));
@@ -1063,6 +1081,9 @@ void destroy_aggregate_state(const CompiledNode &node, void *runtime_storage, Ev
                     constexpr auto GenericStateIndex =
                         generic_state_index<Definition, Index>(std::make_index_sequence<MemberCount>{});
                     node.generic_state_runtime_type(GenericStateIndex).destroy(value, memory);
+                } else if constexpr (state_field<Field>::scalar_collection) {
+                    using RuntimeValue = typename state_field<Field>::value_type;
+                    cpp_scalar_runtime_type<RuntimeValue>().runtime_type_for_mutation().destroy(value, memory);
                 } else {
                     using Stored = typename state_field<Field>::storage_type;
                     scalar_storage_traits<Declared>::destroy(reinterpret_cast<Stored *>(value), memory);

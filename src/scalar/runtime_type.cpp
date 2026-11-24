@@ -1,8 +1,10 @@
 #include <hg/scalar/bundle/runtime_type.hpp>
 #include <hg/scalar/details/allocation_context.hpp>
+#include <hg/scalar/details/allocation_pool.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
 #include <hg/scalar/dict/details/storage.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
+#include <hg/scalar/list/details/shared_runtime_type.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/set/runtime_type.hpp>
@@ -19,14 +21,17 @@
 #include <hg/util/static_storage.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <memory_resource>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <typeindex>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -50,6 +55,43 @@ bool ScalarListRuntimeType::accepts_input(const ScalarRuntimeType &source) const
 
     const auto &source_list = static_cast<const ScalarListRuntimeType &>(source);
     return item_runtime_type().accepts_input(source_list.item_runtime_type());
+}
+
+const void *ScalarListRuntimeType::view_storage(const details::ScalarData &value) const noexcept {
+    return value.data();
+}
+
+details::ScalarData ScalarListRuntimeType::borrow_view(const void *value) const noexcept {
+    return details::ScalarData{*this, value};
+}
+
+void ScalarListRuntimeType::construct_items_with(void *value, allocator &memory, std::size_t count,
+                                                 ScalarFieldConstruction construction) const {
+    if (count > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::length_error{"list scalar item count exceeds the supported limit"};
+    }
+
+    construct_runtime_value(value, memory);
+    auto rollback = util::scope_exit{[&]() noexcept { destroy(value, memory); }};
+    struct ItemConstruction {
+        ScalarFieldConstruction construction;
+        std::size_t index;
+    };
+
+    for (auto index = std::size_t{}; index < count; ++index) {
+        auto item = ItemConstruction{construction, index};
+        const auto construct_item = [](void *context, const ScalarRuntimeType &item_runtime_type, void *destination,
+                                       allocator &item_memory) {
+            const auto &item = *static_cast<const ItemConstruction *>(context);
+            if (!item.construction.construct(item.construction.context, item.index,
+                                             item_runtime_type, destination, item_memory)) {
+                throw std::invalid_argument{"list scalar item was not supplied"};
+            }
+        };
+        emplace_back_with(value, memory, {&item, construct_item});
+    }
+
+    rollback.release();
 }
 
 bool ScalarRuntimeType::assign_with(void *destination, ScalarConstruction construction,
@@ -129,22 +171,64 @@ details::ScalarData ScalarRuntimeType::borrow_shared(const void *) const noexcep
     std::terminate();
 }
 
-namespace {
+namespace details {
 
-using RuntimeListStorage = details::scalar_list_storage;
+using RuntimeListStorage = scalar_list_storage;
 
 static_assert(util::byte_copy_initializable<RuntimeListStorage>);
 
-class ComposedListRuntimeType final : public ScalarListRuntimeType {
-  public:
-    explicit ComposedListRuntimeType(const ListScalarType &type) noexcept
-        : ScalarListRuntimeType{type, sizeof(RuntimeListStorage), alignof(RuntimeListStorage), true, false, true} {}
+SharedListStorage::SharedListStorage(ScalarAllocationPool &allocation_pool) noexcept
+    : references{1}, allocation_owner{&allocation_pool} {
+    allocation_pool.retain();
+}
 
-    void initialize_item_runtime_type(const ScalarRuntimeType &item) noexcept {
+SharedListStorage::SharedListStorage(std::pmr::memory_resource &memory) noexcept
+    : references{1}, allocation_owner{&memory} {}
+
+bool SharedListStorage::append_if_unique(const ScalarRuntimeType &item_runtime_type,
+                                         const util::runtime_item_layout &layout,
+                                         ScalarConstruction construction) {
+    if (references.load(std::memory_order_acquire) != 1) {
+        return false;
+    }
+
+    auto memory = this->memory();
+    const auto append = [&] {
+        items.items.emplace_back_with(layout, memory.memory_resource(), [&](void *destination) {
+            construction.construct(construction.context, item_runtime_type, destination, memory);
+        });
+    };
+    if (!item_runtime_type.uses_variable_memory()) {
+        append();
+        return true;
+    }
+
+    const auto *owner = current_scalar_allocation_owner();
+    const auto allocation_context = ScalarAllocationContext{
+        memory, pool(), owner == nullptr ? nullptr : owner->graph,
+        owner == nullptr ? std::size_t{} : owner->node_index};
+    append();
+    return true;
+}
+
+static_assert(std::is_standard_layout_v<SharedListStorage>);
+static_assert(offsetof(SharedListStorage, items) == 0);
+static_assert(sizeof(SharedListStorage) == 64);
+
+class MutableListRuntimeType final : public ScalarListRuntimeType {
+  public:
+    MutableListRuntimeType(const ListScalarType &type, const ScalarRuntimeType &owner) noexcept
+        : ScalarListRuntimeType{type, sizeof(RuntimeListStorage), alignof(RuntimeListStorage), true, false, true},
+          owner_{&owner} {}
+
+    const ScalarRuntimeType &runtime_type_for_copy(const ScalarData &) const override { return *owner_; }
+
+    void initialize_item_runtime_type(const ScalarRuntimeType &item, bool item_copy_is_nothrow) noexcept {
         ScalarListRuntimeType::initialize_item_runtime_type(item);
         item_layout_.emplace(item.size(), item.alignment());
         set_storage_layout(sizeof(RuntimeListStorage), alignof(RuntimeListStorage), true,
                            item.requires_finalization(), true);
+        item_copy_is_nothrow_ = item_copy_is_nothrow;
     }
 
     void construct_initial_value(void *destination) const noexcept override {
@@ -153,48 +237,60 @@ class ComposedListRuntimeType final : public ScalarListRuntimeType {
 
     void construct_from_value(void *, const void *, allocator &) const override { std::terminate(); }
 
-    void do_construct_from_input(void *destination, const details::ScalarData &value,
-                                 allocator &memory) const override {
-        construct_initial_value(destination);
+    void do_construct_from_input(void *destination, const ScalarData &value, allocator &memory) const override {
         const auto source = Scalar<List<SCALAR>>::from(value.runtime_type(), value.data());
-        auto rollback = util::scope_exit{[&]() noexcept { destroy(destination, memory); }};
-        for (auto index = std::size_t{}; index < source.size(); ++index) {
-            const auto item = source[index];
-            append(destination, details::scalar_data(item), memory);
-        }
-        rollback.release();
+        struct Context {
+            const ScalarListRuntimeType *runtime_type;
+            const void *data;
+        } context{&source.runtime_type(), source.data()};
+        const auto construct_item = [](void *opaque_context, std::size_t index,
+                                       const ScalarRuntimeType &item_runtime_type, void *target,
+                                       allocator &item_memory) {
+            const auto &context = *static_cast<const Context *>(opaque_context);
+            const auto item = context.runtime_type->item_runtime_type().borrow(
+                context.runtime_type->item(context.data, index));
+            item.copy_construct(target, item_runtime_type, item_memory);
+            return true;
+        };
+        construct_items_with(destination, memory, source.size(), {&context, construct_item});
     }
 
     void copy_construct(void *destination, const void *source, allocator &memory) const override {
-        construct_initial_value(destination);
         const auto &items = static_cast<const RuntimeListStorage *>(source)->items;
-        auto rollback = util::scope_exit{[&]() noexcept { destroy(destination, memory); }};
-        for (auto index = std::uint32_t{}; index < items.size(); ++index) {
-            storage(destination).items.emplace_back_with(item_layout(), memory.memory_resource(), [&](void *item) {
-                item_runtime_type().copy_construct(item, items.get(index, item_layout()), memory);
-            });
-        }
-        rollback.release();
+        struct Context {
+            const MutableListRuntimeType *runtime_type;
+            const RuntimeListStorage *source;
+        } context{this, static_cast<const RuntimeListStorage *>(source)};
+        const auto construct_item = [](void *opaque_context, std::size_t index,
+                                       const ScalarRuntimeType &runtime_type, void *destination,
+                                       allocator &item_memory) {
+            const auto &context = *static_cast<const Context *>(opaque_context);
+            const auto source_item = context.runtime_type->item_runtime_type().borrow(
+                context.source->items.get(static_cast<std::uint32_t>(index), context.runtime_type->item_layout()));
+            source_item.copy_construct(destination, runtime_type, item_memory);
+            return true;
+        };
+        construct_items_with(destination, memory, items.size(), {&context, construct_item});
     }
 
     void assign_from_value(void *, const void *) const override { std::terminate(); }
 
-    void do_assign_from_input(void *destination, const details::ScalarData &value) const override {
+    void do_assign_from_input(void *destination, const ScalarData &value) const override {
         auto input = value;
         const auto construct = [](void *context, const ScalarRuntimeType &runtime_type, void *target,
                                   allocator &memory) {
-            runtime_type.construct_from_input(target, *static_cast<const details::ScalarData *>(context), memory);
+            runtime_type.construct_from_input(target, *static_cast<const ScalarData *>(context), memory);
         };
         (void)assign_with(destination, {&input, construct}, false);
     }
 
     bool assign_with(void *destination, ScalarConstruction construction, bool suppress_equal) const override {
-        auto memory = details::current_scalar_allocator();
+        auto memory = current_scalar_allocator();
         alignas(RuntimeListStorage) std::byte replacement_bytes[sizeof(RuntimeListStorage)];
         construction.construct(construction.context, *this, replacement_bytes, memory);
         auto *replacement = std::launder(reinterpret_cast<RuntimeListStorage *>(replacement_bytes));
         auto release_replacement = util::scope_exit{[&]() noexcept { destroy(replacement, memory); }};
-        const auto source = details::ScalarData{*this, replacement};
+        const auto source = ScalarData{*this, replacement};
 
         if (suppress_equal && equals(destination, source)) {
             return false;
@@ -225,7 +321,7 @@ class ComposedListRuntimeType final : public ScalarListRuntimeType {
         return result;
     }
 
-    bool equals_same_type(const void *value, const details::ScalarData &other) const override {
+    bool equals_same_type(const void *value, const ScalarData &other) const override {
         const auto source = Scalar<List<SCALAR>>::from(other.runtime_type(), other.data());
         const auto &items = storage(value).items;
         if (items.size() != source.size()) {
@@ -234,7 +330,7 @@ class ComposedListRuntimeType final : public ScalarListRuntimeType {
 
         for (auto index = std::uint32_t{}; index < items.size(); ++index) {
             const auto source_item = source[index];
-            if (!item_runtime_type().equals(items.get(index, item_layout()), details::scalar_data(source_item))) {
+            if (!item_runtime_type().equals(items.get(index, item_layout()), scalar_data(source_item))) {
                 return false;
             }
         }
@@ -262,17 +358,38 @@ class ComposedListRuntimeType final : public ScalarListRuntimeType {
         });
     }
 
-    void append(void *value, const details::ScalarData &item, allocator &memory) const override {
-        append(value, item.runtime_type(), memory, item.data());
+    void append(void *value, const ScalarData &item, allocator &memory) const override {
+        storage(value).items.emplace_back_with(item_layout(), memory.memory_resource(), [&](void *target) {
+            item.copy_construct(target, item_runtime_type(), memory);
+        });
     }
 
-    void set(void *value, std::size_t index, const details::ScalarData &item) const override {
+    void set(void *value, std::size_t index, const ScalarData &item) const override {
         item.assign(storage(value).items.get(static_cast<std::uint32_t>(index), item_layout()), item_runtime_type());
     }
 
     void erase(void *value, std::size_t index, allocator &memory) const override {
         auto &items = storage(value).items;
         const auto position = static_cast<std::uint32_t>(index);
+        const auto last = items.size() - 1;
+        const auto destroy_item = [&](void *item) noexcept { item_runtime_type().destroy(item, memory); };
+        if (position == last) {
+            items.pop_back_with(item_layout(), memory.memory_resource(), destroy_item);
+            return;
+        }
+
+        if (item_copy_is_nothrow_) {
+            destroy_item(items.get(position, item_layout()));
+            for (auto current = position; current < last; ++current) {
+                auto *destination = items.get(current, item_layout());
+                auto *source = items.get(current + 1, item_layout());
+                item_runtime_type().copy_construct(destination, source, memory);
+                destroy_item(source);
+            }
+            items.pop_back_with(item_layout(), memory.memory_resource(), [](void *) noexcept {});
+            return;
+        }
+
         auto replacement = RuntimeListStorage{};
         const auto release_replacement = util::scope_exit{[&]() noexcept { clear(&replacement, memory); }};
         for (auto current = std::uint32_t{}; current < items.size(); ++current) {
@@ -304,15 +421,429 @@ class ComposedListRuntimeType final : public ScalarListRuntimeType {
         return *static_cast<const RuntimeListStorage *>(value);
     }
 
-    void append(void *value, const ScalarRuntimeType &runtime_type, allocator &memory, const void *data) const {
-        const auto item = details::ScalarData{runtime_type, data};
-        storage(value).items.emplace_back_with(item_layout(), memory.memory_resource(), [&](void *target) {
-            item.copy_construct(target, item_runtime_type(), memory);
-        });
+    const ScalarRuntimeType *owner_;
+    std::optional<util::runtime_item_layout> item_layout_;
+    bool item_copy_is_nothrow_{};
+};
+
+SharedListRuntimeType::SharedListRuntimeType(const ScalarType &type)
+    : ScalarListRuntimeType{type, sizeof(SharedListStorage *), alignof(SharedListStorage *), true, true, true,
+                            shared_handle_flag},
+      mutable_runtime_type_{std::make_unique<MutableListRuntimeType>(static_cast<const ListScalarType &>(type), *this)} {}
+
+SharedListRuntimeType::~SharedListRuntimeType() = default;
+
+void SharedListRuntimeType::initialize_item_runtime_type(const ScalarRuntimeType &item,
+                                                         bool item_copy_is_nothrow) noexcept {
+    ScalarListRuntimeType::initialize_item_runtime_type(item);
+    item_layout_.emplace(item.size(), item.alignment());
+    mutable_runtime_type_->initialize_item_runtime_type(item.runtime_type_for_mutation(), item_copy_is_nothrow);
+    item_copy_is_nothrow_ = item_copy_is_nothrow;
+}
+
+const ScalarRuntimeType &SharedListRuntimeType::runtime_type_for_mutation() const { return *mutable_runtime_type_; }
+
+void SharedListRuntimeType::construct_initial_value(void *destination) const noexcept { store(destination, nullptr); }
+
+void SharedListRuntimeType::construct_items_with(void *destination, allocator &memory, std::size_t count,
+                                                 ScalarFieldConstruction construction) const {
+    construct_items_with_layout(destination, memory, count, [this]() -> const auto & { return item_layout(); },
+                                [&](std::size_t index, void *item, allocator &item_memory) {
+                                    if (!construction.construct(construction.context, index, item_runtime_type(), item,
+                                                                item_memory)) {
+                                        throw std::invalid_argument{"list scalar item was not supplied"};
+                                    }
+                                });
+}
+
+void SharedListRuntimeType::do_construct_from_input(void *destination, const ScalarData &value,
+                                                    allocator &memory) const {
+    if (&value.runtime_type() == this) {
+        auto *stored = storage(value);
+        if (stored != nullptr) {
+            stored->references.fetch_add(1, std::memory_order_relaxed);
+        }
+        store(destination, stored);
+        return;
     }
 
-    std::optional<util::runtime_item_layout> item_layout_;
-};
+    const auto &source_type = static_cast<const ScalarListRuntimeType &>(value.runtime_type());
+    struct Context {
+        const ScalarData *source;
+        const ScalarListRuntimeType *runtime_type;
+    } context{&value, &source_type};
+    const auto construct_item = [](void *opaque_context, std::size_t index,
+                                   const ScalarRuntimeType &item_runtime_type, void *item_destination,
+                                   allocator &item_memory) {
+        const auto &context = *static_cast<const Context *>(opaque_context);
+        const auto source_item = context.runtime_type->item_runtime_type().borrow(
+            context.runtime_type->item(context.source->data(), index));
+        source_item.copy_construct(item_destination, item_runtime_type, item_memory);
+        return true;
+    };
+    construct_items_with(destination, memory, source_type.item_count(value.data()), {&context, construct_item});
+}
+
+void SharedListRuntimeType::copy_construct(void *destination, const void *source, allocator &) const {
+    auto *stored = storage(source);
+    if (stored != nullptr) {
+        stored->references.fetch_add(1, std::memory_order_relaxed);
+    }
+    store(destination, stored);
+}
+
+void SharedListRuntimeType::do_assign_from_input(void *destination, const ScalarData &value) const {
+    auto source = value;
+    (void)assign_with(destination, {&source, &construct_scalar}, false);
+}
+
+bool SharedListRuntimeType::assign_with(void *destination, ScalarConstruction construction, bool suppress_equal) const {
+    auto memory = current_scalar_allocator();
+    auto replacement = static_cast<SharedListStorage *>(nullptr);
+    construction.construct(construction.context, *this, &replacement, memory);
+    auto release_replacement = util::scope_exit{[&]() noexcept { release(replacement); }};
+    const auto source = borrow(&replacement);
+    if (suppress_equal && equals(destination, source)) {
+        return false;
+    }
+
+    replace(destination, replacement);
+    release_replacement.release();
+    return true;
+}
+
+bool SharedListRuntimeType::try_assign_from_owned(void *destination, void *source, allocator &,
+                                                  allocator &) const noexcept {
+    auto *previous = storage(destination);
+    store(destination, storage(source));
+    store(source, previous);
+    return true;
+}
+
+std::size_t SharedListRuntimeType::hash(ScalarDataMode mode, std::uintptr_t data) const {
+    const auto *stored = storage(mode, data);
+    if (stored == nullptr) {
+        return 0;
+    }
+
+    constexpr auto combine_constant = std::size_t{0x9e3779b9};
+    auto result = std::size_t{};
+    for (auto index = std::uint32_t{}; index < stored->items.items.size(); ++index) {
+        result ^= item_runtime_type().hash(stored->items.items.get(index, item_layout())) + combine_constant +
+                  (result << 6) + (result >> 2);
+    }
+    return result;
+}
+
+bool SharedListRuntimeType::equals(ScalarDataMode mode, std::uintptr_t data, const ScalarData &other) const {
+    if (&type() != &other.type()) {
+        return false;
+    }
+    const auto *left = storage(mode, data);
+    const auto &right_runtime = static_cast<const ScalarListRuntimeType &>(other.runtime_type());
+    const auto count = left == nullptr ? std::size_t{} : left->items.items.size();
+    if (count != right_runtime.item_count(other.data())) {
+        return false;
+    }
+
+    for (auto index = std::size_t{}; index < count; ++index) {
+        const auto right_item = right_runtime.item_runtime_type().borrow(right_runtime.item(other.data(), index));
+        if (!item_runtime_type().equals(left->items.items.get(static_cast<std::uint32_t>(index), item_layout()),
+                                        right_item)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::size_t SharedListRuntimeType::hash(const void *value) const {
+    return hash(ScalarDataMode::stored_view, reinterpret_cast<std::uintptr_t>(value));
+}
+
+bool SharedListRuntimeType::equals(const void *value, const ScalarData &other) const {
+    return equals(ScalarDataMode::stored_view, reinterpret_cast<std::uintptr_t>(value), other);
+}
+
+bool SharedListRuntimeType::equals_same_type(const void *value, const ScalarData &other) const {
+    return equals(value, other);
+}
+
+void SharedListRuntimeType::destroy(void *value, allocator &) const noexcept {
+    auto *stored = storage(value);
+    store(value, nullptr);
+    release(stored);
+}
+
+std::size_t SharedListRuntimeType::item_count(const void *value) const noexcept {
+    const auto *stored = storage(value);
+    return stored == nullptr ? 0 : stored->items.items.size();
+}
+
+const void *SharedListRuntimeType::view_storage(const ScalarData &value) const noexcept {
+    if (const auto *stored = storage(value)) {
+        return std::addressof(stored->items);
+    }
+    static const auto empty = scalar_list_storage{};
+    return std::addressof(empty);
+}
+
+ScalarData SharedListRuntimeType::borrow_view(const void *value) const noexcept {
+    const auto &items = static_cast<const scalar_list_storage *>(value)->items;
+    if (items.empty()) {
+        return ScalarData{*this, std::uintptr_t{}, ScalarDataMode::shared_view};
+    }
+    const auto *stored = reinterpret_cast<const SharedListStorage *>(value);
+    return ScalarData{*this, reinterpret_cast<std::uintptr_t>(stored), ScalarDataMode::shared_view};
+}
+
+const void *SharedListRuntimeType::item(const void *value, std::size_t index) const noexcept {
+    return storage(value)->items.items.get(static_cast<std::uint32_t>(index), item_layout());
+}
+
+void *SharedListRuntimeType::item(void *value, std::size_t index) const noexcept {
+    return storage(value)->items.items.get(static_cast<std::uint32_t>(index), item_layout());
+}
+
+void SharedListRuntimeType::emplace_back_with(void *value, allocator &memory, ScalarConstruction construction) const {
+    if (auto *stored = storage(value);
+        stored != nullptr && stored->append_if_unique(item_runtime_type(), item_layout(), construction)) {
+        return;
+    }
+
+    const auto count = item_count(value);
+    struct Context {
+        const SharedListRuntimeType *runtime_type;
+        const void *source;
+        std::size_t count;
+        ScalarConstruction item;
+    } context{this, value, count, construction};
+    const auto construct_item = [](void *opaque_context, std::size_t index,
+                                   const ScalarRuntimeType &item_runtime_type, void *destination,
+                                   allocator &item_memory) {
+        const auto &context = *static_cast<const Context *>(opaque_context);
+        if (index < context.count) {
+            const auto item = context.runtime_type->item_runtime_type().borrow(
+                context.runtime_type->item(context.source, index));
+            item.copy_construct(destination, item_runtime_type, item_memory);
+        } else {
+            context.item.construct(context.item.context, item_runtime_type, destination, item_memory);
+        }
+        return true;
+    };
+    const auto field_construction = ScalarFieldConstruction{&context, construct_item};
+    if (auto *stored = storage(value)) {
+        auto stored_memory = stored->memory();
+        const auto *owner = current_scalar_allocation_owner();
+        const auto allocation_context = ScalarAllocationContext{
+            stored_memory, stored->pool(), owner == nullptr ? nullptr : owner->graph,
+            owner == nullptr ? std::size_t{} : owner->node_index};
+        replace_with(value, stored_memory, count + 1, field_construction);
+        return;
+    }
+    replace_with(value, memory, count + 1, field_construction);
+}
+
+void SharedListRuntimeType::append(void *value, const ScalarData &item, allocator &memory) const {
+    auto source = item;
+    emplace_back_with(value, memory, {&source, &construct_scalar});
+}
+
+void SharedListRuntimeType::set(void *value, std::size_t index, const ScalarData &item) const {
+    auto *stored = storage(value);
+    auto memory = stored->memory();
+    const auto *owner = current_scalar_allocation_owner();
+    const auto allocation_context = ScalarAllocationContext{
+        memory, stored->pool(), owner == nullptr ? nullptr : owner->graph,
+        owner == nullptr ? std::size_t{} : owner->node_index};
+    if (stored->references.load(std::memory_order_acquire) == 1) {
+        item.assign(stored->items.items.get(static_cast<std::uint32_t>(index), item_layout()), item_runtime_type());
+        return;
+    }
+
+    const auto count = item_count(value);
+    struct Context {
+        const SharedListRuntimeType *runtime_type;
+        const void *source;
+        std::size_t index;
+        const ScalarData *item;
+    } context{this, value, index, &item};
+    const auto construct_item = [](void *opaque_context, std::size_t position,
+                                   const ScalarRuntimeType &item_runtime_type, void *destination,
+                                   allocator &memory) {
+        const auto &context = *static_cast<const Context *>(opaque_context);
+        if (position == context.index) {
+            context.item->copy_construct(destination, item_runtime_type, memory);
+        } else {
+            const auto source = context.runtime_type->item_runtime_type().borrow(
+                context.runtime_type->item(context.source, position));
+            source.copy_construct(destination, item_runtime_type, memory);
+        }
+        return true;
+    };
+    replace_with(value, memory, count, {&context, construct_item});
+}
+
+void SharedListRuntimeType::erase(void *value, std::size_t index, allocator &memory) const {
+    auto *stored = storage(value);
+    const auto count = item_count(value);
+    const auto position = static_cast<std::uint32_t>(index);
+    const auto last = static_cast<std::uint32_t>(count - 1);
+    if (stored != nullptr && stored->references.load(std::memory_order_acquire) == 1 &&
+        (position == last || item_copy_is_nothrow_)) {
+        auto stored_memory = stored->memory();
+        const auto *owner = current_scalar_allocation_owner();
+        const auto destroy_item = [&](void *item) noexcept { item_runtime_type().destroy(item, stored_memory); };
+        auto &items = stored->items.items;
+        {
+            const auto allocation_context = ScalarAllocationContext{
+                stored_memory, stored->pool(), owner == nullptr ? nullptr : owner->graph,
+                owner == nullptr ? std::size_t{} : owner->node_index};
+            if (position == last) {
+                items.pop_back_with(item_layout(), stored_memory.memory_resource(), destroy_item);
+            } else {
+                destroy_item(items.get(position, item_layout()));
+                for (auto current = position; current < last; ++current) {
+                    auto *destination = items.get(current, item_layout());
+                    auto *source = items.get(current + 1, item_layout());
+                    item_runtime_type().copy_construct(destination, source, stored_memory);
+                    destroy_item(source);
+                }
+                items.pop_back_with(item_layout(), stored_memory.memory_resource(), [](void *) noexcept {});
+            }
+        }
+
+        if (items.empty()) {
+            replace(value, nullptr);
+        }
+        return;
+    }
+
+    struct Context {
+        const SharedListRuntimeType *runtime_type;
+        const void *source;
+        std::size_t erased;
+    } context{this, value, index};
+    const auto construct_item = [](void *opaque_context, std::size_t position,
+                                   const ScalarRuntimeType &item_runtime_type, void *destination,
+                                   allocator &item_memory) {
+        const auto &context = *static_cast<const Context *>(opaque_context);
+        const auto source_index = position < context.erased ? position : position + 1;
+        const auto source = context.runtime_type->item_runtime_type().borrow(
+            context.runtime_type->item(context.source, source_index));
+        source.copy_construct(destination, item_runtime_type, item_memory);
+        return true;
+    };
+    const auto construction = ScalarFieldConstruction{&context, construct_item};
+    if (stored != nullptr) {
+        auto stored_memory = stored->memory();
+        const auto *owner = current_scalar_allocation_owner();
+        const auto allocation_context = ScalarAllocationContext{
+            stored_memory, stored->pool(), owner == nullptr ? nullptr : owner->graph,
+            owner == nullptr ? std::size_t{} : owner->node_index};
+        replace_with(value, stored_memory, count - 1, construction);
+        return;
+    }
+    replace_with(value, memory, count - 1, construction);
+}
+
+void SharedListRuntimeType::clear(void *value, allocator &) const noexcept {
+    auto *stored = storage(value);
+    store(value, nullptr);
+    release(stored);
+}
+
+void SharedListRuntimeType::construct_scalar(void *context, const ScalarRuntimeType &runtime_type,
+                                             void *destination, allocator &memory) {
+    runtime_type.construct_from_input(destination, *static_cast<const ScalarData *>(context), memory);
+}
+
+void SharedListRuntimeType::replace_with(void *value, allocator &memory, std::size_t count,
+                                         ScalarFieldConstruction construction) const {
+    auto replacement = static_cast<SharedListStorage *>(nullptr);
+    construct_items_with(&replacement, memory, count, construction);
+    auto *previous = storage(value);
+    store(value, replacement);
+    release(previous);
+}
+
+void SharedListRuntimeType::replace(void *value, SharedListStorage *replacement) const noexcept {
+    auto *previous = storage(value);
+    store(value, replacement);
+    release(previous);
+}
+
+void SharedListRuntimeType::store(void *value, SharedListStorage *stored) noexcept {
+    *static_cast<SharedListStorage **>(value) = stored;
+}
+
+SharedListStorage *SharedListRuntimeType::storage(const void *value) noexcept {
+    return *static_cast<SharedListStorage *const *>(value);
+}
+
+SharedListStorage *SharedListRuntimeType::storage(const ScalarData &value) noexcept {
+    if (value.mode() == ScalarDataMode::shared_view || value.mode() == ScalarDataMode::shared_value) {
+        return reinterpret_cast<SharedListStorage *>(value.data_word());
+    }
+    return storage(value.data());
+}
+
+const SharedListStorage *SharedListRuntimeType::storage(ScalarDataMode mode, std::uintptr_t data) noexcept {
+    if (mode == ScalarDataMode::shared_view || mode == ScalarDataMode::shared_value) {
+        return reinterpret_cast<const SharedListStorage *>(data);
+    }
+    return storage(reinterpret_cast<const void *>(data));
+}
+
+ScalarData SharedListRuntimeType::borrow_shared(const void *value) const noexcept {
+    auto *stored = storage(value);
+    return ScalarData{*this, reinterpret_cast<std::uintptr_t>(stored), ScalarDataMode::shared_view};
+}
+
+const ScalarRuntimeType *SharedListRuntimeType::retain_shared(const ScalarData &value,
+                                                              std::uintptr_t &data) const noexcept {
+    auto *stored = storage(value);
+    if (stored == nullptr) {
+        data = 0;
+        return this;
+    }
+    stored->references.fetch_add(1, std::memory_order_relaxed);
+    data = reinterpret_cast<std::uintptr_t>(stored);
+    return this;
+}
+
+void SharedListRuntimeType::release_shared(std::uintptr_t data) const noexcept {
+    release(reinterpret_cast<SharedListStorage *>(data));
+}
+
+void SharedListRuntimeType::release(SharedListStorage *stored) const noexcept {
+    if (stored == nullptr || stored->references.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+        return;
+    }
+    auto memory = stored->memory();
+    const auto &item_runtime = item_runtime_type();
+    if (item_runtime.requires_destruction()) {
+        stored->items.items.release_with(item_layout(), memory.memory_resource(), [&](void *item) noexcept {
+            item_runtime.destroy(item, memory);
+        });
+    } else {
+        stored->items.items.release_without_destruction(item_layout(), memory.memory_resource());
+    }
+    auto *pool = stored->pool();
+    std::destroy_at(stored);
+    memory.deallocate_bytes(stored, sizeof(SharedListStorage), alignof(SharedListStorage));
+    if (pool != nullptr) {
+        pool->release();
+    }
+}
+
+const util::runtime_item_layout &SharedListRuntimeType::item_layout() const noexcept {
+    assert(item_layout_.has_value());
+    return *item_layout_;
+}
+
+} // namespace details
+
+namespace {
 
 using RuntimeSetStorage = details::scalar_set_storage;
 
@@ -512,8 +1043,24 @@ using RuntimeDictStorage = details::scalar_dict_storage;
 
 class ComposedDictRuntimeType final : public ScalarDictRuntimeType {
   public:
-    explicit ComposedDictRuntimeType(const DictScalarType &type) noexcept
-        : ScalarDictRuntimeType{type, sizeof(RuntimeDictStorage), alignof(RuntimeDictStorage), true, false, true} {}
+    explicit ComposedDictRuntimeType(const DictScalarType &type,
+                                     const ScalarRuntimeType *copy_runtime_type = nullptr) noexcept
+        : ScalarDictRuntimeType{type, sizeof(RuntimeDictStorage), alignof(RuntimeDictStorage), true, false, true},
+          copy_runtime_type_{copy_runtime_type} {}
+
+    const ScalarRuntimeType &runtime_type_for_copy(const ScalarData &) const override {
+        return copy_runtime_type_ == nullptr ? *this : *copy_runtime_type_;
+    }
+
+    const ScalarRuntimeType &runtime_type_for_mutation() const override {
+        const auto &mutable_mapped_runtime_type = mapped_runtime_type().runtime_type_for_mutation();
+        if (&mutable_mapped_runtime_type == &mapped_runtime_type()) {
+            return *this;
+        }
+
+        return details::resolve_mutable_dict_runtime_type(type(), *this, key_runtime_type(),
+                                                          mutable_mapped_runtime_type);
+    }
 
     void initialize_runtime_types(const ScalarRuntimeType &key, const ScalarRuntimeType &mapped) noexcept {
         ScalarDictRuntimeType::initialize_runtime_types(key, mapped);
@@ -783,6 +1330,7 @@ class ComposedDictRuntimeType final : public ScalarDictRuntimeType {
 
     std::optional<util::runtime_item_layout> key_layout_;
     std::optional<util::runtime_item_layout> mapped_layout_;
+    const ScalarRuntimeType *copy_runtime_type_;
 };
 
 struct ScalarRuntimeTypes {
@@ -813,8 +1361,17 @@ struct ScalarRuntimeTypes {
         std::unique_ptr<ScalarRuntimeType> runtime_type;
     };
 
+    struct MutableDictRuntimeType {
+        const ScalarType *type;
+        const ScalarRuntimeType *owner;
+        const ScalarRuntimeType *key;
+        const ScalarRuntimeType *mapped;
+        std::unique_ptr<ComposedDictRuntimeType> runtime_type;
+    };
+
     std::vector<const ScalarRuntimeType *> native;
     std::vector<ComposedRuntimeType> composed;
+    std::vector<MutableDictRuntimeType> mutable_dictionaries;
     std::unordered_map<CppKey, const ScalarRuntimeType *, CppKeyHash> cpp;
 };
 
@@ -944,8 +1501,8 @@ class ScalarRuntimeTypeResolver {
             return static_cast<const ScalarListRuntimeType &>(*existing);
         }
 
-        auto runtime_type = std::make_unique<ComposedListRuntimeType>(type);
-        auto &published = static_cast<ComposedListRuntimeType &>(publish(std::move(runtime_type)));
+        auto runtime_type = std::make_unique<details::SharedListRuntimeType>(type);
+        auto &published = static_cast<details::SharedListRuntimeType &>(publish(std::move(runtime_type)));
         const auto &item_runtime_type = resolve(type.item_type());
         published.initialize_item_runtime_type(item_runtime_type);
         return published;
@@ -1180,6 +1737,34 @@ resolve_composed_hierarchical_scalar_runtime_type(const ResolvedHierarchicalScal
     auto &runtime_types = scalar_runtime_types();
     auto resolver = ScalarRuntimeTypeResolver{runtime_types, {}, ScalarRuntimeTypeResolver::Mode::default_runtime};
     const auto &result = resolver.resolve_composed(type);
+    return result;
+}
+
+const ScalarListRuntimeType &resolve_composed_list_scalar_runtime_type(const ScalarType &scalar_type) {
+    auto &runtime_types = scalar_runtime_types();
+    auto resolver = ScalarRuntimeTypeResolver{runtime_types, {}, ScalarRuntimeTypeResolver::Mode::default_runtime};
+    const auto &type = static_cast<const ListScalarType &>(scalar_type);
+    return resolver.resolve_composed(type);
+}
+
+const ScalarDictRuntimeType &resolve_mutable_dict_runtime_type(const ScalarType &scalar_type,
+                                                               const ScalarRuntimeType &owner,
+                                                               const ScalarRuntimeType &key,
+                                                               const ScalarRuntimeType &mapped) {
+    auto &runtime_types = scalar_runtime_types();
+    const auto found = std::ranges::find_if(runtime_types.mutable_dictionaries, [&](const auto &entry) {
+        return entry.type == &scalar_type && entry.owner == &owner && entry.key == &key && entry.mapped == &mapped;
+    });
+    if (found != runtime_types.mutable_dictionaries.end()) {
+        return *found->runtime_type;
+    }
+
+    auto runtime_type = std::make_unique<ComposedDictRuntimeType>(static_cast<const DictScalarType &>(scalar_type),
+                                                                  &owner);
+    runtime_type->initialize_runtime_types(key, mapped);
+    auto &result = *runtime_type;
+    runtime_types.mutable_dictionaries.push_back(
+        {&scalar_type, &owner, &key, &mapped, std::move(runtime_type)});
     return result;
 }
 

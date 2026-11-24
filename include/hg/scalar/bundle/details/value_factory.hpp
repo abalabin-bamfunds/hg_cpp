@@ -79,14 +79,16 @@ class HierarchicalScalarValueFactory {
   private:
     template <typename Value, typename Construct>
     static Value with_owner(allocator *upstream, Construct &&construct) {
-        auto *owner = upstream == nullptr ? current_scalar_allocation_pool() : nullptr;
+        const auto *current = current_scalar_allocation_owner();
+        auto *owner = upstream == nullptr && current != nullptr ? current->scalar_allocation_pool : nullptr;
         auto owns_owner = false;
         if (owner == nullptr) {
-            if (upstream == nullptr) {
+            if (upstream == nullptr && current == nullptr) {
                 throw std::logic_error{"hierarchical scalar construction requires an allocator or allocation context"};
             }
 
-            owner = ScalarAllocationPool::create(*upstream);
+            const auto memory = upstream == nullptr ? current->memory : *upstream;
+            owner = ScalarAllocationPool::create(memory);
             owns_owner = true;
         }
         auto release_owner = util::scope_exit{[&]() noexcept {

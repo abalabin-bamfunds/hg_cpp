@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 using namespace hg;
@@ -65,6 +66,15 @@ template <> struct scalar_storage_traits<mutable_dict_exception_test::Value> {
 } // namespace hg
 
 namespace {
+
+template <template <typename, auto...> typename Field> struct ListStateBaseBundle {
+    Field<i64> base_value;
+};
+
+template <template <typename, auto...> typename Field>
+struct ListStateDerivedBundle : schema_extends<ListStateBaseBundle, Field> {
+    Field<i64> derived_value;
+};
 
 struct collection_state_node {
     State<List<i64>> list;
@@ -588,6 +598,22 @@ struct generic_nested_state_node {
     void evaluate() const {}
 };
 
+struct generic_nested_snapshot_state_node {
+    Scalar<K> key;
+    Scalar<List<V>> initial;
+    In<TS<V>> action;
+    State<Dict<K, List<V>>> state;
+    Out<TS<Dict<K, List<V>>>> output;
+
+    void start() const { state->insert_or_assign(key, initial); }
+
+    void evaluate() const {
+        const auto snapshot = ScalarValue<>{state->value()};
+        state->at(key)->append(action.value_view());
+        output.set_value(snapshot.view());
+    }
+};
+
 } // namespace
 
 TEST_CASE("generic nested collection state returns mutable resolved items",
@@ -601,6 +627,28 @@ TEST_CASE("generic nested collection state returns mutable resolved items",
     const auto graph = [&] { return generic_nested_state(key, items); };
 
     CHECK(hg::run_graph(graph).equals<string>({"one"}));
+}
+
+TEST_CASE("generic nested collection snapshots retain their child values",
+          "[node][state][scalar][generic][declaration:generic][collection][feature:state]"
+          "[scalar:generic][storage:variable]") {
+    const auto generic_nested_snapshot_state = node<generic_nested_snapshot_state_node>();
+    const auto key = ScalarValue{i64{2}};
+    const auto initial = ScalarValue<List<string>>{std::array<std::string_view, 2>{"one", "two"}};
+    const auto graph = [&](wp<TS<string>> action) {
+        return generic_nested_snapshot_state(key.view(), initial.view(), action);
+    };
+
+    const auto values = hg::run_graph(graph, {"three", "four"});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<Dict<i64, List<string>>>(first_value->view());
+    const auto second = scalar_cast<Dict<i64, List<string>>>(second_value->view());
+    REQUIRE(first.at(2).size() == 2);
+    CHECK(first.at(2)[0].value() == "one");
+    REQUIRE(second.at(2).size() == 3);
+    CHECK(second.at(2)[2].value() == "three");
 }
 
 namespace {
@@ -621,6 +669,19 @@ struct nested_collection_state_node {
     void evaluate() const {}
 };
 
+struct nested_bundle_list_state_node {
+    Scalar<List<Bundle<ListStateBaseBundle>>> initial;
+    State<Dict<i64, List<Bundle<ListStateBaseBundle>>>> values;
+    Out<TS<List<Bundle<ListStateBaseBundle>>>> output;
+
+    void start() const {
+        values->insert_or_assign(1, initial);
+        output.set(static_cast<List<Bundle<ListStateBaseBundle>>>(values->at(1)));
+    }
+
+    void evaluate() const {}
+};
+
 } // namespace
 
 TEST_CASE("nested collection state returns mutable child views", "[node][state][scalar][collection][feature:state]") {
@@ -631,6 +692,208 @@ TEST_CASE("nested collection state returns mutable child views", "[node][state][
     const auto graph = [&] { return nested_collection_state(initial); };
 
     CHECK(hg::run_graph(graph).equals<i64>({1}));
+}
+
+TEST_CASE("nested mutable List reads preserve derived bundle runtime types",
+          "[node][state][scalar][collection][bundle][binding:covariant][feature:state][storage:variable]") {
+    const auto nested_bundle_list_state = node<nested_bundle_list_state_node>();
+    auto memory = allocator{};
+    const auto derived = bundle<ListStateDerivedBundle>(memory, i64{2}, i64{3});
+    const auto *derived_runtime_type = &derived.runtime_type();
+    const auto base = scalar_cast<Bundle<ListStateBaseBundle>>(derived);
+    const auto initial = ScalarValue<List<Bundle<ListStateBaseBundle>>>{std::array{base}};
+    const auto graph = [&] { return nested_bundle_list_state(initial.view()); };
+
+    const auto values = hg::run_graph(graph);
+    REQUIRE(values.size() == 1);
+    const auto result_value = values[0];
+    const auto result = scalar_cast<List<Bundle<ListStateBaseBundle>>>(result_value->view());
+    REQUIRE(result.size() == 1);
+    CHECK(&result[0].runtime_type() == derived_runtime_type);
+}
+
+namespace {
+
+struct dict_list_state_snapshot_node {
+    Scalar<List<i64>> initial;
+    In<TS<i64>> action;
+    State<Dict<i64, List<i64>>> values;
+    Out<TS<List<i64>>> output;
+
+    void start() const { values->insert_or_assign(1, initial); }
+
+    void evaluate() const {
+        const auto items = values->at(1);
+        items.append(*action);
+        output.set(static_cast<List<i64>>(items));
+    }
+};
+
+struct list_dict_list_state_snapshot_node {
+    Scalar<Dict<i64, List<i64>>> initial;
+    In<TS<i64>> action;
+    State<List<Dict<i64, List<i64>>>> values;
+    Out<TS<List<i64>>> output;
+
+    void start() const { values->append(initial.value()); }
+
+    void evaluate() const {
+        const auto items = (*values)[0].at(1);
+        items.append(*action);
+        output.set(static_cast<List<i64>>(items));
+    }
+};
+
+struct retained_list_child_state_snapshot_node {
+    Scalar<List<i64>> initial;
+    In<TS<i64>> action;
+    State<List<List<i64>>> values;
+    Out<TS<List<List<i64>>>> output;
+
+    void start() const { values->append(initial.value()); }
+
+    void evaluate() const {
+        const auto child = (*values)[0];
+        const auto snapshot = ScalarValue<List<List<i64>>>{static_cast<List<List<i64>>>(*values)};
+        child.append(*action);
+        output.set(snapshot.view().value());
+    }
+};
+
+struct retained_dict_child_state_snapshot_node {
+    Scalar<List<i64>> initial;
+    In<TS<i64>> action;
+    State<Dict<i64, List<i64>>> values;
+    Out<TS<Dict<i64, List<i64>>>> output;
+
+    void start() const { values->insert_or_assign(1, initial); }
+
+    void evaluate() const {
+        const auto child = values->at(1);
+        const auto snapshot = ScalarValue<Dict<i64, List<i64>>>{static_cast<Dict<i64, List<i64>>>(*values)};
+        REQUIRE(values->size() == 1);
+        REQUIRE(snapshot.view().size() == 1);
+        child.append(*action);
+        output.set(snapshot.view().value());
+    }
+};
+
+struct retained_list_dict_child_state_snapshot_node {
+    Scalar<Dict<i64, List<i64>>> initial;
+    In<TS<i64>> action;
+    State<List<Dict<i64, List<i64>>>> values;
+    Out<TS<List<Dict<i64, List<i64>>>>> output;
+
+    void start() const { values->append(initial.value()); }
+
+    void evaluate() const {
+        const auto child = (*values)[0].at(1);
+        const auto snapshot =
+            ScalarValue<List<Dict<i64, List<i64>>>>{static_cast<List<Dict<i64, List<i64>>>>(*values)};
+        child.append(*action);
+        output.set(snapshot.view().value());
+    }
+};
+
+} // namespace
+
+TEST_CASE("a mutable dictionary list publishes independent time-series values",
+          "[node][state][time_series][scalar][dict][list][feature:scalar-storage][storage:variable]") {
+    const auto source = node<dict_list_state_snapshot_node>();
+    const auto initial = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto graph = [&](wp<TS<i64>> action) { return source(initial.view(), action); };
+
+    const auto values = hg::run_graph(graph, {3, 4});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<List<i64>>(first_value->view());
+    const auto second = scalar_cast<List<i64>>(second_value->view());
+    REQUIRE(first.size() == 3);
+    REQUIRE(second.size() == 4);
+    CHECK(first[2].value() == 3);
+    CHECK(second[2].value() == 3);
+    CHECK(second[3].value() == 4);
+}
+
+TEST_CASE("a mutable list of dictionaries publishes independent time-series values",
+          "[node][state][time_series][scalar][list][dict][feature:scalar-storage][storage:variable]") {
+    const auto source = node<list_dict_list_state_snapshot_node>();
+    const auto initial_items = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto initial_entries = std::array{std::pair{i64{1}, initial_items.view()}};
+    const auto initial = ScalarValue<Dict<i64, List<i64>>>{initial_entries};
+    const auto graph = [&](wp<TS<i64>> action) { return source(initial.view(), action); };
+
+    const auto values = hg::run_graph(graph, {3, 4});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<List<i64>>(first_value->view());
+    const auto second = scalar_cast<List<i64>>(second_value->view());
+    REQUIRE(first.size() == 3);
+    REQUIRE(second.size() == 4);
+    CHECK(first[2].value() == 3);
+    CHECK(second[2].value() == 3);
+    CHECK(second[3].value() == 4);
+}
+
+TEST_CASE("a retained nested list view cannot mutate a later snapshot",
+          "[node][state][time_series][scalar][list][feature:scalar-storage][storage:variable]") {
+    const auto source = node<retained_list_child_state_snapshot_node>();
+    const auto initial = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto graph = [&](wp<TS<i64>> action) { return source(initial.view(), action); };
+
+    const auto values = hg::run_graph(graph, {3, 4});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<List<List<i64>>>(first_value->view());
+    const auto second = scalar_cast<List<List<i64>>>(second_value->view());
+    REQUIRE(first[0].size() == 2);
+    CHECK(first[0][0].value() == 1);
+    CHECK(first[0][1].value() == 2);
+    REQUIRE(second[0].size() == 3);
+    CHECK(second[0][2].value() == 3);
+}
+
+TEST_CASE("a retained dictionary child view cannot mutate a later snapshot",
+          "[node][state][time_series][scalar][dict][list][feature:scalar-storage][storage:variable]") {
+    const auto source = node<retained_dict_child_state_snapshot_node>();
+    const auto initial = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto graph = [&](wp<TS<i64>> action) { return source(initial.view(), action); };
+
+    const auto values = hg::run_graph(graph, {3, 4});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<Dict<i64, List<i64>>>(first_value->view());
+    const auto second = scalar_cast<Dict<i64, List<i64>>>(second_value->view());
+    REQUIRE(first.at(1).size() == 2);
+    CHECK(first.at(1)[0].value() == 1);
+    CHECK(first.at(1)[1].value() == 2);
+    REQUIRE(second.at(1).size() == 3);
+    CHECK(second.at(1)[2].value() == 3);
+}
+
+TEST_CASE("a retained list and dictionary child view preserves nested runtime storage",
+          "[node][state][time_series][scalar][list][dict][feature:scalar-storage][storage:variable]") {
+    const auto source = node<retained_list_dict_child_state_snapshot_node>();
+    const auto initial_items = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto initial_entries = std::array{std::pair{i64{1}, initial_items.view()}};
+    const auto initial = ScalarValue<Dict<i64, List<i64>>>{initial_entries};
+    const auto graph = [&](wp<TS<i64>> action) { return source(initial.view(), action); };
+
+    const auto values = hg::run_graph(graph, {3, 4});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<List<Dict<i64, List<i64>>>>(first_value->view());
+    const auto second = scalar_cast<List<Dict<i64, List<i64>>>>(second_value->view());
+    REQUIRE(first[0].at(1).size() == 2);
+    CHECK(first[0].at(1)[0].value() == 1);
+    CHECK(first[0].at(1)[1].value() == 2);
+    REQUIRE(second[0].at(1).size() == 3);
+    CHECK(second[0].at(1)[2].value() == 3);
 }
 
 TEST_CASE("runtime graphs have independent generic collection state",

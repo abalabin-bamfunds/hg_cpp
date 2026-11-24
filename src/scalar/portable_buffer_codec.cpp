@@ -131,13 +131,8 @@ class PortableScalarDecoder {
                 const auto &list_runtime = static_cast<const ScalarListRuntimeType &>(runtime_type);
                 const auto count = codec_->read_integer<std::uint32_t>();
                 check_collection_count(minimum_encoded_size(list_type->item_type()), count, *codec_);
-                runtime_type.construct_runtime_value(destination, memory);
-                auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
-                for (auto index = std::uint32_t{}; index < count; ++index) {
-                    auto context = DecodeContext{this, &list_type->item_type()};
-                    list_runtime.emplace_back_with(destination, memory, {&context, &construct_item});
-                }
-                rollback.release();
+                auto context = DecodeContext{this, &list_type->item_type()};
+                list_runtime.construct_items_with(destination, memory, count, {&context, &construct_list_item});
             },
             [&](const SetScalarType *set_type) {
                 const auto &set_runtime = static_cast<const ScalarSetRuntimeType &>(runtime_type);
@@ -274,6 +269,12 @@ class PortableScalarDecoder {
                                allocator &memory) {
         auto &decode = *static_cast<DecodeContext *>(context);
         decode.decoder->read_value(*decode.type, runtime_type, destination, memory);
+    }
+
+    static bool construct_list_item(void *context, std::size_t, const ScalarRuntimeType &runtime_type,
+                                    void *destination, allocator &memory) {
+        construct_item(context, runtime_type, destination, memory);
+        return true;
     }
 
     static bool construct_field(void *context, std::size_t index, const ScalarRuntimeType &runtime_type,

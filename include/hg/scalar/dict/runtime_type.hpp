@@ -125,4 +125,10 @@ class ScalarDictRuntimeType : public ScalarRuntimeType {
     const ScalarRuntimeType *mapped_{};
 };
 
+namespace details {
+[[nodiscard]] const ScalarDictRuntimeType &resolve_mutable_dict_runtime_type(
+    const ScalarType &type, const ScalarRuntimeType &owner, const ScalarRuntimeType &key,
+    const ScalarRuntimeType &mapped);
+}
+
 } // namespace hg

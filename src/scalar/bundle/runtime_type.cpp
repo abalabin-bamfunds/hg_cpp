@@ -241,7 +241,8 @@ void ComposedHierarchicalScalarRuntimeType::construct_fields_with(
     void *destination, allocator &memory, ScalarFieldConstruction construction) const {
     auto *owner = static_cast<details::ScalarAllocationPool *>(nullptr);
     auto owns_owner = false;
-    if (const auto *current = details::current_scalar_allocation_owner()) {
+    if (const auto *current = details::current_scalar_allocation_owner();
+        current != nullptr && current->scalar_allocation_pool != nullptr) {
         auto owner_memory = current->scalar_allocation_pool->memory();
         if (&memory.memory_resource() == &current->memory.memory_resource() ||
             &memory.memory_resource() == &owner_memory.memory_resource()) {

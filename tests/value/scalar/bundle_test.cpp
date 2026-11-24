@@ -392,6 +392,8 @@ TEST_CASE("a scalar list stores hierarchical values and preserves their actual t
     CHECK(scalar_cast<symbol>(stored[0]).value().text() == "ABC");
     CHECK(scalar_cast<double>(stored[1]).value() == 12.5);
     CHECK(list.equals(equivalent));
+    CHECK(copy.equals(list));
+    CHECK(copy.hash() == list.hash());
     CHECK(list.hash() == equivalent.hash());
 }
 
@@ -448,11 +450,13 @@ TEST_CASE("generic bundle declarations retain ownership through lists and dictio
     auto generic_list = std::optional<ScalarValue<List<Bundle<SCHEMA>>>>{};
     auto generic_dictionary = std::optional<ScalarValue<Dict<i64, Bundle<SCHEMA>>>>{};
     auto derived_type = static_cast<const ScalarType *>(nullptr);
+    auto derived_runtime_type = static_cast<const ScalarRuntimeType *>(nullptr);
     {
         using namespace hg::literals;
 
         const auto equity = bundle<Equity>(bundle_allocator, symbol{"ABC"}, "lot_size"_n = i64{100});
         derived_type = &equity.type();
+        derived_runtime_type = &equity.runtime_type();
 
         const auto list = ScalarValue<List<Bundle<Equity>>>{std::array<Scalar<Bundle<Equity>>, 1>{equity.view()}};
         const auto dictionary = ScalarValue<Dict<i64, Bundle<Equity>>>{std::array{std::pair{i64{1}, equity.view()}}};
@@ -469,6 +473,7 @@ TEST_CASE("generic bundle declarations retain ownership through lists and dictio
     REQUIRE(generic_dictionary.has_value());
     REQUIRE(generic_list->view().size() == 1);
     CHECK(&generic_list->view()[0].type() == derived_type);
+    CHECK(&generic_list->view()[0].runtime_type() == derived_runtime_type);
     CHECK(scalar_cast<i64>(generic_list->view()[0][2]).value() == 100);
     REQUIRE(generic_dictionary->view().size() == 1);
     CHECK(&generic_dictionary->view().at(1).type() == derived_type);

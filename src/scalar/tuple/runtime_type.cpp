@@ -124,7 +124,8 @@ void FixedTupleRuntimeType::construct_fields_with(void *destination, allocator &
                                                   ScalarFieldConstruction construction) const {
     auto *pool = static_cast<details::ScalarAllocationPool *>(nullptr);
     auto owns_pool = false;
-    if (const auto *current = details::current_scalar_allocation_owner()) {
+    if (const auto *current = details::current_scalar_allocation_owner();
+        current != nullptr && current->scalar_allocation_pool != nullptr) {
         auto pool_memory = current->scalar_allocation_pool->memory();
         if (&memory.memory_resource() == &current->memory.memory_resource() ||
             &memory.memory_resource() == &pool_memory.memory_resource()) {

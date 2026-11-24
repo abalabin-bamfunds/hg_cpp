@@ -134,10 +134,12 @@ template <typename Construct>
                                                        const ScalarRuntimeType &runtime_type,
                                                        allocator *memory) {
     if (&runtime_type == &source.runtime_type()) {
-        if (source.mode() == ScalarDataMode::shared_view || source.mode() == ScalarDataMode::shared_value) {
+        if (source.mode() != ScalarDataMode::source_view) {
             auto shared_data = std::uintptr_t{};
-            const auto *shared_type = source.runtime_type().retain_shared(source, shared_data);
-            return {shared_type, shared_data, ScalarDataMode::shared_value};
+            if (const auto *shared_type = source.runtime_type().retain_shared(source, shared_data);
+                shared_type != nullptr) {
+                return {shared_type, shared_data, ScalarDataMode::shared_value};
+            }
         }
 
         auto inline_data = std::uintptr_t{};

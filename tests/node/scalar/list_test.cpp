@@ -49,6 +49,22 @@ TEST_CASE("a scalar list output accepts a C++ range",
     CHECK(hg::run_graph(graph).equals<i64>({6}));
 }
 
+TEST_CASE("a scalar list output accepts a mutable random-access transform view",
+          "[node][time_series][scalar][list][scalar:list][feature:state][storage:variable]") {
+    const auto source = node([](Out<TS<List<i64>>> output) {
+        auto values = std::views::iota(i64{1}, i64{4}) |
+                      std::views::transform([count = i64{}](i64 value) mutable { return value + ++count; });
+        output.set(values);
+    });
+    const auto sum = node([](In<TS<List<i64>>> input) {
+        const auto values = input.value_view();
+        return values[0].value() + values[1].value() + values[2].value();
+    });
+    const auto graph = [&] { return sum(source()); };
+
+    CHECK(hg::run_graph(graph).equals<i64>({12}));
+}
+
 TEST_CASE("a scalar list output rejects an incompatible scalar range",
           "[node][time_series][scalar][list][scalar:list][feature:state][transition:update]") {
     struct invalid_range_output {
@@ -107,6 +123,24 @@ TEST_CASE("copying a string list retains its string storage after the source is 
     CHECK(copy.view()[0].value() == "retained");
 }
 
+TEST_CASE("copying a scalar list retains its backing storage after the source is destroyed",
+          "[value][scalar][list][feature:scalar-storage][storage:variable]") {
+    auto memory = counting_memory_resource{};
+    const auto list = [&] {
+        auto resource = allocator{memory};
+        auto source = ScalarValue<List<i64>>{std::array<i64, 3>{1, 2, 3}, resource};
+        const auto allocations_before_copy = memory.allocations();
+        auto copy = ScalarValue<List<i64>>{source.view(), resource};
+        CHECK(memory.allocations() == allocations_before_copy);
+        return copy;
+    }();
+
+    CHECK(list.view().size() == 3);
+    CHECK(list.view()[0].value() == 1);
+    CHECK(list.view()[1].value() == 2);
+    CHECK(list.view()[2].value() == 3);
+}
+
 struct deduplicated_empty_list_output {
     In<TS<i64>> action;
     Out<TS<List<i64>, TimeSeriesGuarantee::deduplicated>> output;
@@ -145,6 +179,75 @@ struct inspect_scalar_list_state {
 
     void evaluate() const {}
 };
+
+struct list_state_snapshot_node {
+    In<TS<i64>> action;
+    State<List<i64>> values;
+    Out<TS<List<i64>>> output;
+
+    void start() const {
+        values->append(1);
+    }
+
+    void evaluate() const {
+        values->append(*action);
+        output.set(static_cast<List<i64>>(*values));
+    }
+};
+
+struct nested_list_state_snapshot_node {
+    Scalar<List<i64>> initial;
+    In<TS<i64>> action;
+    State<List<List<i64>>> values;
+    Out<TS<List<i64>>> output;
+
+    void start() const { values->append(initial.value()); }
+
+    void evaluate() const {
+        const auto item = (*values)[0];
+        item.append(*action);
+        output.set(static_cast<List<i64>>(item));
+    }
+};
+
+TEST_CASE("a mutable scalar list publishes independent time-series values",
+          "[node][state][time_series][scalar][list][feature:scalar-storage][storage:variable]") {
+    const auto source = node<list_state_snapshot_node>();
+    const auto graph = [&](wp<TS<i64>> action) { return source(action); };
+
+    const auto values = hg::run_graph(graph, {2, 3});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<List<i64>>(first_value->view());
+    const auto second = scalar_cast<List<i64>>(second_value->view());
+    CHECK(first.size() == 2);
+    CHECK(first[0].value() == 1);
+    CHECK(first[1].value() == 2);
+    CHECK(second.size() == 3);
+    CHECK(second[0].value() == 1);
+    CHECK(second[1].value() == 2);
+    CHECK(second[2].value() == 3);
+}
+
+TEST_CASE("a mutable nested list publishes independent time-series values",
+          "[node][state][time_series][scalar][list][feature:scalar-storage][storage:variable]") {
+    const auto source = node<nested_list_state_snapshot_node>();
+    const auto initial = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto graph = [&](wp<TS<i64>> action) { return source(initial.view(), action); };
+
+    const auto values = hg::run_graph(graph, {3, 4});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<List<i64>>(first_value->view());
+    const auto second = scalar_cast<List<i64>>(second_value->view());
+    REQUIRE(first.size() == 3);
+    REQUIRE(second.size() == 4);
+    CHECK(first[2].value() == 3);
+    CHECK(second[2].value() == 3);
+    CHECK(second[3].value() == 4);
+}
 
 TEST_CASE("scalar list state is available during node start",
           "[node][state][scalar][list][scalar:list][feature:state][transition:start]") {
@@ -196,12 +299,18 @@ TEST_CASE("plain callable list parameters accept mixed scalar and time-series bi
 
 TEST_CASE("plain callable list parameters can forward borrowed list values",
           "[node][time_series][scalar][list][feature:node-api][feature:scalar-api]") {
-    const auto forward = node([](List<i64> values) { return values; });
+    const auto first_forward = node([](List<i64> values) { return values; });
+    const auto second_forward = node([](List<i64> values) { return values; });
+    const auto third_forward = node([](List<i64> values) { return values; });
+    const auto fourth_forward = node([](List<i64> values) { return values; });
+    const auto fifth_forward = node([](List<i64> values) { return values; });
     const auto sum = node([](In<TS<List<i64>>> values) {
         const auto list = values.value_view();
         return list[0].value() + list[1].value();
     });
-    const auto graph = [&](wp<TS<List<i64>>> values) { return sum(forward(values)); };
+    const auto graph = [&](wp<TS<List<i64>>> values) {
+        return sum(fifth_forward(fourth_forward(third_forward(second_forward(first_forward(values))))));
+    };
     const auto input = hg::input<TS<List<i64>>>({{2, 5}, {7, 11}});
 
     CHECK(hg::run_graph(graph, input).equals<i64>({7, 18}));

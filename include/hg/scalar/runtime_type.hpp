@@ -42,6 +42,10 @@ class ScalarRuntimeType : public RuntimeType {
     virtual const ScalarRuntimeType &runtime_type_for_copy(const ScalarData &) const {
         return *this;
     }
+    // Selects mutable storage for node state while preserving the same semantic scalar type.
+    virtual const ScalarRuntimeType &runtime_type_for_mutation() const {
+        return *this;
+    }
     [[nodiscard]] virtual bool copy_inline(ScalarDataMode, std::uintptr_t, std::uintptr_t &) const noexcept {
         return false;
     }

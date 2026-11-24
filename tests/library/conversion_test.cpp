@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
 
 using namespace hg;
 using namespace hg::literals;
@@ -99,6 +100,26 @@ TEST_CASE("convert copies fixed TSL snapshots into scalar lists",
     CHECK(hg::run_graph(convert_and_sum,
                               hg::input<TSL<TS<i64>, 2>>({{{0, 1}, {1, 2}}, {{0, 5}}}))
               .equals<i64>({3, 7}));
+}
+
+TEST_CASE("convert preserves strings through a scalar List and fixed TSL round trip",
+          "[feature:operator][series:fixed-tsl][scalar:list][scalar:string]") {
+    const auto concatenate = node([](In<TS<List<string>>> input) {
+        const auto values = input.value_view();
+        auto result = std::string{values[0].value()};
+        result.append(values[1].value());
+        return result;
+    });
+    const auto round_trip = [&] {
+        const auto values = ScalarValue<List<string>>{std::array<std::string_view, 2>{"first", "second"}};
+        const auto source = operators::const_(values);
+        const auto snapshot = operators::convert[
+            type<TSL<TS<string, TimeSeriesGuarantee::const_>, 2, TimeSeriesGuarantee::const_>>](source);
+        const auto result = operators::convert[type<TS<List<string>>>](snapshot);
+        return concatenate(result);
+    };
+
+    CHECK(hg::run_graph(round_trip).equals<string>({"firstsecond"}));
 }
 
 TEST_CASE("convert supports fixed TSL sizes",

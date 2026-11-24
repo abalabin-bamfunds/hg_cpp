@@ -177,7 +177,24 @@ class GlobalState {
     }
 
     template <details::ScalarHandle Value> void set(util::symbol key, const Value &value) {
-        values_.insert_or_assign(key, ScalarValue<>{value, allocator_}, allocator_.memory_resource());
+        const auto &source = details::scalar_data(value);
+        const auto &owning_runtime = source.runtime_type().runtime_type_for_copy(source);
+        const auto &runtime_type = owning_runtime.runtime_type_for_mutation();
+        if (&runtime_type == &owning_runtime) {
+            values_.insert_or_assign(key, ScalarValue<>{value, allocator_}, allocator_.memory_resource());
+            return;
+        }
+
+        struct Context {
+            const ScalarData *source;
+        } context{std::addressof(source)};
+        const auto construction = ScalarConstruction{
+            &context, [](void *context, const ScalarRuntimeType &destination_type, void *destination, allocator &memory) {
+                const auto &source = *static_cast<const Context *>(context)->source;
+                destination_type.construct_from_input(destination, source, memory);
+            }};
+        auto copy = ScalarValue<>::from_construction(runtime_type, construction, allocator_);
+        values_.insert_or_assign(key, std::move(copy), allocator_.memory_resource());
     }
 
     template <typename T, typename Key>
@@ -191,9 +208,10 @@ class GlobalState {
             throw std::bad_cast{};
         }
 
+        auto view = value->view();
         using Stored = typename details::scalar_mutable_traits<T>::storage_type;
-        auto &storage = *static_cast<Stored *>(const_cast<void *>(value->view().data()));
-        return details::mutable_scalar_view<T>(storage);
+        auto &storage = *static_cast<Stored *>(const_cast<void *>(view.data()));
+        return details::mutable_scalar_view<T>(view.runtime_type(), storage);
     }
 
     bool erase(util::symbol key) { return values_.erase(key, allocator_.memory_resource()); }

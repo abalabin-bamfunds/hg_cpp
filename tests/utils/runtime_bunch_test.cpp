@@ -48,6 +48,48 @@ TEST_CASE("a runtime contiguous bunch stores a resolved item layout", "[util][bu
                        [](void *storage) noexcept { std::destroy_at(static_cast<item *>(storage)); });
 }
 
+TEST_CASE("a runtime contiguous bunch releases and reuses trivial storage",
+          "[util][bunch][coverage-exempt]") {
+    static_assert(std::is_trivially_destructible_v<item>);
+
+    auto memory = counting_memory_resource{};
+    auto bunch = util::runtime_contiguous_bunch{};
+    const auto append_items = [&](std::uint64_t first, std::uint64_t count) {
+        for (auto value = first; value < first + count; ++value) {
+            bunch.emplace_back_with(item_layout, memory, [&](void *storage) {
+                std::construct_at(static_cast<item *>(storage), item{value, {}});
+            });
+        }
+    };
+
+    append_items(0, 100);
+    REQUIRE(bunch.size() == 100);
+    REQUIRE(bunch.allocated_block_count() == 4);
+    CHECK(static_cast<const item *>(bunch.get(99, item_layout))->value == 99);
+    CHECK(memory.allocations() != 0);
+
+    bunch.release_without_destruction(item_layout, memory);
+    CHECK(bunch.empty());
+    CHECK(bunch.size() == 0);
+    CHECK(bunch.allocated_block_count() == 0);
+    CHECK(memory.allocations() == 0);
+
+    bunch.release_without_destruction(item_layout, memory);
+    CHECK(bunch.empty());
+    CHECK(memory.allocations() == 0);
+
+    append_items(100, 40);
+    REQUIRE(bunch.size() == 40);
+    CHECK(static_cast<const item *>(bunch.get(0, item_layout))->value == 100);
+    CHECK(static_cast<const item *>(bunch.get(39, item_layout))->value == 139);
+
+    bunch.release_with(item_layout, memory,
+                       [](void *storage) noexcept { std::destroy_at(static_cast<item *>(storage)); });
+    CHECK(bunch.empty());
+    CHECK(bunch.allocated_block_count() == 0);
+    CHECK(memory.allocations() == 0);
+}
+
 TEST_CASE("a runtime sparse bunch shares external positions", "[util][bunch][coverage-exempt]") {
     auto memory = std::pmr::unsynchronized_pool_resource{};
     auto positions = util::occupancy_index{};

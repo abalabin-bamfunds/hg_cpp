@@ -48,15 +48,21 @@ template <typename LiteralType> class ScalarLiteralConstructionContext {
                 runtime_type.type().visit(
                     [&](const hg::ListScalarType *) {
                         const auto &list_runtime_type = static_cast<const hg::ScalarListRuntimeType &>(runtime_type);
-                        list_runtime_type.construct_runtime_value(destination, memory);
-                        auto rollback = hg::util::scope_exit{
-                            [&]() noexcept { list_runtime_type.destroy(destination, memory); }};
-                        for (const auto &child : children) {
-                            auto child_context = ScalarLiteralConstructionContext{child, explicit_allocator_};
-                            list_runtime_type.emplace_back_with(
-                                destination, memory, {&child_context, &ScalarLiteralConstructionContext::callback});
-                        }
-                        rollback.release();
+                        struct Context {
+                            std::span<const LiteralType> children;
+                            bool explicit_allocator;
+                        } context{children, explicit_allocator_};
+                        const auto construct_item = [](void *opaque_context, std::size_t index,
+                                                       const hg::ScalarRuntimeType &item_runtime_type,
+                                                       void *item_destination, hg::allocator &item_memory) {
+                            const auto &context = *static_cast<const Context *>(opaque_context);
+                            auto child_context = ScalarLiteralConstructionContext{context.children[index],
+                                                                                  context.explicit_allocator};
+                            child_context.construct(item_runtime_type, item_destination, item_memory);
+                            return true;
+                        };
+                        list_runtime_type.construct_items_with(destination, memory, children.size(),
+                                                               {&context, construct_item});
                     },
                     [&](const hg::DictScalarType *) {
                         const auto &dict_runtime_type = static_cast<const hg::ScalarDictRuntimeType &>(runtime_type);

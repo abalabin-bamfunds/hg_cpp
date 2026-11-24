@@ -18,6 +18,9 @@ struct ScalarAllocationOwner {
 class ScalarAllocationContext {
   public:
     ScalarAllocationContext(allocator memory, ScalarAllocationPool &scalar_allocation_pool, const void *graph,
+                            std::size_t node_index) noexcept
+        : ScalarAllocationContext{memory, &scalar_allocation_pool, graph, node_index} {}
+    ScalarAllocationContext(allocator memory, ScalarAllocationPool *scalar_allocation_pool, const void *graph,
                             std::size_t node_index) noexcept;
     ~ScalarAllocationContext();
 

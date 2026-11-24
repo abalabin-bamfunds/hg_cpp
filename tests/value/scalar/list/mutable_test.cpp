@@ -42,3 +42,31 @@ TEST_CASE("a mutable scalar list erases and clears items",
         CHECK(items.empty());
     });
 }
+
+TEST_CASE("mutable global list storage does not change source or copied values",
+          "[value][global_state][scalar][list][mutable][feature:scalar-collection][storage:variable]") {
+    auto state = GlobalState{};
+    const auto initial = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+
+    state.write([&](GlobalState::WriteAccess &values) {
+        values.set(util::symbol{"items"}, initial);
+        auto snapshot = ScalarValue<List<i64>>{scalar_cast<List<i64>>(values.at("items"))};
+        values.set(util::symbol{"snapshot"}, snapshot);
+
+        values.mutable_at<List<i64>>("items").append(3);
+        CHECK(snapshot.view().size() == 2);
+        CHECK(snapshot.view()[0].value() == 1);
+        CHECK(snapshot.view()[1].value() == 2);
+    });
+
+    CHECK(initial.view().size() == 2);
+    state.read([](const GlobalState::ReadAccess &values) {
+        const auto items = scalar_cast<List<i64>>(values.at("items"));
+        const auto snapshot = scalar_cast<List<i64>>(values.at("snapshot"));
+        CHECK(items.size() == 3);
+        CHECK(items[2].value() == 3);
+        CHECK(snapshot.size() == 2);
+        CHECK(snapshot[0].value() == 1);
+        CHECK(snapshot[1].value() == 2);
+    });
+}

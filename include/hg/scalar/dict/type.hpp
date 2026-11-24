@@ -113,9 +113,13 @@ template <typename K, typename V> class Dict {
     explicit Dict(const Storage &storage) noexcept
         requires(!has_alternative_key_layout && !has_alternative_mapped_layout)
         : storage_(&storage) {}
-    Dict(const Storage &storage, const ScalarDictRuntimeType &runtime_type) noexcept
-        requires(has_alternative_key_layout || has_alternative_mapped_layout)
-        : storage_(&storage), runtime_type_{&runtime_type} {}
+    Dict(const Storage &storage, const ScalarDictRuntimeType &runtime_type) noexcept : storage_(&storage) {
+        if constexpr (has_alternative_key_layout || has_alternative_mapped_layout) {
+            runtime_type_.value = &runtime_type;
+        } else {
+            (void)runtime_type;
+        }
+    }
 
     const Storage &storage() const noexcept { return *storage_; }
     key_value_type read_key(std::uint32_t position) const;

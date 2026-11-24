@@ -21,7 +21,19 @@ class CppScalarRuntimeType<Dict<K, V>> final : public CppScalarRuntimeTypeBase<D
         : Base{cpp_scalar_type<Dict<K, V>>()} {}
 
     void initialize_runtime_type() {
-        this->initialize_runtime_types(cpp_scalar_runtime_type<K>(), cpp_scalar_runtime_type<V>());
+        const auto &key_runtime_type = cpp_scalar_runtime_type<K>();
+        const auto &mapped_runtime_type = cpp_scalar_runtime_type<V>();
+        this->initialize_runtime_types(key_runtime_type, mapped_runtime_type);
+
+        const auto &mutable_mapped_runtime_type = mapped_runtime_type.runtime_type_for_mutation();
+        if (&mutable_mapped_runtime_type != &mapped_runtime_type) {
+            mutation_runtime_type_ = &resolve_mutable_dict_runtime_type(
+                cpp_scalar_type<Dict<K, V>>(), *this, key_runtime_type, mutable_mapped_runtime_type);
+        }
+    }
+
+    const ScalarRuntimeType &runtime_type_for_mutation() const override {
+        return mutation_runtime_type_ == nullptr ? *this : *mutation_runtime_type_;
     }
 
     void construct_initial_value(void *destination) const noexcept override {
@@ -295,6 +307,8 @@ class CppScalarRuntimeType<Dict<K, V>> final : public CppScalarRuntimeTypeBase<D
         comparison.equal &= position && comparison.runtime_type->mapped_runtime_type().equals(
                                              items.mapped(*position, details::scalar_dict_item_layout<V>), mapped);
     }
+
+    const ScalarRuntimeType *mutation_runtime_type_{};
 };
 
 } // namespace hg::details

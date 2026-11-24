@@ -227,22 +227,34 @@ class Out<TS<T, Properties...>> {
         const auto construct = [](void *context, const ScalarRuntimeType &runtime_type, void *destination,
                                   allocator &memory) {
             auto &values = **static_cast<RangePointer *>(context);
-            runtime_type.construct_initial_value(destination);
-            auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
-
             if constexpr (is_list_v<T>) {
                 const auto &list = static_cast<const ScalarListRuntimeType &>(runtime_type);
-                for (auto &&item : values) {
-                    auto source = literal::ScalarLiteralItem{item};
-                    list.emplace_back_with(destination, memory, {&source, construct_scalar_item});
+                if constexpr (std::ranges::sized_range<Range> && std::ranges::random_access_range<Range>) {
+                    using RangeType = std::remove_reference_t<Range>;
+                    auto list_context = ListRangeConstructionContext<RangeType>{std::addressof(values)};
+                    list.construct_items_with(destination, memory, std::ranges::size(values),
+                                              {&list_context, &construct_list_range_item<RangeType>});
+                } else {
+                    runtime_type.construct_initial_value(destination);
+                    auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
+                    for (auto &&item : values) {
+                        auto source = literal::ScalarLiteralItem{item};
+                        list.emplace_back_with(destination, memory, {&source, construct_scalar_item});
+                    }
+                    rollback.release();
                 }
             } else if constexpr (is_set_v<T>) {
+                runtime_type.construct_initial_value(destination);
+                auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
                 const auto &set = static_cast<const ScalarSetRuntimeType &>(runtime_type);
                 for (auto &&item : values) {
                     auto source = literal::ScalarLiteralItem{item};
                     (void)set.insert_with(destination, memory, {&source, construct_scalar_item});
                 }
+                rollback.release();
             } else {
+                runtime_type.construct_initial_value(destination);
+                auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
                 const auto &dict = static_cast<const ScalarDictRuntimeType &>(runtime_type);
                 for (auto &&entry : values) {
                     auto key = literal::ScalarLiteralItem{entry.first};
@@ -252,9 +264,8 @@ class Out<TS<T, Properties...>> {
                         throw std::invalid_argument{"scalar dictionary range contains a duplicate key"};
                     }
                 }
+                rollback.release();
             }
-
-            rollback.release();
         };
 
         const auto &runtime_type =
@@ -312,6 +323,20 @@ class Out<TS<T, Properties...>> {
 
   private:
     TimeSeriesOutputBinding state_;
+
+    template <typename Range> struct ListRangeConstructionContext {
+        Range *values;
+    };
+
+    template <typename Range>
+    static bool construct_list_range_item(void *context, std::size_t index, const ScalarRuntimeType &runtime_type,
+                                          void *destination, allocator &memory) {
+        auto &values = *static_cast<ListRangeConstructionContext<Range> *>(context)->values;
+        auto &&item = std::ranges::begin(values)[index];
+        auto source = literal::ScalarLiteralItem{item};
+        construct_scalar_item(&source, runtime_type, destination, memory);
+        return true;
+    }
 
     static void construct_scalar_item(void *context, const ScalarRuntimeType &runtime_type, void *destination,
                                       allocator &memory) {

@@ -16,7 +16,13 @@ template <typename T> class MutableList : public List<T> {
     using Traits = scalar_storage_traits<T>;
 
   public:
-    explicit MutableList(Storage &storage) noexcept : Base{scalar_storage_traits<List<T>>::read(storage)} {}
+    explicit MutableList(Storage &storage) noexcept : MutableList{default_runtime_type(), storage} {}
+
+    MutableList(const ScalarRuntimeType &runtime_type, Storage &storage) noexcept
+        : MutableList{static_cast<const ScalarListRuntimeType &>(runtime_type), storage} {}
+
+    MutableList(const ScalarListRuntimeType &runtime_type, Storage &storage) noexcept
+        : Base{details::ScalarData{runtime_type, std::addressof(storage)}} {}
 
     std::size_t size() const noexcept { return Base::size(); }
     bool empty() const noexcept { return Base::empty(); }
@@ -24,35 +30,54 @@ template <typename T> class MutableList : public List<T> {
 
     void append(typename Traits::value_type value) const {
         auto memory = details::current_scalar_allocator();
-        mutable_storage().items.emplace_back_with(details::scalar_list_item_layout<T>, memory.memory_resource(),
-                                                  [&](void *item) {
-            Traits::construct(static_cast<typename Traits::stored_type *>(item), value, memory);
-        });
+        if constexpr (details::scalar_storage_supports_alternative_layouts<T>) {
+            mutable_runtime_type().append(std::addressof(mutable_storage()), details::make_scalar_source<T>(value),
+                                          memory);
+        } else {
+            mutable_storage().items.emplace_back_with(details::scalar_list_item_layout<T>, memory.memory_resource(),
+                                                      [&](void *item) {
+                Traits::construct(static_cast<typename Traits::stored_type *>(item), value, memory);
+            });
+        }
     }
 
     void set(std::size_t index, typename Traits::value_type value) const {
-        auto memory = details::current_scalar_allocator();
-        auto *item = mutable_storage().items.get(static_cast<std::uint32_t>(index),
-                                                 details::scalar_list_item_layout<T>);
-        Traits::assign(*static_cast<typename Traits::stored_type *>(item), value, memory);
+        if constexpr (details::scalar_storage_supports_alternative_layouts<T>) {
+            mutable_runtime_type().set(std::addressof(mutable_storage()), index, details::make_scalar_source<T>(value));
+        } else {
+            auto memory = details::current_scalar_allocator();
+            auto *item = mutable_storage().items.get(static_cast<std::uint32_t>(index),
+                                                     details::scalar_list_item_layout<T>);
+            Traits::assign(*static_cast<typename Traits::stored_type *>(item), value, memory);
+        }
     }
 
     void erase(std::size_t index) const {
         auto memory = details::current_scalar_allocator();
-        const auto &runtime_type = static_cast<const ScalarListRuntimeType &>(cpp_scalar_runtime_type<List<T>>());
-        runtime_type.erase(&mutable_storage(), index, memory);
+        mutable_runtime_type().erase(std::addressof(mutable_storage()), index, memory);
     }
 
     void clear() const {
         auto memory = details::current_scalar_allocator();
-        mutable_storage().items.release_with(details::scalar_list_item_layout<T>, memory.memory_resource(),
-                                             [&](void *item) noexcept {
-            Traits::destroy(static_cast<typename Traits::stored_type *>(item), memory);
-        });
+        if constexpr (details::scalar_storage_supports_alternative_layouts<T>) {
+            mutable_runtime_type().clear(std::addressof(mutable_storage()), memory);
+        } else {
+            mutable_storage().items.release_with(details::scalar_list_item_layout<T>, memory.memory_resource(),
+                                                 [&](void *item) noexcept {
+                Traits::destroy(static_cast<typename Traits::stored_type *>(item), memory);
+            });
+        }
     }
 
   private:
-    Storage &mutable_storage() const noexcept { return const_cast<Storage &>(Base::storage()); }
+    static const ScalarListRuntimeType &default_runtime_type() noexcept {
+        return static_cast<const ScalarListRuntimeType &>(
+            cpp_scalar_runtime_type<List<T>>().runtime_type_for_mutation());
+    }
+
+    const ScalarListRuntimeType &mutable_runtime_type() const noexcept { return Base::runtime_type(); }
+
+    Storage &mutable_storage() const noexcept { return *const_cast<Storage *>(this->storage_); }
 };
 
 } // namespace hg

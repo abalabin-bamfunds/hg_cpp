@@ -25,9 +25,9 @@ std::unordered_map<const void *, ScalarAllocationOwner> allocations;
 
 } // namespace
 
-ScalarAllocationContext::ScalarAllocationContext(allocator memory, ScalarAllocationPool &scalar_allocation_pool,
+ScalarAllocationContext::ScalarAllocationContext(allocator memory, ScalarAllocationPool *scalar_allocation_pool,
                                                  const void *graph, std::size_t node_index) noexcept
-    : owner_{memory, &scalar_allocation_pool, graph, node_index},
+    : owner_{memory, scalar_allocation_pool, graph, node_index},
       previous_{static_cast<ScalarAllocationOwner *>(current_owner().get())} {
     current_owner().set(&owner_);
 }
