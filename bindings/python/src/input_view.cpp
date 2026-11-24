@@ -1162,7 +1162,7 @@ void InputView::check_lifetime() const {
 nb::object TSInput::value() const {
     check_lifetime();
     if (!valid()) {
-        throw std::runtime_error{"an invalid Python time-series input has no value"};
+        return nb::none();
     }
     return scalar_value(as<In<TS<SCALAR>>>(), conversions());
 }
@@ -1175,7 +1175,7 @@ nb::object TSInput::delta_value() const {
 nb::object TSWInput::value() const {
     check_lifetime();
     if (!valid()) {
-        throw std::runtime_error{"an invalid Python TSW input has no value"};
+        return nb::none();
     }
 
     auto values = nb::list{};
@@ -1245,7 +1245,7 @@ nb::object TSWInput::delta_value() const {
 nb::object REFInput::value() const {
     check_lifetime();
     if (!valid()) {
-        throw std::runtime_error{"an invalid Python time-series input has no value"};
+        return nb::none();
     }
     return nb::cast(ReferenceValue{as<In<REF<TS_T>>>().value(), lifetime(), generation()});
 }
@@ -1273,7 +1273,7 @@ bool TSSInput::contains(nb::handle item) const {
 nb::object TSSInput::value() const {
     check_lifetime();
     if (!valid()) {
-        throw std::runtime_error{"an invalid Python time-series input has no value"};
+        return nb::none();
     }
     return nb::cast(SetValueView<LiveSetSelection>{input(), conversions(), lifetime(), generation()});
 }
@@ -1339,7 +1339,7 @@ nb::object TSLInput::getitem(nb::handle key) const {
 nb::object TSLInput::value() const {
     check_lifetime();
     if (!valid()) {
-        throw std::runtime_error{"an invalid Python time-series input has no value"};
+        return nb::none();
     }
     const auto &list = as<In<TSL<TS_T, SIZE>>>();
     if (is_sparse_list(list)) {
@@ -1514,7 +1514,7 @@ nb::object TSBInput::getattr(nb::handle key) const {
 nb::object TSBInput::value() const {
     check_lifetime();
     if (!valid()) {
-        throw std::runtime_error{"an invalid Python time-series input has no value"};
+        return nb::none();
     }
     return nb::cast(BundleValueView{input(), conversions(), lifetime(), generation()});
 }
@@ -1633,7 +1633,7 @@ bool TSDInput::contains(nb::handle key) const {
 nb::object TSDInput::value() const {
     check_lifetime();
     if (!valid()) {
-        throw std::runtime_error{"an invalid Python time-series input has no value"};
+        return nb::none();
     }
     return nb::cast(DictionaryValueView{input(), conversions(), lifetime(), generation()});
 }

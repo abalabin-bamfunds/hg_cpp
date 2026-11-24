@@ -18,6 +18,8 @@ struct NormalizedWiringArguments {
     std::vector<WiringArgument> arguments;
     std::vector<WiringArgumentDescriptor> descriptors;
     std::vector<std::optional<std::size_t>> supplied_argument_indices;
+
+    void resolve_untyped_absent_scalars(const Signature &signature, const ResolvedSignature &resolved_signature);
 };
 
 [[nodiscard]] NormalizedWiringArguments normalize_wiring_arguments(const Signature &signature,

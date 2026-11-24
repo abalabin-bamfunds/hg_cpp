@@ -118,8 +118,10 @@ TEST_CASE("native enums have nominal scalar types and construct through literals
     CHECK(type_cast<EnumScalarType>(side_type).members()[0].name.text() == "BUY");
     CHECK(ENUM::type().accepts(side_type));
 
-    const auto buy_literal = literal::ScalarLiteral(Side::BUY);
-    const auto sell_literal = literal::ScalarLiteral(Side::SELL);
+    const auto buy_source = Side::BUY;
+    const auto sell_source = Side::SELL;
+    const auto buy_literal = literal::ScalarLiteral(buy_source);
+    const auto sell_literal = literal::ScalarLiteral(sell_source);
     const auto buy = ScalarValue<Side>::from_literal(buy_literal);
     const auto sell = ScalarValue<Side>::from_literal(sell_literal);
     const auto same_buy = ScalarValue<Side>{Side::BUY};

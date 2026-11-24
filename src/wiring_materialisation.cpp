@@ -311,6 +311,16 @@ class DeferredWiringRecord final : public details::WiringRecord {
             best = index;
         }
 
+        for (auto index = std::size_t{}; index < normalized.arguments.size(); ++index) {
+            auto &argument = normalized.arguments[index];
+            if (&argument.type() != &auto_resolve_type()) {
+                continue;
+            }
+
+            const auto &resolved_type = *prepared.calls[*best].resolution.signature.parameters[index].type;
+            argument = WiringArgument::type_argument(static_cast<const TypeScalarType &>(resolved_type).type());
+        }
+
         preparation.input_targets.resize(normalized.arguments.size());
         for (std::size_t index = 0; index < normalized.arguments.size(); ++index) {
             if (prepared.calls[*best].preserves_input_point(index)) {

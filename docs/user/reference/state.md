@@ -8,7 +8,8 @@ node state. Each runtime node owns its state for its own lifetime.
 To retain a running total, cache, or other callback data, request
 `state: State[Factory] = None` in Python. The factory is called without arguments on
 the first invocation of that runtime node, and the callback receives the object
-directly. A node can request at most one state parameter. C++ aggregate fields
+directly. `STATE[Factory]` is the uppercase spelling of the same injection.
+A node can request at most one state parameter. C++ aggregate fields
 `State<T>` access the node's retained value with `*state` or `state->member`.
 Scalar collections expose their supported mutable state interfaces.
 

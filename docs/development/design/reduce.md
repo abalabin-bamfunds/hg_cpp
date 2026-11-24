@@ -4,7 +4,9 @@
 The reducer graph has two explicit time-series inputs and returns a time series
 compatible with the TSD item type. For scalar-valued items, reduce returns that
 scalar-valued time series. For other item types, reduce returns a reference to
-the reduced time series. Context inputs are allowed. A generic C++ lambda can
+the reduced time series. Context inputs and defaulted scalar parameters are
+allowed. Normal wiring resolves omitted scalar defaults, including
+`AUTO_RESOLVE`. A generic C++ lambda can
 be used when the TSD argument has a statically known item type.
 
 Reducer inputs and the reduce output use the ordinary guarantee recursively

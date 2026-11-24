@@ -126,7 +126,7 @@ class GraphTemplate final
                 throw WiringError{"a graph label function does not match its resolved signature"};
             }
 
-            return details::wiring_label(details::invoke_graph_function(label_function, arguments));
+            return details::wiring_label(details::invoke_graph_function(label_function, signature, arguments));
         }
     }
 

@@ -40,7 +40,10 @@ Object WeakObject::lock() const {
 }
 
 void Object::release(PyObject *value) noexcept {
-    if (Py_IsInitialized() && GilScope::is_held()) {
+    if (!Py_IsInitialized()) {
+        return;
+    }
+    if (GilScope::is_held()) {
         Py_DECREF(value);
         return;
     }

@@ -19,5 +19,6 @@ namespace hg::python::details {
 
 WiringArgument wiring_argument(const Type &expected, nanobind::handle value, allocator &memory, GraphWiring &wiring);
 WiringArgument wiring_argument(nanobind::handle value, allocator &memory, GraphWiring &wiring);
+WiringArgument wiring_type_argument(nanobind::handle value, const Type *expected);
 
 } // namespace hg::python::details

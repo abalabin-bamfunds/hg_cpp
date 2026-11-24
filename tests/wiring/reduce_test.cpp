@@ -12,6 +12,7 @@
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/type_of.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -31,12 +32,32 @@ const auto final_item_dictionary_source =
 
 const auto add_values = node([](In<TS<i64>>, In<TS<i64>>, Out<TS<i64>>) {});
 
+const auto add_with_defaulted_type = graph(
+    {"left"_n, "type"_n = AUTO_RESOLVE, "right"_n},
+    [](wp<TS<SCALAR>> left, TypeOf<SCALAR> type, wp<TS<SCALAR>> right) {
+        CHECK(&type.type() == &cpp_scalar_type<i64>());
+        return add_values(left, right);
+    });
+
 const auto add_with_context = node([](In<TS<i64>>, In<TS<i64>>,
                                       In<TS<i64>, "factor"_n, context>, Out<TS<i64>>) {});
 
 const auto float_source = node([](Out<TS<float>>) {});
 
 const auto reference_source = node([](Out<REF<TS<i64>>>) {});
+
+TEST_CASE("reduce binds its time-series inputs around a defaulted scalar argument",
+          "[feature:reduce][feature:wiring]") {
+    testing::test_wiring([&] {
+        const auto compact = details::build_reduce_graph_argument_wiring(
+            add_with_defaulted_type, TS<i64>::type(), TypeMap{});
+        CHECK(std::holds_alternative<details::ReduceCompactGraphWiring>(compact.graph));
+
+        const auto nested = details::build_reduce_graph_argument_wiring(
+            add_with_defaulted_type, TS<i64, TimeSeriesGuarantee::final>::type(), TypeMap{}, false);
+        CHECK(std::holds_alternative<details::ReduceNestedGraphWiring>(nested.graph));
+    });
+}
 
 TEST_CASE("reduce nested wiring records a binary graph over TSD item values",
           "[feature:reduce][feature:wiring][feature:graph-argument][series:tsd][shape:nested]") {
@@ -343,6 +364,20 @@ TEST_CASE("reduce rejects a positional argument after a named argument",
     CHECK_THROWS_WITH(
         testing::test_wiring([&] { reduce(reducer, "values"_n = dictionary_source(), i64{20}); }),
         "a positional argument cannot follow a named argument");
+}
+
+TEST_CASE("reduce rejects a required scalar reducer input", "[feature:reduce][feature:wiring]") {
+    const auto required_scalar = graph("name"_n = "required_scalar_reducer",
+                                       [](wp<TS<i64>> left, i64 factor, wp<TS<i64>>) {
+                                           (void)factor;
+                                           return left;
+                                       });
+
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS(details::build_reduce_graph_argument_wiring(
+                            required_scalar, TS<i64>::type(), TypeMap{}),
+                        WiringError);
+    });
 }
 
 } // namespace

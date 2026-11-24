@@ -118,6 +118,46 @@ def test_plain_graph_parameters_support_defaults_and_named_arguments():
     assert hg.run_graph(graph, [1, 3]) == [5, 7]
 
 
+def test_graph_scalar_default_is_available_to_map():
+    @hg.graph
+    def add(value: hg.TS[int], offset: int = 2) -> hg.TS[int]:
+        return value + offset
+
+    @hg.graph
+    def graph(values: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
+        return hg.map(add, values)[1]
+
+    assert hg.run_graph(graph, [{1: 3, 2: 8}]) == [5]
+
+
+def test_graph_scalar_default_is_available_to_switch():
+    @hg.graph
+    def add(value: hg.TS[int], offset: int = 2) -> hg.TS[int]:
+        return value + offset
+
+    @hg.graph
+    def graph(key: hg.TS[int], value: hg.TS[int]) -> hg.TS[int]:
+        return hg.switch_(key, {1: add}, value)
+
+    assert hg.run_graph(graph, [1, 1], [3, 8]) == [5, 10]
+
+
+def test_optional_graph_default_can_be_absent_in_higher_order_calls():
+    @hg.compute_node
+    def add_if_present(value: hg.TS[int], offset: int | None) -> hg.TS[int]:
+        return value.value if offset is None else value.value + offset
+
+    @hg.graph
+    def add(value: hg.TS[int], offset: int | None = None) -> hg.TS[int]:
+        return add_if_present(value, offset)
+
+    @hg.graph
+    def graph(key: hg.TS[int], value: hg.TS[int]) -> hg.TS[int]:
+        return hg.switch_(key, {1: add}, value)
+
+    assert hg.run_graph(graph, [1, 1], [3, 8]) == [3, 8]
+
+
 def test_optional_plain_graph_input_accepts_an_absent_scalar():
     @hg.node
     def choose(value: int | None) -> int:

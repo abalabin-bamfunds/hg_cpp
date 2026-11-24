@@ -16,6 +16,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <vector>
+
+namespace hg {
+class TypeMap;
+}
 
 namespace hg::python {
 
@@ -48,6 +54,17 @@ class HG_PYTHON_API PythonScalarConversions {
     [[nodiscard]] bool add(const ScalarType &type, ScalarToPythonView conversion);
     [[nodiscard]] bool add(const ScalarRuntimeType &runtime_type, ScalarToPythonView conversion);
     [[nodiscard]] const ScalarType &add_python_type(nanobind::handle python_type);
+    [[nodiscard]] const ScalarType &add_python_generic_type(nanobind::handle python_type,
+                                                            std::span<const Type *const> arguments,
+                                                            std::span<const std::vector<const Type *>> constraints,
+                                                            nanobind::handle python_annotation = {});
+    [[nodiscard]] const ScalarType &resolve_python_generic_type(const ScalarType &source,
+                                                                std::span<const Type *const> arguments);
+    void register_python_dataclass_schema(const ScalarType &type, const Schema &schema);
+    // Call during wiring with the GIL. This lazily discovers dataclass fields and returns null for non-dataclasses.
+    const Schema *python_dataclass_schema(const ScalarType &type, const TypeMap &type_map) const;
+    // Read schema metadata discovered during wiring without importing Python or reflecting at evaluation time.
+    const Schema *cached_python_dataclass_schema(const ScalarType &type) const;
     [[nodiscard]] bool add_python_type(nanobind::handle python_type, const ScalarType &type);
     [[nodiscard]] const ScalarType &add_python_schema(nanobind::handle python_type, const hg::Schema &schema);
     [[nodiscard]] const EnumScalarType &add_python_enum(nanobind::handle python_type, const EnumScalarType &type);
@@ -57,6 +74,8 @@ class HG_PYTHON_API PythonScalarConversions {
     void release_python_references() noexcept;
     nanobind::object python_schema_class(const hg::Schema &schema) const;
     nanobind::object python_object_class(const ScalarType &type) const;
+    nanobind::object python_type_annotation(const Type &type, const TypeMap &type_map) const;
+    void clear_python_type_annotations() noexcept;
     const ScalarType &python_object_root_type() const;
     // Selects an exact runtime handler before a semantic-type handler. Other values use structural conversion.
     ScalarToPython to_python_handler(const ScalarRuntimeType &runtime_type) const noexcept;

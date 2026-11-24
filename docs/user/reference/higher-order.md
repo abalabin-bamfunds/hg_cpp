@@ -9,6 +9,15 @@ Python imports `map`, `filter_by`, `mesh`, `switch_`, `reduce`, and `pass_throug
 `hg` and includes the corresponding `<hg/map.hpp>`, `<hg/mesh.hpp>`, `<hg/switch.hpp>`,
 `<hg/reduce.hpp>`, or `<hg/library/operators.hpp>` header.
 
+Python `map`, `mesh`, and `switch_` also accept ordinary callables, including lambdas.
+Their parameters receive wiring points or fixed scalar arguments during graph construction.
+The native boundary determines the branch input types; the returned wiring point determines
+its output type. An explicit `-> None` annotation defines a sink branch. A time-series
+point from the enclosing graph must be passed as a branch argument; use
+`pass_through(point)` when every branch receives the same point. Scalar, node, and graph
+closure captures remain available. Use an annotated `@graph` when its explicit input or
+output contract is needed.
+
 ## map
 
 If you need the same computation for every item in a collection, use

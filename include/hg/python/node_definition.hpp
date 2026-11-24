@@ -1,6 +1,8 @@
 #pragma once
 
 #include <hg/evaluation_time.hpp>
+#include <hg/graph/requirement.hpp>
+#include <hg/graph/wiring_arguments.hpp>
 #include <hg/node/node_invocation.hpp>
 #include <hg/node/node_template_identity.hpp>
 #include <hg/queue_mode.hpp>
@@ -122,7 +124,9 @@ class HG_PYTHON_API PythonNodeDefinition {
                          bool pass_time_series_values, CallbackDefinition evaluation, CallbackDefinition start,
                          CallbackDefinition stop,
                          CallbackDefinition invalidation, nanobind::handle state_factory,
-                         bool deduplicate_wiring, bool generator, QueueMode queue_mode);
+                         bool deduplicate_wiring, bool generator, QueueMode queue_mode,
+                         nanobind::handle requirement = {},
+                         const Type *output_type_constraint = nullptr);
 
     const Signature &signature() const noexcept { return signature_->signature; }
     std::span<const Type *const> wiring_parameter_types() const noexcept { return signature_->wiring_parameter_types; }
@@ -140,6 +144,7 @@ class HG_PYTHON_API PythonNodeDefinition {
     bool has_stop(const ResolvedSignature &) const noexcept;
     bool has_on_invalidation(const ResolvedSignature &) const noexcept;
     bool is_generator() const noexcept { return generator_; }
+    RequirementResult requirement(const WiringArguments &arguments) const;
 
     static void evaluate(NodeInvocation<compiled_data_type, state_type> invocation);
     static void start(NodeInvocation<compiled_data_type, state_type> invocation);
@@ -153,7 +158,8 @@ class HG_PYTHON_API PythonNodeDefinition {
                          bool pass_time_series_values, Object start_function, CallbackArguments start_arguments,
                          Object stop_function, CallbackArguments stop_arguments, Object invalidation_function,
                          CallbackArguments invalidation_arguments, Object state_factory, bool deduplicate_wiring,
-                         bool generator, QueueMode queue_mode) noexcept;
+                         Object requirement, bool generator, QueueMode queue_mode,
+                         const Type *output_type_constraint) noexcept;
 
     static std::optional<WeakObject> weak_callback(const CallbackDefinition &callback);
     static Object retain_callback(const std::optional<WeakObject> &callback);
@@ -172,6 +178,9 @@ class HG_PYTHON_API PythonNodeDefinition {
     Object retained_invalidation_function_;
     CallbackArguments invalidation_arguments_;
     Object state_factory_;
+    std::optional<WeakObject> weak_requirement_function_;
+    Object requirement_function_;
+    const Type *output_type_constraint_{};
     std::shared_ptr<const char> identity_;
     bool schedule_on_start_;
     bool pass_time_series_values_;

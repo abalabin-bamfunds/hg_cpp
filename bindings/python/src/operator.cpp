@@ -155,11 +155,11 @@ PythonOperator PythonOperator::map_type_arguments(nb::handle arguments) const {
     auto type_map = type_map_.copy();
     for (auto index = Py_ssize_t{}; index < size; ++index) {
         const auto value = tuple ? nb::handle{PyTuple_GetItem(arguments.ptr(), index)} : arguments;
-        const auto &type = python_type_argument(value);
+        const auto parameter_index = static_cast<std::size_t>(index);
+        const auto &type = python_type_argument(value, *type_parameters_[parameter_index]);
         if (!type.is_resolved()) {
             throw std::invalid_argument{"an explicit operator type argument must be resolved"};
         }
-        const auto parameter_index = static_cast<std::size_t>(index);
         if (!type_parameters_[parameter_index]->match(type, type_map)) {
             auto parameter_name = std::string{};
             type_parameters_[parameter_index]->format_name(parameter_name);

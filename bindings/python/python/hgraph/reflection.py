@@ -1,0 +1,460 @@
+"""Reflection helpers for Python graph schemas."""
+
+from dataclasses import InitVar, _FIELD_CLASSVAR, _FIELD_INITVAR, is_dataclass
+from inspect import Signature, getattr_static, signature
+from types import MappingProxyType, UnionType
+from typing import Annotated, Any, Mapping, NamedTuple, Optional, Union, get_args, get_origin, get_type_hints
+from weakref import WeakKeyDictionary
+
+from ._hg import _Type, WiringPoint as _WiringPoint, _wiring_point_type
+
+
+class _DataclassSchema:
+    __slots__ = (
+        "fields",
+        "time_series_fields",
+        "time_series_schema",
+        "constructor_signature",
+        "constructor_annotations",
+    )
+
+    def __init__(
+        self,
+        fields: dict[str, Any],
+        time_series_fields: dict[str, _Type],
+        time_series_schema: _Type,
+        constructor_signature: Signature,
+        constructor_annotations: dict[str, Any],
+    ) -> None:
+        self.fields = fields
+        self.time_series_fields = time_series_fields
+        self.time_series_schema = time_series_schema
+        self.constructor_signature = constructor_signature
+        self.constructor_annotations = constructor_annotations
+
+
+_dataclass_schemas: WeakKeyDictionary[type, _DataclassSchema] = WeakKeyDictionary()
+_generic_dataclass_schemas: dict[Any, _DataclassSchema] = {}
+_generic_dataclass_schema_templates: WeakKeyDictionary[type, _Type] = WeakKeyDictionary()
+_time_series_bundle_schemas: dict[_Type, _DataclassSchema] = {}
+
+
+def _clear_python_schema_caches() -> None:
+    _dataclass_schemas.clear()
+    _generic_dataclass_schemas.clear()
+    _generic_dataclass_schema_templates.clear()
+    _time_series_bundle_schemas.clear()
+
+
+class ParsedSignature(NamedTuple):
+    """Native-normalized inputs and output for a Python node or graph definition."""
+
+    input_types: Mapping[str, _Type]
+    output_type: _Type | None
+
+
+def parsed_signature(definition: Any) -> ParsedSignature:
+    """Return a definition's native signature, including generic specialization."""
+    native_definition = getattr(definition, "_native_definition", None)
+    if native_definition is None:
+        raise TypeError("parsed_signature requires a Python node or graph definition")
+
+    from . import _native_type, _parsed_signature
+
+    type_parameters = tuple(_native_type(parameter) for parameter in getattr(definition, "_type_parameters", ()))
+    type_arguments = tuple(getattr(definition, "_type_arguments", ()))
+    inputs, output = _parsed_signature(native_definition, type_parameters, type_arguments)
+    return ParsedSignature(MappingProxyType(dict(inputs)), output)
+
+
+def _substitute_typevars(annotation: Any, substitutions: dict[Any, Any]) -> Any:
+    try:
+        if annotation in substitutions:
+            return substitutions[annotation]
+    except TypeError:
+        pass
+    if isinstance(annotation, InitVar):
+        return InitVar[_substitute_typevars(annotation.type, substitutions)]
+
+    origin = get_origin(annotation)
+    arguments = get_args(annotation)
+    if not arguments:
+        return annotation
+
+    resolved = tuple(_substitute_typevars(argument, substitutions) for argument in arguments)
+    if resolved == arguments:
+        return annotation
+    if origin is Annotated:
+        return Annotated[resolved[0], *resolved[1:]]
+    if origin is Union or origin is UnionType:
+        return Union[resolved]
+    try:
+        return origin[resolved[0] if len(resolved) == 1 else resolved]
+    except TypeError as error:
+        raise TypeError(f"cannot substitute type variables in annotation {annotation!r}") from error
+
+
+def _time_series_field_type(annotation: Any, native_type: _Type) -> _Type:
+    if native_type.is_time_series:
+        return native_type
+
+    from . import _native_type, _time_series_type
+
+    if native_type.accepts_absent_scalar:
+        while get_origin(annotation) is Annotated:
+            annotation = get_args(annotation)[0]
+        arguments = get_args(annotation)
+        annotation = next(argument for argument in arguments if argument is not type(None))
+        native_type = _native_type(annotation)
+    return _time_series_type(native_type)
+
+
+def _dataclass_schema(cls: Any) -> _DataclassSchema:
+    origin = get_origin(cls)
+    if origin is None:
+        origin = cls
+        cached = _dataclass_schemas.get(origin)
+        substitutions = {}
+        template_arguments = ()
+    else:
+        cached = _generic_dataclass_schemas.get(cls)
+        parameters = tuple(getattr(origin, "__parameters__", ()))
+        arguments = get_args(cls)
+        if not is_dataclass(origin) or len(parameters) != len(arguments):
+            raise TypeError("dataclass schema discovery requires a fully parameterized dataclass type")
+        substitutions = dict(zip(parameters, arguments))
+        template_arguments = tuple(arguments)
+    if cached is not None:
+        return cached
+    if not isinstance(origin, type) or not is_dataclass(origin):
+        raise TypeError("dataclass schema discovery requires a dataclass type")
+    parameters = tuple(getattr(origin, "__parameters__", ()))
+    if parameters and not substitutions:
+        raise TypeError(f"generic dataclass {origin.__qualname__} requires concrete type arguments")
+
+    from . import (
+        _make_schema,
+        _native_type,
+        _python_dataclass_schema,
+        _register_python_dataclass_schema,
+        _type_accepts,
+    )
+
+    if template_arguments:
+        _native_type(cls)
+
+    try:
+        annotations = get_type_hints(origin, include_extras=True, localns={origin.__name__: origin})
+    except (NameError, TypeError) as error:
+        raise TypeError(f"dataclass field annotations for {origin.__qualname__} must resolve") from error
+
+    dataclass_bases = [base for base in origin.__bases__ if base is not object and is_dataclass(base)]
+    if len(dataclass_bases) == 1:
+        dataclass_base = dataclass_bases[0]
+        base_annotation = next(
+            (base for base in origin.__dict__.get("__orig_bases__", ()) if get_origin(base) is dataclass_base),
+            dataclass_base,
+        )
+        base_annotation = _substitute_typevars(base_annotation, substitutions)
+        base_schema = _dataclass_schema(base_annotation)
+        base_scalar = _python_dataclass_schema(_native_type(base_annotation))
+        if base_scalar is None:
+            raise TypeError("a dataclass base must have a native schema")
+        base_time_series = base_schema.time_series_schema
+        field_types = dict(base_schema.fields)
+        time_series_fields = dict(base_schema.time_series_fields)
+    else:
+        base_schema = None
+        base_scalar = None
+        base_time_series = None
+        field_types = {}
+        time_series_fields = {}
+
+    native_fields = []
+    declared_fields = origin.__dict__.get("__annotations__", {})
+    if len(dataclass_bases) == 1:
+        declared_fields = (name for name in declared_fields if name in origin.__dataclass_fields__)
+    else:
+        declared_fields = origin.__dataclass_fields__
+    for name in declared_fields:
+        field = origin.__dataclass_fields__[name]
+        if field._field_type is _FIELD_CLASSVAR:
+            continue
+
+        annotation = _substitute_typevars(annotations.get(name, field.type), substitutions)
+        if field._field_type is _FIELD_INITVAR:
+            if not hasattr(type(getattr_static(origin, name, None)), "__get__"):
+                continue
+            if not isinstance(annotation, InitVar):
+                raise TypeError(f"dataclass InitVar field {name!r} has an unsupported annotation")
+            annotation = annotation.type
+
+        native_type = _native_type(annotation)
+        if not isinstance(native_type, _Type):
+            raise TypeError(f"dataclass field {name!r} must have a scalar or time-series annotation")
+        field_types[name] = annotation
+        time_series_fields[name] = _time_series_field_type(annotation, native_type)
+        native_fields.append((name, native_type))
+
+    if base_schema is not None:
+        for name in origin.__dict__.get("__annotations__", {}):
+            if name not in base_schema.fields or name not in field_types:
+                continue
+
+            base_type = _native_type(base_schema.fields[name])
+            field_type = _native_type(field_types[name])
+            widens_optional_field = not base_type.accepts_absent_scalar and field_type.accepts_absent_scalar
+            if _type_accepts(base_type, field_type) and not widens_optional_field:
+                continue
+
+            base_scalar = None
+            base_time_series = None
+            native_fields = [(name, _native_type(annotation)) for name, annotation in field_types.items()]
+            break
+
+    qualified_name = f"{origin.__module__}.{origin.__qualname__}"
+    if template_arguments:
+        qualified_name += f"[{', '.join(map(repr, template_arguments))}]"
+    schema_template = _generic_dataclass_schema_templates.get(origin) if template_arguments else None
+    scalar_schema, time_series_schema = _make_schema(
+        qualified_name,
+        qualified_name,
+        base_scalar,
+        base_time_series,
+        native_fields,
+        [_native_type(argument) for argument in template_arguments],
+        schema_template,
+    )
+    _register_python_dataclass_schema(_native_type(cls), scalar_schema)
+    if template_arguments and schema_template is None:
+        _generic_dataclass_schema_templates[origin] = time_series_schema
+    try:
+        constructor_annotations = get_type_hints(
+            origin.__init__, include_extras=True, localns={origin.__name__: origin}
+        )
+        constructor_annotations = {
+            name: _substitute_typevars(annotation, substitutions)
+            for name, annotation in constructor_annotations.items()
+        }
+    except (NameError, TypeError):
+        constructor_annotations = {}
+    result = _DataclassSchema(
+        field_types, time_series_fields, time_series_schema, signature(origin), constructor_annotations
+    )
+    if template_arguments:
+        _generic_dataclass_schemas[cls] = result
+    else:
+        _dataclass_schemas[origin] = result
+    return result
+
+
+def _register_time_series_bundle_type(time_series_type: _Type, schema: _DataclassSchema) -> None:
+    _time_series_bundle_schemas[time_series_type] = schema
+
+
+def _constructor_arguments(
+    cls: type, positional_count: int, keyword_names: list[str]
+) -> tuple[str | None, list[Any | None]]:
+    """Bind once and return constructor parameter annotations in supplied argument order."""
+    schema = _dataclass_schema(cls)
+    signature = schema.constructor_signature
+    supplied = [object() for _ in range(positional_count + len(keyword_names))]
+    try:
+        bound = signature.bind(*supplied[:positional_count], **dict(zip(keyword_names, supplied[positional_count:])))
+    except TypeError as error:
+        return str(error), []
+
+    annotations: dict[int, Any | None] = {}
+    for name, value in bound.arguments.items():
+        parameter = signature.parameters[name]
+        annotation = schema.constructor_annotations.get(name, parameter.annotation)
+        if isinstance(annotation, InitVar):
+            annotation = annotation.type
+        if annotation is Signature.empty or annotation is Any:
+            annotation = None
+        if isinstance(annotation, str):
+            return f"constructor annotation for {name!r} must resolve", []
+
+        if parameter.kind is parameter.VAR_POSITIONAL:
+            annotations.update((id(item), annotation) for item in value)
+        elif parameter.kind is parameter.VAR_KEYWORD:
+            annotations.update((id(item), annotation) for item in value.values())
+        else:
+            annotations[id(value)] = annotation
+
+    return None, [annotations.get(id(value)) for value in supplied]
+
+
+def _make_dataclass_constructor(cls: type, positional_count: int, keyword_names: list[str]):
+    """Create the fixed callback used by a wired dataclass constructor node."""
+
+    def construct(*values: Any) -> Any:
+        return cls(*values[:positional_count], **dict(zip(keyword_names, values[positional_count:])))
+
+    return construct
+
+
+def _conversion_binding_error(cls: type, field_names: list[str]) -> str | None:
+    """Validate conversion from a complete dataclass TSB using its constructor signature."""
+    origin = get_origin(cls) or cls
+    try:
+        schema = _dataclass_schema(cls)
+        schema.constructor_signature.bind(**dict.fromkeys(field_names))
+    except TypeError as error:
+        return str(error)
+
+    if tuple(field_names) != tuple(schema.time_series_fields):
+        return "the source TSB fields do not match the dataclass fields"
+
+    for name, field in origin.__dataclass_fields__.items():
+        if name not in schema.fields:
+            continue
+        if field._field_type is _FIELD_INITVAR:
+            return f"convert does not support descriptor-backed InitVar field {name!r}"
+        if not field.init:
+            return f"convert does not support dataclass field {name!r} with init=False"
+
+    return None
+
+
+def fields(value: Any) -> dict[str, Any]:
+    """Return scalar fields or time-series fields for a declared schema."""
+    if isinstance(value, type):
+        native_schema = value.__dict__.get("_native_schema")
+        if isinstance(native_schema, _Type):
+            return {name: _schema_field_type(field) for name, field in native_schema.fields.items()}
+
+    if is_dataclass(get_origin(value) or value):
+        return dict(_dataclass_schema(value).fields)
+
+    if isinstance(value, (_Type, _WiringPoint)):
+        descriptor = _type_descriptor(value)
+        if descriptor.is_tsb:
+            schema = _time_series_bundle_schemas.get(descriptor)
+            if schema is not None:
+                return dict(schema.time_series_fields)
+            return dict(descriptor.fields)
+
+        if isinstance(value, _Type) and not descriptor.is_time_series:
+            return {name: _schema_field_type(field) for name, field in descriptor.fields.items()}
+
+        if descriptor.is_ts:
+            scalar = descriptor.scalar_type
+            native_schema = getattr(scalar, "_native_schema", None)
+            if isinstance(native_schema, _Type):
+                import hgraph
+
+                return {
+                    name: field if field.is_time_series else hgraph.TS[field.python_type]
+                    for name, field in native_schema.fields.items()
+                }
+
+            if is_dataclass(get_origin(scalar) or scalar):
+                return dict(_dataclass_schema(scalar).time_series_fields)
+
+    raise TypeError("fields requires a dataclass, scalar schema, or TSB type")
+
+
+def _schema_field_type(field: _Type) -> Any:
+    if field.is_time_series:
+        return field
+    python_type = field.python_type
+    return Optional[python_type] if field.accepts_absent_scalar else python_type
+
+
+def _type_descriptor(value: Any) -> _Type:
+    if isinstance(value, _WiringPoint):
+        return _wiring_point_type(value)
+    if isinstance(value, _Type):
+        return value
+    raise TypeError(f"{value!r} is not a native type or live wiring point")
+
+
+def resolved_type(value: Any) -> _Type:
+    """Return the comparable native type for a resolved type or live wiring point."""
+    descriptor = _type_descriptor(value)
+    if not descriptor.is_resolved:
+        raise TypeError(f"{value!r} does not have a resolved type")
+    return descriptor
+
+
+def scalar_type(value: Any) -> Any:
+    """Return the Python scalar payload type of a ``TS`` or ``TSS`` type."""
+    scalar = _type_descriptor(value).scalar_type_descriptor
+    if scalar.is_type_variable:
+        from . import _python_type_variable
+
+        annotation = _python_type_variable(scalar)
+        if annotation is not None:
+            return annotation
+    return scalar.python_type
+
+
+def key_type(value: Any) -> Any:
+    """Return the Python key scalar type of a ``TSD`` type."""
+    key = _type_descriptor(value).key_type_descriptor
+    if key.is_type_variable:
+        from . import _python_type_variable
+
+        annotation = _python_type_variable(key)
+        if annotation is not None:
+            return annotation
+    return key.python_type
+
+
+def value_type(value: Any) -> _Type:
+    """Return the value time-series type of a ``TSD`` type, preserving references."""
+    return _type_descriptor(value).value_type
+
+
+def schema_type(value: Any) -> _Type:
+    """Return the schema type behind a ``TSB`` type."""
+    return _type_descriptor(value).schema_type
+
+
+def element_type(value: Any) -> _Type:
+    """Return the element time-series type of a ``TSL`` type."""
+    return _type_descriptor(value).element_type
+
+
+def size(value: Any) -> int:
+    """Return the fixed element count of a ``TSL`` type."""
+    return _type_descriptor(value).size
+
+
+def dereference(value: Any) -> _Type:
+    """Remove one ``REF`` wrapper, leaving non-reference types unchanged."""
+    descriptor = _type_descriptor(value)
+    return descriptor.target_type if descriptor.is_ref else descriptor
+
+
+def is_reference(value: Any) -> bool:
+    return _type_descriptor(value).is_ref
+
+
+def is_ts(value: Any) -> bool:
+    return _type_descriptor(value).is_ts
+
+
+def is_tsd(value: Any) -> bool:
+    return _type_descriptor(value).is_tsd
+
+
+def is_tsl(value: Any) -> bool:
+    return _type_descriptor(value).is_tsl
+
+
+def is_tss(value: Any) -> bool:
+    return _type_descriptor(value).is_tss
+
+
+def is_bundle(value: Any) -> bool:
+    return _type_descriptor(value).is_tsb
+
+
+def operator_overloads(operator: Any) -> tuple[Any, ...]:
+    """Return the registered Python implementations of an operator."""
+    implementations = getattr(operator, "_implementations", None)
+    if implementations is None:
+        raise TypeError(f"{operator!r} is not a Python operator definition")
+    return tuple(implementations)

@@ -2,6 +2,7 @@
 #include <hg/service_catalogue.hpp>
 
 #include <hg/graph/details/service_instance_registry.hpp>
+#include <hg/graph/details/normalized_wiring_arguments.hpp>
 #include <hg/graph/details/wiring_record.hpp>
 #include <hg/graph/details/variadic_wiring_record.hpp>
 #include <hg/graph/context.hpp>
@@ -494,6 +495,19 @@ std::optional<WiringPoint> GraphWiring::invoke_resolved(const WiringTemplate &wi
     }
 
     auto signature = std::move(resolution.signature);
+    auto resolved_arguments = std::optional<details::NormalizedWiringArguments>{};
+    if (std::ranges::any_of(arguments, &WiringArgument::is_untyped_absent_scalar)) {
+        resolved_arguments.emplace();
+        resolved_arguments->arguments.reserve(arguments.size());
+        for (const auto &argument : arguments) {
+            resolved_arguments->arguments.emplace_back(argument);
+        }
+        resolved_arguments->descriptors.assign(descriptors.begin(), descriptors.end());
+        resolved_arguments->resolve_untyped_absent_scalars(wiring_template.signature(), signature);
+        arguments = resolved_arguments->arguments;
+        descriptors = resolved_arguments->descriptors;
+    }
+
     const auto *expected_output = signature.output;
     const auto *declared_output = wiring_template.signature().output();
     const auto infer_output = resolution.infer_output;

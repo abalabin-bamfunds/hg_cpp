@@ -16,9 +16,10 @@ and time queries along with its current value:
 | Current scalar value | `input.value` | `*input` or `input.value()` |
 | Current update | `input.delta_value` | Type-specific change access |
 
-Check validity before reading an optional input, even when `modified` is true.
-On an unchanged valid scalar, current value access still returns its retained
-value; delta access has no new scalar update.
+In Python, `.value` returns `None` for an invalid input, including an invalid
+collection or reference. Check `.valid` when validity determines the calculation.
+C++ value access requires a valid input. On an unchanged valid scalar, current
+value access still returns its retained value; delta access has no new scalar update.
 
 Views, lazy values, and iterators expire when the callback returns. Materialize an
 owning copy before storing data outside it. In Python, collection views provide `copy()`

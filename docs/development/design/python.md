@@ -86,22 +86,71 @@ def forward(value: SERIES) -> SERIES:
 ```
 
 A whole-time-series TypeVar captures the complete resolved type, including its
-root guarantee, so repeated occurrences require that same type.
+root guarantee, so repeated occurrences require that same type. A concrete
+time-series bound or alternatives restrict the accepted category and component
+types. For example, `TypeVar("BUNDLE", bound=TSB[TS_SCHEMA])` accepts bundles
+with different schemas and rejects `TS[int]`.
+
+A TypeVar bounded or constrained by `@schema` declarations represents a schema.
+Use it inside `TSB[S]` or as a generic schema argument. Matching uses schema
+identity and inheritance, with the same native type map as scalar and
+whole-time-series variables.
 
 TypeVar identity determines which occurrences share a type mapping. Names are
 descriptive only, so separate TypeVar objects with the same name remain
 independent. `hgraph.TimeSeries` is a typing marker for the TypeVar bound; it is not
 a value annotation.
 
-Specialize a generic graph with its fully resolved input types. The resulting
-graph definition can be called from normal wiring and passed to `run_graph`:
+For a Python generic function, explicit specialization follows its
+`__type_params__` declaration order, including variables used only in the
+output:
+
+```python
+@hgraph.graph
+def select[VALUE, KEY](key: hgraph.TS[KEY], value: hgraph.TS[VALUE]) -> hgraph.TS[KEY]:
+    return key
+
+specialized = select[str, int]
+```
+
+Specialization supplies mappings to the native type resolver. Argument matching
+checks those mappings during wiring.
+
+A graph declared with ordinary `TypeVar` annotations retains specialization by
+its fully resolved input types. Either form produces a graph definition that
+can be called from normal wiring and passed to `run_graph`:
 
 ```python
 specialized = graph[hgraph.TS[int], hgraph.TSD[int, hgraph.TS[str]]]
 ```
 
+`type[T]` declares a scalar parameter whose value identifies a resolved graph
+type. It uses native `TypeOf<T>` matching. An explicit type value contributes
+type mappings and must agree with other arguments and specialization.
+`type[TS[T]]` follows the same rules for a complete time series type.
+
+Declare `= hgraph.AUTO_RESOLVE` so callers can omit a type-valued parameter.
+Native wiring resolves its value from other arguments, specialization, or a
+declared native variable resolver. Failure to resolve its type is a wiring
+error. Graph bodies and node callbacks receive the Python type annotation:
+for example, `int` for a scalar type or `hgraph.TS[int]` for a time series type.
+See [native type-valued scalars](type-system.md#types-passed-as-scalars).
+
+`TS[type[T]]` carries the actual type descriptor on each tick. Wiring resolves
+`T`, and publication checks each value against that fixed declaration. Python
+callbacks receive the corresponding type or annotation. Type-valued schema
+fields follow the same conversion rules.
+
+Python scalar defaults, including type-valued defaults, are registered in native
+node and graph signatures. They apply when native overload selection or a
+higher-order operator calls the definition. Defaults for explicit time-series
+parameters and unresolved optional scalars such as `value: T | None = None`
+remain handled by the Python argument binder. Supply those arguments explicitly
+through native higher-order calls.
+
 `hgraph.operators` is the shared namespace for engine and library operators,
-including higher-order graph operators. Native operators use C++ overload
+including higher-order graph operators. Python exports `add` and `default` under
+those names; the latter binds the C++ `default_` operator. Native operators use C++ overload
 resolution for both explicit calls and wiring-point special methods.
 Wiring-point arithmetic and comparison methods call the native operators and
 preserve operand order. See the [standard library](library.md) for supported
@@ -169,6 +218,22 @@ and an explicit named argument overrides it. Context parameters are keyword-only
 Python wiring call sites. The binding captures the caller frame at `__enter__` and
 compares local names and values before and after the `as` assignment to identify the
 name. Ambiguous changed aliases fail during graph construction.
+
+`CONTEXT[T] = None` requests the current scalar value of a required context;
+`CONTEXT[T | None] = None` permits a missing context. The default `None` is the
+injection marker. Native name lookup and input validity determine binding and
+availability. An incompatible nearest binding is an error even for an optional
+context. Explicit `CONTEXT[TS[T]]` parameters retain input-view access.
+Graph functions forward scalar contexts as time-series dependencies; they do
+not read their runtime values during wiring.
+Scalar context parameters are supported by `@node`, `@compute_node`, and graph
+functions. Source, generator, and queue declarations reject them.
+
+Python context-manager values are entered around the evaluation callback in
+parameter order and exited in reverse order. Normal Python exception cleanup
+and suppression rules apply. The callback receives its original argument, not
+the result of `__enter__`. Activation does not cover wiring or lifecycle
+callbacks. Definitions without scalar contexts use their ordinary callback path.
 
 Node and graph functions accept positional and named arguments according to
 their Python signatures, including positional-only, keyword-only, `*args`, and
@@ -548,8 +613,122 @@ when using them as graph scalars. String and schema conversion reuse Python obje
 native storage through the conversion cache described below. A native bundle
 can therefore return the original published Python instance. Attribute hooks
 run when conversion accesses fields; reading a cached instance does not repeat
-conversion. Standard `dataclass(frozen=True)` schema declarations are supported;
+conversion. Dataclasses decorated with `@schema` can use `frozen=True`;
 native reconstruction initializes their fields without ordinary assignment.
+
+## Python dataclass scalars
+
+A standard dataclass is a scalar type that retains the Python instance.
+Forwarding `TS[Model]` preserves object identity, descriptors, frozen behavior,
+and Python inheritance. An explicit `@schema` declaration takes precedence and
+keeps the native Bundle storage contract described above.
+
+`TSB[Model]` lifts readable dataclass fields into time series. Discovery uses
+dataclass field order and inherited field selection. It includes stored fields,
+including `init=False`, and descriptor-backed `InitVar[T]` fields as `T`.
+It excludes `ClassVar` and ordinary `InitVar` declarations. Discovery inspects
+descriptors without evaluating them and does not modify the dataclass.
+
+`hgraph.reflection.fields(Model)` returns scalar field annotations;
+`hgraph.reflection.fields(TSB[Model])` returns their time-series annotations.
+`hgraph.reflection.resolved_type` accepts a resolved native type or a live wiring
+point. The module exposes collection component types, fixed TSL size, reference
+dereferencing and category predicates, and registered Python operator overloads.
+Collection reflection preserves contained reference wrappers.
+`parsed_signature(definition)` exposes the native-normalized input types and output,
+retaining unresolved variables, inferred guarantees, and explicit specialization.
+`inspect.signature` retains Python annotations. `schema_type(TSB[Schema])` returns
+the native schema independently of the bundle's guarantee.
+The Python-owned scalar descriptor retains the readable native `Schema`.
+`PythonScalarConversions::python_dataclass_schema` discovers it lazily during
+wiring with the GIL held and resolves its variables through the native type
+map. It returns null for non-dataclass scalars. Dataclass field inference reads
+the native schema; Python properties retain annotation-based inference.
+
+Registration and forwarding do not discover fields. A dataclass can therefore
+pass through `TS[Model]` even when HG cannot lift its field annotations. Schema
+discovery, field reflection, and TSB lifting require supported annotations.
+Constructor signatures and Python annotations are cached separately from the
+native schema and Python instance storage.
+
+### Generic dataclasses
+
+Parameterized dataclasses retain their original Python class and object
+identity. Their native scalar descriptors distinguish the declared type
+arguments. `TS[Box[int]]` and `TS[Box[str]]` are distinct types even though Python
+constructs both values as instances of `Box`.
+
+Generic matching binds arguments through the native type map. Repeated
+variables must agree, and declared bounds or alternatives constrain each
+argument. `TSB[Box[T]]` substitutes `T` in field annotations and shares the
+declaration identity used by concrete aliases such as `TSB[Box[int]]`.
+Reflection, construction, and ordinary-field conversion preserve those
+substitutions. As with native generic schemas, type arguments cannot carry
+annotation modifiers such as `Optional` or input guarantees.
+
+Top-level graph inputs supply concrete types. HG does not recover erased
+generic arguments from Python instances; frozen instances need not retain a
+`__orig_class__` attribute.
+
+### Construction
+
+`hgraph.operators.combine[TS[Model]](*args, **kwargs)` constructs a Python
+instance from constructor arguments. Wiring binds arguments against
+`inspect.signature(Model)` and validates supplied values against resolved
+constructor annotations. It accepts scalar and scalar-valued time-series
+arguments, including heterogeneous positional arguments.
+
+Constructor arguments and readable fields have separate roles:
+
+```python
+from dataclasses import InitVar, dataclass, field
+
+from hgraph import TS, graph, run_graph
+from hgraph.operators import combine
+
+@dataclass(frozen=True)
+class Amount:
+    raw: InitVar[int]
+    value: int = field(init=False)
+
+    def __post_init__(self, raw):
+        object.__setattr__(self, "value", raw * 2)
+
+@graph
+def doubled(raw: TS[int]) -> TS[Amount]:
+    return combine[TS[Amount]](raw=raw)
+
+assert run_graph(doubled, [2, 5]) == [Amount(2), Amount(5)]
+```
+
+`TSB[Amount]` contains `value`; construction accepts `raw`. A custom constructor
+controls which arguments it accepts, including names of fields declared
+`init=False`. Positional-only and keyword-only parameters follow Python rules.
+
+Each evaluation calls the class normally. The generated dataclass `__init__`
+calls `__post_init__`; a custom constructor controls its own initialization.
+Omitted arguments remain omitted so Python applies defaults and calls default
+factories for each instance. An omitted computed override remains computed;
+an explicit override reaches the constructor.
+
+An explicit scalar `None` supplies native absence and overrides a constructor
+default. Native binding determines its type from the destination declaration,
+schema, or other arguments; absence supplies no type mappings. Required
+destinations and ambiguous overloads fail during wiring.
+
+A supplied invalid time series prevents construction until all supplied time
+series are valid. It does not select a constructor default. Construction with
+only scalar arguments, or no arguments, evaluates once at graph start.
+
+`hgraph.operators.convert[TS[Model]](bundle)` passes the complete readable field
+set to the constructor as keyword arguments. This conversion currently requires
+stored `init=True` fields with scalar-valued time series and a constructor that
+accepts those names. It rejects descriptor-backed InitVars, stored `init=False`
+fields, and missing required constructor arguments during wiring. These
+restrictions do not prevent schema discovery or forwarding existing instances.
+
+Argument binding and type matching occur during wiring. Evaluation uses the
+normal Python node evaluator to read values and call the constructor.
 
 ## Python nodes
 
@@ -604,6 +783,9 @@ the node publishes changes only by returning a delta. A lifecycle callback can
 request the same view by selecting the `output` parameter by name. `@generator`
 rejects `hgraph.Output` because its function parameters remain in the generator
 frame between callback invocations.
+`TSB_OUT[Schema] = None` requests the same retained output view with a bundle type
+constraint. Native resolution matches it against the resolved node result, binding
+variables that appear only in the injection before validating the constraint.
 `EvaluationClock.evaluation_time` exposes the evaluation time. `EvaluationClock.now`
 exposes the current time for the engine mode: evaluation time in simulation mode
 and wall-clock time in real-time mode. Both are Python `datetime` values.
@@ -620,7 +802,8 @@ scheduling; `EvaluationClock` alone does not. `@source_node` can use
 `Scheduler` to schedule its evaluation callback. `@generator` uses yielded
 times and rejects `Scheduler`.
 
-`State[T]` calls the zero-argument callable or class `T` once on the first
+`STATE[T]` and `State[T]` name the same injection. It calls the zero-argument
+callable or class `T` once on the first
 invocation of each runtime node. The callback receives that object directly.
 Each runtime node, including nodes in nested branches and separate graph runs,
 has independent state. A node can declare at most one `State[T]` parameter.
@@ -689,6 +872,9 @@ destroys a new runtime graph.
 An input view exposes `valid`, `modified`, `last_modified_time`, `value`, and
 `delta_value`. Change queries follow the [node input API](node-api.md#complete-time-series-access).
 `last_modified_time` is a Python `datetime` mapped from the engine update time.
+An invalid view's `.value` returns `None` for every time-series shape, including
+references and retained node outputs. Access checks the callback lifetime first.
+Valid collection values remain read-only views.
 Input views and their lazy values, change views, and
 iterators expire when the callback returns.
 
@@ -843,6 +1029,15 @@ defines scalar compatibility, including multiple inheritance; a derived value
 retains its actual Python object when stored through a base annotation. Existing
 built-in mappings and explicit extension registrations take precedence during
 type inference.
+
+Parameterized Python classes retain their origin class and declared arguments
+in the native scalar descriptor. Matching and inference use the native type
+map; generic arguments are invariant. An instance's erased arguments come from
+the declared annotation. Conversion validates its class without inspecting its
+contents. This also applies to aliases supplied by a class's `__class_getitem__`
+without a `typing.Generic` base. Dataclass schema discovery remains separate
+from object storage.
+
 Python `None` remains a sentinel for no output change and skipped test-input
 updates, not a Python-object scalar value.
 
@@ -1013,10 +1208,29 @@ point. `hgraph.operators.feedback` aliases `hgraph.feedback`. Both forms use the
 [public contract](../../user/reference/sources.md#feedback) defines types, timing, and
 lifetime.
 
+## Python wiring requirements
+
+Python node and graph decorators register `requires=` through the native
+`WiringTemplate::requirement(WiringArguments)` hook. The callback reads native scalar
+values or resolved input types by parameter name and type mappings by variable.
+It accepts with `True` and rejects with `False` or a diagnostic string.
+
+The callback receives a borrowed view that expires on exit, including exception
+exit. It reads the original `WiringArguments` so native scalar-read tracking and
+lazy variable resolvers remain active. Type descriptors obtained from the view own any retained
+type mappings independently of its callback lifetime. Python callback ownership follows
+the existing definition and compiled-template lifetime rules.
+
 ## Higher-order graphs
 
 `map`, `mesh`, `switch_`, and `reduce` accept decorated Python graph definitions and use
-the engine's normal C++ implementations.
+the engine's normal C++ implementations. `map`, `mesh`, and `switch_` also accept
+ordinary callables. Native boundary inference supplies their input types; wiring
+the body determines the output. The binding retains callable captures through
+deferred compilation without adding runtime adapter nodes. An explicit `-> None`
+annotation declares a sink. Pass a time-series point from the enclosing graph as a
+branch argument with `pass_through(point)` when each branch shares it. Scalar, node,
+and graph closure captures remain available.
 
 ```python
 @hgraph.graph

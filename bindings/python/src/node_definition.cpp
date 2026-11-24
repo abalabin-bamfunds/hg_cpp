@@ -2,6 +2,7 @@
 #include <hg/python/gil.hpp>
 
 #include "delta.hpp"
+#include "python_requirement.hpp"
 #include "python_queue.hpp"
 
 #include <hg/graph/runtime_graph.hpp>
@@ -20,6 +21,7 @@
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/type/time_series_window_type.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <nanobind/stl/string.h>
@@ -627,12 +629,14 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
                                            CallbackDefinition evaluation, CallbackDefinition start,
                                            CallbackDefinition stop, CallbackDefinition invalidation,
                                            nanobind::handle state_factory, bool deduplicate_wiring,
-                                           bool generator, QueueMode queue_mode)
+                                           bool generator, QueueMode queue_mode, nanobind::handle requirement,
+                                           const Type *output_type_constraint)
     : signature_{std::move(signature)}, weak_function_{weak_callback(evaluation)},
       weak_start_function_{weak_callback(start)}, weak_stop_function_{weak_callback(stop)},
       weak_invalidation_function_{weak_callback(invalidation)}, identity_{std::make_shared<const char>()},
       schedule_on_start_{schedule_on_start}, pass_time_series_values_{pass_time_series_values},
-      deduplicate_wiring_{deduplicate_wiring}, generator_{generator}, queue_mode_{queue_mode} {
+      deduplicate_wiring_{deduplicate_wiring}, generator_{generator}, queue_mode_{queue_mode},
+      output_type_constraint_{output_type_constraint} {
     if (signature_ == nullptr) {
         throw std::invalid_argument{"a Python node requires a signature"};
     }
@@ -640,6 +644,12 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
         if (callback->function.ptr() != nullptr && !PyCallable_Check(callback->function.ptr())) {
             throw std::invalid_argument{"a Python node callback must be callable"};
         }
+    }
+    if (requirement.ptr() != nullptr && !requirement.is_none()) {
+        if (!PyCallable_Check(requirement.ptr())) {
+            throw std::invalid_argument{"a Python wiring requirement must be callable"};
+        }
+        weak_requirement_function_ = WeakObject{requirement};
     }
     evaluation_arguments_ = std::move(evaluation.arguments);
     start_arguments_ = std::move(start.arguments);
@@ -671,16 +681,18 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
                                            CallbackArguments start_arguments, Object stop_function,
                                            CallbackArguments stop_arguments, Object invalidation_function,
                                            CallbackArguments invalidation_arguments, Object state_factory,
-                                           bool deduplicate_wiring, bool generator, QueueMode queue_mode) noexcept
+                                           bool deduplicate_wiring, Object requirement, bool generator,
+                                           QueueMode queue_mode, const Type *output_type_constraint) noexcept
     : signature_{std::move(signature)}, retained_function_{std::move(function)},
       evaluation_arguments_{std::move(evaluation_arguments)},
       retained_start_function_{std::move(start_function)}, start_arguments_{std::move(start_arguments)},
       retained_stop_function_{std::move(stop_function)}, stop_arguments_{std::move(stop_arguments)},
       retained_invalidation_function_{std::move(invalidation_function)},
       invalidation_arguments_{std::move(invalidation_arguments)}, state_factory_{std::move(state_factory)},
+      requirement_function_{std::move(requirement)},
       identity_{std::move(identity)}, schedule_on_start_{schedule_on_start},
       pass_time_series_values_{pass_time_series_values}, deduplicate_wiring_{deduplicate_wiring},
-      generator_{generator}, queue_mode_{queue_mode} {}
+      generator_{generator}, queue_mode_{queue_mode}, output_type_constraint_{output_type_constraint} {}
 
 PythonNodeDefinition PythonNodeDefinition::retain_function() const {
     return PythonNodeDefinition{signature_, identity_, schedule_on_start_, retain_callback(weak_function_),
@@ -688,7 +700,37 @@ PythonNodeDefinition PythonNodeDefinition::retain_function() const {
                                 retain_callback(weak_start_function_), start_arguments_,
                                 retain_callback(weak_stop_function_), stop_arguments_,
                                 retain_callback(weak_invalidation_function_), invalidation_arguments_,
-                                state_factory_, deduplicate_wiring_, generator_, queue_mode_};
+                                state_factory_, deduplicate_wiring_,
+                                weak_requirement_function_ ? weak_requirement_function_->lock() : requirement_function_,
+                                generator_, queue_mode_, output_type_constraint_};
+}
+
+RequirementResult PythonNodeDefinition::requirement(const WiringArguments &arguments) const {
+    if (output_type_constraint_ != nullptr) {
+        const auto *output = arguments.resolved_output_type();
+        if (output == nullptr) {
+            return reject("TSB_OUT requires a TSB node output");
+        }
+
+        auto type_map = arguments.type_map().copy();
+        if (!output_type_constraint_->match(*output, type_map)) {
+            return reject("TSB_OUT schema must match the node output schema");
+        }
+    }
+
+    if (!requirement_function_ && !weak_requirement_function_) {
+        return accept;
+    }
+    auto gil = GilScope{};
+    gil.check_error();
+    if (requirement_function_) {
+        return python_requirement(requirement_function_.get(), arguments);
+    }
+    if (weak_requirement_function_) {
+        const auto requirement = weak_requirement_function_->lock();
+        return python_requirement(requirement.get(), arguments);
+    }
+    return accept;
 }
 
 bool PythonNodeDefinition::deduplicate_wiring() const noexcept { return deduplicate_wiring_; }
@@ -752,6 +794,9 @@ PythonNodeDefinition::CompiledData PythonNodeDefinition::compile(const ResolvedS
 
     for (std::size_t index = 0; index < signature.parameters.size(); ++index) {
         const auto &parameter = signature.parameters[index];
+        if (const auto *type_scalar = type_cast<TypeScalarType>(parameter.type)) {
+            static_cast<void>(scalar_conversions().python_type_annotation(type_scalar->type(), TypeMap{}));
+        }
         const auto time_series = parameter.type->is_time_series();
 
         if (!time_series) {
@@ -760,8 +805,10 @@ PythonNodeDefinition::CompiledData PythonNodeDefinition::compile(const ResolvedS
             }
         }
 
+        const auto *wiring_type = signature_->wiring_parameter_types[index];
         auto mode = time_series ? ParameterMode::input_view : ParameterMode::scalar;
-        if (time_series && pass_time_series_values_) {
+        if (time_series &&
+            (pass_time_series_values_ || (parameter.context && wiring_type->is_scalar()))) {
             mode = ParameterMode::time_series_value;
         } else if (time_series && parameter.valid_items) {
             mode = ParameterMode::input_view_valid_items;

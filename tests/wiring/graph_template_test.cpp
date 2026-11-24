@@ -7,6 +7,7 @@
 #include <hg/operator.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/type/scalar_type.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
@@ -62,6 +63,7 @@ using OUTPUT_ONLY = TimeSeriesVariable<"GRAPH_OUTPUT_ONLY">;
 using SHARED_VALUE = ScalarVariable<"GRAPH_SHARED_VALUE">;
 using OUTPUT_KEY = ScalarVariable<"GRAPH_OUTPUT_KEY">;
 using OUTPUT_VALUE = ScalarVariable<"GRAPH_OUTPUT_VALUE">;
+using GRAPH_LABEL_VALUE = ScalarVariable<"GRAPH_LABEL_VALUE">;
 
 } // namespace
 
@@ -269,6 +271,36 @@ TEST_CASE("callable graph requirements return rejection diagnostics with graph l
     REQUIRE(accepted_wiring.nodes().size() == 1);
     REQUIRE(accepted_wiring.nodes()[0].path().parent != nullptr);
     CHECK(accepted_wiring.nodes()[0].path().parent->label.text() == "value=4");
+}
+
+TEST_CASE("callable graph labels receive resolved type arguments", "[graph_template][feature:type-system]") {
+    const auto sink = node([](In<TS<GRAPH_LABEL_VALUE>>) {});
+    const auto inspect = graph(
+        "name"_n = "inspect_type_label",
+        "label"_n = [](wp<TS<GRAPH_LABEL_VALUE>>, TypeOf<GRAPH_LABEL_VALUE> type) {
+            auto name = std::string{};
+            type.type().format_name(name);
+            return name;
+        },
+        [=](wp<TS<GRAPH_LABEL_VALUE>> input, TypeOf<GRAPH_LABEL_VALUE>) { sink(input); });
+
+    const auto check_label = [&](auto type_argument) {
+        auto wiring = GraphWiring{};
+        {
+            const auto context = WiringContext{wiring};
+            const auto input = source();
+            inspect(input, type_argument);
+        }
+
+        (void)wiring.complete_pending_wiring();
+        REQUIRE(wiring.nodes().size() == 2);
+        const auto &sink_node = wiring.nodes().back();
+        REQUIRE(sink_node.path().parent != nullptr);
+        CHECK(sink_node.path().parent->label.text() == "float");
+    };
+
+    check_label(TypeOf<GRAPH_LABEL_VALUE>{cpp_scalar_type<float>()});
+    check_label(AUTO_RESOLVE);
 }
 
 TEST_CASE("graph outputs infer output-only variables from the selected body result",

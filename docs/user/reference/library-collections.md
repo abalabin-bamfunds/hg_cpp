@@ -686,6 +686,11 @@ For nested List items in Python, use inputs annotated with `TS[tuple[T, ...]]`.
 Raw tuple arguments do not currently infer homogeneous List types through
 generic operator calls.
 
+To replace selected fields of an existing TSB during wiring, use
+`bundle.copy_with(field=replacement)`. It returns a free TSB with the same schema.
+Unchanged fields retain their wiring points, and replacements use `combine`
+validation. The original bundle and its field values are unchanged.
+
 <!-- runnable-example -->
 ::::::{tab-set}
 :sync-group: language

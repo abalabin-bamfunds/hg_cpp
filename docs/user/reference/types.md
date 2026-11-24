@@ -34,6 +34,37 @@ Removing an index changes membership; invalidating its child preserves the index
 Fixed and sparse lists have distinct types. Use a size variable in a generic
 declaration that accepts either form.
 
+## Type-valued scalars
+
+Declare a type-valued scalar with an `AUTO_RESOLVE` default when graph code or a
+node callback needs its resolved type. Callers omit that argument; wiring obtains
+its value from other arguments or specialization. A caller can supply a concrete
+type to override the default. The value remains fixed during evaluation:
+
+| Operation | Python | C++ |
+| --- | --- | --- |
+| Declare a scalar type argument | `tp: type[VALUE]` | `TypeOf<VALUE> tp` |
+| Declare a time series type argument | `tp: type[TS[VALUE]]` | `TypeOf<TS<VALUE>> tp` |
+| Supply a concrete type | `float` | `TypeOf<double>{}` |
+| Declare an inferred default | `tp: type[VALUE] = AUTO_RESOLVE` | `"tp"_n = AUTO_RESOLVE` |
+| Read the resolved type in a callback | `tp` | `tp.type()` |
+
+Python callbacks receive a Python annotation, such as `int` or `TS[int]`.
+C++ callbacks receive a `TypeOf<T>` whose `.type()` returns the native `Type`.
+An explicit type supplies generic mappings and must agree with other arguments.
+
+Every required mapping must resolve during wiring. Without a declared default,
+the caller must supply the type argument. See
+[generic graph signatures](graph-code.md#generic-signatures)
+and the [migration example](../how-to/migrate-from-hgraph.md#generic-definitions-and-type-arguments).
+
+To carry changing type values, use `TS[type[T]]` in Python or `TS<TypeOf<T>>`
+in C++. Each tick retains its actual type descriptor and must satisfy the fixed
+declaration. For example, `TS[type[Instrument]]` can publish different subclasses
+of `Instrument`. Wiring resolves `T` before evaluation; publishing a descriptor
+does not specialize or rebuild the graph. Type-valued schema fields use the same
+representation.
+
 ## Observation histories
 
 To read recent observations, use `to_window(value, period, minimum)`.

@@ -108,7 +108,7 @@ class AggregateNodeTemplate final
                 throw WiringError{"a node label function does not match its resolved signature"};
             }
 
-            return details::wiring_label(details::invoke_graph_function(label_, arguments));
+            return details::wiring_label(details::invoke_graph_function(label_, signature, arguments));
         }
     }
 

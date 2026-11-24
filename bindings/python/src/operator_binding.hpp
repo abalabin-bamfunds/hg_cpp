@@ -50,6 +50,7 @@ class PythonOperator {
 };
 
 const Type &python_type_argument(nanobind::handle value);
+const Type &python_type_argument(nanobind::handle value, const Type &expected);
 
 void bind_operators(nanobind::module_ &module);
 void register_python_object_operators();

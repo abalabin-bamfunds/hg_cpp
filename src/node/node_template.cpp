@@ -6,6 +6,7 @@
 #include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_error.hpp>
 #include <hg/scalar/scalar.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/util/scope_exit.hpp>
 
@@ -135,27 +136,45 @@ std::optional<WiringPoint> NodeTemplate::bind(GraphWiring &wiring, ResolvedSigna
     auto state_types = resolve_state_types(type_map);
     auto dynamic_inputs = dynamic_input_types(type_map);
     const auto has_output = signature.output != nullptr;
+    auto resolved_arguments = std::vector<WiringArgument>{};
+    auto binding_arguments = arguments;
+    if (std::ranges::any_of(arguments, [](const auto &argument) {
+            return &argument.type() == &auto_resolve_type();
+        })) {
+        resolved_arguments.reserve(arguments.size());
+        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+            const auto &argument = arguments[index];
+            if (&argument.type() == &auto_resolve_type()) {
+                const auto &parameter_type = type_cast<TypeScalarType>(*signature.parameters[index].type);
+                resolved_arguments.push_back(WiringArgument::type_argument(parameter_type.type()));
+            } else {
+                resolved_arguments.push_back(WiringArgument::borrow(argument));
+            }
+        }
+        binding_arguments = std::span<const WiringArgument>{resolved_arguments};
+    }
+
     const auto hash = deduplicate_wiring() && has_output
-                          ? node_hash(*this, signature, inputs, state_types, arguments)
+                          ? node_hash(*this, signature, inputs, state_types, binding_arguments)
                           : std::nullopt;
     if (hash) {
-        if (const auto existing = wiring.find_wired_node(*hash, *this, signature, inputs, state_types, arguments)) {
+        if (const auto existing =
+                wiring.find_wired_node(*hash, *this, signature, inputs, state_types, binding_arguments)) {
             return existing;
         }
     }
 
     auto scalar_values = std::vector<WiredScalar>{};
-    scalar_values.reserve(arguments.size() - inputs.size());
+    scalar_values.reserve(binding_arguments.size() - inputs.size());
     auto release_scalars = util::scope_exit{[&]() noexcept { wiring.destroy_scalars(scalar_values); }};
 
-    for (const auto &argument : arguments) {
+    for (const auto &argument : binding_arguments) {
         if (argument.is_time_series()) {
             continue;
         }
 
         if (!argument.present()) {
-            scalar_values.push_back(
-                WiredScalar{argument.scalar_runtime_type(), nullptr});
+            scalar_values.push_back(WiredScalar{argument.scalar_runtime_type(), nullptr});
             continue;
         }
 

@@ -24,7 +24,7 @@ class HG_PYTHON_API Object {
     // Drain deferred releases at Python execution boundaries while the GIL is held.
     static void drain_deferred_releases();
 
-    // Releases a new reference immediately when the GIL is held or defers it otherwise.
+    // Releases a reference while Python is live; leaves it untouched after interpreter shutdown.
     static void release_reference(PyObject *value) noexcept;
 
   private:

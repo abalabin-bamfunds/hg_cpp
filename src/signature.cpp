@@ -14,6 +14,7 @@
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_variable.hpp>
 #include <hg/type/type_variable.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
@@ -358,8 +359,8 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
     };
 
     auto unresolved = std::vector<std::size_t>{};
+    auto absent_scalars = std::vector<std::size_t>{};
     unresolved.reserve(arguments.size());
-
     const auto resolve_if_constrained = [](const Type &type, const TypeMap &map) -> const Type * {
         try {
             return &type.resolve(map);
@@ -379,6 +380,33 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
                                         explicitly_resolved_parameter->is_resolved()
                                     ? *explicitly_resolved_parameter
                                     : declared_parameter;
+        if (arguments[i] == &auto_resolve_type()) {
+            if (type_cast<TypeScalarType>(&parameter) == nullptr) {
+                mismatch(i, "AUTO_RESOLVE requires a type[T] parameter");
+            }
+            continue;
+        }
+        if (arguments[i] == &untyped_absent_scalar_type()) {
+            if (!parameters_[i].accepts_absent_scalar) {
+                mismatch(i, "std::nullopt requires an optional scalar parameter");
+            }
+            if (type_cast<ScalarType>(&parameter) != nullptr) {
+                continue;
+            }
+            const auto *promoted = dynamic_cast<const TypeVariableType<Type> *>(&parameter);
+            if (promoted == nullptr || promoted->alternatives().empty()) {
+                mismatch(i, "std::nullopt requires an optional scalar parameter");
+            }
+            if (const auto *resolved = resolve_if_constrained(parameter, type_map);
+                resolved != nullptr) {
+                if (type_cast<ScalarType>(resolved) == nullptr) {
+                    mismatch(i, "std::nullopt does not match a resolved scalar parameter");
+                }
+                continue;
+            }
+            absent_scalars.push_back(i);
+            continue;
+        }
         if (!arguments[i]->is_resolved()) {
             unresolved.push_back(i);
             continue;
@@ -462,6 +490,43 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
         if (!progress) {
             mismatch(unresolved.front(), "argument and parameter leave their type variables unconstrained");
         }
+    }
+
+    for (const auto index : absent_scalars) {
+        const auto &parameter = parameters_[index];
+        if (const auto *resolved = resolve_if_constrained(*parameter.type, type_map); resolved != nullptr) {
+            if (type_cast<ScalarType>(resolved) == nullptr) {
+                mismatch(index, "std::nullopt does not match a resolved scalar parameter");
+            }
+            continue;
+        }
+
+        const auto &promoted = static_cast<const TypeVariableType<Type> &>(*parameter.type);
+        auto *scalar = static_cast<const ScalarType *>(nullptr);
+        for (const auto *alternative : promoted.alternatives()) {
+            if (alternative->is_time_series()) {
+                continue;
+            }
+            const auto *resolved = resolve_if_constrained(*alternative, type_map);
+            const auto *candidate = resolved == nullptr ? nullptr : type_cast<ScalarType>(resolved);
+            if (candidate == nullptr || !candidate->is_resolved()) {
+                continue;
+            }
+            if (scalar != nullptr) {
+                mismatch(index, "std::nullopt requires an optional scalar parameter with one resolved scalar type");
+            }
+            scalar = candidate;
+        }
+
+        if (scalar == nullptr) {
+            mismatch(index, "std::nullopt requires an optional scalar parameter with one resolved scalar type");
+        }
+
+        auto trial = type_map.overlay();
+        if (!parameter.type->match(*scalar, trial)) {
+            mismatch(index, "std::nullopt does not select a scalar parameter alternative");
+        }
+        type_map.apply(std::move(trial));
     }
 
     if (seed != nullptr && !type_map.includes(*seed)) {

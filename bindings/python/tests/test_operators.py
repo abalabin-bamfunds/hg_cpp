@@ -90,8 +90,11 @@ def test_extension_can_export_existing_and_sink_operators():
 
 def test_exported_native_operator_accepts_python_node_and_graph_overloads():
     @hg.compute_node(overloads=extension.optional_choice)
-    def text(value: hg.TS[str]) -> hg.TS[str]:
-        return "python:" + value.value
+    def text(
+        value: hg.TS[str], tp: type[str] = hg.AUTO_RESOLVE, prefix: str = "python:"
+    ) -> hg.TS[str]:
+        assert tp is str
+        return prefix + tp(value.value)
 
     @hg.graph(overloads=extension.optional_choice)
     def boolean(value: hg.TS[bool]) -> hg.TS[bool]:
@@ -106,11 +109,16 @@ def test_exported_native_operator_accepts_python_node_and_graph_overloads():
         return extension.optional_choice(value)
 
     @hg.graph
+    def text_override_graph(value: hg.TS[str]) -> hg.TS[str]:
+        return text(value, tp=str, prefix="override:")
+
+    @hg.graph
     def boolean_graph(value: hg.TS[bool]) -> hg.TS[bool]:
         return extension.optional_choice(value)
 
     assert hg.run_graph(integer, [1, 2]) == [11, 12]
     assert hg.run_graph(text_graph, ["a", "b"]) == ["python:a", "python:b"]
+    assert hg.run_graph(text_override_graph, ["a", "b"]) == ["override:a", "override:b"]
     assert hg.run_graph(boolean_graph, [True, False]) == [True, False]
 
 

@@ -11,6 +11,7 @@
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
+#include <hg/type/type_of.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -34,6 +35,13 @@ const auto add_graph = graph("name"_n = "add_values_for_reduce", [](wp<TS<i64>> 
     return add_values(left, right);
 });
 
+const auto defaulted_type_add_graph = graph(
+    {"left"_n, "type"_n = AUTO_RESOLVE, "right"_n},
+    [](wp<TS<SCALAR>> left, TypeOf<SCALAR> type, wp<TS<SCALAR>> right) {
+        CHECK(&type.type() == &cpp_scalar_type<i64>());
+        return add_values(left, right);
+    });
+
 TEST_CASE("reduce combines all valid TSD items through nested reducer graphs",
           "[feature:reduce][feature:nested-graph][series:tsd][shape:nested]") {
     const auto tested = [](wp<TSD<i64, TS<i64>>> values) {
@@ -43,6 +51,24 @@ TEST_CASE("reduce combines all valid TSD items through nested reducer graphs",
     const auto actual = hg::run_graph(tested, {{{1, 1}, {2, 4}}, {{1, 2}, {2, 5}}, {{1, 3}, {2, 6}}});
 
     CHECK(actual.equals<i64>({5, 7, 9}));
+}
+
+TEST_CASE("reduce infers a defaulted reducer type on compact and nested paths",
+          "[feature:reduce][feature:nested-graph][series:tsd]") {
+    const auto compact_tested = [](wp<TSD<i64, TS<i64>>> values) {
+        return reduce(defaulted_type_add_graph, values);
+    };
+    const auto compact_result =
+        hg::run_graph(compact_tested, {{{1, 1}, {2, 4}}, {{1, 2}, {2, 5}}});
+    CHECK(compact_result.equals<i64>({5, 7}));
+
+    const auto final_values = node([](Out<TSD<i64, TS<i64, TimeSeriesGuarantee::final>>> output) {
+        output[1].set(3);
+        output[2].set(4);
+    });
+    const auto nested_tested = [&] { return reduce(defaulted_type_add_graph, final_values()); };
+
+    CHECK(hg::run_graph(nested_tested).equals<i64>({7}));
 }
 
 TEST_CASE("reduce accepts a reducer graph with an inferred output type",

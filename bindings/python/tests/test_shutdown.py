@@ -201,6 +201,32 @@ def _run_shutdown_script(script):
         assert finalized == ["Payload"]
         """,
         """
+        import gc
+        import weakref
+        from dataclasses import dataclass
+        from types import GenericAlias
+        from typing import Generic, TypeVar
+
+        import hgraph as hg
+
+        VALUE = TypeVar("VALUE")
+
+        def register_dataclass():
+            @dataclass
+            class Box(Generic[VALUE]):
+                value: VALUE
+
+            # Avoid Box[int]: typing caches that alias and keeps Box alive.
+            hg.reflection.fields(GenericAlias(Box, (int,)))
+            return weakref.ref(Box)
+
+        box = register_dataclass()
+        assert box() is not None
+        hg._shutdown()
+        gc.collect()
+        assert box() is None
+        """,
+        """
         import hgraph as hg
         from hgraph._hg import _shutdown
 
@@ -226,6 +252,7 @@ def _run_shutdown_script(script):
         "key-exception",
         "native-stop",
         "reentrant",
+        "dataclass-reflection",
         "twice-symbols",
     ],
 )

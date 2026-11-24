@@ -52,5 +52,9 @@ None`. It exposes the previous output through the read-only input-view API. It d
 setters; publication still uses the returned delta. Its `modified` and `delta_value` refer to the
 current cycle and are normally false and absent before the callback returns.
 
-Output views expire after the callback. Generators cannot request `Output` because their
-frames survive between callbacks.
+For a bundle output, `output: TSB_OUT[Schema] = None` also checks that the node's
+resolved result matches `TSB[Schema]`. Variables used only in this injection resolve
+from the result type. The view's `.value` is `None` before the first valid result.
+
+Output views expire after the callback. Generators cannot request an output view because
+their frames survive between callbacks.

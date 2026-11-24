@@ -180,13 +180,67 @@ these bindings through guarantee and reference transformations.
 ## Python object scalars
 
 To pass an application object through a graph, use its Python class as a scalar
-annotation. Inheritance determines scalar
-compatibility; the graph retains the actual Python object by reference. Objects used
+annotation. An existing native mapping takes precedence; other classes require no
+registration or schema. Inheritance determines scalar compatibility; the graph
+retains the actual Python object by reference. Objects used
 this way must be immutable, including state affecting hashing or equality. `None`
 remains a no-update sentinel and cannot be stored as an object scalar.
+
+Parameterized classes use the same object storage. Their declared arguments
+participate in native type identity, matching, and inference. Generic arguments
+are invariant: `TS[Box[int]]` and `TS[Box[str]]` are distinct types. The declared
+annotation supplies arguments erased by Python instances; conversion checks the
+origin class without inspecting object contents.
 
 `getitem` infers a Python object's result scalar type from its `__getitem__` return
 annotation. `getattr` uses the attribute annotation. Supply `getitem[ResultType](value,
 key)` or `getattr[ResultType](value, name)` if inference is unavailable. This bracketed
 type is a scalar type; collection time series selection does not take it. Exceptions
 from Python equality, hashing, or attribute/item access propagate to the runner.
+
+## Python dataclasses
+
+To use an existing Python domain model, keep it as an ordinary dataclass.
+`TS[Model]` retains each Python instance, including its identity, descriptors,
+frozen behavior, and inheritance. `TSB[Model]` gives its readable fields separate
+time series. An explicit `@schema` decoration selects the native Bundle storage
+described above.
+
+Forwarding a dataclass does not require HG-compatible field annotations. Field
+reflection and TSB lifting require annotations supported by HG.
+
+An optional field containing `None` invalidates its projected time series while
+the containing object remains valid. A later present field revalidates the
+projection.
+
+Readable fields include stored fields, including `init=False`, and
+descriptor-backed `InitVar[T]` fields. They exclude `ClassVar` and ordinary
+`InitVar` declarations. Discovery does not evaluate descriptors.
+Bundle schemas preserve a compatible single dataclass inheritance chain. Behavior
+mixins do not add fields. Multiple dataclass bases and incompatible field overrides
+use a flattened schema.
+`hgraph.reflection.fields(Model)` returns scalar annotations;
+`hgraph.reflection.fields(TSB[Model])` returns time-series annotations.
+`hgraph.reflection.resolved_type` accepts a resolved native type or a live wiring
+point. The module also exposes scalar, key, value, and element types; fixed TSL
+size; reference dereferencing and category predicates; and Python operator overloads.
+Collection reflection preserves `REF` wrappers in contained types.
+
+To inspect the engine's normalized node or graph signature, call
+`hgraph.reflection.parsed_signature(definition)`. Its read-only `input_types` mapping
+and `output_type` preserve unresolved variables, inferred guarantees, and explicit
+specialization. `inspect.signature` continues to return Python annotations.
+Use `hgraph.reflection.schema_type(bundle_type)` to compare bundle schema identity
+independently of the bundle's guarantee.
+
+Use `combine[TS[Model]](*args, **kwargs)` to construct instances from changing
+arguments. It binds the Python constructor signature and preserves omitted
+defaults, default factories, and `__post_init__`. Supplied time series must be
+valid. `convert[TS[Model]](bundle)` constructs a dataclass from a complete bundle
+of ordinary fields. Constructor-only arguments, descriptor-backed InitVars,
+and stored `init=False` fields require explicit construction. See the
+[migration example](../how-to/migrate-from-hgraph.md#python-domain-models).
+
+For a generic dataclass, `TSB[Box[int]]` substitutes `int` in its fields.
+Generic graph matching enforces shared variables and declared constraints.
+Supply concrete types at the top-level graph boundary.

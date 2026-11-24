@@ -409,3 +409,72 @@ def test_clock_and_scheduler_require_none_defaults():
         @hg.compute_node
         def missing_scheduler_default(scheduler: hg.Scheduler) -> hg.TS[int]:
             return 1
+
+
+def test_state_uppercase_alias_injects_the_per_node_state():
+    @hg.compute_node
+    def accumulate(value: hg.TS[int], state: hg.STATE[list] = None) -> hg.TS[int]:
+        state.append(value.value)
+        return len(state)
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        return accumulate(value)
+
+    assert hg.run_graph(graph, [2, 5, 9]) == [1, 2, 3]
+
+
+def test_tsb_out_infers_the_result_type_and_exposes_the_previous_output():
+    @hg.schema
+    class Result:
+        value: hg.TS[int]
+
+    @hg.compute_node
+    def accumulate(value: hg.TS[int], output: hg.TSB_OUT[Result] = None):
+        previous = output.value["value"] if output.value is not None else 0
+        return {"value": previous + value.value}
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TSB[Result]:
+        return accumulate(value)
+
+    assert hg.run_graph(graph, [2, 5, 9]) == [{"value": 2}, {"value": 7}, {"value": 16}]
+
+
+def test_tsb_out_rejects_a_mismatched_return_schema():
+    @hg.schema
+    class Expected:
+        value: hg.TS[int]
+
+    @hg.schema
+    class Actual:
+        value: hg.TS[str]
+
+    @hg.compute_node
+    def invalid(value: hg.TS[int], output: hg.TSB_OUT[Expected] = None) -> hg.TSB[Actual]:
+        return {"value": str(value.value)}
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TSB[Actual]:
+        return invalid(value)
+
+    with pytest.raises(ValueError, match="TSB_OUT schema must match"):
+        hg.run_graph(graph, [1])
+
+
+def test_tsb_out_cannot_be_injected_into_generator_or_queue_callbacks():
+    @hg.schema
+    class Result:
+        value: hg.TS[int]
+
+    with pytest.raises(TypeError, match="output views are callback-scoped"):
+
+        @hg.generator
+        def invalid_generator(output: hg.TSB_OUT[Result] = None) -> hg.TS[int]:
+            yield 0, 1
+
+    with pytest.raises(TypeError, match="queue callbacks cannot use Output"):
+
+        @hg.queue
+        def invalid_queue(output: hg.TSB_OUT[Result] = None, queue: hg.Queue = None) -> hg.TS[int]:
+            queue.push(1)

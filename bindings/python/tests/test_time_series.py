@@ -1237,8 +1237,7 @@ def test_tsl_input_exposes_child_traversal_and_lazy_values():
 
     @hg.compute_node
     def inspect(items: hg.TSL[hg.TS[int], 2]) -> hg.TS[object]:
-        with pytest.raises(RuntimeError, match="has no value"):
-            _ = items[1].value
+        assert items[1].value is None
 
         return (
             items[0].value,

@@ -226,7 +226,7 @@ def test_none_is_not_a_python_object_scalar_value():
     def graph() -> hg.TS[type(None)]:
         return hg.operators.const_(None)
 
-    with pytest.raises(ValueError, match="None does not identify a scalar type"):
+    with pytest.raises(ValueError, match="required scalar parameter has no value"):
         hg.run_graph(graph)
 
 

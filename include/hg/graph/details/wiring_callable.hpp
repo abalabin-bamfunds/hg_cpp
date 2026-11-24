@@ -114,6 +114,8 @@ template <typename Parameter> [[nodiscard]] decltype(auto) graph_argument(const 
                       "a graph parameter must be a value or const lvalue reference");
 
         return Value{argument.graph()};
+    } else if constexpr (is_type_of_v<Value>) {
+        return Value{scalar_cast<Value>(argument.scalar()).value().type()};
     } else if constexpr (supported_optional_scalar_argument<Value>) {
         using ApiScalar = typename optional_scalar_argument<Value>::value_type;
         using Canonical = canonical_scalar_type_t<ApiScalar>;
@@ -130,6 +132,31 @@ template <typename Parameter> [[nodiscard]] decltype(auto) graph_argument(const 
         using Canonical = canonical_scalar_type_t<Value>;
         const auto scalar = argument.scalar();
         return scalar_api_value<Value>(scalar_cast<Canonical>(scalar).value());
+    }
+}
+
+template <typename Parameter>
+[[nodiscard]] decltype(auto) graph_argument(const WiringArgument &argument, const Type &resolved_type) {
+    using Value = std::remove_cvref_t<Parameter>;
+
+    if constexpr (is_type_of_v<Value>) {
+        const auto *supplied = type_cast<TypeScalarType>(&argument.type());
+        if (supplied != nullptr) {
+            return Value{scalar_cast<Value>(argument.scalar()).value().type()};
+        }
+        return Value{static_cast<const TypeScalarType &>(resolved_type).type()};
+    } else {
+        return graph_argument<Parameter>(argument);
+    }
+}
+
+template <typename Parameter>
+[[nodiscard]] decltype(auto) graph_argument(const WiringArgument &argument, const WiringArguments &wiring_arguments,
+                                            std::size_t index) {
+    if constexpr (is_type_of_v<std::remove_cvref_t<Parameter>>) {
+        return graph_argument<Parameter>(argument, wiring_arguments.resolved_type(index));
+    } else {
+        return graph_argument<Parameter>(argument);
     }
 }
 
@@ -154,22 +181,49 @@ decltype(auto) invoke_graph_function(const Function &function, std::span<const W
 }
 
 template <typename Function, std::size_t... Index>
+decltype(auto) invoke_graph_function(const Function &function, const ResolvedSignature &signature,
+                                     std::span<const WiringArgument> arguments,
+                                     std::index_sequence<Index...>) {
+    using Callable = callable<Function>;
+
+    if constexpr (sizeof...(Index) == 0) {
+        static_cast<void>(signature);
+        static_cast<void>(arguments);
+        return std::invoke(function);
+    } else {
+        return std::invoke(function,
+                           graph_argument<typename Callable::template argument_type<Index>>(
+                               arguments[Index], *signature.parameters[Index].type)...);
+    }
+}
+
+template <typename Function>
+decltype(auto) invoke_graph_function(const Function &function, const ResolvedSignature &signature,
+                                     std::span<const WiringArgument> arguments) {
+    return invoke_graph_function(function, signature, arguments,
+                                 std::make_index_sequence<callable<Function>::argument_count>{});
+}
+
+template <typename Function, std::size_t... Index>
 decltype(auto) invoke_graph_function(const Function &function, const WiringArguments &wiring_arguments,
                                      std::span<const WiringArgument> arguments, std::index_sequence<Index...>) {
-    return std::invoke(function, wiring_arguments,
-                       graph_argument<typename graph_callable<Function>::template argument_type<Index>>(
-                           arguments[Index])...);
+    if constexpr (graph_callable<Function>::receives_wiring_arguments) {
+        return std::invoke(
+            function, wiring_arguments,
+            graph_argument<typename graph_callable<Function>::template argument_type<Index>>(
+                arguments[Index], wiring_arguments, Index)...);
+    } else {
+        return std::invoke(function,
+                           graph_argument<typename graph_callable<Function>::template argument_type<Index>>(
+                               arguments[Index], wiring_arguments, Index)...);
+    }
 }
 
 template <typename Function>
 decltype(auto) invoke_graph_function(const Function &function, const WiringArguments &wiring_arguments,
                                      std::span<const WiringArgument> arguments) {
-    if constexpr (graph_callable<Function>::receives_wiring_arguments) {
-        return invoke_graph_function(function, wiring_arguments, arguments,
-                                     std::make_index_sequence<graph_callable<Function>::argument_count>{});
-    } else {
-        return invoke_graph_function(function, arguments);
-    }
+    return invoke_graph_function(function, wiring_arguments, arguments,
+                                 std::make_index_sequence<graph_callable<Function>::argument_count>{});
 }
 
 template <typename Function, std::size_t Index> struct wiring_parameter_identity {};
@@ -208,6 +262,8 @@ bool wiring_parameter_matches(const Parameter &declaration, const ResolvedParame
         return parameter.type->is_time_series();
     } else if constexpr (std::same_as<Value, GraphArgument>) {
         return parameter.type->is_graph();
+    } else if constexpr (is_type_of_v<Value>) {
+        return type_cast<TypeScalarType>(parameter.type) != nullptr;
     } else if constexpr (graph_scalar_view_argument<Value>) {
         return declaration.type->accepts(*parameter.type);
     } else if constexpr (graph_argument_facade<Value>) {

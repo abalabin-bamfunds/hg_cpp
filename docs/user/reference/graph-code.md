@@ -60,6 +60,11 @@ A plain optional parameter accepts an absent scalar or an optional time series i
 Node code receives absence when no value exists. Graph code receives the supplied scalar
 or optional connection. See [nodes](nodes.md).
 
+Pass `None` in Python or `std::nullopt` in C++ to supply an absent scalar.
+Absence contributes no type inference; the destination must resolve from its
+declaration, specialization, or other arguments. An explicit absence overrides a parameter's
+default. A C++ `std::optional<T>{}` retains its declared `T` for inference.
+
 To pass only available dictionary items, use `valid_items(point)` with an accepting
 filtered dictionary input. See
 [collection input views](input-views.md#collection-views).
@@ -90,10 +95,24 @@ binding is rejected. Python selects the context name from the `as` variable afte
 assigns it. When the point has multiple changed local aliases, construction fails as
 ambiguous.
 
-Scalar bindings become constant time series. Missing names and incompatible bound types
-fail during construction. A context binding is a graph dependency, not mutable shared
-scalar storage. Python currently uses explicit arguments. See the [shared-input
-example](../guide/advanced-graphs/sharing.md#context-time-series).
+Scalar bindings become constant time series. An incompatible nearest binding fails
+during construction, including when an outer scope has a compatible binding.
+See the [shared-input example](../guide/advanced-graphs/sharing.md#context-time-series).
+
+Python nodes can request a context's current scalar value with `CONTEXT[T]`.
+Use `CONTEXT[T | None] = None` when the context may be absent; a missing
+`CONTEXT[T] = None` is a wiring error. The default `None` marks context injection;
+the annotation determines whether absence is allowed. `CONTEXT[TS[T]]` retains
+input-view access. Graph functions forward scalar contexts as time-series
+dependencies.
+Scalar contexts are supported by `@node`, `@compute_node`, and graph functions.
+
+When a valid Python context value implements the context-manager protocol, HG
+enters it for the evaluation callback and exits it afterward. Multiple contexts
+enter in parameter order and exit in reverse order, with Python exception cleanup
+and suppression semantics. The callback receives its original argument rather
+than the value returned by `__enter__`. Ordinary Python `with` statements in a
+graph body execute during wiring; use `with point as name:` to bind a graph context.
 
 ## Generic signatures
 
@@ -102,6 +121,11 @@ To reuse a calculation across scalar types, declare a Python type variable with
 Bind a TypeVar to `TimeSeries` for a complete time series type.
 `definition[TS[int], ...]` specializes a generic graph by its resolved input types, as
 required by `run_graph`.
+
+Python generic functions such as `def identity[VALUE](...)` specialize by
+their declared type variables: `identity[int]`. The order follows the function's
+type parameter declaration, including variables used only in its output.
+See the [generic migration example](../how-to/migrate-from-hgraph.md#generic-definitions-and-type-arguments).
 
 C++ `ScalarVariable<"VALUE">` declares a scalar variable and
 `TimeSeriesVariable<"SERIES">` declares a complete time series variable. Explicit type

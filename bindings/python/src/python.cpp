@@ -1,5 +1,6 @@
 #include <hg/graph/details/variadic_wiring_operations.hpp>
 #include <hg/graph/details/variadic_wiring_record.hpp>
+#include <hg/graph/wiring_parameter.hpp>
 #include <hg/library/key_value.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/node/runtime_signature_node_template.hpp>
@@ -42,6 +43,9 @@
 #include <hg/type/type_resolution_error.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/type/type.hpp>
+#include <hg/type/type_of.hpp>
+#include <hg/type/type_map.hpp>
+#include <hg/type/schema.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/type/variable_registry.hpp>
 #include <hg/type/window_period.hpp>
@@ -57,6 +61,7 @@
 #include "python_queue.hpp"
 #include "python_wiring_error.hpp"
 #include "python_context.hpp"
+#include "python_requirement.hpp"
 #include "type_descriptor.hpp"
 #include "wiring_argument.hpp"
 
@@ -71,10 +76,12 @@
 #include <Python.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <limits>
 #include <memory_resource>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -90,7 +97,97 @@ namespace nb = nanobind;
 using namespace nanobind::literals;
 
 namespace hg::python {
+RequirementResult python_requirement(nb::handle function, const WiringArguments &arguments) {
+    if (function.ptr() == nullptr || function.is_none()) {
+        return accept;
+    }
+
+    auto view = PythonWiringArgumentsView{arguments};
+    auto expire_view = util::scope_exit{[&]() noexcept { view.expire(); }};
+    auto python_view = nb::cast(view);
+    const std::array<PyObject *, 1> callback_arguments{python_view.ptr()};
+    auto *result = PyObject_Vectorcall(function.ptr(), callback_arguments.data(), callback_arguments.size(), nullptr);
+    if (result == nullptr) {
+        nb::raise_python_error();
+    }
+    auto python_result = nb::steal<nb::object>(result);
+    if (python_result.ptr() == Py_True) {
+        return accept;
+    }
+    if (python_result.ptr() == Py_False) {
+        return reject();
+    }
+    if (PyUnicode_Check(python_result.ptr())) {
+        return reject(nb::cast<std::string>(python_result));
+    }
+    throw nb::type_error("Python wiring requirements must return bool or str");
+}
+
 namespace {
+
+const Variable &python_type_variable(nb::handle key) {
+    const auto hgraph = nb::module_::import_("hgraph");
+    const auto descriptor = nb::cast<TypeDescriptor>(hgraph.attr("_native_type")(key));
+    const auto *variable = dynamic_cast<const Variable *>(&descriptor.type());
+    if (variable == nullptr) {
+        throw nb::type_error("a wiring requirement key must be a TypeVar");
+    }
+    return *variable;
+}
+
+nb::object python_type_map_value(const PythonWiringArgumentsView &view, const TypeMapValue &value) {
+    return std::visit(
+        [&](const auto &mapped) -> nb::object {
+            using T = std::remove_cvref_t<decltype(mapped)>;
+            if constexpr (std::same_as<T, const Type *>) {
+                const auto *type = mapped->is_resolved() ? mapped : &mapped->resolve(view.arguments().type_map());
+                return nb::cast(TypeDescriptor{*type});
+            } else if constexpr (std::same_as<T, TimeSeriesGuarantee>) {
+                return nb::cast(mapped);
+            } else if constexpr (std::same_as<T, Size>) {
+                return nb::int_{mapped.value};
+            } else {
+                if (mapped.is_count()) {
+                    return nb::int_{mapped.value};
+                }
+                if (mapped.is_duration()) {
+                    return nb::module_::import_("datetime").attr("timedelta")(
+                        "microseconds"_a = mapped.value);
+                }
+                throw nb::type_error("an unresolved window period cannot be read by a wiring requirement");
+            }
+        },
+        value);
+}
+
+nb::object python_requirement_item(const PythonWiringArgumentsView &view, nb::handle key) {
+    const auto &arguments = view.arguments();
+    if (PyUnicode_Check(key.ptr())) {
+        const auto name = nb::cast<std::string>(key);
+        const auto index = [&] {
+            try {
+                return arguments.argument_index(name);
+            } catch (const std::out_of_range &) {
+                PyErr_SetObject(PyExc_KeyError, key.ptr());
+                nb::raise_python_error();
+            }
+        }();
+        if (!arguments.present(index)) {
+            return nb::none();
+        }
+        if (const auto scalar = arguments.scalar(index)) {
+            return scalar_conversions().to_python(*scalar);
+        }
+        return nb::cast(TypeDescriptor{arguments.resolved_type(index)});
+    }
+
+    const auto *value = arguments.type_map().find(python_type_variable(key));
+    if (value == nullptr) {
+        PyErr_SetObject(PyExc_KeyError, key.ptr());
+        nb::raise_python_error();
+    }
+    return python_type_map_value(view, *value);
+}
 
 WindowPeriod window_period_from_python(nb::handle value) {
     if (PyLong_Check(value.ptr()) && !PyBool_Check(value.ptr())) {
@@ -111,6 +208,47 @@ WindowPeriod window_period_from_python(nb::handle value) {
     return WindowPeriod{duration};
 }
 
+TypeMap type_map_from_type_arguments(std::span<const TypeDescriptor> parameters,
+                                     std::span<const TypeDescriptor> arguments) {
+    if (parameters.size() != arguments.size()) {
+        throw std::invalid_argument{"type parameter and argument counts do not match"};
+    }
+
+    auto type_map = TypeMap{};
+    for (auto index = std::size_t{}; index < parameters.size(); ++index) {
+        const auto &parameter = parameters[index].type();
+        const auto &argument = arguments[index].type();
+        if (!argument.is_resolved()) {
+            throw std::invalid_argument{"type specialization requires resolved type arguments"};
+        }
+        auto trial = type_map.overlay();
+        if (!type_of(parameter).match(type_of(argument), trial)) {
+            throw std::invalid_argument{"type argument does not satisfy its declared type parameter"};
+        }
+        type_map.apply(std::move(trial));
+    }
+    return type_map;
+}
+
+std::vector<const Type *> resolved_parameter_types(std::span<const Type *const> parameter_types,
+                                                   const TypeMap *seed_type_map) {
+    auto result = std::vector<const Type *>{parameter_types.begin(), parameter_types.end()};
+    if (seed_type_map == nullptr) {
+        return result;
+    }
+
+    auto type_map = seed_type_map->copy();
+    for (const auto *parameter_type : parameter_types) {
+        if (const auto *time_series = type_cast<TimeSeriesType>(parameter_type)) {
+            hg::details::graph_run_default_guarantees(*time_series, type_map);
+        }
+    }
+    for (auto &parameter_type : result) {
+        parameter_type = &parameter_type->resolve(type_map);
+    }
+    return result;
+}
+
 PeriodicCallback python_periodic_callback() {
     return PeriodicCallback{
         .callback = [] {
@@ -124,6 +262,11 @@ PeriodicCallback python_periodic_callback() {
 }
 
 using PythonParameter = std::tuple<std::string, TypeDescriptor, std::string>;
+
+bool has_annotation_modifiers(const TypeDescriptor &argument) noexcept {
+    return argument.accepts_absent_scalar() || argument.accepts_time_series_value() || argument.minimum_guarantee() ||
+           argument.valid_items() || argument.context();
+}
 
 std::pair<const Schema *, const Schema &>
 resolve_python_schema_template(const Schema *scalar_template, const Schema &time_series_template,
@@ -144,8 +287,7 @@ resolve_python_schema_template(const Schema *scalar_template, const Schema &time
     auto type_map = TypeMap{};
     for (auto index = std::size_t{}; index < arguments.size(); ++index) {
         const auto &argument = arguments[index];
-        if (argument.accepts_absent_scalar() || argument.accepts_time_series_value() || argument.minimum_guarantee() ||
-            argument.valid_items() || argument.context()) {
+        if (has_annotation_modifiers(argument)) {
             throw nb::type_error("Python schema type arguments cannot include annotation modifiers");
         }
 
@@ -513,7 +655,7 @@ make_signature(std::string_view name, const std::vector<PythonParameter> &parame
                const std::optional<std::vector<std::size_t>> &active_parameters = std::nullopt,
                const std::optional<std::vector<std::size_t>> &valid_parameters = std::nullopt,
                const std::vector<std::size_t> &all_valid_parameters = {},
-               bool infer_time_series_guarantees = true) {
+               bool infer_time_series_guarantees = true, const nb::dict &python_defaults = nb::dict{}) {
     auto resolved_parameters = std::vector<Parameter>{};
     resolved_parameters.reserve(parameters.size());
     auto wiring_parameter_types = std::vector<const Type *>{};
@@ -549,8 +691,9 @@ make_signature(std::string_view name, const std::vector<PythonParameter> &parame
         auto parameter = Parameter{util::symbol{parameter_name}, type};
         parameter.accepts_absent_scalar = parameter_type.accepts_absent_scalar();
         parameter.context = parameter_type.context();
-        if (parameter.context && (!type->is_time_series() || !variadic.empty())) {
-            throw std::invalid_argument{"a Python context input requires a non-variadic TS[...] annotation"};
+        const auto promoted_scalar_input = parameter_type.accepts_time_series_value();
+        if (parameter.context && (!(type->is_time_series() || promoted_scalar_input) || !variadic.empty())) {
+            throw std::invalid_argument{"a Python context input requires a scalar or time-series annotation"};
         }
         if (parameter_type.valid_items()) {
             if (type_cast<TimeSeriesDictionaryType>(type) == nullptr) {
@@ -614,6 +757,55 @@ make_signature(std::string_view name, const std::vector<PythonParameter> &parame
         return {util::symbol{name}, std::move(resolved_parameters), *time_series_type};
     }();
 
+    auto defaults = std::vector<WiringParameter>{};
+    defaults.reserve(nb::len(python_defaults));
+    auto memory = allocator{};
+
+    for (const auto [python_name, value] : python_defaults) {
+        const auto name = nb::cast<std::string>(python_name);
+        const auto parameter = std::ranges::find(parameters, name, [](const auto &entry) {
+            return std::get<0>(entry);
+        });
+        if (parameter == parameters.end()) {
+            throw std::invalid_argument{"a Python default names an unknown parameter"};
+        }
+
+        const auto &[parameter_name, parameter_type, variadic] = *parameter;
+        if (!variadic.empty() || parameter_type.context()) {
+            throw std::invalid_argument{"a Python context or variadic parameter cannot have a default"};
+        }
+
+        if (value.is_none()) {
+            if (!parameter_type.accepts_absent_scalar()) {
+                throw std::invalid_argument{"a Python None default requires an optional scalar parameter"};
+            }
+            defaults.emplace_back(parameter_name, WiringArgument{std::nullopt});
+            continue;
+        }
+
+        if (const auto *type_scalar = type_cast<TypeScalarType>(&parameter_type.type())) {
+            auto argument = details::wiring_type_argument(value, &type_scalar->type());
+            defaults.emplace_back(parameter_name, std::move(argument));
+            continue;
+        }
+
+        const auto *scalar_type = type_cast<ScalarType>(&parameter_type.type());
+        if (scalar_type == nullptr) {
+            throw std::invalid_argument{"a Python default requires a scalar parameter"};
+        }
+
+        auto scalar_value = [&] {
+            if (scalar_type->is_resolved()) {
+                return scalar_conversions().from_python(*scalar_type, value, memory);
+            }
+            return scalar_conversions().from_python(value, memory);
+        }();
+        defaults.emplace_back(parameter_name, WiringArgument{std::move(scalar_value)});
+    }
+
+    if (!defaults.empty()) {
+        signature = signature.with_defaults(defaults);
+    }
     return std::make_shared<const PythonNodeDefinition::SignatureDefinition>(std::move(wiring_parameter_types),
                                                                               std::move(signature));
 }
@@ -654,7 +846,7 @@ nb::object run_graph(const PythonGraphDefinition &definition, nb::sequence fixed
     }};
 
     auto inputs = details::GraphRunInputs{definition.signature(), definition.wiring_parameter_types(), fixed_values,
-                                          positional_values, named_values};
+                                          positional_values, named_values, definition.seed_type_map()};
     const auto &signature = definition.signature();
     auto run = [&]() -> std::optional<WiringPoint> {
         auto acquire_gil = nb::gil_scoped_acquire{};
@@ -749,13 +941,19 @@ nb::dict profiler_outer_period(EvaluationProfilerCyclePeriod period) {
 }
 
 nb::object wire_node(const PythonNodeDefinition &definition, nb::sequence fixed_values, nb::sequence positional_values,
-                     nb::dict named_values) {
+                     nb::dict named_values, const std::vector<TypeDescriptor> &type_parameters,
+                     const std::vector<TypeDescriptor> &type_arguments) {
     details::activate_contexts();
     auto &wiring = WiringContext::current().wiring();
     auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
     auto memory = allocator{temporary_memory};
+    auto type_map = type_arguments.empty()
+                        ? std::optional<TypeMap>{}
+                        : std::optional<TypeMap>{type_map_from_type_arguments(type_parameters, type_arguments)};
+    const auto parameter_types = resolved_parameter_types(definition.wiring_parameter_types(),
+                                                          type_map ? &*type_map : nullptr);
     auto arguments = details::wiring_arguments(definition.signature(), fixed_values, positional_values, named_values,
-                                               memory, wiring, definition.wiring_parameter_types());
+                                               memory, wiring, parameter_types);
 
     const auto scope = PythonWiringScope::current();
     auto *node_template = scope->node_template(definition.identity());
@@ -767,8 +965,8 @@ nb::object wire_node(const PythonNodeDefinition &definition, nb::sequence fixed_
     }
 
     try {
-        const auto result =
-            static_cast<const WiringTemplate &>(*node_template)(std::span<const WiringArgument>{arguments});
+        const auto result = wiring.invoke(*node_template, std::span<const WiringArgument>{arguments},
+                                          type_map ? &*type_map : nullptr);
         return result ? nb::cast(PythonWiringPoint{*result, PythonWiringScope::current()}) : nb::none();
     } catch (nb::python_error &) {
         throw;
@@ -794,11 +992,14 @@ nb::object wire_graph(const PythonGraphDefinition &definition, nb::sequence fixe
     auto &wiring = WiringContext::current().wiring();
     auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
     auto memory = allocator{temporary_memory};
+    const auto parameter_types = resolved_parameter_types(definition.wiring_parameter_types(),
+                                                          definition.seed_type_map());
     auto arguments = details::wiring_arguments(definition.signature(), fixed_values, positional_values, named_values,
-                                               memory, wiring, definition.wiring_parameter_types());
+                                               memory, wiring, parameter_types);
 
     try {
-        const auto result = static_cast<const WiringTemplate &>(definition)(std::span<const WiringArgument>{arguments});
+        const auto result = wiring.invoke(static_cast<const WiringTemplate &>(definition),
+                                          std::span<const WiringArgument>{arguments});
         return result ? nb::cast(PythonWiringPoint{*result, PythonWiringScope::current()}) : nb::none();
     } catch (nb::python_error &) {
         throw;
@@ -937,6 +1138,13 @@ const Type &details::python_type_argument(nb::handle value) {
     return scalar_conversions().type_from_python(value);
 }
 
+const Type &details::python_type_argument(nb::handle value, const Type &expected) {
+    const auto hgraph = nb::module_::import_("hgraph");
+    const auto descriptor = nb::cast<TypeDescriptor>(
+        hgraph.attr("_native_type_argument")(value, nb::cast(TypeDescriptor{expected})));
+    return descriptor.type();
+}
+
 void bind_core(nb::module_ &module) {
     if (!nb::register_module(module)) {
         nb::raise_python_error();
@@ -966,6 +1174,7 @@ void bind_core(nb::module_ &module) {
         .def("stop_requested", &std::stop_source::stop_requested);
 
     module.def("version", [] { return std::string{hg::version()}; });
+    module.def("_clear_python_type_annotations", [] { scalar_conversions().clear_python_type_annotations(); });
     nb::class_<PythonServiceDefinition>(module, "_PythonServiceDefinition");
     nb::class_<PythonFeedbackServiceImplementation>(module, "_PythonFeedbackServiceImplementation");
     nb::class_<PythonServiceCatalogue>(module, "_ServiceCatalogue").def(nb::init<>());
@@ -979,6 +1188,9 @@ void bind_core(nb::module_ &module) {
             std::make_unique<TypeVariableType<ScalarType>>(util::symbol{name}, std::vector<const ScalarType *>{},
                                                           std::move(constraints)));
         return TypeDescriptor{variable};
+    });
+    module.def("_type_scalar_type", [](const TypeDescriptor &value) {
+        return TypeDescriptor{type_of(value.type())};
     });
     module.def("_scalar_variable_type", [](std::string name, const std::vector<TypeDescriptor> &alternatives) {
         auto scalar_alternatives = std::vector<const ScalarType *>{};
@@ -995,9 +1207,40 @@ void bind_core(nb::module_ &module) {
             std::make_unique<TypeVariableType<ScalarType>>(util::symbol{name}, std::move(scalar_alternatives)));
         return TypeDescriptor{variable};
     });
-    module.def("_time_series_variable_type", [](std::string name) {
+    module.def("_type_variable_type", [](std::string name) {
         const auto &variable = TypeRegistry::instance().register_owned(
-            std::make_unique<TypeVariableType<TimeSeriesType>>(util::symbol{name}));
+            std::make_unique<TypeVariableType<Type>>(util::symbol{name}));
+        return TypeDescriptor{variable};
+    });
+    module.def("_type_accepts", [](const TypeDescriptor &expected, const TypeDescriptor &supplied) {
+        return expected.type().accepts(supplied.type());
+    });
+    module.def("_time_series_variable_type", [](std::string name, const std::vector<TypeDescriptor> &alternatives) {
+        auto time_series_alternatives = std::vector<const TimeSeriesType *>{};
+        time_series_alternatives.reserve(alternatives.size());
+        for (const auto &alternative : alternatives) {
+            const auto *time_series = type_cast<TimeSeriesType>(&alternative.type());
+            if (time_series == nullptr) {
+                throw std::invalid_argument{"a time-series TypeVar requires time-series bounds or constraints"};
+            }
+            time_series_alternatives.push_back(time_series);
+        }
+        const auto &variable = TypeRegistry::instance().register_owned(
+            std::make_unique<TypeVariableType<TimeSeriesType>>(util::symbol{name}, std::move(time_series_alternatives)));
+        return TypeDescriptor{variable};
+    });
+    module.def("_schema_variable_type", [](std::string name, const std::vector<TypeDescriptor> &alternatives) {
+        auto schema_alternatives = std::vector<const SchemaType *>{};
+        schema_alternatives.reserve(alternatives.size());
+        for (const auto &alternative : alternatives) {
+            const auto *schema = dynamic_cast<const SchemaType *>(&alternative.type());
+            if (schema == nullptr) {
+                throw std::invalid_argument{"a schema TypeVar requires schema bounds or constraints"};
+            }
+            schema_alternatives.push_back(schema);
+        }
+        const auto &variable = TypeRegistry::instance().register_owned(
+            std::make_unique<TypeVariableType<SchemaType>>(util::symbol{name}, std::move(schema_alternatives)));
         return TypeDescriptor{variable};
     });
     module.def("_dict_scalar_type", [](const TypeDescriptor &key_value, const TypeDescriptor &mapped_value) {
@@ -1097,8 +1340,8 @@ void bind_core(nb::module_ &module) {
                               value.context()};
     });
     module.def("_with_context_input", [](const TypeDescriptor &value) {
-        if (!value.type().is_time_series()) {
-            throw std::invalid_argument{"hgraph.CONTEXT requires a TS[...] annotation"};
+        if (!value.type().is_time_series() && type_cast<ScalarType>(&value.type()) == nullptr) {
+            throw std::invalid_argument{"hgraph.CONTEXT requires a scalar or time-series annotation"};
         }
         return TypeDescriptor{value.type(), value.accepts_absent_scalar(), value.minimum_guarantee(),
                               value.valid_items(), true};
@@ -1142,22 +1385,32 @@ void bind_core(nb::module_ &module) {
                                    std::optional<TypeDescriptor> base_scalar,
                                    std::optional<TypeDescriptor> base_time_series,
                                    const std::vector<std::pair<std::string, nb::object>> &fields,
-                                   const std::vector<TypeDescriptor> &template_arguments) {
+                                   const std::vector<TypeDescriptor> &template_arguments,
+                                   std::optional<TypeDescriptor> schema_template) {
         const auto *scalar_base = base_scalar ? base_scalar->schema() : nullptr;
         const auto *time_series_base = base_time_series ? base_time_series->schema() : nullptr;
         if ((base_scalar && scalar_base == nullptr) || (base_time_series && time_series_base == nullptr)) {
             throw std::invalid_argument{"a Python schema base must be a schema declaration"};
         }
 
-        const auto declaration_id = new_runtime_schema_id();
-        auto identity = SchemaIdentity{declaration_id};
+        auto identity = SchemaIdentity{new_runtime_schema_id()};
         if (!template_arguments.empty()) {
             auto arguments = std::vector<const Type *>{};
             arguments.reserve(template_arguments.size());
             for (const auto &argument : template_arguments) {
                 arguments.push_back(&argument.type());
             }
-            identity = TemplateSchemaIdentity{declaration_id, std::move(arguments)};
+            auto primary = SchemaTemplatePrimary{new_runtime_schema_id()};
+            if (schema_template) {
+                const auto *schema = schema_template->schema();
+                const auto *template_identity =
+                    schema == nullptr ? nullptr : std::get_if<TemplateSchemaIdentity>(&schema->identity());
+                if (template_identity == nullptr) {
+                    throw std::invalid_argument{"a Python schema specialization requires a schema template identity"};
+                }
+                primary = template_identity->primary;
+            }
+            identity = TemplateSchemaIdentity{std::move(primary), std::move(arguments)};
         }
         const auto name_symbol = util::symbol{name};
         const auto qualified_name_symbol = util::symbol{qualified_name};
@@ -1223,13 +1476,31 @@ void bind_core(nb::module_ &module) {
             return std::pair{TypeDescriptor{final_scalar_schema}, TypeDescriptor{final_time_series_schema}};
         }
         return std::pair{TypeDescriptor{*scalar_schema}, TypeDescriptor{*time_series_schema}};
-    });
+    }, nb::arg("name"), nb::arg("qualified_name"), nb::arg("base_scalar"), nb::arg("base_time_series"),
+       nb::arg("fields"), nb::arg("template_arguments"), nb::arg("schema_template") = nb::none());
     module.def("_register_python_schema", [](nb::handle python_type, const TypeDescriptor &schema_type) {
         const auto *schema = schema_type.schema();
         if (schema == nullptr) {
             throw std::invalid_argument{"Bundle[...] requires a schema declaration"};
         }
         return TypeDescriptor{scalar_conversions().add_python_schema(python_type, *schema)};
+    });
+    module.def("_register_python_dataclass_schema", [](const TypeDescriptor &python_type,
+                                                        const TypeDescriptor &schema_type) {
+        const auto *scalar_type = type_cast<ScalarType>(&python_type.type());
+        const auto *schema = schema_type.schema();
+        if (scalar_type == nullptr || schema == nullptr) {
+            throw std::invalid_argument{"a Python dataclass schema requires a Python scalar type and Schema"};
+        }
+        scalar_conversions().register_python_dataclass_schema(*scalar_type, *schema);
+    });
+    module.def("_python_dataclass_schema", [](const TypeDescriptor &python_type) -> nb::object {
+        const auto *scalar_type = type_cast<ScalarType>(&python_type.type());
+        if (scalar_type == nullptr) {
+            throw nb::type_error("a dataclass base requires a scalar Python type");
+        }
+        const auto *schema = scalar_conversions().python_dataclass_schema(*scalar_type, TypeMap{});
+        return schema == nullptr ? nb::none() : nb::cast(TypeDescriptor{*schema});
     });
     module.def("_register_python_schema_template", [](nb::handle python_type, const TypeDescriptor &scalar_type,
                                                        const TypeDescriptor &time_series_type) {
@@ -1271,18 +1542,44 @@ void bind_core(nb::module_ &module) {
         export_schema(python_type, bundle.schema());
     });
     module.def("_bundle_scalar_type", [](const TypeDescriptor &schema_type) {
-        const auto *schema = schema_type.schema();
+        const auto *schema = dynamic_cast<const SchemaType *>(&schema_type.type());
         if (schema == nullptr) {
             throw std::invalid_argument{"Bundle[...] requires a schema declaration"};
         }
-        return TypeDescriptor{hierarchical_scalar_type(static_cast<const SchemaType &>(*schema))};
+        return TypeDescriptor{hierarchical_scalar_type(*schema)};
     });
     module.def("_time_series_bundle_type", [](const TypeDescriptor &value) {
-        const auto *schema = value.schema();
+        const auto *schema = dynamic_cast<const SchemaType *>(&value.type());
         if (schema == nullptr) {
             throw std::invalid_argument{"TSB[...] requires a @schema declaration"};
         }
         return TypeDescriptor{time_series_bundle_type(*schema, GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
+    });
+    module.def("_generic_python_scalar_type", [](nb::handle python_type,
+                                                  const std::vector<TypeDescriptor> &arguments,
+                                                  const std::vector<std::vector<TypeDescriptor>> &constraints,
+                                                  nb::handle python_annotation) {
+        auto native_arguments = std::vector<const Type *>{};
+        native_arguments.reserve(arguments.size());
+        for (const auto &argument : arguments) {
+            if (has_annotation_modifiers(argument)) {
+                throw nb::type_error("Python generic dataclass type arguments cannot include annotation modifiers");
+            }
+            native_arguments.push_back(&argument.type());
+        }
+        auto native_constraints = std::vector<std::vector<const Type *>>{};
+        native_constraints.reserve(constraints.size());
+        for (const auto &alternatives : constraints) {
+            auto native_alternatives = std::vector<const Type *>{};
+            native_alternatives.reserve(alternatives.size());
+            for (const auto &alternative : alternatives) {
+                native_alternatives.push_back(&alternative.type());
+            }
+            native_constraints.push_back(std::move(native_alternatives));
+        }
+        return TypeDescriptor{scalar_conversions().add_python_generic_type(
+            python_type, std::span<const Type *const>{native_arguments},
+            std::span<const std::vector<const Type *>>{native_constraints}, python_annotation)};
     });
     module.def("_variadic_time_series_bundle_type", [] {
         const auto &schema = TypeRegistry::instance().register_owned(
@@ -1315,7 +1612,9 @@ void bind_core(nb::module_ &module) {
                                 bool generator, QueueMode queue_mode,
                                 std::optional<std::vector<std::size_t>> active_parameters,
                                 std::optional<std::vector<std::size_t>> valid_parameters,
-                                std::vector<std::size_t> all_valid_parameters) {
+                                std::vector<std::size_t> all_valid_parameters, const nb::dict &defaults,
+                                std::optional<nb::object> requirement,
+                                std::optional<TypeDescriptor> output_type_constraint) {
         const auto callback = [](const std::optional<nb::object> &function,
                                  const std::vector<std::pair<std::string, std::size_t>> &arguments) {
             auto result = PythonNodeDefinition::CallbackDefinition{};
@@ -1346,18 +1645,26 @@ void bind_core(nb::module_ &module) {
             }
             return result;
         };
+        auto signature = make_signature(name, parameters, output, active_parameters, valid_parameters,
+                                        all_valid_parameters, true, defaults);
         return PythonNodeDefinition{
-            make_signature(name, parameters, output, active_parameters, valid_parameters, all_valid_parameters),
+            std::move(signature),
             schedule_on_start, pass_time_series_values,
             callback(evaluation, evaluation_arguments), callback(start, start_arguments),
             callback(stop, stop_arguments), callback(invalidation, invalidation_arguments),
-            state_factory.value_or(nb::none()), deduplicate_wiring, generator, queue_mode};
+            state_factory.value_or(nb::none()), deduplicate_wiring, generator, queue_mode,
+            requirement.value_or(nb::none()),
+            output_type_constraint ? &output_type_constraint->type() : nullptr};
     });
     module.def("_make_graph", [](std::string name, const std::vector<PythonParameter> &parameters,
                                  std::optional<TypeDescriptor> output, nb::handle function,
-                                 bool lift_scalar_output) {
-        return PythonGraphDefinition{make_signature(name, parameters, output), function, lift_scalar_output};
-    });
+                                 bool lift_scalar_output, const nb::dict &defaults, nb::handle requirement,
+                                 bool allows_output_inference) {
+        auto signature = make_signature(name, parameters, output, std::nullopt, std::nullopt, {}, true, defaults);
+        return PythonGraphDefinition{std::move(signature), function, lift_scalar_output, {}, requirement,
+                                     allows_output_inference};
+    }, "name"_a, "parameters"_a, "output"_a, "function"_a, "lift_scalar_output"_a,
+       "defaults"_a, "requirement"_a = nb::none(), "allows_output_inference"_a = false);
     module.def("_make_operator", [](const PythonGraphDefinition &prototype,
                                     const std::vector<TypeDescriptor> &type_parameters) {
         auto variables = std::vector<const Variable *>{};
@@ -1437,7 +1744,9 @@ void bind_core(nb::module_ &module) {
                        nb::cast<const PythonServiceDefinition &>(nb::getattr(service, "_native_definition"));
                    catalogue.register_multiservice_impl(registration, service_definition, service, named);
                });
-    module.def("_wire_node", &wire_node);
+    module.def("_wire_node", &wire_node, "definition"_a, "fixed_values"_a, "positional_values"_a, "named_values"_a,
+               "type_parameters"_a = std::vector<TypeDescriptor>{},
+               "type_arguments"_a = std::vector<TypeDescriptor>{});
     module.def("_wire_graph", &wire_graph);
     module.def("_specialize_graph", [](const PythonGraphDefinition &definition, nb::sequence input_types) {
         auto resolved_input_types = std::vector<const Type *>{};
@@ -1456,6 +1765,53 @@ void bind_core(nb::module_ &module) {
             throw std::invalid_argument{std::string{"cannot specialize Python graph: "} + error.what()};
         }
     });
+    module.def("_specialize_graph_parameters", [](const PythonGraphDefinition &definition,
+                                                    const std::vector<TypeDescriptor> &parameters,
+                                                    const std::vector<TypeDescriptor> &arguments) {
+        try {
+            const auto type_map = type_map_from_type_arguments(parameters, arguments);
+            return definition.specialize(type_map);
+        } catch (const TypeResolutionError &error) {
+            throw std::invalid_argument{std::string{"cannot specialize Python graph: "} + error.what()};
+        }
+    });
+    module.def("_parsed_signature", [](nb::handle definition,
+                                        const std::vector<TypeDescriptor> &type_parameters,
+                                        const std::vector<TypeDescriptor> &type_arguments) {
+        const Signature *signature{};
+        auto type_map = std::shared_ptr<const TypeMap>{};
+        if (nb::isinstance<PythonGraphDefinition>(definition)) {
+            const auto &graph = nb::cast<const PythonGraphDefinition &>(definition);
+            signature = &graph.default_signature();
+            if (graph.seed_type_map() != nullptr) {
+                type_map = std::make_shared<TypeMap>(graph.seed_type_map()->copy());
+            }
+        } else if (nb::isinstance<PythonNodeDefinition>(definition)) {
+            const auto &node = nb::cast<const PythonNodeDefinition &>(definition);
+            signature = &node.signature();
+            if (!type_arguments.empty()) {
+                type_map = std::make_shared<TypeMap>(
+                    type_map_from_type_arguments(type_parameters, type_arguments));
+            }
+        } else {
+            throw nb::type_error("parsed_signature requires a Python graph or node definition");
+        }
+
+        auto inputs = nb::dict{};
+        auto output = nb::object{nb::none()};
+        for (auto index = std::size_t{}; index < signature->parameter_count(); ++index) {
+            const auto &parameter = signature->parameter(index);
+            inputs[nb::str{parameter.name.text().data(), parameter.name.text().size()}] =
+                TypeDescriptor{*parameter.type, parameter.accepts_absent_scalar, std::nullopt,
+                               parameter.valid_items, parameter.context, type_map};
+        }
+        if (const auto *signature_output = signature->output()) {
+            output = nb::cast(TypeDescriptor{*signature_output, false, std::nullopt, false, false,
+                                             std::move(type_map)});
+        }
+        return nb::make_tuple(std::move(inputs), std::move(output));
+    }, "definition"_a, "type_parameters"_a = std::vector<TypeDescriptor>{},
+       "type_arguments"_a = std::vector<TypeDescriptor>{});
     nb::class_<EvaluationProfiler::Recorder>(module, "EvaluationProfilerRecorder");
 
     nb::class_<EvaluationProfiler>(module, "EvaluationProfiler")
@@ -1590,6 +1946,177 @@ void bind_core(nb::module_ &module) {
         .def("__hash__", &TypeDescriptor::hash)
         .def_prop_ro("is_resolved", &TypeDescriptor::is_resolved)
         .def_prop_ro("is_time_series", [](const TypeDescriptor &value) { return value.type().is_time_series(); })
+        .def_prop_ro("is_type_scalar", [](const TypeDescriptor &value) {
+            return type_cast<TypeScalarType>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_type_variable", [](const TypeDescriptor &value) {
+            return dynamic_cast<const Variable *>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_schema", [](const TypeDescriptor &value) {
+            return dynamic_cast<const SchemaType *>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_ts", [](const TypeDescriptor &value) {
+            return type_cast<TimeSeriesValueType>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_tsd", [](const TypeDescriptor &value) {
+            return type_cast<TimeSeriesDictionaryType>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_tsl", [](const TypeDescriptor &value) {
+            return type_cast<TimeSeriesListType>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_tss", [](const TypeDescriptor &value) {
+            return type_cast<TimeSeriesSetType>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_tsb", [](const TypeDescriptor &value) {
+            return type_cast<TimeSeriesBundleType>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("is_ref", [](const TypeDescriptor &value) {
+            return type_cast<TimeSeriesReferenceType>(&value.type()) != nullptr;
+        })
+        .def_prop_ro("scalar_type", [](const TypeDescriptor &value) {
+            const ScalarType *scalar_type{};
+            if (const auto *time_series = type_cast<TimeSeriesValueType>(&value.type())) {
+                scalar_type = &time_series->value_type();
+            } else if (const auto *set = type_cast<TimeSeriesSetType>(&value.type())) {
+                scalar_type = &set->item_type();
+            } else {
+                throw nb::type_error("scalar_type requires a TS or TSS type");
+            }
+            const auto empty_type_map = TypeMap{};
+            return scalar_conversions().python_type_annotation(
+                *scalar_type, value.type_map() == nullptr ? empty_type_map : *value.type_map());
+        })
+        .def_prop_ro("scalar_type_descriptor", [](const TypeDescriptor &value) {
+            const ScalarType *scalar_type{};
+            if (const auto *time_series = type_cast<TimeSeriesValueType>(&value.type())) {
+                scalar_type = &time_series->value_type();
+            } else if (const auto *set = type_cast<TimeSeriesSetType>(&value.type())) {
+                scalar_type = &set->item_type();
+            } else {
+                throw nb::type_error("scalar_type requires a TS or TSS type");
+            }
+            return value.child(*scalar_type);
+        })
+        .def_prop_ro("key_type", [](const TypeDescriptor &value) {
+            const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&value.type());
+            if (dictionary == nullptr) {
+                throw nb::type_error("key_type requires a TSD type");
+            }
+            const auto empty_type_map = TypeMap{};
+            return scalar_conversions().python_type_annotation(
+                dictionary->key_type(), value.type_map() == nullptr ? empty_type_map : *value.type_map());
+        })
+        .def_prop_ro("key_type_descriptor", [](const TypeDescriptor &value) {
+            const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&value.type());
+            if (dictionary == nullptr) {
+                throw nb::type_error("key_type requires a TSD type");
+            }
+            return value.child(dictionary->key_type());
+        })
+        .def_prop_ro("value_type", [](const TypeDescriptor &value) {
+            const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&value.type());
+            if (dictionary == nullptr) {
+                throw nb::type_error("value_type requires a TSD type");
+            }
+            return value.child(dictionary->value_type());
+        })
+        .def_prop_ro("element_type", [](const TypeDescriptor &value) {
+            const auto *list = type_cast<TimeSeriesListType>(&value.type());
+            if (list == nullptr) {
+                throw nb::type_error("element_type requires a TSL type");
+            }
+            return value.child(list->item_type());
+        })
+        .def_prop_ro("size", [](const TypeDescriptor &value) {
+            const auto *list = type_cast<TimeSeriesListType>(&value.type());
+            if (list == nullptr ||
+                (list->size().value() && *list->size().value() == std::dynamic_extent)) {
+                throw nb::type_error("size requires a fixed-size TSL type");
+            }
+            if (value.type_map() != nullptr) {
+                try {
+                    return list->size().resolve(*value.type_map());
+                } catch (const TypeResolutionError &) {
+                }
+            }
+            if (!list->size().value()) {
+                throw nb::type_error("size requires a resolved fixed-size TSL type");
+            }
+            return *list->size().value();
+        })
+        .def_prop_ro("target_type", [](const TypeDescriptor &value) {
+            const auto *reference = type_cast<TimeSeriesReferenceType>(&value.type());
+            if (reference == nullptr) {
+                throw nb::type_error("target_type requires a REF type");
+            }
+            return value.child(reference->target_type());
+        })
+        .def_prop_ro("schema_type", [](const TypeDescriptor &value) {
+            const auto *bundle = type_cast<TimeSeriesBundleType>(&value.type());
+            if (bundle == nullptr) {
+                throw nb::type_error("schema_type requires a TSB type");
+            }
+            auto *schema_type = &bundle->schema_type();
+            if (!schema_type->is_resolved() && value.type_map() != nullptr) {
+                try {
+                    schema_type = dynamic_cast<const SchemaType *>(&schema_type->resolve(*value.type_map()));
+                    if (schema_type == nullptr) {
+                        throw nb::type_error("a TSB schema variable must resolve to a schema type");
+                    }
+                } catch (const TypeResolutionError &error) {
+                    if (error.code() != TypeResolutionErrorCode::unmapped_variable) {
+                        throw;
+                    }
+                }
+            }
+            if (const auto *schema = dynamic_cast<const Schema *>(schema_type)) {
+                return TypeDescriptor{*schema};
+            }
+            return value.child(*schema_type);
+        })
+        .def_prop_ro("fields", [](const TypeDescriptor &value) {
+            auto schema = value.schema();
+            if (const auto *bundle = type_cast<TimeSeriesBundleType>(&value.type())) {
+                auto schema_type = &bundle->schema_type();
+                if (!schema_type->is_resolved() && value.type_map() != nullptr) {
+                    try {
+                        schema_type = dynamic_cast<const SchemaType *>(&schema_type->resolve(*value.type_map()));
+                    } catch (const TypeResolutionError &error) {
+                        if (error.code() != TypeResolutionErrorCode::unmapped_variable) {
+                            throw;
+                        }
+                    }
+                }
+                schema = dynamic_cast<const Schema *>(schema_type);
+            } else if (const auto *hierarchical = type_cast<HierarchicalScalarType>(&value.type())) {
+                schema = dynamic_cast<const Schema *>(&hierarchical->schema_type());
+            }
+            if (schema == nullptr) {
+                throw nb::type_error("fields requires a schema or TSB type");
+            }
+
+            auto fields = nb::dict{};
+            for (const auto &field : schema->fields()) {
+                fields[nb::str{field.name.text().data(), field.name.text().size()}] =
+                    value.child(*field.type, field.optional);
+            }
+            return fields;
+        })
+        .def_prop_ro("minimum_guarantee", [](const TypeDescriptor &value) -> nb::object {
+            if (!value.minimum_guarantee()) {
+                return nb::none();
+            }
+            return nb::cast(*value.minimum_guarantee());
+        })
+        .def_prop_ro("python_type", [](const TypeDescriptor &value) {
+            const auto *scalar_type = type_cast<ScalarType>(&value.type());
+            if (scalar_type == nullptr) {
+                throw nb::type_error("python_type requires a scalar type");
+            }
+            const auto empty_type_map = TypeMap{};
+            return scalar_conversions().python_type_annotation(
+                *scalar_type, value.type_map() == nullptr ? empty_type_map : *value.type_map());
+        })
         .def_prop_ro("qualified_name", [](const TypeDescriptor &value) {
             if (value.schema() == nullptr) {
                 throw nb::type_error("this type does not describe a schema");
@@ -1606,8 +2133,25 @@ void bind_core(nb::module_ &module) {
         .def_prop_ro("context", &TypeDescriptor::context)
         .def_prop_ro("accepts_time_series_value", &TypeDescriptor::accepts_time_series_value)
         .def_prop_ro("accepts_absent_scalar", &TypeDescriptor::accepts_absent_scalar);
+    nb::class_<PythonWiringArgumentsView>(module, "_WiringArguments")
+        .def("__getitem__", &python_requirement_item)
+        .def("__contains__", [](const PythonWiringArgumentsView &view, nb::handle key) {
+            const auto &arguments = view.arguments();
+            if (PyUnicode_Check(key.ptr())) {
+                const auto name = nb::cast<std::string>(key);
+                try {
+                    static_cast<void>(arguments.argument_index(name));
+                    return true;
+                } catch (const std::out_of_range &) {
+                    return false;
+                }
+            }
+            return arguments.type_map().find(python_type_variable(key)) != nullptr;
+        });
+    module.def("_wiring_point_type", [](const PythonWiringPoint &point) { return TypeDescriptor{point.type()}; });
     nb::class_<PythonWiringPoint>(module, "WiringPoint")
         .def_prop_ro("has_output", &PythonWiringPoint::has_output)
+        .def("copy_with", &PythonWiringPoint::copy_with)
         .def_prop_ro("type_name",
                      [](const PythonWiringPoint &point) {
                          auto result = std::string{};
@@ -1628,9 +2172,17 @@ void bind_core(nb::module_ &module) {
             return false;
         }, "exc_type"_a.none(), "exc_value"_a.none(), "traceback"_a.none())
         .def("__getitem__", &details::getitem)
-        .def("__getattr__", [](const PythonWiringPoint &self, std::string_view name) {
+        .def("__getattr__", [](const PythonWiringPoint &self, std::string_view name) -> nb::object {
             auto *operation = details::find_wiring_method(name, self.type());
             if (operation == nullptr) {
+                const auto *bundle = type_cast<TimeSeriesBundleType>(&self.type().target_type());
+                if (bundle != nullptr && bundle->find_item_index(util::symbol{name})) {
+                    auto &wiring = WiringContext::current().wiring();
+                    const auto field = operators::getattr(self.get(wiring), util::symbol{name});
+                    return nb::cast(PythonWiringPoint{static_cast<WiringPoint>(field),
+                                                      PythonWiringScope::current()});
+                }
+
                 const auto message = "'WiringPoint' object has no attribute '" + std::string{name} + "'";
                 throw nb::attribute_error(message.c_str());
             }

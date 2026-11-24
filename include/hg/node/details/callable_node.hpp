@@ -7,6 +7,7 @@
 #include <hg/node/details/callable_signature.hpp>
 #include <hg/node/details/resolver.hpp>
 #include <hg/node/node_invocation.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/type/details/time_series_type.hpp>

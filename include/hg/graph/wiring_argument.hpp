@@ -8,10 +8,13 @@
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/type/scalar_type.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/type/type.hpp>
+#include <hg/type/type_resolution_error.hpp>
 #include <hg/util/named_argument.hpp>
 
 #include <concepts>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -25,6 +28,7 @@ namespace hg::details {
 
 template <typename T>
 inline constexpr bool supported_scalar_argument =
+    !is_type_of_v<T> && !std::same_as<std::remove_cvref_t<T>, AutoResolve> &&
     scalar_declaration_traits<std::remove_cvref_t<T>>::supports_implicit_argument &&
     scalar_declaration_traits<canonical_scalar_type_t<T>>::supports_implicit_argument &&
     requires { cpp_scalar_type<canonical_scalar_type_t<T>>(); };
@@ -115,6 +119,8 @@ class WiringArgument {
                        const void *scalar_data = nullptr)
             : type{&scalar_type}, source{scalar_runtime_type, scalar_data} {}
 
+        explicit ScalarArgument(const ScalarType &scalar_type) : type{&scalar_type} {}
+
         ScalarArgument(const ScalarType &scalar_type, const details::ScalarData &scalar_source)
             : type{&scalar_type}, source{scalar_source} {}
 
@@ -158,8 +164,44 @@ class WiringArgument {
 
     WiringArgument(ScalarValue<> value) : value_{ScalarArgument{std::move(value)}} {}
 
+    template <typename T> WiringArgument(const TypeOf<T> &value) : WiringArgument{type_argument(value)} {}
+
+    WiringArgument(AutoResolve)
+        : value_{ScalarArgument{auto_resolve_type(), cpp_scalar_runtime_type<AutoResolve>(), &AUTO_RESOLVE}} {}
+
+    WiringArgument(std::nullopt_t) : value_{ScalarArgument{untyped_absent_scalar_type()}} {}
+
+    static WiringArgument type_argument(const Type &type) {
+        if (!type.is_resolved()) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"type"},
+                                      "a type argument must be resolved", nullptr, &type};
+        }
+        const auto &scalar_type = type_of(type);
+        const auto &runtime_type = resolve_scalar_runtime_type(scalar_type, {});
+        const auto value = details::ScalarData{runtime_type, reinterpret_cast<std::uintptr_t>(&type),
+                                               ScalarDataMode::inline_value};
+        return WiringArgument{ScalarArgument{scalar_type, value}};
+    }
+
+    template <typename T> static WiringArgument type_argument(const TypeOf<T> &value) {
+        const auto &declaration = details::type_of_declaration<T>();
+        if (!value.type().is_resolved() || !declaration.accepts(value.type())) {
+            throw TypeResolutionError{TypeResolutionErrorCode::mismatch, util::symbol{"type"},
+                                      "a type argument does not satisfy its declared type", &declaration,
+                                      &value.type()};
+        }
+        return type_argument(value.type());
+    }
+
     static WiringArgument absent_scalar(const ScalarType &type, const ScalarRuntimeType &runtime_type) {
         return WiringArgument{ScalarArgument{type, runtime_type}};
+    }
+
+    void resolve_absent_scalar(const ScalarType &type, const ScalarRuntimeType &runtime_type) {
+        if (!is_untyped_absent_scalar()) {
+            throw std::logic_error{"only an untyped absent scalar can acquire a scalar type"};
+        }
+        value_ = ScalarArgument{type, runtime_type};
     }
 
     WiringArgument(GraphArgument graph) : value_(std::move(graph)) {}
@@ -242,6 +284,9 @@ class WiringArgument {
         return std::holds_alternative<ScalarArgument>(value_) || std::holds_alternative<OpaqueScalarCandidate>(value_);
     }
     bool is_opaque_candidate() const noexcept { return std::holds_alternative<OpaqueScalarCandidate>(value_); }
+    bool is_untyped_absent_scalar() const noexcept {
+        return is_scalar() && !scalar_has_value() && &scalar_type() == &untyped_absent_scalar_type();
+    }
     bool is_graph() const noexcept { return std::holds_alternative<GraphArgument>(value_); }
     HG_EXPORT bool is_literal() const noexcept;
     HG_EXPORT bool is_scalar_lifted() const noexcept;
@@ -254,12 +299,16 @@ class WiringArgument {
         return scalar_has_value();
     }
     std::optional<util::symbol> name() const noexcept { return name_; }
-    const Type &type() const noexcept {
+    const Type &type() const {
         if (is_time_series()) {
             return *std::get<TimeSeriesArgument>(value_).resolution_type;
         }
         if (is_scalar()) {
-            return scalar_type();
+            const auto &declared_type = scalar_type();
+            if (type_cast<TypeScalarType>(&declared_type) != nullptr && scalar_has_value()) {
+                return scalar_view().concrete_type();
+            }
+            return declared_type;
         }
         return graph().exact_type();
     }
@@ -445,7 +494,9 @@ namespace hg::details {
 
 template <typename T>
 concept graph_code_argument_value =
-    wiring_point_argument<T> || supported_scalar_argument<T> || opaque_source_argument<T> ||
+    wiring_point_argument<T> || supported_scalar_argument<T> || is_type_of_v<T> ||
+    std::same_as<std::remove_cvref_t<T>, AutoResolve> || opaque_source_argument<T> ||
+    std::same_as<std::remove_cvref_t<T>, std::nullopt_t> ||
     supported_optional_scalar_argument<T> ||
     supported_scalar_value_argument<T> || graph_scalar_view_argument<T> ||
     std::same_as<std::remove_cvref_t<T>, GraphArgument> ||

@@ -18,6 +18,7 @@
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/type_resolution_error.hpp>
+#include <hg/type/type_of.hpp>
 
 #include "delta.hpp"
 
@@ -118,6 +119,11 @@ bool scalar_shape(const ScalarType &type, nb::handle value) {
                PyByteArray_Check(value.ptr()) != 0;
     }
 
+    if (type_cast<TypeScalarType>(&type) != nullptr) {
+        const auto hgraph = nb::module_::import_("hgraph");
+        return nb::cast<bool>(hgraph.attr("_is_type_argument_value")(value));
+    }
+
     if (type_cast<HierarchicalScalarType>(&type) != nullptr) {
         if (is_dict(value)) {
             return true;
@@ -171,8 +177,9 @@ bool time_series_delta_shape(const TimeSeriesType &type, nb::handle value) {
 } // namespace
 
 GraphRunInputs::GraphRunInputs(const Signature &signature, std::span<const Type *const> wiring_parameter_types,
-                               nb::sequence fixed_values, nb::sequence positional_values, nb::dict named_values)
-    : ticks_type_{nb::module_::import_("hgraph").attr("_Ticks")} {
+                               nb::sequence fixed_values, nb::sequence positional_values, nb::dict named_values,
+                               const TypeMap *seed_type_map)
+    : signature_{signature}, ticks_type_{nb::module_::import_("hgraph").attr("_Ticks")} {
     const auto fixed_count = signature.first_variadic_parameter().value_or(signature.parameter_count());
     if (nb::len(fixed_values) != fixed_count) {
         throw std::invalid_argument{"run_graph received the wrong number of fixed arguments"};
@@ -183,7 +190,8 @@ GraphRunInputs::GraphRunInputs(const Signature &signature, std::span<const Type 
     fixed_values_.reserve(fixed_count);
     for (auto index = std::size_t{}; index < fixed_count; ++index) {
         fixed_values_.push_back(
-            prepare(fixed_values[index], *signature.parameter(index).type, *wiring_parameter_types[index]));
+            prepare(fixed_values[index], *signature.parameter(index).type, *wiring_parameter_types[index],
+                    seed_type_map));
     }
 
     positional_values_.reserve(nb::len(positional_values));
@@ -199,7 +207,7 @@ GraphRunInputs::GraphRunInputs(const Signature &signature, std::span<const Type 
             throw std::invalid_argument{"run_graph variadic inputs must resolve to time-series types"};
         }
         const auto &item_type = parameter.variadic_operations->item_type(*time_series_type, index);
-        positional_values_.push_back(prepare(positional_values[index], item_type, item_type));
+        positional_values_.push_back(prepare(positional_values[index], item_type, item_type, seed_type_map));
     }
 
     named_values_.reserve(nb::len(named_values));
@@ -228,7 +236,8 @@ GraphRunInputs::GraphRunInputs(const Signature &signature, std::span<const Type 
 
         if (field_index) {
             const auto &item_type = parameter.variadic_operations->item_type(*parameter_type, *field_index);
-            named_values_.emplace_back(nb::borrow<nb::object>(name), prepare(value, item_type, item_type));
+            named_values_.emplace_back(nb::borrow<nb::object>(name),
+                                       prepare(value, item_type, item_type, seed_type_map));
         } else if (Py_TYPE(value.ptr()) != reinterpret_cast<PyTypeObject *>(ticks_type_.ptr())) {
             // A generic TSB does not declare field types. Preserve values for normal wiring.
             named_values_.emplace_back(nb::borrow<nb::object>(name),
@@ -239,7 +248,8 @@ GraphRunInputs::GraphRunInputs(const Signature &signature, std::span<const Type 
     }
 }
 
-const TimeSeriesType &GraphRunInputs::input_type(const Type &parameter_type, const Type &wiring_type) const {
+const TimeSeriesType &GraphRunInputs::input_type(const Type &parameter_type, const Type &wiring_type,
+                                                 const TypeMap *seed_type_map) const {
     auto *time_series = type_cast<TimeSeriesType>(&parameter_type);
     if (time_series == nullptr) {
         time_series = type_cast<TimeSeriesType>(&wiring_type);
@@ -250,10 +260,8 @@ const TimeSeriesType &GraphRunInputs::input_type(const Type &parameter_type, con
             return *time_series;
         }
 
-        auto type_map = TypeMap{};
-        if (const auto *guarantee = time_series->guarantee().variable()) {
-            type_map.set(*guarantee, guarantee->minimum().value_or(TimeSeriesGuarantee::ordinary));
-        }
+        auto type_map = seed_type_map == nullptr ? TypeMap{} : seed_type_map->copy();
+        hg::details::graph_run_default_guarantees(*time_series, type_map);
 
         try {
             const auto *resolved = type_cast<TimeSeriesType>(&time_series->resolve(type_map));
@@ -286,7 +294,7 @@ const TimeSeriesType &GraphRunInputs::input_type(const Type &parameter_type, con
 }
 
 GraphRunInputs::Argument GraphRunInputs::prepare(nb::handle value, const Type &parameter_type,
-                                                  const Type &wiring_type) {
+                                                  const Type &wiring_type, const TypeMap *seed_type_map) {
     auto force_ticks = false;
     if (Py_TYPE(value.ptr()) == reinterpret_cast<PyTypeObject *>(ticks_type_.ptr())) {
         value = nb::getattr(value, "values");
@@ -300,7 +308,7 @@ GraphRunInputs::Argument GraphRunInputs::prepare(nb::handle value, const Type &p
         return {nb::borrow<nb::object>(value), std::nullopt};
     }
 
-    const auto &time_series_type = input_type(parameter_type, wiring_type);
+    const auto &time_series_type = input_type(parameter_type, wiring_type, seed_type_map);
     if (!force_ticks && !value.is_none() && !is_invalid(value)) {
         if (const auto *scalar = type_cast<TimeSeriesValueType>(&time_series_type);
             scalar != nullptr && scalar_shape(scalar->value_type(), value)) {
@@ -333,8 +341,10 @@ nb::object GraphRunInputs::argument_value(const Argument &argument) const {
 
 nb::list GraphRunInputs::fixed_values() const {
     auto result = nb::list{};
-    for (const auto &argument : fixed_values_) {
-        result.append(argument_value(argument));
+    for (auto index = std::size_t{}; index < fixed_values_.size(); ++index) {
+        if (!signature_.parameter(index).context) {
+            result.append(argument_value(fixed_values_[index]));
+        }
     }
     return result;
 }
@@ -351,6 +361,13 @@ nb::dict GraphRunInputs::named_values() const {
     auto result = nb::dict{};
     for (const auto &[name, argument] : named_values_) {
         result[name] = argument_value(argument);
+    }
+    for (auto index = std::size_t{}; index < fixed_values_.size(); ++index) {
+        const auto &parameter = signature_.parameter(index);
+        if (parameter.context) {
+            const auto name = parameter.name.text();
+            result[nb::str{name.data(), name.size()}] = argument_value(fixed_values_[index]);
+        }
     }
     return result;
 }

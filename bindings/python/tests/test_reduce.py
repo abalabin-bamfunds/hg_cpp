@@ -451,7 +451,7 @@ def test_reduce_rejects_reducer_with_the_wrong_number_of_inputs():
     def graph(values: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
         return hg.reduce(identity, values)
 
-    with pytest.raises(ValueError, match="exactly two explicit inputs"):
+    with pytest.raises(ValueError, match="exactly two time-series inputs"):
         hg.run_graph(graph, [{1: 2, 2: 3}])
 
 

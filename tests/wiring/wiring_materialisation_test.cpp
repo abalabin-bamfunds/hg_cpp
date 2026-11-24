@@ -14,6 +14,7 @@
 #include <hg/run_graph.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/type/signature.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
@@ -824,6 +825,38 @@ TEST_CASE("direct graph calls select lazy forms without adding graph-boundary de
 
     CHECK(wiring.materialisation_required(deferred, hg::TS<float>::type()));
     CHECK(builder_calls == 1);
+}
+
+TEST_CASE("materialisation builders receive explicit and inferred type arguments",
+          "[feature:wiring-materialisation][feature:wiring][feature:type-system]") {
+    using VALUE = hg::ScalarVariable<"MATERIALISATION_BUILDER_VALUE">;
+
+    const auto integer_source = hg::node([](hg::Out<hg::TS<hg::i64>>) {});
+    const auto float_source = hg::node([](hg::Out<hg::TS<float>>) {});
+    const auto consume = hg::node([](hg::In<hg::TS<float>>) {});
+
+    const auto check_materialisation = [&](auto type_argument) {
+        auto wiring = hg::GraphWiring{};
+        const auto context = hg::WiringContext{wiring};
+        const auto input = integer_source();
+        auto deferred = wiring.create_wp<hg::TS<hg::i64>>(type_argument, input);
+        auto type_was_resolved = false;
+        deferred.template materialisation_option<hg::TS<float>>(
+            [&](hg::TypeOf<VALUE> type, hg::wp<hg::TS<VALUE>> value) {
+                CHECK(&type.type() == &hg::cpp_scalar_type<hg::i64>());
+                CHECK(&value.type() == &hg::TS<hg::i64>::type());
+                type_was_resolved = true;
+                return float_source();
+            },
+            0.0);
+
+        consume(deferred);
+        wiring.finalize();
+        CHECK(type_was_resolved);
+    };
+
+    check_materialisation(hg::TypeOf<VALUE>{hg::cpp_scalar_type<hg::i64>()});
+    check_materialisation(hg::AUTO_RESOLVE);
 }
 
 TEST_CASE("direct graph Union inputs keep the original point and its other forms",

@@ -7,6 +7,7 @@
 
 #include <concepts>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -19,7 +20,9 @@ namespace details {
 
 template <typename T>
 inline constexpr bool wiring_parameter_default =
-    supported_scalar_argument<T> || supported_optional_scalar_argument<T> ||
+    supported_scalar_argument<T> || is_type_of_v<T> ||
+    std::same_as<std::remove_cvref_t<T>, AutoResolve> ||
+    std::same_as<std::remove_cvref_t<T>, std::nullopt_t> || supported_optional_scalar_argument<T> ||
     supported_scalar_value_argument<T> || graph_scalar_view_argument<T> ||
     std::same_as<std::remove_cvref_t<T>, Literal>;
 
@@ -42,6 +45,8 @@ class WiringParameter {
 
     WiringParameter(std::string_view name) : name_{name} {}
     WiringParameter(const char *name) : name_{name} {}
+    WiringParameter(std::string_view name, WiringArgument argument)
+        : name_{name}, default_argument_{store_default(std::move(argument))} {}
 
     template <typename Value>
         requires details::wiring_parameter_default<Value>
@@ -55,7 +60,14 @@ class WiringParameter {
     template <typename Value>
         requires details::wiring_parameter_default<Value>
     std::shared_ptr<const WiringArgument> make_default(Value &&value) {
-        auto argument = WiringArgument{name_, std::forward<Value>(value)};
+        return store_default(WiringArgument{name_, std::forward<Value>(value)});
+    }
+
+    std::shared_ptr<const WiringArgument> store_default(WiringArgument argument) {
+        if (!argument.is_scalar()) {
+            throw std::invalid_argument{"a wiring parameter default must be a scalar value"};
+        }
+        argument.set_name(name_);
         auto memory = allocator{};
         argument = argument.clone(memory);
         return std::make_shared<const WiringArgument>(std::move(argument));

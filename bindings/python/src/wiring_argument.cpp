@@ -2,12 +2,17 @@
 
 #include <hg/graph/details/variadic_wiring_record.hpp>
 #include <hg/graph/graph_wiring.hpp>
+#include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_template.hpp>
 #include <hg/operators.hpp>
 #include <hg/python/scalar_conversion.hpp>
 #include <hg/python/wiring_point.hpp>
+#include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/signature.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/type/type.hpp>
+
+#include "type_descriptor.hpp"
 
 #include <array>
 #include <stdexcept>
@@ -18,9 +23,42 @@ namespace nb = nanobind;
 
 namespace hg::python::details {
 
+namespace {
+
+bool is_auto_resolve(nb::handle value) {
+    const auto hgraph = nb::module_::import_("hgraph");
+    return nb::cast<bool>(hgraph.attr("_is_auto_resolve")(value));
+}
+
+bool is_type_argument_value(nb::handle value) {
+    const auto hgraph = nb::module_::import_("hgraph");
+    return nb::cast<bool>(hgraph.attr("_is_type_argument_value")(value));
+}
+
+} // namespace
+
+WiringArgument wiring_type_argument(nb::handle value, const Type *expected) {
+    const auto hgraph = nb::module_::import_("hgraph");
+    if (is_auto_resolve(value)) {
+        return WiringArgument{AUTO_RESOLVE};
+    }
+
+    const auto expected_type = expected == nullptr ? nb::none() : nb::cast(TypeDescriptor{*expected});
+    const auto descriptor = nb::cast<TypeDescriptor>(hgraph.attr("_native_type_argument")(value, expected_type));
+    return WiringArgument::type_argument(descriptor.type());
+}
+
 WiringArgument wiring_argument(const Type &expected, nb::handle value, allocator &memory, GraphWiring &wiring) {
     if (nb::isinstance<PythonWiringPoint>(value)) {
         return nb::cast<PythonWiringPoint>(value).argument(wiring);
+    }
+
+    if (value.is_none()) {
+        return WiringArgument{std::nullopt};
+    }
+
+    if (const auto *type_scalar = type_cast<TypeScalarType>(&expected)) {
+        return wiring_type_argument(value, &type_scalar->type());
     }
 
     const auto *scalar_type = type_cast<ScalarType>(&expected);
@@ -32,13 +70,6 @@ WiringArgument wiring_argument(const Type &expected, nb::handle value, allocator
     const auto expects_scalar = scalar_type != nullptr;
     if (time_series_type != nullptr) {
         scalar_type = &time_series_type->value_type();
-    }
-
-    if (value.is_none() && expects_scalar) {
-        return WiringArgument::absent_scalar(*scalar_type, resolve_default_scalar_runtime_type(*scalar_type));
-    }
-    if (value.is_none()) {
-        throw std::invalid_argument{"None cannot be wired to a time-series input"};
     }
 
     auto scalar = [&] {
@@ -72,9 +103,14 @@ WiringArgument wiring_argument(nb::handle value, allocator &memory, GraphWiring 
         return nb::cast<PythonWiringPoint>(value).argument(wiring);
     }
     if (value.is_none()) {
-        throw std::invalid_argument{"None does not identify a scalar type for operator resolution"};
+        return WiringArgument{std::nullopt};
     }
-
+    if (is_auto_resolve(value)) {
+        return WiringArgument{AUTO_RESOLVE};
+    }
+    if (is_type_argument_value(value)) {
+        return wiring_type_argument(value, nullptr);
+    }
     return WiringArgument{scalar_conversions().from_python(value, memory)};
 }
 
@@ -160,6 +196,45 @@ WiringArgument PythonWiringPoint::argument(const GraphWiring &wiring) const {
         result.require_valid_items();
     }
     return result;
+}
+
+nb::object PythonWiringPoint::copy_with(nb::kwargs replacements) const {
+    auto &wiring = WiringContext::current().wiring();
+    const auto point = get(wiring);
+    const auto *bundle = type_cast<TimeSeriesBundleType>(&point.type().target_type());
+    if (bundle == nullptr) {
+        throw nb::type_error("copy_with requires a TSB wiring point");
+    }
+
+    auto fields = nb::dict{};
+    for (const auto &[key, value] : replacements) {
+        const auto field_name = nb::cast<std::string>(key);
+        if (!bundle->find_item_index(util::symbol{field_name})) {
+            throw nb::type_error(("copy_with received unknown TSB field " + field_name).c_str());
+        }
+        fields[nb::str{field_name.c_str()}] = value;
+    }
+
+    for (auto index = std::size_t{}; index < bundle->item_count(); ++index) {
+        const auto field_name = bundle->item_name(index).text();
+        const auto python_name = nb::str{field_name.data(), field_name.size()};
+        const auto contains = PyDict_Contains(fields.ptr(), python_name.ptr());
+        if (contains < 0) {
+            nb::raise_python_error();
+        }
+        if (contains != 0) {
+            continue;
+        }
+
+        const auto field = static_cast<WiringPoint>(operators::getattr(point, util::symbol{field_name}));
+        fields[python_name] = nb::cast(PythonWiringPoint{field, lifetime_});
+    }
+
+    const auto &output_type = type_cast<TimeSeriesBundleType>(
+        bundle->with_guarantee_limit(TimeSeriesGuarantee::ordinary));
+    const auto combine = nb::module_::import_("hgraph").attr("operators").attr("combine");
+    auto specialized = combine[nb::cast(TypeDescriptor{output_type})];
+    return specialized(**fields);
 }
 
 PythonWiringPoint PythonWiringPoint::as_optional() const {

@@ -32,38 +32,44 @@ const TimeSeriesType &reference_target(const TimeSeriesType &type) {
     return type;
 }
 
-void validate_signature(const WiringTemplate &function) {
+std::array<std::size_t, 2> validate_signature(const WiringTemplate &function) {
     const auto &signature = function.signature();
     if (signature.has_variadic_parameters()) {
         throw WiringError{"a reduce graph must have two fixed time-series inputs"};
     }
 
-    auto explicit_inputs = std::size_t{};
+    auto input_parameters = std::array<std::size_t, 2>{};
+    auto input_count = std::size_t{};
     for (std::size_t index = 0; index < signature.parameter_count(); ++index) {
         const auto &parameter = signature.parameter(index);
         if (parameter.context) {
             continue;
         }
-        ++explicit_inputs;
         if (!parameter.type->is_time_series()) {
+            if (signature.default_argument(index) != nullptr) {
+                continue;
+            }
             throw WiringError{"a reduce graph input must be a time series"};
         }
+        if (input_count < input_parameters.size()) {
+            input_parameters[input_count] = index;
+        }
+        ++input_count;
     }
-    if (explicit_inputs != 2) {
-        throw WiringError{"a reduce graph must have exactly two explicit inputs"};
+    if (input_count != input_parameters.size()) {
+        throw WiringError{"a reduce graph must have exactly two time-series inputs"};
     }
     if (signature.output() == nullptr || !signature.output()->is_time_series()) {
         throw WiringError{"a reduce graph output must be a time series"};
     }
+    return input_parameters;
 }
 
-bool accepts_compact_inputs(const WiringTemplate &function, const TimeSeriesType &input_type) {
+bool accepts_compact_inputs(const WiringTemplate &function, const std::array<std::size_t, 2> &input_parameters,
+                            const TimeSeriesType &input_type) {
     const auto &signature = function.signature();
-    for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
+    for (const auto index : input_parameters) {
         const auto &parameter = signature.parameter(index);
-        if (parameter.context) {
-            continue;
-        }
         if (type_cast<TimeSeriesValueType>(parameter.type) == nullptr || !parameter.type->accepts(input_type)) {
             return false;
         }
@@ -78,7 +84,14 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
                                                               const TypeMap &type_map,
                                                               bool item_runtime_type_is_fixed) {
     const auto *item_value_type = type_cast<TimeSeriesValueType>(&item_type);
-    validate_signature(function);
+    const auto &signature = function.signature();
+    const auto input_parameters = validate_signature(function);
+    const auto reducer_arguments = [&](const std::array<WiringPoint, 2> &inputs) {
+        return std::array{
+            WiringArgument{signature.parameter(input_parameters[0]).name, inputs[0]},
+            WiringArgument{signature.parameter(input_parameters[1]).name, inputs[1]},
+        };
+    };
 
     const auto &reducer_input_type = item_type.with_guarantee_limit(TimeSeriesGuarantee::ordinary);
     auto wiring = std::make_shared<GraphWiring>(WiringContext::current().wiring());
@@ -88,7 +101,7 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
         time_series_reference_type(reducer_input_type, TimeSeriesGuarantee::ordinary);
     auto boundaries = std::array{wire_nested_input(reducer_input_reference),
                                  wire_nested_input(reducer_input_reference)};
-    auto arguments = std::array{WiringArgument{boundaries[0]}, WiringArgument{boundaries[1]}};
+    auto arguments = reducer_arguments(boundaries);
     const auto result = function(type_map, std::span<const WiringArgument>{arguments});
     if (!result) {
         throw WiringError{"a reduce graph must produce an output"};
@@ -114,14 +127,13 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
     const auto reducer_input_types = std::array<const TimeSeriesType *, 2>{&reducer_input_type, &reducer_input_type};
     if (item_value_type != nullptr && item_runtime_type_is_fixed && wiring->inherited_requirements().empty() &&
         wiring->service_binding_requirements().empty()) {
-        if (accepts_compact_inputs(function, reducer_input_type)) {
+        if (accepts_compact_inputs(function, input_parameters, reducer_input_type)) {
             try {
                 auto compact_wiring = std::make_shared<GraphWiring>();
                 auto compact_context = WiringContext{*compact_wiring};
                 auto compact_inputs = std::array{compact_wiring->borrowed_input(reducer_input_type),
                                                  compact_wiring->borrowed_input(reducer_input_type)};
-                auto compact_arguments =
-                    std::array{WiringArgument{compact_inputs[0]}, WiringArgument{compact_inputs[1]}};
+                auto compact_arguments = reducer_arguments(compact_inputs);
                 const auto compact_result = function(type_map, std::span<const WiringArgument>{compact_arguments});
                 if (compact_result) {
                     const auto &compact_result_type = reference_target(compact_result->type());

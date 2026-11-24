@@ -107,9 +107,30 @@ TEST_CASE("an explicitly absent optional scalar overrides a wiring default",
     const auto with_default = graph({"value"_n = i64{9}}, [](std::optional<i64> value) {
         return operators::const_(value.value_or(2)).as<TS<i64, TimeSeriesGuarantee::const_>>();
     });
-    const auto explicit_absence = [&] { return with_default(std::optional<i64>{}); };
+    const auto omitted = [&] { return with_default(); };
+    const auto explicit_absence = [&] { return with_default(std::nullopt); };
+    const auto typed_absence = [&] { return with_default(std::optional<i64>{}); };
 
+    CHECK(hg::run_graph(omitted).equals({9}));
     CHECK(hg::run_graph(explicit_absence).equals({2}));
+    CHECK(hg::run_graph(typed_absence).equals({2}));
+}
+
+TEST_CASE("untyped absence reaches requirements with its resolved optional scalar type",
+          "[feature:wiring][feature:wiring-defaults][feature:type-system]") {
+    const auto operation = node(
+        {"value"_n = std::optional<i64>{}},
+        eval = [](std::optional<i64> value) { return value.value_or(2); },
+        require = [](const WiringArguments &arguments) {
+            CHECK_FALSE(arguments.present("value"));
+            CHECK(&arguments.original_type("value") == &cpp_scalar_type<i64>());
+            CHECK(&arguments.resolved_type("value") == &cpp_scalar_type<i64>());
+            return accept;
+        });
+
+    const auto graph = [&] { return operation(std::nullopt); };
+
+    CHECK(hg::run_graph(graph).equals<i64>({2}));
 }
 
 TEST_CASE("argument binding preserves names around an omitted time-series default",

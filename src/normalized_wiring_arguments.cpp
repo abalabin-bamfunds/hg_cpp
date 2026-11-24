@@ -437,6 +437,11 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
             context_argument =
                 import_contexts ? ContextScope::import(parameter.name) : ContextScope::find(parameter.name);
             if (!context_argument) {
+                if (parameter.accepts_absent_scalar) {
+                    prepared.arguments.emplace_back(std::nullopt);
+                    prepared.supplied_argument_indices.emplace_back(std::nullopt);
+                    continue;
+                }
                 throw WiringError{"required context '" + std::string{parameter.name.text()} + "' is not available"};
             }
             argument = &*context_argument;
@@ -805,6 +810,25 @@ NormalizedWiringArguments normalize(const Signature &signature, std::span<const 
 }
 
 } // namespace
+
+void NormalizedWiringArguments::resolve_untyped_absent_scalars(
+    const Signature &signature, const ResolvedSignature &resolved_signature) {
+    const auto fixed_count = signature.first_variadic_parameter().value_or(signature.parameter_count());
+    for (auto index = std::size_t{}; index < fixed_count; ++index) {
+        auto &argument = arguments[index];
+        if (!argument.is_untyped_absent_scalar()) {
+            continue;
+        }
+
+        const auto &parameter = resolved_signature.parameters[index];
+        const auto *scalar_type = type_cast<ScalarType>(parameter.type);
+        if (!parameter.accepts_absent_scalar || scalar_type == nullptr || !scalar_type->is_resolved()) {
+            throw WiringError{"an untyped absent scalar requires an optional scalar parameter"};
+        }
+        argument.resolve_absent_scalar(*scalar_type, resolve_scalar_runtime_type(*scalar_type, {}));
+        descriptors[index] = WiringArgumentDescriptor{argument};
+    }
+}
 
 NormalizedWiringArguments normalize_wiring_arguments(const Signature &signature,
                                                      std::span<const WiringArgument> arguments, allocator &memory,

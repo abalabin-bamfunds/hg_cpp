@@ -96,7 +96,7 @@ void collect_declared_variables(const Type &type, std::vector<const Variable *> 
     if (const auto *scalar = type_cast<ScalarType>(&type)) {
         if (const auto *hierarchical = type_cast<HierarchicalScalarType>(scalar)) {
             collect_declared_variables(hierarchical->schema_type(), variables);
-        } else if (const auto *type_of = dynamic_cast<const TypeScalarType *>(scalar)) {
+        } else if (const auto *type_of = type_cast<TypeScalarType>(scalar)) {
             collect_declared_variables(type_of->type(), variables);
         } else if (const auto *list = type_cast<ListScalarType>(scalar)) {
             collect_declared_variables(list->item_type(), variables);

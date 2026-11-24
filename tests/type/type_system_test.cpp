@@ -41,7 +41,7 @@ static_assert(
 static_assert(type_cast_target<hg::Type>);
 static_assert(type_cast_target<ScalarType>);
 static_assert(type_cast_target<TimeSeriesListType>);
-static_assert(!type_cast_target<TypeScalarType>);
+static_assert(type_cast_target<TypeScalarType>);
 static_assert(!type_cast_target<SchemaType>);
 static_assert(!type_cast_target<GenericTimeSeriesVariableType>);
 
@@ -772,6 +772,79 @@ TEST_CASE("a type parameter maps a time-series type variable",
     CHECK(selected_final.parameters[0].type->is_scalar());
     CHECK(selected_final.parameters[0].type == &final_type_argument);
     CHECK(selected_final.output == &ts_final);
+}
+
+TEST_CASE("AUTO_RESOLVE is accepted only by type parameters", "[type_system][feature:type-system]") {
+    const auto auto_resolve = std::array<const Type *, 1>{&auto_resolve_type()};
+    const auto &type_parameter = type_of(cpp_scalar_type<i64>());
+    const Signature type_signature{util::symbol{"type_value"}, {{util::symbol{"type"}, &type_parameter}}};
+
+    CHECK_NOTHROW(type_signature.resolve(auto_resolve));
+
+    const Signature concrete_signature{util::symbol{"scalar_value"},
+                                       {{util::symbol{"value"}, &cpp_scalar_type<i64>()}}};
+    CHECK_THROWS_AS(concrete_signature.resolve(auto_resolve), TypeResolutionError);
+
+    using VALUE = ScalarVariable<"AUTO_RESOLVE_VALUE">;
+    const Signature generic_signature{util::symbol{"generic_scalar"},
+                                      {{util::symbol{"value"}, &cpp_scalar_type<VALUE>()}}};
+    CHECK_THROWS_AS(generic_signature.resolve(auto_resolve), TypeResolutionError);
+}
+
+TEST_CASE("AUTO_RESOLVE uses type mappings from later signature parameters",
+          "[type_system][feature:type-system][declaration:generic]") {
+    using VALUE = ScalarVariable<"AUTO_RESOLVE_ORDER_VALUE">;
+    const auto &scalar_variable = cpp_scalar_type<VALUE>();
+    const auto &type_parameter = type_of(scalar_variable);
+    const auto &series_parameter = TS<VALUE>::type();
+    const Signature signature{util::symbol{"infer_type_first"},
+                              {{util::symbol{"type"}, &type_parameter},
+                               {util::symbol{"value"}, &series_parameter}},
+                              series_parameter};
+    const auto arguments = std::array<const Type *, 2>{&auto_resolve_type(), &TS<float>::type()};
+
+    const auto resolved = signature.resolve(arguments);
+    const auto *resolved_type = type_cast<TypeScalarType>(resolved.parameters[0].type);
+    REQUIRE(resolved_type != nullptr);
+    CHECK(&resolved_type->type() == &cpp_scalar_type<float>());
+    CHECK(resolved.output == &TS<float>::type());
+}
+
+TEST_CASE("type values resolve output-only variables and use an initial type map",
+          "[type_system][feature:type-system][declaration:generic]") {
+    using VALUE = ScalarVariable<"TYPE_VALUE_OUTPUT_ONLY">;
+    const auto &scalar_variable = cpp_scalar_type<VALUE>();
+    const auto &variable = details::scalar_variable_instance<VALUE>();
+    const auto &type_parameter = type_of(scalar_variable);
+    const auto &output = TS<VALUE>::type();
+    const Signature signature{util::symbol{"output_only_type"}, {{util::symbol{"type"}, &type_parameter}}, output};
+    const auto explicit_arguments = std::array<const Type *, 1>{&type_of(cpp_scalar_type<double>())};
+
+    const auto explicit_resolution = signature.resolve(explicit_arguments);
+    CHECK(explicit_resolution.output == &TS<double>::type());
+
+    auto initial_type_map = TypeMap{};
+    initial_type_map.set(static_cast<const Variable &>(variable), &cpp_scalar_type<float>());
+    const auto auto_arguments = std::array<const Type *, 1>{&auto_resolve_type()};
+    const auto seeded_resolution = signature.resolve_with_type_map(auto_arguments, initial_type_map);
+    CHECK(seeded_resolution.signature.output == &TS<float>::type());
+
+    CHECK_THROWS_AS(signature.resolve(auto_arguments), TypeResolutionError);
+    CHECK_THROWS_AS(signature.resolve(std::span<const Type *const>{}), TypeResolutionError);
+}
+
+TEST_CASE("an explicit type value conflicts with a different time-series input",
+          "[type_system][feature:type-system][declaration:generic]") {
+    using VALUE = ScalarVariable<"TYPE_VALUE_CONFLICT">;
+    const auto &type_parameter = type_of(cpp_scalar_type<VALUE>());
+    const auto &series_parameter = TS<VALUE>::type();
+    const Signature signature{util::symbol{"conflicting_type"},
+                              {{util::symbol{"type"}, &type_parameter},
+                               {util::symbol{"value"}, &series_parameter}},
+                              series_parameter};
+    const auto arguments = std::array<const Type *, 2>{&type_of(cpp_scalar_type<float>()), &TS<double>::type()};
+
+    CHECK_THROWS_AS(signature.resolve(arguments), TypeResolutionError);
 }
 
 TEST_CASE("a type parameter maps a nested guarantee variable",

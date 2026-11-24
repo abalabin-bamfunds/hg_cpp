@@ -31,11 +31,13 @@ class TimeSeriesType;
 class TimeSeriesValueType;
 class TimeSeriesWindowType;
 class Type;
+class TypeScalarType;
 class TypeMap;
 enum class TimeSeriesGuarantee;
 
 using TypeVisitor = ddv::mux<Type, ScalarType, BuiltinScalarType, ListScalarType, SetScalarType, DictScalarType,
-                             EnumScalarType, StructScalarType, TupleScalarType, HierarchicalScalarType, GraphArgumentType,
+                             EnumScalarType, TypeScalarType, StructScalarType, TupleScalarType, HierarchicalScalarType,
+                             GraphArgumentType,
                              TimeSeriesType, TimeSeriesValueType, TimeSeriesReferenceType, TimeSeriesListType,
                              TimeSeriesBundleType, TimeSeriesSetType, TimeSeriesDictionaryType, TimeSeriesWindowType>;
 

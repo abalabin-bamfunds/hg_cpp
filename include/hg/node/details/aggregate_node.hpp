@@ -39,6 +39,7 @@
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/type/type_variable.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/type/time_series_variable.hpp>
 #include <hg/util/static_storage.hpp>
 #include <hg/util/reflection.hpp>
@@ -174,6 +175,7 @@ template <typename T> struct promoted_field {
     using parameter_type = typename scalar_field<T>::parameter_type;
 
     static constexpr bool value = scalar_field<T>::value && !scalar_view<T>::value &&
+                                  !is_type_of_v<T> &&
                                   scalar_declaration_traits<parameter_type>::supports_implicit_argument;
     static constexpr bool optional = scalar_field<T>::optional;
 

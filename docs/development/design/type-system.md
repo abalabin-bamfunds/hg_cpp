@@ -717,8 +717,27 @@ Matching then applies the normal type rules to `T` and `X`:
 - `TypeOf<V>` maps type variable `V` to `X`.
 - `TypeOf<TSD<K, V>>` checks that `X` is a compatible TSD and maps `K` and `V`.
 
-The resolved parameter type retains `X`. Parameter packing can therefore pass
-its type pointer without storing another scalar value in the wired node.
+An explicitly supplied type retains `X` when passed to the graph body or node
+callback, including when the declared parameter accepts a broader type.
+
+`TS<TypeOf<T>>` carries type descriptors as time-series values. The scalar value
+stores the actual descriptor separately from its declared `TypeOf<T>` constraint.
+Publication checks that descriptor against the resolved declaration. Equality
+and hashing use the actual descriptor. A published value does not contribute
+type mappings or change the graph's resolved types.
+
+Declare `AUTO_RESOLVE` as a type-valued parameter's default so callers can omit
+the argument. Wiring supplies the parameter's type from the completed type map.
+The default does not contribute a mapping. Other arguments, explicit specialization, or
+variable resolvers must supply every required mapping; an unresolved type is a
+wiring error. Matching an explicit type value checks the same mappings and
+rejects conflicts. Parameter order does not change these rules.
+
+A caller can override the default with an explicit type. A type-valued parameter
+without a default is required. Explicitly passing `AUTO_RESOLVE` follows the
+same resolution rules as omission of a defaulted argument. The native C++
+implementation owns these rules; language bindings convert annotations and
+values at their boundary.
 
 ## Time series guarantees
 

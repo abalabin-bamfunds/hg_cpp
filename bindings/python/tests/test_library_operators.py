@@ -1424,8 +1424,9 @@ def test_add_does_not_schedule_on_start_for_an_initially_invalid_input():
 def test_default_operator_is_available_with_native_fallback_behavior():
     @hg.graph
     def graph(value: hg.TS[float]) -> hg.TS[float]:
-        return hg.operators.default_(value, fallback=5.0)
+        return hg.operators.default(value, fallback=5.0)
 
+    assert hg.operators.default is hg.operators.default_
     assert hg.run_graph(graph, [None, 1.0, 3.0]) == [5.0, 1.0, 3.0]
 
 

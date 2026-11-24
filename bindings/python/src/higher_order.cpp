@@ -366,8 +366,11 @@ nb::object wire_dispatch(const PythonGraphDefinition &contract, nb::sequence imp
 
     auto dispatch = PythonDispatchTemplate{contract.signature(), implementation_templates};
     try {
-        const auto result = static_cast<const WiringTemplate &>(dispatch)(
-            std::span<const WiringArgument>{arguments});
+        const auto result = contract.seed_type_map() == nullptr
+                                ? static_cast<const WiringTemplate &>(dispatch)(
+                                      std::span<const WiringArgument>{arguments})
+                                : static_cast<const WiringTemplate &>(dispatch)(
+                                      *contract.seed_type_map(), std::span<const WiringArgument>{arguments});
         return result ? wiring_result(*result) : nb::none();
     } catch (const nb::python_error &) {
         throw;

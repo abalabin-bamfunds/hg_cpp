@@ -1,13 +1,17 @@
 #include <hg/python/graph_definition.hpp>
 
 #include <hg/operators.hpp>
+#include <hg/python/gil.hpp>
 #include <hg/python/scalar_conversion.hpp>
 #include <hg/python/wiring_point.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/graph/context.hpp>
+#include <hg/graph/wiring_parameter.hpp>
 #include <hg/util/scope_exit.hpp>
+#include <hg/type/type_of.hpp>
 
 #include "python_context.hpp"
+#include "python_requirement.hpp"
 #include "wiring_argument.hpp"
 
 #include <array>
@@ -146,14 +150,32 @@ void PythonWiringLifetime::label_graph() {
 
 PythonGraphDefinition::PythonGraphDefinition(
     std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature, nanobind::handle function,
-    bool lift_scalar_output)
-    : signature_{std::move(signature)}, function_{function}, lift_scalar_output_{lift_scalar_output} {
+    bool lift_scalar_output, std::shared_ptr<const TypeMap> seed_type_map, nanobind::handle requirement,
+    bool allows_output_inference)
+    : signature_{std::move(signature)}, function_{function}, lift_scalar_output_{lift_scalar_output},
+      allows_output_inference_{allows_output_inference}, seed_type_map_{std::move(seed_type_map)} {
     if (signature_ == nullptr) {
         throw std::invalid_argument{"a Python graph requires a signature"};
     }
     if (!PyCallable_Check(function.ptr())) {
         throw std::invalid_argument{"a Python graph definition requires a callable"};
     }
+    if (requirement.ptr() != nullptr && !requirement.is_none() && !PyCallable_Check(requirement.ptr())) {
+        throw std::invalid_argument{"a Python wiring requirement must be callable"};
+    }
+    if (requirement.ptr() != nullptr && !requirement.is_none()) {
+        requirement_function_.emplace(requirement);
+    }
+}
+
+RequirementResult PythonGraphDefinition::requirement(const WiringArguments &arguments) const {
+    if (!requirement_function_) {
+        return accept;
+    }
+    auto gil = GilScope{};
+    gil.check_error();
+    const auto requirement = requirement_function_->lock();
+    return python_requirement(requirement.get(), arguments);
 }
 
 PythonGraphDefinition PythonGraphDefinition::specialize(std::span<const Type *const> input_types) const {
@@ -173,10 +195,46 @@ PythonGraphDefinition PythonGraphDefinition::specialize(std::span<const Type *co
     auto specialized_signature = resolution.output == nullptr
                                      ? Signature{resolution.name, std::move(parameters)}
                                      : Signature{resolution.name, std::move(parameters), *resolution.output};
+    auto defaults = std::vector<WiringParameter>{};
+    for (auto index = std::size_t{}; index < signature_->signature.parameter_count(); ++index) {
+        if (const auto *default_argument = signature_->signature.default_argument(index)) {
+            defaults.emplace_back(signature_->signature.parameter(index).name.text(), *default_argument);
+        }
+    }
+    if (!defaults.empty()) {
+        specialized_signature = specialized_signature.with_defaults(defaults);
+    }
     auto definition = std::make_shared<PythonNodeDefinition::SignatureDefinition>(
         std::move(wiring_parameter_types), std::move(specialized_signature));
     auto function = function_.lock();
-    return {std::move(definition), function.get(), lift_scalar_output_};
+    auto requirement = requirement_function_ ? requirement_function_->lock() : Object{};
+    return {std::move(definition), function.get(), lift_scalar_output_, {}, requirement.get(), allows_output_inference_};
+}
+
+PythonGraphDefinition PythonGraphDefinition::specialize(const TypeMap &type_map) const {
+    auto function = function_.lock();
+    auto requirement = requirement_function_ ? requirement_function_->lock() : Object{};
+    auto seed_type_map = std::make_shared<TypeMap>(type_map.copy());
+    return {signature_, function.get(), lift_scalar_output_, std::move(seed_type_map), requirement.get(),
+            allows_output_inference_};
+}
+
+std::optional<WiringPoint> PythonGraphDefinition::invoke(GraphWiring &wiring,
+                                                          std::span<const WiringArgument> arguments,
+                                                          const TypeMap *seed_type_map) const {
+    if (seed_type_map_ == nullptr) {
+        return WiringTemplate::invoke(wiring, arguments, seed_type_map);
+    }
+    if (seed_type_map == nullptr) {
+        return WiringTemplate::invoke(wiring, arguments, seed_type_map_.get());
+    }
+
+    auto combined_type_map = seed_type_map_->copy();
+    combined_type_map.apply(seed_type_map->copy());
+    if (!combined_type_map.includes(*seed_type_map_)) {
+        throw std::invalid_argument{"conflicting type maps for a specialized Python graph"};
+    }
+    return WiringTemplate::invoke(wiring, arguments, &combined_type_map);
 }
 
 std::optional<WiringPoint> PythonGraphDefinition::wire(GraphWiring &wiring, ResolvedSignature resolved_signature,
@@ -194,6 +252,23 @@ std::optional<WiringPoint> PythonGraphDefinition::wire(GraphWiring &wiring, Reso
     python_arguments.reserve(arguments.size());
     for (auto index = std::size_t{}; index < arguments.size(); ++index) {
         const auto &argument = arguments[index];
+        if (const auto *expected_type = type_cast<TypeScalarType>(resolved_signature.parameters[index].type)) {
+            const auto *supplied_type = argument.is_scalar()
+                                            ? type_cast<TypeScalarType>(&argument.scalar().type())
+                                            : nullptr;
+            if (supplied_type != nullptr) {
+                const auto scalar = argument.scalar();
+                const auto &data = hg::details::scalar_data(scalar);
+                const auto *target = static_cast<const Type *>(nullptr);
+                data.runtime_type().read_value(data.mode(), data.data_word(), &target);
+                python_arguments.push_back(
+                    scalar_conversions().python_type_annotation(*target, TypeMap{}));
+            } else {
+                python_arguments.push_back(
+                    scalar_conversions().python_type_annotation(expected_type->type(), TypeMap{}));
+            }
+            continue;
+        }
         if (argument.is_time_series()) {
             const auto optional = argument.requires_optional() ||
                                   resolved_signature.parameters[index].validity == InputValidity::optional;
@@ -238,11 +313,28 @@ std::optional<WiringPoint> PythonGraphDefinition::wire(GraphWiring &wiring, Reso
         return std::nullopt;
     }
 
+    if (nanobind::isinstance<PythonWiringPoint>(returned)) {
+        if (expected_output == nullptr && !allows_output_inference_) {
+            throw std::invalid_argument{"a Python sink graph must return None"};
+        }
+        return nanobind::cast<PythonWiringPoint>(returned).get(wiring);
+    }
+
+    if (allows_output_inference_) {
+        auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
+        auto memory = allocator{temporary_memory};
+        auto scalar_argument = details::wiring_argument(returned, memory, wiring);
+        const auto scalar_arguments = std::array{std::move(scalar_argument)};
+        const auto point = static_cast<const WiringTemplate &>(operators::const_)(
+            std::span<const WiringArgument>{scalar_arguments});
+        if (!point) {
+            throw WiringError{"a Python callable returned a scalar that cannot be lifted to a time series"};
+        }
+        return *point;
+    }
+
     if (expected_output == nullptr) {
         throw std::invalid_argument{"a Python sink graph must return None"};
-    }
-    if (nanobind::isinstance<PythonWiringPoint>(returned)) {
-        return nanobind::cast<PythonWiringPoint>(returned).get(wiring);
     }
 
     if (!lift_scalar_output_) {

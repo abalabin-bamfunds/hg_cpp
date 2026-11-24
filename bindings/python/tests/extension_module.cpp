@@ -437,6 +437,29 @@ template <typename T> bool python_collection_reuses_storage(nanobind::handle inp
 } // namespace
 
 NB_MODULE(_hg_test_extension, module) {
+    module.def("python_dataclass_schema_info",
+               [](const hg::python::TypeDescriptor &descriptor) -> nanobind::object {
+        const auto *scalar_type = hg::type_cast<hg::ScalarType>(&descriptor.type());
+        if (scalar_type == nullptr) {
+            throw std::invalid_argument{"a Python dataclass schema query requires a scalar type"};
+        }
+
+        auto type_map = hg::TypeMap{};
+        const auto *schema = hg::python::scalar_conversions().python_dataclass_schema(*scalar_type, type_map);
+        if (schema == nullptr) {
+            return nanobind::none();
+        }
+
+        auto fields = nanobind::list{};
+        for (const auto &field : schema->fields()) {
+            fields.append(nanobind::make_tuple(std::string{field.name.text()}, field.optional));
+        }
+        const auto python_object_type = hg::python::scalar_conversions().python_object_class(*scalar_type);
+        const auto uses_python_object_storage = python_object_type.ptr() != nullptr;
+        const auto uses_hierarchical_storage =
+            hg::type_cast<hg::HierarchicalScalarType>(scalar_type) != nullptr;
+        return nanobind::make_tuple(uses_python_object_storage, uses_hierarchical_storage, fields);
+    });
     module.def("materialize_python_schema", [](const hg::python::TypeDescriptor &schema_descriptor,
                                                 const std::vector<hg::python::TypeDescriptor> &arguments) {
         const auto *schema = schema_descriptor.schema();

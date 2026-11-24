@@ -137,7 +137,7 @@ def test_output_injection_requires_a_node_output_and_is_rejected_for_generators(
         def sink(output: hg.Output = None) -> None:
             pass
 
-    with pytest.raises(TypeError, match="generators cannot use hgraph.Output"):
+    with pytest.raises(TypeError, match="generators cannot use output views; output views are callback-scoped"):
 
         @hg.generator
         def source(output: hg.Output = None) -> hg.TS[int]:

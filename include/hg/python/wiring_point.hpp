@@ -80,6 +80,7 @@ class HG_PYTHON_API PythonWiringPoint {
     }
 
     WiringArgument argument(const GraphWiring &wiring) const;
+    nanobind::object copy_with(nanobind::kwargs replacements) const;
 
     PythonWiringPoint as_optional() const;
     PythonWiringPoint as_valid_items() const;

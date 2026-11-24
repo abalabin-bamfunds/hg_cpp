@@ -386,6 +386,14 @@ const auto copy = node(
 Wiring substitutes a default only when its argument is omitted. An explicitly
 supplied absent optional scalar overrides the default. Positional calls can
 omit trailing arguments; named calls can omit any parameter with a default.
+
+`std::nullopt` supplies untyped scalar absence. Matching requires an optional
+scalar destination and obtains its type from declarations, specialization, or
+other arguments.
+The absent argument contributes no type mappings. After resolution, wiring
+uses the ordinary typed absent-scalar representation. A disengaged
+`std::optional<T>` retains `T` during matching.
+
 Defaults participate in type resolution, requirements, and node-call
 deduplication. Normalization represents a scalar default for a time-series
 parameter with a lazy wiring record. Candidate probes keep the record in an

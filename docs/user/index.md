@@ -227,6 +227,7 @@ how-to/errors
 how-to/profiling
 benchmarks
 how-to/cpp-extension
+how-to/migrate-from-hgraph
 how-to/examples
 how-to/temperature-monitor
 how-to/requested-summary

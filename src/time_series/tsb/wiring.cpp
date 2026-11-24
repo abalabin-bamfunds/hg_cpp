@@ -141,7 +141,9 @@ const TimeSeriesType &time_series_bundle_field_type(const WiringArgument &argume
     }
 
     const auto &type = time_series_value_type(*scalar, TimeSeriesGuarantee::const_);
-    (void)resolve_time_series_runtime_type(type);
+    if (!argument.is_untyped_absent_scalar()) {
+        (void)resolve_time_series_runtime_type(type);
+    }
     return type;
 }
 
@@ -259,7 +261,7 @@ class TimeSeriesBundleVariadicWiringOperations final : public VariadicWiringOper
         captured.reserve(arguments.size());
 
         for (auto &argument : arguments) {
-            if (argument.is_scalar() && !argument.present()) {
+            if (argument.is_scalar() && !argument.present() && !argument.is_untyped_absent_scalar()) {
                 continue;
             }
 
@@ -354,7 +356,7 @@ WiringPoint make_free_time_series_bundle(std::span<const WiringArgument> fields)
     auto owned_fields = std::vector<WiringArgument>{};
     owned_fields.reserve(fields.size());
     for (const auto &argument : fields) {
-        if (argument.is_scalar() && !argument.present()) {
+        if (argument.is_scalar() && !argument.present() && !argument.is_untyped_absent_scalar()) {
             continue;
         }
         if (!argument.name()) {

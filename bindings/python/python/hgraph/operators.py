@@ -128,7 +128,8 @@ flip_keys = _native.flip_keys
 collapse_keys = _native.collapse_keys
 uncollapse_keys = _native.uncollapse_keys
 const_ = _native.const_
-default_ = _native.default_
+default = _native.default_
+default_ = default
 nothing = _native.nothing
 getitem = _native.getitem
 getattr = _native.getattr
@@ -167,6 +168,7 @@ __all__ = [
     "combine",
     "collect",
     "count",
+    "default",
     "default_",
     "debounce",
     "delay",

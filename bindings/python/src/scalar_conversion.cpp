@@ -28,12 +28,16 @@
 #include <hg/scalar/value.hpp>
 #include <hg/runtime_type_registry.hpp>
 #include <hg/type/type_registry.hpp>
+#include <hg/type/type_map.hpp>
+#include <hg/type/type_of.hpp>
+#include <hg/type/time_series_type.hpp>
 #include <hg/util/hash_dictionary.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <hg/python/chrono.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -84,11 +88,30 @@ class PythonObjectScalarType final : public ScalarType {
   public:
     VISITOR_SUPPORT()
 
-    PythonObjectScalarType(std::vector<const ScalarType *> bases, bool hashable)
-        : bases_{std::move(bases)}, hashable_{hashable} {}
+    PythonObjectScalarType(std::vector<const ScalarType *> bases, bool hashable,
+                           const PythonObjectScalarType *generic_origin = nullptr,
+                           std::vector<const Type *> template_arguments = {},
+                           std::vector<std::vector<const Type *>> template_argument_constraints = {})
+        : bases_{std::move(bases)}, hashable_{hashable}, generic_origin_{generic_origin},
+          template_arguments_{std::move(template_arguments)},
+          template_argument_constraints_{std::move(template_argument_constraints)} {}
 
-    bool is_resolved() const noexcept override { return true; }
-    const Type &resolve(const TypeMap &) const override { return *this; }
+    bool is_resolved() const noexcept override {
+        return std::ranges::all_of(template_arguments_, [](const auto *argument) { return argument->is_resolved(); });
+    }
+    const Type &resolve(const TypeMap &type_map) const override {
+        if (is_resolved()) {
+            return *this;
+        }
+
+        auto resolved_arguments = std::vector<const Type *>{};
+        resolved_arguments.reserve(template_arguments_.size());
+        for (const auto *argument : template_arguments_) {
+            resolved_arguments.push_back(&argument->resolve(type_map));
+        }
+
+        return scalar_conversions().resolve_python_generic_type(*this, resolved_arguments);
+    }
     bool supports_value_covariance() const noexcept override { return true; }
     bool supports_equality() const noexcept override { return true; }
     bool supports_hash() const noexcept override { return hashable_; }
@@ -102,18 +125,83 @@ class PythonObjectScalarType final : public ScalarType {
         }
 
         const auto &derived = static_cast<const PythonObjectScalarType &>(supplied);
+        if (generic_origin_ != nullptr) {
+            return derived.generic_origin_ == generic_origin_ &&
+                   derived.template_arguments_ == template_arguments_;
+        }
         return std::ranges::find(derived.bases_, this) != derived.bases_.end();
     }
 
+    bool accepts_python_value_type(const ScalarType &supplied) const noexcept {
+        if (accepts_type(supplied)) {
+            return true;
+        }
+        return generic_origin_ != nullptr && generic_origin_->accepts_type(supplied);
+    }
+
+    bool is_specialized() const noexcept { return generic_origin_ != nullptr; }
+    const PythonObjectScalarType *generic_origin() const noexcept { return generic_origin_; }
+    std::span<const Type *const> template_arguments() const noexcept { return template_arguments_; }
+    std::span<const std::vector<const Type *>> template_argument_constraints() const noexcept {
+        return template_argument_constraints_;
+    }
+    std::span<const ScalarType *const> bases() const noexcept { return bases_; }
+    const Schema *dataclass_schema() const noexcept { return dataclass_schema_; }
+    void set_dataclass_schema(const Schema &schema) const {
+        if (dataclass_schema_ != nullptr && dataclass_schema_ != &schema) {
+            throw std::logic_error{"a Python dataclass scalar already has a different schema"};
+        }
+        dataclass_schema_ = &schema;
+    }
+
   protected:
-    bool do_match(const Type &supplied, TypeMap &) const override {
+    bool do_match(const Type &supplied, TypeMap &type_map) const override {
         const auto *scalar = type_cast<ScalarType>(&supplied);
-        return scalar != nullptr && accepts_type(*scalar);
+        if (scalar == nullptr || typeid(*scalar) != typeid(PythonObjectScalarType)) {
+            return false;
+        }
+
+        if (generic_origin_ == nullptr) {
+            return accepts_type(*scalar);
+        }
+
+        const auto &generic = static_cast<const PythonObjectScalarType &>(*scalar);
+        const auto *supplied_origin = generic.generic_origin_ == nullptr ? &generic : generic.generic_origin_;
+        if (supplied_origin != generic_origin_ || generic.template_arguments_.size() != template_arguments_.size()) {
+            return false;
+        }
+
+        auto trial_type_map = type_map.overlay();
+        for (auto index = std::size_t{}; index < template_arguments_.size(); ++index) {
+            const auto *expected_argument = template_arguments_[index];
+            const auto *supplied_argument = generic.template_arguments_[index];
+            if (expected_argument->is_resolved()) {
+                if (expected_argument != supplied_argument) {
+                    return false;
+                }
+            } else if (!expected_argument->match(*supplied_argument, trial_type_map) ||
+                       &expected_argument->resolve(trial_type_map) != supplied_argument) {
+                return false;
+            }
+            const auto &constraints = template_argument_constraints_[index];
+            if (!constraints.empty() && !std::ranges::any_of(constraints, [&](const auto *alternative) {
+                    auto constraint_type_map = trial_type_map.overlay();
+                    return alternative->match(*supplied_argument, constraint_type_map);
+                })) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(trial_type_map));
+        return true;
     }
 
   private:
     std::vector<const ScalarType *> bases_;
     bool hashable_;
+    const PythonObjectScalarType *generic_origin_;
+    std::vector<const Type *> template_arguments_;
+    std::vector<std::vector<const Type *>> template_argument_constraints_;
+    mutable const Schema *dataclass_schema_{};
 };
 
 // Use the process heap because copied scalar handles can outlive any one graph allocator.
@@ -162,6 +250,10 @@ class PythonObjectScalarRuntimeType final : public ScalarRuntimeType {
     }
 
     const ScalarType &concrete_type(const details::ScalarData &value) const override {
+        if (object_type_.is_specialized()) {
+            return object_type_;
+        }
+
         auto *object = python_object(value);
         if (object == nullptr) {
             return type();
@@ -1256,6 +1348,20 @@ nanobind::object to_python_symbol(Scalar<> value, const PythonScalarConversions 
     return conversions.symbol_to_python(unchecked_scalar_cast<symbol>(value).value());
 }
 
+nanobind::object to_python_type_scalar(Scalar<> value, const PythonScalarConversions &conversions) {
+    const auto *type = type_cast<TypeScalarType>(&value.type());
+    if (type == nullptr) {
+        throw std::logic_error{"a TypeScalar runtime value has no TypeScalarType"};
+    }
+    const auto &data = details::scalar_data(value);
+    const auto *target = static_cast<const Type *>(nullptr);
+    data.runtime_type().read_value(data.mode(), data.data_word(), &target);
+    if (target == nullptr) {
+        throw std::logic_error{"a TypeScalar runtime value has no descriptor"};
+    }
+    return conversions.python_type_annotation(*target, TypeMap{});
+}
+
 nanobind::object to_python_view_default(Scalar<> value, const PythonScalarConversions &conversions,
                                         const std::shared_ptr<CallbackLifetime> &lifetime,
                                         std::uint64_t generation) {
@@ -1340,13 +1446,34 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
         bool frozen_dataclass;
     };
 
+    struct PythonGenericScalarKey {
+        const ScalarType *origin;
+        std::vector<const Type *> arguments;
+
+        bool operator==(const PythonGenericScalarKey &) const noexcept = default;
+    };
+
+    struct PythonGenericScalarKeyHash {
+        std::size_t operator()(const PythonGenericScalarKey &key) const noexcept {
+            auto result = std::hash<const ScalarType *>{}(key.origin);
+            for (const auto *argument : key.arguments) {
+                result ^= std::hash<const Type *>{}(argument) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            }
+            return result;
+        }
+    };
+
     ScalarDispatch<PythonToScalar> from_python;
     ScalarDispatch<ScalarToPython> to_python;
     ScalarDispatch<ScalarToPythonView> to_python_view;
     std::unordered_map<PyObject *, PythonType> python_types;
     std::unordered_map<const EnumScalarType *, Object> python_enum_classes;
+    std::unordered_map<PythonGenericScalarKey, const ScalarType *, PythonGenericScalarKeyHash> python_generic_types;
     std::unordered_map<const ScalarType *, const PythonObjectScalarRuntimeType *> python_object_types;
     std::unordered_map<const ScalarType *, Object> python_object_classes;
+    std::unordered_map<const ScalarType *, Object> python_type_by_scalar_type;
+    std::unordered_map<const ScalarType *, Object> python_generic_type_annotations;
+    std::unordered_map<const Type *, Object> python_type_annotations;
     std::unordered_map<const ScalarType *, PythonSchemaClass> python_schemas;
     std::unordered_map<const Schema *, PythonSchemaMetadata> python_schema_fields;
     std::unordered_map<std::uint64_t, PythonSchemaTemplate> python_schema_templates;
@@ -1360,6 +1487,8 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
         auto python_types = std::exchange(this->python_types, {});
         auto python_enum_classes = std::exchange(this->python_enum_classes, {});
         auto python_object_classes = std::exchange(this->python_object_classes, {});
+        auto python_type_by_scalar_type = std::exchange(this->python_type_by_scalar_type, {});
+        auto python_generic_type_annotations = std::exchange(this->python_generic_type_annotations, {});
         auto python_schemas = std::exchange(this->python_schemas, {});
         auto python_schema_fields = std::exchange(this->python_schema_fields, {});
         auto python_schema_templates = std::exchange(this->python_schema_templates, {});
@@ -1621,6 +1750,7 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
 
     const auto add_python_builtin = [this](nanobind::handle python_type, const ScalarType &scalar_type) {
         impl_->python_types.emplace(python_type.ptr(), Impl::PythonType{Object{python_type}, &scalar_type, true});
+        impl_->python_type_by_scalar_type.try_emplace(&scalar_type, Object{python_type});
     };
 
     const auto builtins = nanobind::module_::import_("builtins");
@@ -1685,6 +1815,9 @@ bool PythonScalarConversions::add_python_type(nanobind::handle python_type, cons
         impl_->python_types.emplace(type_key, Impl::PythonType{Object{python_type}, &type, true}).second;
     if (added && &type == &symbol_type()) {
         impl_->symbol_python_type = Object{python_type};
+    }
+    if (added) {
+        impl_->python_type_by_scalar_type.try_emplace(&type, Object{python_type});
     }
     return added;
 }
@@ -2084,6 +2217,195 @@ nanobind::object PythonScalarConversions::python_object_class(const ScalarType &
     return nanobind::borrow<nanobind::object>(found->second.get());
 }
 
+void PythonScalarConversions::register_python_dataclass_schema(const ScalarType &type, const Schema &schema) {
+    if (typeid(type) != typeid(PythonObjectScalarType)) {
+        throw std::invalid_argument{"a Python dataclass schema requires Python-object scalar storage"};
+    }
+
+    static_cast<const PythonObjectScalarType &>(type).set_dataclass_schema(schema);
+}
+
+const Schema *PythonScalarConversions::python_dataclass_schema(const ScalarType &type,
+                                                               const TypeMap &type_map) const {
+    const auto &resolved_type = type.is_resolved() ? type : type.resolve(type_map);
+    const auto *scalar_type = type_cast<ScalarType>(&resolved_type);
+    if (scalar_type == nullptr || typeid(*scalar_type) != typeid(PythonObjectScalarType)) {
+        return nullptr;
+    }
+
+    const auto &python_type = static_cast<const PythonObjectScalarType &>(*scalar_type);
+    if (const auto *schema = python_type.dataclass_schema()) {
+        return schema->is_resolved() ? schema : &schema->resolve(type_map);
+    }
+
+    const auto annotation = python_type_annotation(resolved_type, type_map);
+    const auto typing = nanobind::module_::import_("typing");
+    const auto origin = typing.attr("get_origin")(annotation);
+    const auto dataclass_type = origin.is_none() ? annotation : origin;
+    if (!nanobind::cast<bool>(nanobind::module_::import_("dataclasses").attr("is_dataclass")(dataclass_type))) {
+        return nullptr;
+    }
+
+    nanobind::module_::import_("hgraph.reflection").attr("_dataclass_schema")(annotation);
+    const auto *schema = python_type.dataclass_schema();
+    if (schema == nullptr) {
+        throw std::logic_error{"dataclass reflection did not attach its native schema"};
+    }
+    return schema->is_resolved() ? schema : &schema->resolve(type_map);
+}
+
+const Schema *PythonScalarConversions::cached_python_dataclass_schema(const ScalarType &type) const {
+    if (!type.is_resolved() || typeid(type) != typeid(PythonObjectScalarType)) {
+        return nullptr;
+    }
+
+    const auto *schema = static_cast<const PythonObjectScalarType &>(type).dataclass_schema();
+    if (schema == nullptr) {
+        return nullptr;
+    }
+    if (!schema->is_resolved()) {
+        throw std::logic_error{"a Python dataclass schema must be resolved during wiring"};
+    }
+    return schema;
+}
+
+nanobind::object PythonScalarConversions::python_type_annotation(const Type &type, const TypeMap &type_map) const {
+    const Type *resolved_type_pointer = &type;
+    if (!type.is_resolved()) {
+        try {
+            resolved_type_pointer = &type.resolve(type_map);
+        } catch (const TypeResolutionError &error) {
+            const auto *scalar_type = type_cast<ScalarType>(&type);
+            if (error.code() == TypeResolutionErrorCode::unmapped_variable && scalar_type != nullptr &&
+                typeid(*scalar_type) == typeid(PythonObjectScalarType)) {
+                if (const auto found = impl_->python_generic_type_annotations.find(scalar_type);
+                    found != impl_->python_generic_type_annotations.end()) {
+                    return nanobind::borrow<nanobind::object>(found->second.get());
+                }
+            }
+            throw;
+        }
+    }
+    const auto &resolved_type = *resolved_type_pointer;
+    if (const auto found = impl_->python_type_annotations.find(&resolved_type);
+        found != impl_->python_type_annotations.end()) {
+        return nanobind::borrow<nanobind::object>(found->second.get());
+    }
+    const auto remember = [&](nanobind::object annotation) {
+        impl_->python_type_annotations.try_emplace(&resolved_type, Object{annotation});
+        return annotation;
+    };
+    const auto apply_type_arguments = [](nanobind::handle origin, std::span<const nanobind::object> arguments) {
+        auto tuple = nanobind::tuple_builder{arguments.size()};
+        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+            tuple.put(arguments[index]);
+        }
+        auto key = tuple.commit();
+        auto result = nanobind::steal<nanobind::object>(PyObject_GetItem(origin.ptr(), key.ptr()));
+        if (!result) {
+            nanobind::raise_python_error();
+        }
+        return result;
+    };
+    if (const auto *scalar_type = type_cast<ScalarType>(&resolved_type)) {
+        if (const auto *type_scalar = type_cast<TypeScalarType>(scalar_type)) {
+            const auto argument = python_type_annotation(type_scalar->type(), type_map);
+            const auto arguments = std::array{argument};
+            return remember(apply_type_arguments(nanobind::module_::import_("builtins").attr("type"), arguments));
+        }
+        if (const auto found = impl_->python_generic_type_annotations.find(scalar_type);
+            found != impl_->python_generic_type_annotations.end()) {
+            return remember(nanobind::borrow<nanobind::object>(found->second.get()));
+        }
+        if (typeid(*scalar_type) == typeid(PythonObjectScalarType)) {
+            const auto &python_object_type = static_cast<const PythonObjectScalarType &>(*scalar_type);
+            if (!python_object_type.is_specialized()) {
+                return remember(python_object_class(*scalar_type));
+            }
+
+            auto origin = python_object_class(*python_object_type.generic_origin());
+            auto arguments = nanobind::list{};
+            for (const auto *argument : python_object_type.template_arguments()) {
+                arguments.append(python_type_annotation(*argument, type_map));
+            }
+            auto argument = nanobind::object{};
+            if (arguments.size() == 1) {
+                argument = nanobind::borrow<nanobind::object>(arguments[0]);
+            } else {
+                argument = nanobind::tuple{arguments};
+            }
+            auto result = nanobind::steal<nanobind::object>(PyObject_GetItem(origin.ptr(), argument.ptr()));
+            if (!result) {
+                nanobind::raise_python_error();
+            }
+            return remember(std::move(result));
+        }
+
+        if (const auto *hierarchical = type_cast<HierarchicalScalarType>(scalar_type)) {
+            const auto *schema = dynamic_cast<const Schema *>(&hierarchical->schema_type());
+            if (schema != nullptr) {
+                return remember(python_schema_class(*schema));
+            }
+        }
+
+        if (const auto *dictionary = type_cast<DictScalarType>(scalar_type)) {
+            const auto arguments = std::array{
+                python_type_annotation(dictionary->key_type(), type_map),
+                python_type_annotation(dictionary->mapped_type(), type_map),
+            };
+            return remember(apply_type_arguments(nanobind::module_::import_("builtins").attr("dict"), arguments));
+        }
+
+        if (const auto *tuple = type_cast<TupleScalarType>(scalar_type)) {
+            auto arguments = std::vector<nanobind::object>{};
+            arguments.reserve(tuple->size());
+            for (const auto *item_type : tuple->item_types()) {
+                arguments.push_back(python_type_annotation(*item_type, type_map));
+            }
+            return remember(apply_type_arguments(nanobind::module_::import_("builtins").attr("tuple"), arguments));
+        }
+
+        if (const auto *list = type_cast<ListScalarType>(scalar_type)) {
+            const auto arguments = std::array{
+                python_type_annotation(list->item_type(), type_map), nanobind::cast(nanobind::ellipsis()),
+            };
+            return remember(apply_type_arguments(nanobind::module_::import_("builtins").attr("tuple"), arguments));
+        }
+
+        if (const auto *set = type_cast<SetScalarType>(scalar_type)) {
+            const auto arguments = std::array{python_type_annotation(set->item_type(), type_map)};
+            return remember(
+                apply_type_arguments(nanobind::module_::import_("builtins").attr("frozenset"), arguments));
+        }
+
+        if (const auto found = impl_->python_type_by_scalar_type.find(scalar_type);
+            found != impl_->python_type_by_scalar_type.end()) {
+            return remember(nanobind::borrow<nanobind::object>(found->second.get()));
+        }
+    }
+
+    if (resolved_type.is_time_series()) {
+        const auto *time_series = type_cast<TimeSeriesType>(&resolved_type);
+        const auto guarantee = time_series->guarantee().resolve(type_map);
+        if (guarantee == TimeSeriesGuarantee::ordinary) {
+            return remember(nanobind::cast(TypeDescriptor{resolved_type}));
+        }
+
+        const auto &ordinary_type = time_series->with_guarantee(TimeSeriesGuarantee::ordinary);
+        auto annotation = nanobind::module_::import_("hgraph").attr("_with_guarantee")(
+            nanobind::cast(TypeDescriptor{ordinary_type}), nanobind::cast(guarantee));
+        return remember(std::move(annotation));
+    }
+    if (const auto *schema = dynamic_cast<const Schema *>(&resolved_type)) {
+        return remember(python_schema_class(*schema));
+    }
+    throw std::invalid_argument{"a native type has no Python annotation representation"};
+}
+
+void PythonScalarConversions::clear_python_type_annotations() noexcept {
+    impl_->python_type_annotations.clear();
+}
+
 const ScalarType &PythonScalarConversions::python_object_root_type() const {
     return type_from_python(nanobind::module_::import_("builtins").attr("object"));
 }
@@ -2159,9 +2481,101 @@ const ScalarType &PythonScalarConversions::add_python_type(nanobind::handle pyth
     return registered_type;
 }
 
+const ScalarType &PythonScalarConversions::add_python_generic_type(nanobind::handle python_type,
+                                                                  std::span<const Type *const> arguments,
+                                                                  std::span<const std::vector<const Type *>> constraints,
+                                                                  nanobind::handle python_annotation) {
+    const auto &origin_type = add_python_type(python_type);
+    if (typeid(origin_type) != typeid(PythonObjectScalarType)) {
+        return origin_type;
+    }
+    const auto *origin = static_cast<const PythonObjectScalarType *>(&origin_type);
+    if (constraints.size() != arguments.size()) {
+        throw std::invalid_argument{"Python generic scalar type arguments do not match its declared parameters"};
+    }
+    auto key = Impl::PythonGenericScalarKey{&origin_type, {arguments.begin(), arguments.end()}};
+    if (const auto found = impl_->python_generic_types.find(key); found != impl_->python_generic_types.end()) {
+        if (python_annotation.ptr() != nullptr) {
+            impl_->python_generic_type_annotations.try_emplace(found->second, Object{python_annotation});
+        }
+        return *found->second;
+    }
+
+    auto bases = std::vector<const ScalarType *>{};
+    bases.reserve(origin->bases().size() + 1);
+    bases.push_back(origin);
+    bases.insert(bases.end(), origin->bases().begin(), origin->bases().end());
+    auto argument_constraints = std::vector<std::vector<const Type *>>{constraints.begin(), constraints.end()};
+    for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+        if (argument_constraints[index].empty() || !arguments[index]->is_resolved()) {
+            continue;
+        }
+        auto matched = false;
+        for (const auto *alternative : argument_constraints[index]) {
+            auto type_map = TypeMap{};
+            if (alternative->match(*arguments[index], type_map)) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            throw std::invalid_argument{"a Python generic scalar type argument violates its parameter constraints"};
+        }
+    }
+
+    auto scalar_type = std::make_unique<PythonObjectScalarType>(
+        std::move(bases), origin->supports_hash(), origin, key.arguments, std::move(argument_constraints));
+    scalar_type->set_default_runtime_type_factory(&python_object_runtime_type_for_type);
+    const auto &registered_type = TypeRegistry::instance().register_owned(std::move(scalar_type));
+    const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(
+        python_object_runtime_type_for_type(registered_type));
+    impl_->python_object_types.emplace(&registered_type, &runtime_type);
+    if (!impl_->to_python.add(runtime_type, &to_python_python_object)) {
+        throw std::logic_error{"a generic Python object runtime type was registered twice"};
+    }
+    impl_->python_object_classes.emplace(&registered_type, Object{python_type});
+    if (python_annotation.ptr() != nullptr) {
+        impl_->python_generic_type_annotations.emplace(&registered_type, Object{python_annotation});
+    }
+    impl_->python_generic_types.emplace(std::move(key), &registered_type);
+    return registered_type;
+}
+
+const ScalarType &PythonScalarConversions::resolve_python_generic_type(const ScalarType &source,
+                                                                       std::span<const Type *const> arguments) {
+    const auto &generic_type = static_cast<const PythonObjectScalarType &>(source);
+    const auto &origin = generic_type.generic_origin() == nullptr ? generic_type : *generic_type.generic_origin();
+    const auto python_type = python_object_class(origin);
+    auto python_annotation = nanobind::object{};
+    if (const auto found = impl_->python_generic_type_annotations.find(&source);
+        found != impl_->python_generic_type_annotations.end()) {
+        const auto source_annotation = nanobind::borrow<nanobind::object>(found->second.get());
+        const auto copy_with = nanobind::getattr(source_annotation, "copy_with", nanobind::none());
+        auto annotation_arguments = nanobind::tuple_builder{arguments.size()};
+        for (const auto *argument : arguments) {
+            annotation_arguments.put(python_type_annotation(*argument, TypeMap{}));
+        }
+        const auto argument_tuple = annotation_arguments.commit();
+        if (!copy_with.is_none()) {
+            python_annotation = copy_with(argument_tuple);
+        } else {
+            python_annotation =
+                nanobind::steal<nanobind::object>(PyObject_GetItem(python_type.ptr(), argument_tuple.ptr()));
+            if (!python_annotation) {
+                nanobind::raise_python_error();
+            }
+        }
+    }
+    return add_python_generic_type(python_type, arguments, generic_type.template_argument_constraints(),
+                                   python_annotation);
+}
+
 ScalarToPython PythonScalarConversions::to_python_handler(const ScalarRuntimeType &runtime_type) const noexcept {
     if (const auto *conversion = impl_->to_python.find(runtime_type)) {
         return *conversion;
+    }
+    if (type_cast<TypeScalarType>(&runtime_type.type()) != nullptr) {
+        return &to_python_type_scalar;
     }
     return &Impl::to_python_structural;
 }
@@ -2189,6 +2603,9 @@ nanobind::object PythonScalarConversions::to_python_view(
     }
     if (const auto *conversion = impl_->to_python.find(value.runtime_type())) {
         return (*conversion)(value, *this);
+    }
+    if (type_cast<TypeScalarType>(&value.type()) != nullptr) {
+        return to_python_type_scalar(value, *this);
     }
 
     return to_python_view_default(value, *this, lifetime, generation);
@@ -2250,6 +2667,21 @@ ScalarValue<> PythonScalarConversions::from_python(nanobind::handle value, alloc
 
 ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanobind::handle value,
                                                    allocator &memory) const {
+    if (const auto *type_scalar = type_cast<TypeScalarType>(&type)) {
+        const auto hgraph = nanobind::module_::import_("hgraph");
+        const auto expected = nanobind::cast(TypeDescriptor{type_scalar->type()});
+        const auto descriptor = nanobind::cast<TypeDescriptor>(
+            hgraph.attr("_native_type_argument")(value, expected));
+        const auto *target = &descriptor.type();
+        if (!type_scalar->type().accepts(*target)) {
+            throw std::invalid_argument{"Python type value is not compatible with the annotated type[T]"};
+        }
+
+        const auto &runtime_type = resolve_default_scalar_runtime_type(type);
+        const auto scalar = Scalar<>::from(runtime_type, std::addressof(target));
+        return ScalarValue<>{scalar, memory};
+    }
+
     if (impl_->is_python_schema(type)) {
         const auto &actual = type_from_python(value.type());
         if (!type.accepts(actual)) {
@@ -2291,12 +2723,14 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
     if (const auto found = impl_->python_object_types.find(&type); found != impl_->python_object_types.end()) {
         const auto &actual_type = type_from_python(
             value.type());
-        if (!type.accepts(actual_type)) {
+        const auto *expected_object_type = static_cast<const PythonObjectScalarType *>(&type);
+        const auto accepts_value = expected_object_type->accepts_python_value_type(actual_type);
+        if (!accepts_value) {
             PyErr_SetString(PyExc_TypeError, "Python object is not an instance of the annotated scalar class");
             nanobind::raise_python_error();
         }
 
-        const auto runtime = impl_->python_object_types.find(&actual_type);
+        const auto runtime = expected_object_type->is_specialized() ? found : impl_->python_object_types.find(&actual_type);
         if (runtime == impl_->python_object_types.end()) {
             PyErr_SetString(PyExc_TypeError, "Python object has no compatible scalar storage");
             nanobind::raise_python_error();
@@ -2331,7 +2765,8 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
 }
 
 bool PythonScalarConversions::can_from_python(const ScalarType &type) const noexcept {
-    if (type_cast<EnumScalarType>(&type) != nullptr || &type == &ENUM::type()) {
+    if (type_cast<EnumScalarType>(&type) != nullptr || &type == &ENUM::type() ||
+        type_cast<TypeScalarType>(&type) != nullptr) {
         return true;
     }
     if (impl_->is_python_schema(type)) {

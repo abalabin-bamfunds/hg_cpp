@@ -43,6 +43,7 @@ history and are marked `superseded`.
 
 ## Working designs
 
+- [Python application compatibility follow-up](proposals/python-schema-generics.md): application validation and remaining conversion decisions.
 - [Node object layout](proposals/node-layout.md): working design with open decisions.
 - [C++ tick construction and application](proposals/tick-literals-proposal.md): proposal for discussion.
 - [TSW support](proposals/time-series-window.md): hgraph behavior, proposed window semantics, and engine integration.

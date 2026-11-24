@@ -738,8 +738,7 @@ Order compare_types(const Type &left, const Type &right, Comparison &comparison,
                                    right_projection, ProjectionChild::dict_value, 0,
                                    &DictScalarType::mapped_type));
     }
-    if (dynamic_cast<const TypeScalarType *>(&left) != nullptr &&
-        dynamic_cast<const TypeScalarType *>(&right) != nullptr) {
+    if (type_cast<TypeScalarType>(&left) != nullptr && type_cast<TypeScalarType>(&right) != nullptr) {
         return compare_child<TypeScalarType>(
             left, right, comparison, left_supplied, right_supplied, left_projection, right_projection,
             ProjectionChild::scalar_type, 0, &TypeScalarType::type);

@@ -244,6 +244,23 @@ C++ extension modules can export mutable native operators through
 for build and ownership rules. Use explicit `convert` for numeric type changes so
 the resulting value type remains visible at the call site.
 
+## Wiring requirements
+
+When an overload needs a constraint beyond its declared types, pass `requires=`
+to `@graph`, `@node`, or `@compute_node`. The callback receives native wiring
+arguments. Index by parameter name to read a scalar argument or resolved input type;
+index by a type variable to read its resolved native mapping. Scalar descriptors
+expose `.python_type` when a Python type is needed.
+
+Return `True` to accept, `False` to reject, or a string to reject with a diagnostic.
+The callback runs during wiring. Its argument view expires when the callback returns;
+type descriptors and copied scalar values can be retained. Scalar reads participate
+in native resolution caching.
+
+Use a Python generic function declaration such as `def operation[VALUE, KEY](...)`
+to establish explicit specialization order on operators, nodes, and graphs. See
+[generic declarations](../how-to/migrate-from-hgraph.md#generic-definitions-and-type-arguments).
+
 ## Runtime dispatch
 
 If a declared base type accepts derived values that need different calculations,

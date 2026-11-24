@@ -395,6 +395,8 @@ graph compilation or evaluation.
   variadic and context boundaries, and operator requirements and caching
 - node-template and graph-template interchangeability
 - explicit positional type arguments, named type mappings, and mapping conflicts
+- type-valued scalar arguments, explicit descriptor preservation, `AUTO_RESOLVE`
+  inference and defaults, argument order, unresolved mappings, and node deduplication
 - graph-template boundaries and inner graph isolation
 - wiring paths, labels, and diagnostics
 - node-call deduplication, opt-out, and identity inputs
@@ -869,6 +871,12 @@ For each reusable node and graph, test:
   existing-attribute precedence, missing attributes, and saved-callable lifetime
 - native schema export preserving declaration identity for TSB annotations and
   scalar Bundle conversion, including time-series-only schemas
+- Python-owned dataclass identity, inherited and slotted fields, TSB lifting,
+  lazy native schema backing, descriptor-safe field discovery, optional field
+  metadata, forwarding unsupported field annotations, constructor signature
+  binding, InitVars, defaults and factories, invalid-input gating, and ordinary-field conversion;
+  generic scalar and TSB inference, nested annotation substitution, shared and
+  independent variables, parameter constraints, and incompatible aliases
 - bidirectional string, schema, and shared collection conversion caching: Python
   identity reuse, native reverse reuse, representation compatibility, derived and
   nested schemas, weak observation and copy on write, final-release cleanup with
@@ -879,7 +887,8 @@ For each reusable node and graph, test:
   plain string conversion, and native schema field access
 - Python generic schemas using type parameters and `typing.Generic`, cached
   specialization classes, native scalar and TSB resolution, request/reply
-  services, and class preservation after inferred specialization
+  services, class preservation after inferred specialization, constrained schema
+  variables, and whole-time-series variables bounded by a bundle category
 - homogeneous scalar tuple annotations, nested and generic items, immutable
   Python materialization, expected-type sequence conversion and ownership,
   and rejection of mutable sequence annotations
