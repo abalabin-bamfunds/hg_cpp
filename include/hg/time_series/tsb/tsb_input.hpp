@@ -75,10 +75,16 @@ class In<TSB<Schema, TimeSeriesProperties...>, Properties...>
     const fields_type *operator->() const noexcept { return &fields_; }
     const fields_type &fields() const noexcept { return fields_; }
     bool item_updated(std::size_t index) const noexcept {
+        if (!modified()) {
+            return false;
+        }
         return data_.runtime_type().item_updated(data_.last_updated_ref(), data_.data(), static_cast<item_id_t>(index));
     }
 
     template <typename Function> void for_each_updated(Function &&function) const {
+        if (!modified()) {
+            return;
+        }
         data_.runtime_type().for_each_updated_item(
             data_.last_updated_ref(), data_.data(), std::addressof(function),
             [](void *context, item_id_t id) { (*static_cast<std::remove_reference_t<Function> *>(context))(id); });
@@ -134,10 +140,16 @@ class In<TSB<Schema, TimeSeriesProperties...>, Properties...>
         return In<TS_T>{data_.item(static_cast<item_id_t>(index))};
     }
     bool item_updated(std::size_t index) const noexcept {
+        if (!modified()) {
+            return false;
+        }
         return data_.runtime_type().item_updated(data_.last_updated_ref(), data_.data(), static_cast<item_id_t>(index));
     }
 
     template <typename Function> void for_each_updated(Function &&function) const {
+        if (!modified()) {
+            return;
+        }
         data_.runtime_type().for_each_updated_item(
             data_.last_updated_ref(), data_.data(), std::addressof(function),
             [](void *context, item_id_t id) { (*static_cast<std::remove_reference_t<Function> *>(context))(id); });

@@ -208,13 +208,18 @@ select a concrete implementation through a visitor.
 
 Native records can retain owning C++ scalar objects. Wire records contain bytes
 only and require a wire codec for extension scalars. Wire payload cleanup does
-nothing; wire replay errors propagate immediately.
+nothing; wire replay errors propagate immediately. Replay applies changes as it
+reads; an error does not roll back changes already applied to the output.
 
 `operators::serialise(value)` publishes each encoded delta as
 `TSB<SerialisedMessage>`. Its `buffers` field is `TS<List<buffer>>` containing
 one payload; its `symbols` field is `TS<Set<symbol>>` containing the symbols
 referenced by that payload. Both fields publish after encoding succeeds. A
 payload without symbols publishes an empty set.
+
+The buffer blocks use the default memory resource independently of graph
+storage, so retained buffers can outlive the graph. The resource must outlive
+every retained buffer allocated from it.
 
 `operators::deserialise[type<TS_TYPE>](message)` accepts
 `TSB<ReceivedMessage>`. Its `buffers` field has the same type; its `symbols`

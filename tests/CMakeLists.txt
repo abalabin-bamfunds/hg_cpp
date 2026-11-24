@@ -95,6 +95,7 @@ add_executable(
     evaluation/time_series/time_series_list_test.cpp
     evaluation/time_series/time_series_list_getitem_test.cpp
     evaluation/time_series/time_series_bundle_test.cpp
+    evaluation/time_series/fixed_collection_changes_test.cpp
     evaluation/time_series/constant_test.cpp
     evaluation/time_series/default_test.cpp
     evaluation/time_series/time_series_dict_test.cpp
@@ -103,6 +104,7 @@ add_executable(
     evaluation/time_series/time_series_dict_getitem_test.cpp
     evaluation/time_series/time_series_reference_test.cpp
     evaluation/service_test.cpp
+    evaluation/service_feedback_composition_test.cpp
     evaluation/service_queue_test.cpp
     evaluation/service_queue_patterns_test.cpp
     evaluation/multiservice_test.cpp
