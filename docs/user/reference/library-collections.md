@@ -667,7 +667,16 @@ An omitted output guarantee retains the input guarantee.
 To present several existing connections as one collection, use `combine[OUT](...)`.
 It constructs a fixed TSL from positional time series or a TSB from named time series.
 Items alias the supplied sources and retain their validity and change information.
-The result type is explicit; C++ uses `combine[type<OUT>]`.
+For these forms, supply the result type explicitly; C++ uses `combine[type<OUT>]`.
+
+To group fields stored in separate dictionaries by key, pass their TSB to
+`combine(columns)`. Every field must be a TSD with the same key type, and the
+bundle must contain at least one field. The inferred result is a TSD of bundles
+with the same field names. Its keys are the union of the input keys. A missing
+key or invalid value in one dictionary gives an invalid field in that key's
+bundle. Removing the key from every dictionary removes the output key.
+Output fields reference the original time series, so values propagate without
+copying or a graph per key.
 
 Use a scalar List result to publish a snapshot of positional values, a TSS
 result to maintain their distinct current values, or a scalar Bundle result to

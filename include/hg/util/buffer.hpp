@@ -2,6 +2,7 @@
 
 #include <hg/allocator.hpp>
 #include <hg/util/details/buffer_blocks.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -36,11 +38,6 @@ class buffer {
 
     static buffer chain(std::size_t block_capacity, hg::allocator allocator = {}) {
         return buffer{details::single_writer_block::create(allocator, block_capacity, block_capacity)};
-    }
-
-    static buffer concurrent_chain(std::size_t block_capacity, std::size_t commit_capacity,
-                                   hg::allocator allocator = {}) {
-        return buffer{details::new_concurrent_writer_block(allocator, block_capacity, commit_capacity)};
     }
 
     buffer(const buffer &other) : control_{other.control_}, begin_{other.begin_}, end_{other.end_} { retain(); }
@@ -442,14 +439,118 @@ class buffer_writer {
     friend class buffer_reader;
 };
 
+namespace details {
+
+struct ConcurrentWriterSlot {
+    static constexpr auto free = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
+
+    buffer storage;
+    std::atomic<std::size_t> references{};
+    ConcurrentWriterSlot *next{};
+};
+
+class ConcurrentWriterState {
+  public:
+    ConcurrentWriterState(buffer initial, allocator memory) : memory_{memory} {
+        auto *slot = create_slot();
+        slot->storage = std::move(initial);
+        slot->references.store(1, std::memory_order_release);
+        current_.store(slot, std::memory_order_release);
+    }
+
+    ConcurrentWriterState(const ConcurrentWriterState &) = delete;
+    ConcurrentWriterState &operator=(const ConcurrentWriterState &) = delete;
+
+    ~ConcurrentWriterState() {
+        auto *slot = slots_.load(std::memory_order_relaxed);
+        while (slot != nullptr) {
+            auto *next = slot->next;
+            std::destroy_at(slot);
+            memory_.deallocate_bytes(slot, sizeof(ConcurrentWriterSlot), alignof(ConcurrentWriterSlot));
+            slot = next;
+        }
+    }
+
+    ConcurrentWriterSlot *acquire_current() noexcept {
+        while (true) {
+            auto *slot = current_.load(std::memory_order_acquire);
+            auto references = slot->references.load(std::memory_order_acquire);
+            while (references != 0 && references < ConcurrentWriterSlot::free) {
+                if (slot->references.compare_exchange_weak(references, references + 1, std::memory_order_acq_rel,
+                                                           std::memory_order_acquire)) {
+                    if (current_.load(std::memory_order_acquire) == slot) {
+                        return slot;
+                    }
+                    release(slot);
+                    break;
+                }
+            }
+        }
+    }
+
+    void release(ConcurrentWriterSlot *slot) noexcept {
+        const auto previous = slot->references.fetch_sub(1, std::memory_order_acq_rel);
+        if (previous == 1) {
+            slot->storage = buffer{};
+            slot->references.store(ConcurrentWriterSlot::free, std::memory_order_release);
+        } else if (previous == 0 || previous >= ConcurrentWriterSlot::free) {
+            std::terminate();
+        }
+    }
+
+    void advance(ConcurrentWriterSlot *current, buffer next) {
+        auto *slot = claim_slot();
+        slot->storage = std::move(next);
+        slot->references.store(1, std::memory_order_release);
+
+        auto *expected = current;
+        if (current_.compare_exchange_strong(expected, slot, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            release(current);
+        } else {
+            release(slot);
+        }
+    }
+
+  private:
+    ConcurrentWriterSlot *claim_slot() {
+        auto *slot = slots_.load(std::memory_order_acquire);
+        while (slot != nullptr) {
+            auto expected = ConcurrentWriterSlot::free;
+            if (slot->references.compare_exchange_strong(expected, std::size_t{},
+                                                         std::memory_order_acq_rel, std::memory_order_acquire)) {
+                return slot;
+            }
+            slot = slot->next;
+        }
+        return create_slot();
+    }
+
+    ConcurrentWriterSlot *create_slot() {
+        auto *slot = std::construct_at(static_cast<ConcurrentWriterSlot *>(
+                                           memory_.allocate_bytes(sizeof(ConcurrentWriterSlot),
+                                                                  alignof(ConcurrentWriterSlot))));
+        auto *head = slots_.load(std::memory_order_acquire);
+        do {
+            slot->next = head;
+        } while (!slots_.compare_exchange_weak(head, slot, std::memory_order_release, std::memory_order_acquire));
+        return slot;
+    }
+
+    allocator memory_;
+    std::atomic<ConcurrentWriterSlot *> slots_{};
+    std::atomic<ConcurrentWriterSlot *> current_{};
+};
+
+} // namespace details
+
 class concurrent_buffer_reservation {
   public:
-    // A reservation must not outlive its writer. Do not overlap reservations from the same writer.
+    // Keep one reservation per writer. The reservation owns its block until commit returns.
     concurrent_buffer_reservation(const concurrent_buffer_reservation &) = delete;
     concurrent_buffer_reservation &operator=(const concurrent_buffer_reservation &) = delete;
     concurrent_buffer_reservation(concurrent_buffer_reservation &&other) noexcept
-        : block_{std::exchange(other.block_, nullptr)}, sequence_{other.sequence_}, begin_{other.begin_},
-          cursor_{other.cursor_}, end_{other.end_} {}
+        : storage_{std::move(other.storage_)}, block_{std::exchange(other.block_, nullptr)}, sequence_{other.sequence_},
+          begin_{other.begin_}, cursor_{other.cursor_}, end_{other.end_} {}
     concurrent_buffer_reservation &operator=(concurrent_buffer_reservation &&) = delete;
 
     std::span<std::byte> bytes() const noexcept {
@@ -494,12 +595,13 @@ class concurrent_buffer_reservation {
         }
         block_->commit(sequence_, end_);
         block_ = nullptr;
+        storage_ = buffer{};
     }
 
   private:
-    concurrent_buffer_reservation(details::concurrent_writer_block *block, std::uint32_t sequence, std::uint32_t begin,
-                                  std::uint32_t end)
-        : block_{block}, sequence_{sequence}, begin_{begin}, cursor_{begin}, end_{end} {}
+    concurrent_buffer_reservation(buffer storage, details::concurrent_writer_block *block, std::uint32_t sequence,
+                                  std::uint32_t begin, std::uint32_t end)
+        : storage_{std::move(storage)}, block_{block}, sequence_{sequence}, begin_{begin}, cursor_{begin}, end_{end} {}
 
     void require_space(std::size_t size) const {
         if (block_ == nullptr || size > end_ - cursor_) {
@@ -507,6 +609,7 @@ class concurrent_buffer_reservation {
         }
     }
 
+    buffer storage_;
     details::concurrent_writer_block *block_{};
     std::uint32_t sequence_{};
     std::uint32_t begin_{};
@@ -518,20 +621,22 @@ class concurrent_buffer_reservation {
 
 class concurrent_buffer_writer {
   public:
-    // Use one thread per writer and commit each reservation before making another. For a late writer, pass
-    // reader.current_block() to release consumed prefixes.
-    explicit concurrent_buffer_writer(buffer buffer) {
-        if (buffer.control_.get<details::concurrent_writer_block>() == nullptr || buffer.end_ != 0) {
-            throw std::invalid_argument{"concurrent_buffer_writer requires a concurrent buffer chain"};
-        }
-        block_ = details::block_reference::adopt(buffer.detach_block());
-    }
+    // Copies share one writer state. The allocator must be thread-safe and outlive all writers, readers,
+    // reservations, and buffer handles created from this chain.
+    concurrent_buffer_writer(std::size_t block_capacity, std::size_t commit_capacity, allocator memory = {})
+        : state_{std::make_shared<details::ConcurrentWriterState>(
+              buffer{details::new_concurrent_writer_block(memory, block_capacity, commit_capacity)}, memory)} {}
 
-    // Copy only when this writer has no active reservation and is not being mutated.
-    concurrent_buffer_writer(const concurrent_buffer_writer &other) : block_{other.block_} {}
+    concurrent_buffer_writer(const concurrent_buffer_writer &) = default;
     concurrent_buffer_writer &operator=(const concurrent_buffer_writer &) = delete;
-    concurrent_buffer_writer(concurrent_buffer_writer &&) = delete;
-    concurrent_buffer_writer &operator=(concurrent_buffer_writer &&) = delete;
+    concurrent_buffer_writer(concurrent_buffer_writer &&) noexcept = default;
+    concurrent_buffer_writer &operator=(concurrent_buffer_writer &&) noexcept = default;
+
+    buffer current_block() const {
+        auto *slot = state_->acquire_current();
+        auto release = scope_exit{[&]() noexcept { state_->release(slot); }};
+        return slot->storage;
+    }
 
     concurrent_buffer_reservation reserve(std::size_t size, std::size_t alignment = 1) {
         if (size == 0) {
@@ -542,35 +647,30 @@ class concurrent_buffer_writer {
             throw std::length_error{"a concurrent reservation must fit a 32-bit block position"};
         }
         while (true) {
-            auto *block = block_.get<details::concurrent_writer_block>();
-            // The constructor and advance_to_next store only concurrent writer blocks.
-            if (block == nullptr) {
-                std::unreachable();
-            }
-            if (details::concurrent_writer_block::mark_is_sealed(
-                    block->control.reservation_mark.load(std::memory_order_acquire))) {
-                advance_to_next(size, alignment);
-                continue;
-            }
+            auto storage = current_block();
+            auto *block = storage.control_.get<details::concurrent_writer_block>();
 
             auto sequence = std::uint32_t{};
             auto begin = std::uint32_t{};
             auto end = std::uint32_t{};
             if (block->try_reserve(size, alignment, sequence, begin, end)) {
-                return {block, sequence, begin, end};
+                return {std::move(storage), block, sequence, begin, end};
             }
-            advance_to_next(size, alignment);
+
+            auto *slot = state_->acquire_current();
+            auto release = scope_exit{[&]() noexcept { state_->release(slot); }};
+            if (slot->storage.control_.get<details::concurrent_writer_block>() == block) {
+                auto *next = block->next_for_reservation(size, alignment);
+                if (next != nullptr) {
+                    auto next_storage = buffer{details::block_pointer{next}, next->data_offset(), 0};
+                    state_->advance(slot, std::move(next_storage));
+                }
+            }
         }
     }
 
   private:
-    void advance_to_next(std::size_t size, std::size_t alignment) {
-        auto *next = block_.get<details::concurrent_writer_block>()->next_for_reservation(size, alignment);
-        if (next != nullptr) {
-            block_ = details::block_reference{next};
-        }
-    }
-    details::block_reference block_;
+    std::shared_ptr<details::ConcurrentWriterState> state_;
 };
 
 class buffer_reader {

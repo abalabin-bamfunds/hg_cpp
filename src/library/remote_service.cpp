@@ -47,7 +47,7 @@ std::vector<ScalarValue<>> service_scalar_arguments(const Signature &service_sig
 
 struct RemoteServiceRegistry {
     std::vector<std::shared_ptr<RemoteServiceEntry>> entries;
-    bool snapshotted{false};
+    bool frozen{false};
 };
 
 std::shared_ptr<RemoteServiceEntry> make_remote_service_entry(
@@ -94,7 +94,7 @@ std::shared_ptr<RemoteServiceEntry> make_remote_service_entry(
 
 void publish_remote_service(const std::shared_ptr<RemoteServiceRegistry> &registry, util::symbol name,
                            const Service &service, std::span<const WiringArgument> scalar_arguments) {
-    if (registry->snapshotted) {
+    if (registry->frozen) {
         throw std::invalid_argument{"publish() must be called before remote_service_handler()"};
     }
     auto entry = make_remote_service_entry(name, service, scalar_arguments);
@@ -107,13 +107,12 @@ void publish_remote_service(const std::shared_ptr<RemoteServiceRegistry> &regist
 }
 
 std::vector<std::shared_ptr<RemoteServiceEntry>>
-snapshot_remote_service_entries(const std::shared_ptr<RemoteServiceRegistry> &registry) {
+freeze_remote_service_entries(const std::shared_ptr<RemoteServiceRegistry> &registry) {
     if (registry->entries.empty()) {
         throw std::invalid_argument{"remote_service_handler requires at least one published service"};
     }
-    auto entries = registry->entries;
-    registry->snapshotted = true;
-    return entries;
+    registry->frozen = true;
+    return registry->entries;
 }
 
 Signature remote_proxy_signature(const RemoteServiceEntry &entry) {
@@ -139,8 +138,11 @@ remote_service_bindings(std::span<const std::shared_ptr<RemoteServiceEntry>> ent
     return ScalarValue<List<symbol>>{bindings};
 }
 
-WiringPoint RemoteServiceEntry::wire_stub(WiringPoint selected_clients) const {
+WiringPoint RemoteServiceEntry::wire_stub(WiringPoint selected_clients, WiringTemplate encoder,
+                                          WiringTemplate decoder) const {
     using namespace hg::operators;
+
+    decoder.configure_type_map(make_type_map(type<OUT> = *request_dictionary_type));
 
     auto scalar_arguments = util::to_vector_emplace<WiringArgument>(
         std::views::zip(signature.scalar_parameters(), this->scalar_arguments) |
@@ -154,11 +156,11 @@ WiringPoint RemoteServiceEntry::wire_stub(WiringPoint selected_clients) const {
         selected_clients.as<TSD<Tuple<i64, i64>, REF<TSB<ReceivedMessage>>>>();
     const auto client_ids =
         map(
-            [this, scalar_arguments](wp<TSB<ReceivedMessage>> messages) {
+            [this, scalar_arguments, decoder](wp<TSB<ReceivedMessage>> messages) {
                 const auto serialised_requests = bundle<ReceivedMessage>(
                     "buffers"_n = drop(messages->buffers, i64{1}), "symbols"_n = messages->symbols);
-                const auto requests = deserialise[type<OUT> = *request_dictionary_type](serialised_requests)
-                                          .as<TSD<service_client_id_t, TSB<REMOTE_SERVICE_NAMED>>>();
+                const auto requests = decoder(serialised_requests)
+                                          ->as<TSD<service_client_id_t, TSB<REMOTE_SERVICE_NAMED>>>();
                 return map(
                     [this, scalar_arguments](wp<TSB<REMOTE_SERVICE_NAMED>> values) {
                         const auto id = service_client_id();
@@ -174,14 +176,15 @@ WiringPoint RemoteServiceEntry::wire_stub(WiringPoint selected_clients) const {
                      REF<TSD<service_client_id_t, TS<service_client_id_t, TimeSeriesGuarantee::const_>>>>>();
 
     return map(
-        [this, scalar_arguments](
+        [this, scalar_arguments, encoder](
             wp<TSD<service_client_id_t, TS<service_client_id_t, TimeSeriesGuarantee::const_>>> client_ids) {
-            return serialise(
+            return encoder(
                 map(
                     [this, scalar_arguments](wp<TS<service_client_id_t, TimeSeriesGuarantee::const_>> id) -> wp<> {
                         return *service.client_replies(type_map, id, scalar_arguments);
                     },
-                    client_ids));
+                    client_ids))
+                ->as<TSB<SerialisedMessage>>();
         },
         client_ids);
 }

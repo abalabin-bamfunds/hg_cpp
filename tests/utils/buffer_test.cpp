@@ -362,8 +362,9 @@ TEST_CASE("reservations reject a second commit", "[coverage-exempt]") {
     }
 
     {
-        auto data = util::buffer::concurrent_chain(8, 4);
-        util::concurrent_buffer_writer writer{data};
+        auto writer_family = util::concurrent_buffer_writer{8, 4};
+        auto data = writer_family.current_block();
+        util::concurrent_buffer_writer writer{writer_family};
         auto reservation = writer.reserve(1);
         reservation.commit();
         CHECK_THROWS_AS(reservation.commit(), std::logic_error);
@@ -504,8 +505,9 @@ TEST_CASE("aligned typed reservations roll over single-writer and concurrent blo
     }
 
     {
-        auto data = util::buffer::concurrent_chain(4, 1);
-        util::concurrent_buffer_writer writer{data};
+        auto writer_family = util::concurrent_buffer_writer{4, 1};
+        auto data = writer_family.current_block();
+        util::concurrent_buffer_writer writer{writer_family};
         auto raw = writer.reserve(4);
         raw.bytes()[0] = std::byte{'a'};
         raw.commit();
@@ -606,10 +608,11 @@ TEST_CASE("a writer resumed from an old handle releases consumed blocks", "[cove
 }
 
 TEST_CASE("reader exposes only the committed prefix while an earlier reservation is pending", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(8, 4);
-    util::concurrent_buffer_writer first_writer{data};
-    util::concurrent_buffer_writer pending_writer{data};
-    util::concurrent_buffer_writer later_writer{data};
+    auto writer_family = util::concurrent_buffer_writer{8, 4};
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer first_writer{writer_family};
+    util::concurrent_buffer_writer pending_writer{writer_family};
+    util::concurrent_buffer_writer later_writer{writer_family};
     auto first = first_writer.reserve(3);
     auto pending = pending_writer.reserve(2);
     auto later = later_writer.reserve(2);
@@ -632,9 +635,10 @@ TEST_CASE("reader exposes only the committed prefix while an earlier reservation
 }
 
 TEST_CASE("concurrent rollover waits for earlier commits before exposing the next block", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(4, 4);
-    util::concurrent_buffer_writer first_writer{data};
-    util::concurrent_buffer_writer second_writer{data};
+    auto writer_family = util::concurrent_buffer_writer{4, 4};
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer first_writer{writer_family};
+    util::concurrent_buffer_writer second_writer{writer_family};
     auto first = first_writer.reserve(3);
     auto second = second_writer.reserve(2);
     std::memcpy(first.bytes().data(), "abc", 3);
@@ -655,13 +659,14 @@ TEST_CASE("concurrent rollover waits for earlier commits before exposing the nex
     CHECK(std::memcmp(bytes.data(), "DE", 2) == 0);
 }
 
-TEST_CASE("a reader block starts a writer after the reader starts", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(3, 4);
+TEST_CASE("a copied writer writes into the reader's concurrent chain", "[coverage-exempt]") {
+    auto writer_family = util::concurrent_buffer_writer{3, 4};
+    auto data = writer_family.current_block();
     util::concurrent_buffer_reader reader{data};
 
     CHECK(reader.current_block().type() == util::buffer_type::concurrent_writer_chain);
 
-    util::concurrent_buffer_writer writer{reader.current_block()};
+    util::concurrent_buffer_writer writer{writer_family};
     auto first = writer.reserve(3);
     std::memcpy(first.bytes().data(), "abc", 3);
     first.commit();
@@ -707,9 +712,10 @@ TEST_CASE("a chunk is not writable through its backing allocation", "[coverage-e
 }
 
 TEST_CASE("a full block commit ring rolls over while an earlier reservation is pending", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(8, 1);
-    util::concurrent_buffer_writer first_writer{data};
-    util::concurrent_buffer_writer second_writer{data};
+    auto writer_family = util::concurrent_buffer_writer{8, 1};
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer first_writer{writer_family};
+    util::concurrent_buffer_writer second_writer{writer_family};
     auto first = first_writer.reserve(1);
     first.bytes()[0] = std::byte{'a'};
     auto second = second_writer.reserve(1);
@@ -766,11 +772,12 @@ TEST_CASE("a concurrent chain can retry rollover after allocation failure", "[co
     auto memory = counting_memory_resource{};
     {
         auto allocator = hg::allocator{memory};
-        auto data = util::buffer::concurrent_chain(2, 2, allocator);
+        auto writer_family = util::concurrent_buffer_writer{2, 2, allocator};
+        auto data = writer_family.current_block();
         const auto initial_allocations = memory.allocations();
         const auto initial_bytes = memory.allocated_bytes();
-        CHECK(initial_allocations == 1);
-        util::concurrent_buffer_writer writer{data};
+        CHECK(initial_allocations == 2);
+        util::concurrent_buffer_writer writer{writer_family};
         auto first = writer.reserve(2);
         std::memcpy(first.bytes().data(), "ab", 2);
         first.commit();
@@ -783,8 +790,9 @@ TEST_CASE("a concurrent chain can retry rollover after allocation failure", "[co
         auto second = writer.reserve(1);
         second.bytes()[0] = std::byte{'c'};
         second.commit();
-        CHECK(memory.allocations() == initial_allocations + 1);
-        CHECK(memory.allocated_bytes() == initial_bytes + util::details::concurrent_writer_block::data_offset(2) + 2);
+        CHECK(memory.allocations() == initial_allocations + 2);
+        CHECK(memory.allocated_bytes() == initial_bytes + util::details::concurrent_writer_block::data_offset(2) + 2 +
+                                              sizeof(util::details::ConcurrentWriterSlot));
 
         util::concurrent_buffer_reader reader{data};
         auto bytes = reader.readable();
@@ -798,11 +806,108 @@ TEST_CASE("a concurrent chain can retry rollover after allocation failure", "[co
     CHECK(memory.allocations() == 0);
 }
 
+TEST_CASE("a concurrent chain can retry after successor slot allocation fails", "[coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    {
+        auto allocator = hg::allocator{memory};
+        auto writer_family = util::concurrent_buffer_writer{2, 2, allocator};
+        auto data = writer_family.current_block();
+        util::concurrent_buffer_writer writer{writer_family};
+
+        auto first = writer.reserve(2);
+        std::memcpy(first.bytes().data(), "ab", 2);
+        first.commit();
+
+        const auto allocations_before_rollover = memory.allocations();
+        memory.fail_after(1);
+        CHECK_THROWS_AS(writer.reserve(1), std::bad_alloc);
+        CHECK(memory.allocations() == allocations_before_rollover + 1);
+
+        memory.allow_allocations();
+        auto second = writer.reserve(1);
+        second.bytes()[0] = std::byte{'c'};
+        second.commit();
+        CHECK(memory.allocations() == allocations_before_rollover + 2);
+
+        util::concurrent_buffer_reader reader{data};
+        auto bytes = reader.readable();
+        REQUIRE(bytes.size() == 2);
+        CHECK(std::memcmp(bytes.data(), "ab", 2) == 0);
+        reader.consume(2);
+        bytes = reader.readable();
+        REQUIRE(bytes.size() == 1);
+        CHECK(bytes[0] == std::byte{'c'});
+    }
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("idle concurrent writer copies do not retain obsolete blocks or slots", "[coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    {
+        auto allocator = hg::allocator{memory};
+        auto writer_family = util::concurrent_buffer_writer{sizeof(std::uint64_t), 2, allocator};
+        util::concurrent_buffer_writer active_writer{writer_family};
+        util::concurrent_buffer_writer idle_writer{writer_family};
+        auto reader = util::concurrent_buffer_reader{writer_family.current_block()};
+        CHECK(memory.allocations() == 2);
+
+        const auto write = [](util::concurrent_buffer_writer &writer, std::uint64_t value) {
+            auto reservation = writer.reserve(sizeof(value));
+            std::memcpy(reservation.bytes().data(), &value, sizeof(value));
+            reservation.commit();
+        };
+        const auto read = [&](std::uint64_t expected) {
+            const auto bytes = reader.readable();
+            REQUIRE(bytes.size() == sizeof(expected));
+            auto value = std::uint64_t{};
+            std::memcpy(&value, bytes.data(), sizeof(value));
+            CHECK(value == expected);
+            reader.consume(sizeof(value));
+        };
+
+        write(idle_writer, 0);
+        read(0);
+        for (auto value = std::uint64_t{1}; value <= 64; ++value) {
+            write(active_writer, value);
+            read(value);
+            CHECK(memory.allocations() <= 3);
+        }
+    }
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("buffer and reservation handles retain blocks without pinning writer slots", "[coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    {
+        auto allocator = hg::allocator{memory};
+        auto writer_family = util::concurrent_buffer_writer{2, 4, allocator};
+        auto retained_block = writer_family.current_block();
+        util::concurrent_buffer_writer first_writer{writer_family};
+        util::concurrent_buffer_writer second_writer{writer_family};
+        util::concurrent_buffer_writer third_writer{writer_family};
+
+        auto retained_reservation = first_writer.reserve(2);
+        auto second = second_writer.reserve(1);
+        second.commit();
+        auto third = third_writer.reserve(1);
+        third.commit();
+        auto fourth = third_writer.reserve(1);
+        fourth.commit();
+        CHECK(memory.allocations() == 5);
+
+        retained_reservation.commit();
+        retained_block = util::buffer{};
+        CHECK(memory.allocations() == 3);
+    }
+    CHECK(memory.allocations() == 0);
+}
+
 TEST_CASE("block-local commit order hides later blocks until earlier reservations commit", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(2, 2);
-    util::concurrent_buffer_writer first_writer{data};
-    util::concurrent_buffer_writer second_writer{data};
-    util::concurrent_buffer_writer third_writer{data};
+    auto writer_family = util::concurrent_buffer_writer{2, 2};
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer first_writer{writer_family};
+    util::concurrent_buffer_writer second_writer{writer_family};
+    util::concurrent_buffer_writer third_writer{writer_family};
     auto first = first_writer.reserve(2);
     auto second = second_writer.reserve(2);
     std::memcpy(first.bytes().data(), "ab", 2);
@@ -831,18 +936,19 @@ TEST_CASE("block-local commit order hides later blocks until earlier reservation
     CHECK(std::string_view{actual.data(), actual.size()} == "abcdef");
 }
 
-TEST_CASE("a moved chain handle transfers ownership to its writer", "[coverage-exempt]") {
+TEST_CASE("a reservation keeps its block alive after the writer handles are destroyed", "[coverage-exempt]") {
     auto memory = counting_memory_resource{};
     auto allocator = hg::allocator{memory};
     std::optional<util::concurrent_buffer_writer> writer;
     std::optional<util::concurrent_buffer_reservation> reservation;
     {
-        auto data = util::buffer::concurrent_chain(8, 2, allocator);
-        writer.emplace(std::move(data));
+        auto writer_family = util::concurrent_buffer_writer{8, 2, allocator};
+        writer.emplace(writer_family);
         reservation.emplace(writer->reserve(3));
         std::memcpy(reservation->bytes().data(), "abc", 3);
     }
 
+    writer.reset();
     REQUIRE(memory.allocations() == 1);
     reservation->commit();
     CHECK(reservation->bytes().empty());
@@ -852,9 +958,10 @@ TEST_CASE("a moved chain handle transfers ownership to its writer", "[coverage-e
 }
 
 TEST_CASE("reader spans contain payload bytes only", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(16, 4);
-    util::concurrent_buffer_writer first_writer{data};
-    util::concurrent_buffer_writer second_writer{data};
+    auto writer_family = util::concurrent_buffer_writer{16, 4};
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer first_writer{writer_family};
+    util::concurrent_buffer_writer second_writer{writer_family};
     auto first = first_writer.reserve(2);
     auto second = second_writer.reserve(3);
     std::memcpy(first.bytes().data(), "ab", 2);
@@ -881,8 +988,10 @@ TEST_CASE("a concurrent reservation reads its completed prefix for cleanup", "[c
         throwing_value() { throw std::runtime_error{"construction failed"}; }
     };
 
-    auto data = util::buffer::concurrent_chain(64, 4);
-    util::concurrent_buffer_writer writer{data};
+    auto writer_family = util::concurrent_buffer_writer{64, 4};
+
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer writer{writer_family};
     auto reservation = writer.reserve(64);
     auto destructions = 0;
     reservation.emplace<owned_value>(std::make_unique<int>(42), destructions);
@@ -901,9 +1010,10 @@ TEST_CASE("a concurrent reservation reads its completed prefix for cleanup", "[c
 }
 
 TEST_CASE("a reservation reader excludes its tail and neighboring writes", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(32, 4);
-    util::concurrent_buffer_writer first_writer{data};
-    util::concurrent_buffer_writer second_writer{data};
+    auto writer_family = util::concurrent_buffer_writer{32, 4};
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer first_writer{writer_family};
+    util::concurrent_buffer_writer second_writer{writer_family};
     auto first = first_writer.reserve(8);
     auto second = second_writer.reserve(8);
     constexpr auto first_prefix = std::string_view{"abc"};
@@ -942,8 +1052,10 @@ TEST_CASE("a reservation reader aligns typed values from the absolute block posi
         int value;
     };
 
-    auto data = util::buffer::concurrent_chain(128, 4);
-    util::concurrent_buffer_writer writer{data};
+    auto writer_family = util::concurrent_buffer_writer{128, 4};
+
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer writer{writer_family};
     auto prefix = writer.reserve(1);
     const auto prefix_byte = std::array{std::byte{0x7f}};
     prefix.write_bytes(prefix_byte);
@@ -959,8 +1071,9 @@ TEST_CASE("a reservation reader aligns typed values from the absolute block posi
 }
 
 TEST_CASE("empty and failed reservation reads leave reservations available", "[coverage-exempt]") {
-    auto data = util::buffer::concurrent_chain(32, 4);
-    util::concurrent_buffer_writer writer{data};
+    auto writer_family = util::concurrent_buffer_writer{32, 4};
+    auto data = writer_family.current_block();
+    util::concurrent_buffer_writer writer{writer_family};
     auto empty = writer.reserve(8);
     empty.read_written([](util::buffer_reader &reader) { CHECK(reader.readable().empty()); });
     empty.commit();
@@ -985,12 +1098,13 @@ TEST_CASE("empty and failed reservation reads leave reservations available", "[c
 TEST_CASE("a concurrent chain preserves committed bytes across rollover contention", "[coverage-exempt]") {
     constexpr auto thread_count = 8;
     constexpr auto writes_per_thread = 500;
-    auto data = util::buffer::concurrent_chain(3, 8);
+    auto writer_family = util::concurrent_buffer_writer{3, 8};
+    auto data = writer_family.current_block();
     std::vector<std::thread> writers;
 
     for (std::size_t thread = 0; thread < thread_count; ++thread) {
         writers.emplace_back([&, thread] {
-            util::concurrent_buffer_writer writer{data};
+            util::concurrent_buffer_writer writer{writer_family};
             for (std::size_t write = 0; write < writes_per_thread; ++write) {
                 auto reservation = writer.reserve(2);
                 reservation.bytes()[0] = static_cast<std::byte>(thread);
@@ -1043,10 +1157,9 @@ TEST_CASE("a concurrent reader drains records during rollover and retained chunk
     std::optional<util::buffer> retained_chunk;
     record retained_value{};
     {
-        auto data = util::buffer::concurrent_chain(record_size * 4, 8);
+        auto writer_family = util::concurrent_buffer_writer{record_size * 4, 8};
         {
-            util::concurrent_buffer_reader reader{data};
-            auto start_block = reader.current_block();
+            util::concurrent_buffer_reader reader{writer_family.current_block()};
             auto start = std::barrier{static_cast<std::ptrdiff_t>(writer_count + 1)};
             auto reader_observed_empty = std::barrier{static_cast<std::ptrdiff_t>(writer_count + 1)};
             auto writers_completed = std::barrier{static_cast<std::ptrdiff_t>(writer_count + 1)};
@@ -1055,7 +1168,7 @@ TEST_CASE("a concurrent reader drains records during rollover and retained chunk
 
             for (std::size_t id = 0; id < writer_count; ++id) {
                 writers.emplace_back([&, id] {
-                    util::concurrent_buffer_writer writer{start_block};
+                    util::concurrent_buffer_writer writer{writer_family};
                     start.arrive_and_wait();
                     if (force_completion_after_empty_read) {
                         reader_observed_empty.arrive_and_wait();
@@ -1120,7 +1233,7 @@ TEST_CASE("a concurrent reader drains records during rollover and retained chunk
                     continue;
                 }
 
-                if (!retained_chunk) {
+                if (!retained_chunk && records_read >= writer_count * writes_per_writer / 2) {
                     auto current = reader.current_buffer();
                     retained_chunk = current.chunk(0, record_size);
                     std::memcpy(&retained_value, retained_chunk->bytes().data(), record_size);
@@ -1169,10 +1282,12 @@ TEST_CASE("barrier-started publishers preserve the prefix across repeated ring r
         return (writer + 1) * 0x9e3779b9u ^ batch ^ 0x85ebca6bu;
     };
 
-    auto data = util::buffer::concurrent_chain(record_size * writer_count, writer_count);
+    auto writer_family = util::concurrent_buffer_writer{record_size * writer_count, writer_count};
+
+    auto data = writer_family.current_block();
     std::array<std::unique_ptr<util::concurrent_buffer_writer>, writer_count> writers;
     for (auto &writer : writers) {
-        writer = std::make_unique<util::concurrent_buffer_writer>(data);
+        writer = std::make_unique<util::concurrent_buffer_writer>(writer_family);
     }
     std::array<std::optional<util::concurrent_buffer_reservation>, writer_count> reservations;
     auto start = std::barrier{static_cast<std::ptrdiff_t>(writer_count + 1)};
@@ -1304,5 +1419,5 @@ TEST_CASE("a single-writer chain permits independent reader handles", "[coverage
 }
 
 TEST_CASE("a concurrent buffer requires a power-of-two commit capacity", "[coverage-exempt]") {
-    CHECK_THROWS_AS(util::buffer::concurrent_chain(8, 3), std::invalid_argument);
+    CHECK_THROWS_AS((util::concurrent_buffer_writer{8, 3}), std::invalid_argument);
 }

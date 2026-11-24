@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <tuple>
 
@@ -45,6 +46,89 @@ TEST_CASE("serialise and deserialise preserve scalar ticks and invalidations",
 
     CHECK(hg::run_graph(round_trip, {1, 2, literal::INVALID, literal::SKIP, 3})
               .equals({1, 2, literal::INVALID, literal::SKIP, 3}));
+}
+
+TEST_CASE("serialise selects native tick encoding by named wiring argument",
+          "[feature:operator][feature:time-series-storage][series:value][encoding:native]") {
+    const auto symbol_counts = [](wp<TS<symbol>> value) {
+        const auto encoded = operators::serialise(value, "encoding"_n = operators::native_tick)
+                                 .as<TSB<operators::SerialisedMessage>>();
+        return operators::sample(operators::len_(encoded->buffers), operators::len_(encoded->symbols));
+    };
+
+    CHECK(run_graph(symbol_counts, {symbol{"native"}, literal::INVALID}).equals<i64>({0, 0}));
+}
+
+TEST_CASE("deserialise selects native tick encoding by named wiring argument",
+          "[feature:operator][feature:time-series-storage][series:value][encoding:native]") {
+    const auto round_trip = [](wp<TS<i64>> value) {
+        const auto encoded = operators::serialise(value, "encoding"_n = operators::native_tick)
+                                 .as<TSB<operators::SerialisedMessage>>();
+        const auto message = bundle<operators::ReceivedMessage>(
+            "buffers"_n = encoded->buffers,
+            "symbols"_n = operators::nothing[type<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>>]());
+        return operators::deserialise[type<TS<i64>>](message, "encoding"_n = operators::native_tick);
+    };
+
+    CHECK(run_graph(round_trip, {1, 2, literal::INVALID, literal::SKIP, 3})
+              .equals({1, 2, literal::INVALID, literal::SKIP, 3}));
+}
+
+TEST_CASE("native deserialise preserves opaque owning list items without a wire codec",
+          "[feature:operator][feature:time-series-storage][scalar:opaque][encoding:native]") {
+    auto lifetime = std::weak_ptr<i64>{};
+    {
+        const auto owner = std::make_shared<i64>(42);
+        lifetime = owner;
+        const auto source = node([owner](Out<TS<List<Opaque<std::shared_ptr<i64>>>>> output) {
+            output.set_value(ScalarValue<List<Opaque<std::shared_ptr<i64>>>>{std::array{owner}});
+        });
+        const auto observe = node([owner](In<TS<List<Opaque<std::shared_ptr<i64>>>>> input) {
+            const auto value = input.value_view()[0].value();
+            return value == owner && *value == 42;
+        });
+        const auto round_trip = [&] {
+            const auto encoded = operators::serialise(source(), "encoding"_n = operators::native_tick)
+                                     .as<TSB<operators::SerialisedMessage>>();
+            const auto message = bundle<operators::ReceivedMessage>(
+                "buffers"_n = encoded->buffers,
+                "symbols"_n = operators::nothing[type<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>>]());
+            const auto decoded = operators::deserialise[type<TS<List<Opaque<std::shared_ptr<i64>>>>>](
+                message, "encoding"_n = operators::native_tick);
+            return observe(decoded);
+        };
+
+        CHECK(run_graph(round_trip).equals<bool>({true}));
+    }
+    CHECK(lifetime.expired());
+}
+
+TEST_CASE("native deserialise preserves dictionary changes and symbols",
+          "[feature:operator][feature:time-series-storage][series:tsd][scalar:symbol][encoding:native]") {
+    const auto round_trip = [](wp<TSD<symbol, TS<symbol>>> value) {
+        const auto encoded = operators::serialise(value, "encoding"_n = operators::native_tick)
+                                 .as<TSB<operators::SerialisedMessage>>();
+        const auto message = bundle<operators::ReceivedMessage>(
+            "buffers"_n = encoded->buffers,
+            "symbols"_n = operators::nothing[type<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>>]());
+        return operators::deserialise[type<TSD<symbol, TS<symbol>>>](
+                   message, "encoding"_n = operators::native_tick)
+            .as<TSD<symbol, TS<symbol>>>();
+    };
+
+    const auto values = input<TSD<symbol, TS<symbol>>>({{{symbol{"one"}, symbol{"first"}},
+                                                         {symbol{"two"}, symbol{"second"}}},
+                                                        {{symbol{"one"}, symbol{"updated"}}},
+                                                        {{symbol{"two"}, literal::REMOVE},
+                                                         {symbol{"three"}, symbol{"third"}}},
+                                                        literal::INVALID,
+                                                        {{symbol{"four"}, symbol{"fourth"}}}});
+    CHECK(run_graph(round_trip, values)
+              .equals({{{symbol{"one"}, symbol{"first"}}, {symbol{"two"}, symbol{"second"}}},
+                       {{symbol{"one"}, symbol{"updated"}}},
+                       {{symbol{"two"}, literal::REMOVE}, {symbol{"three"}, symbol{"third"}}},
+                       literal::INVALID,
+                       {{symbol{"four"}, symbol{"fourth"}}}}));
 }
 
 TEST_CASE("serialise and deserialise preserve a resolved generic scalar schema",

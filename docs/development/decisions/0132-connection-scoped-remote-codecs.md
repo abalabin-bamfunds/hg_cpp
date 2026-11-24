@@ -1,5 +1,10 @@
 # Connection-scoped remote codecs
 
+Status: partially superseded by
+[transport-owned services](0140-transport-owned-services.md). That decision replaces
+the endpoint readiness lookup with runtime addresses and connection session IDs.
+Codec state remains scoped to a physical connection.
+
 The remote proxy creates request encoding, protocol request submission, and reply
 decoding graphs for each live transport connection. This is required to sample
 the current requests when a connection starts and to give reply decoding fresh

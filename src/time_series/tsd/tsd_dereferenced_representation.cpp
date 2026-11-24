@@ -220,6 +220,15 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             }
             const auto base_item = base_runtime_type(base).item(base.storage, id);
             const auto reference = bindings_.references[id].reference();
+            if (!reference && base_runtime_type(base).item_in_range(
+                                  base.last_updated, base.storage,
+                                  TimeSeriesDictionaryRuntimeType::ItemRange::removed, id)) {
+                return {*item_runtime_type_,
+                        TimeSeriesState::from_validity_transition(base.last_updated.time(),
+                                                                  bindings_.references[id].selected_view_was_valid(),
+                                                                  false),
+                        nullptr};
+            }
             const auto referenced_item = reference ? ResolvedTimeSeries::resolve(reference) : ResolvedTimeSeries{};
             const auto &runtime_type = referenced_item.runtime_type == nullptr ? *item_runtime_type_
                                                                                : *referenced_item.runtime_type;
@@ -492,12 +501,16 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
                 notify_recursive_source(id, context, OutputChange::invalidation);
             }
         } else {
-            for (auto id = item_id_t{}; id < bindings_.references.size(); ++id) {
-                if (!bindings_.references[id].reference()) {
-                    continue;
+            const auto base = base_time_series();
+            if (base.storage != nullptr) {
+                const auto &runtime_type = base_runtime_type(base);
+                for (auto id = runtime_type.next_item_id(base.last_updated, base.storage,
+                                                         TimeSeriesDictionaryRuntimeType::ItemRange::removed, 0);
+                     id != util::occupancy_index::npos;
+                     id = runtime_type.next_item_id(base.last_updated, base.storage,
+                                                    TimeSeriesDictionaryRuntimeType::ItemRange::removed, id + 1)) {
+                    remove_item(id, context.evaluation_time(), context);
                 }
-                sample_switch(id, {}, context.evaluation_time());
-                unsubscribe(id);
             }
         }
         last_updated_.invalidate(context.evaluation_time());
@@ -586,13 +599,26 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
         } else {
             (void)context;
             modified_.reset(id);
-            if (!bindings_.references[id].reference()) {
-                return;
+            auto &selected_reference = bindings_.references[id];
+            const auto was_valid = view_was_valid_before(id, evaluation_time);
+            const auto reference = selected_reference.reference();
+            selected_reference.set(reference, was_valid);
+            if (reference) {
+                sample_switch(id, {}, evaluation_time);
+                unsubscribe(id);
             }
-
-            sample_switch(id, {}, evaluation_time);
-            unsubscribe(id);
         }
+    }
+
+    bool view_was_valid_before(item_id_t id, EvaluationTime evaluation_time) {
+        const auto base = base_time_series();
+        const auto base_item = base.storage == nullptr
+                                   ? TimeSeriesRuntimeType::ConstItem{*item_runtime_type_, base.last_updated, nullptr}
+                                   : base_runtime_type(base).item(base.storage, id);
+        auto &selected_reference = bindings_.references[id];
+        const auto reference = selected_reference.reference();
+        const auto referenced_item = reference ? ResolvedTimeSeries::resolve(reference) : ResolvedTimeSeries{};
+        return selected_reference.observed_state(base_item.last_updated, referenced_item).valid_before(evaluation_time);
     }
 
     void bind_item(item_id_t id, TimeSeriesRuntimeType::ConstItem base_item, EvaluationTime sample_time) {

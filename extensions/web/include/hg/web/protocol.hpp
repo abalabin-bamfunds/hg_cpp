@@ -7,6 +7,8 @@
 #include <hg/library/operators.hpp>
 #include <hg/operators.hpp>
 #include <hg/protocol/connection.hpp>
+#include <hg/protocol/reconnect.hpp>
+#include <hg/remote_transports.hpp>
 #include <hg/service_catalogue.hpp>
 #include <hg/scalar/builtins.hpp>
 #include <hg/web/export.hpp>
@@ -23,10 +25,11 @@
 
 namespace hg::web {
 
-struct ReconnectOptions {
-    timedelta_t initial_delay = std::chrono::milliseconds{100};
-    timedelta_t max_delay = std::chrono::seconds{30};
-};
+using ReconnectOptions = hg::protocol::ReconnectOptions;
+
+// Registers ws and wss transports that share one WebSocket connection per address.
+HG_WEB_EXPORT void register_remote_transport(RemoteTransports &transports,
+                                             ReconnectOptions reconnect_options = {});
 
 // Registers one WebSocket connection shared by protocol clients for endpoint.
 HG_WEB_EXPORT void register_websocket_protocol_client(ServiceCatalogue &catalogue, symbol endpoint, std::string url,

@@ -585,6 +585,8 @@ use `take`, `drop`, or `step`. They count valid root input ticks using a fixed i
 | `drop(value, n)` | All ticks after the first `n` valid ticks | `n >= 0` |
 | `step(value, n)` | First valid tick, then every `n`th valid tick | `n > 0` |
 
+For `take`, `n` defaults to `1`.
+
 Skipped positions and root invalidations do not advance or reset the count.
 `take` propagates invalidation until its count is complete, then retains its output.
 `drop` propagates invalidation after forwarding begins. `step` propagates invalidation

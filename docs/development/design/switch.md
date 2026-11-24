@@ -41,8 +41,8 @@ by value alive for the [node-template lifetime contract](graph-wiring.md#wiring-
 Type-erased callers pass a key as a `WiringPoint` or `WiringArgument`, a span
 of `SwitchCaseArgument`, and a span of `WiringArgument`. A qualified key keeps
 its `opt` qualifier during overload resolution. A `SwitchCaseArgument` accepts
-one key, a span of keys, or `DEFAULT`. It borrows its graph template; the caller
-keeps that template and its referenced node templates alive through compilation.
+one key, a span of keys, or `DEFAULT`. It owns a `WiringTemplate` copy, retaining
+the graph definition and configuration while the switch wires its branches.
 
 ## Selection and output
 

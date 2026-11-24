@@ -214,9 +214,10 @@ re-entry.
 
 `hg::library` owns remote proxy/stub graphs and transport-independent protocol
 framing and connection processing. Core `hg::hg` supplies service wiring, type
-resolution, buffers, and tick codecs. `hg::web` binds the protocol to WebSockets
-and owns connection establishment and reconnect timing. Core does not depend on
-the protocol or web extension; the protocol does not depend on WebSockets.
+resolution, buffers, and tick codecs. `hg::web` binds the protocol to WebSockets.
+The library also provides a queue-backed transport between graphs in one process.
+Core does not depend on the protocol or web extension; the protocol does not
+depend on WebSockets.
 
 `<hg/remote_service.hpp>` publishes fully resolved request/reply service instances
 and registers remote implementations. A binding is an interned signature string
@@ -225,10 +226,14 @@ the output type, and normalized scalar argument types and values. Matching compa
 the complete string. A public name can therefore
 identify several resolved types or scalar configurations.
 
-The proxy uses one `protocol::protocol_client` per resolved service instance and
-connection. The shared transport exposes connection readiness. Each connection
-starts fresh graphs for the protocol client ID, request encoding and
-submission, and reply decoding. Disconnect withdraws the old protocol client.
+The proxy uses one protocol client per resolved service instance and connection
+session. `RemoteTransports` groups equal runtime addresses into a shared physical
+connection and selects the registered transport by URI scheme. Its connection
+service supplies the connected address and a fresh session ID after each reconnect.
+The proxy selects the registered encoder and decoder when wiring each transport
+branch. A new session starts fresh graphs for the protocol client ID, request
+encoding and submission, and reply decoding. Disconnect withdraws the old protocol
+client. See [transport registration](protocol-framing.md#transport-registration).
 
 Registration selects two independent wiring-time flags. `retain_replies` switches
 each client's reply reference when that client's replacement reply becomes valid.
@@ -251,18 +256,36 @@ The registry retains each service definition and its configured type bindings;
 the original service value may be local or temporary.
 See the [remote service API](../../user/reference/services.md).
 
-`remote_service_handler(published)` accepts nested connection and protocol-client
-dictionaries. It selects a published binding from each protocol client's first
-payload and partitions clients by binding. It deserialises each request dictionary
+`remote_service_handler(published, transports, scheme)` binds the registered
+encoder and decoder for one listener. `remote_service_handler(published)` uses the
+wire encoding. The same publication can serve several listeners and transports.
+The handler accepts nested connection and protocol-client dictionaries. It selects
+a published binding from each protocol client's first payload and partitions clients
+by binding. It deserialises each request dictionary
 with the resolved service parameter types. A map over its original client IDs allocates
 fresh local service client IDs. Independent request and reply maps use those IDs.
 Replies retain the original client IDs within each protocol client before
 serialisation. Removing a request key stops that local client. A new connection
 creates new local clients.
 
-Remote service graphs use the [protocol service](protocol-framing.md#service-declarations).
-Transport implementations are registered independently. The initial implementation
-supports request/reply services.
+Transport implementations are registered independently of service declarations
+and local implementations. Remote services support request/reply services.
+
+### Discovery
+
+`discover_service` is an ordinary request/reply service with signature
+`auto(TS<symbol>) -> TS<string>`. Its request is the existing remote binding
+identity. `remote_service_identity(public_name, service, scalar_arguments...)`
+constructs that identity using the same resolution and scalar normalization as
+publication and proxy registration.
+
+`remote_service_discovery_impl(addresses)` supplies an implementation graph over
+an application-supplied `TSD<symbol, TS<string>>`. Each client selects a reference to
+its identity's address through the dictionary selection operator. Updates,
+invalidation, removal, and revalidation propagate through that reference. The
+application passes the discovery reply to the runtime-address `remote_service`
+registration. Transport selection and connection sharing remain owned by
+`RemoteTransports`.
 
 ## Multiservice implementations
 

@@ -81,7 +81,8 @@ contribute to an outgoing request through the normal split
 
 ## Service declarations
 
-`<hg/protocol.hpp>` declares the graph-facing services in namespace `hg::protocol`.
+For a fixed scalar endpoint, `<hg/protocol.hpp>` declares the graph-facing services
+in namespace `hg::protocol`.
 `protocol_client` accepts a request `SerialisedMessage`, a scalar symbol endpoint,
 and an optional initial `SerialisedMessage`; it returns a `ReceivedMessage`. The
 initial argument defaults to invalid. Its transport implementation owns the shared
@@ -90,7 +91,78 @@ connection for that endpoint.
 `connection_ready(endpoint)` is a reference service exposing that connection's
 readiness. Connection-dependent graphs use it to scope their runtime state.
 
+## Transport registration
+
+`<hg/remote_transports.hpp>` provides the wiring-time `RemoteTransports`
+configuration. `register_transport(scheme, transport_graph, encoder, decoder)`
+retains ordinary wiring templates for a URI scheme. Call
+`register_services(catalogue)` once to register implementations of that
+configuration's `connection` and `protocol_client` services.
+
+`connection(address)` accepts `TS<string>` and returns `TSB<ConnectionSession>`.
+Its `address` field identifies the connected address. Its `id` field is valid
+while connected and changes after every reconnect. Consumers use `id` validity
+to test connection state; the address can remain valid during a disconnect.
+`protocol_client(request, address, initial)` accepts the same runtime address
+and encoded messages. The initial message defaults to invalid.
+
+Only `connection(address)` requests open connections. The shared implementation
+passes connection address requests through [feedback](evaluation.md#feedback)
+before selecting wanted addresses and returning sessions. This is required to
+let a remote directory reply supply another connection's address through the
+same manager. Equal address strings share one connection. `protocol_client`
+submits messages on an acquired connection without that feedback delay.
+
+Each registered transport graph wires at the outer graph and accepts wanted
+addresses as `TSS<string>`, followed by request and initial-message dictionaries
+of type `TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>`.
+It returns `TSB<RemoteTransportOutput>` with two fields:
+
+- `connected: TSD<string, TS<bool>>`
+- `replies: TSD<string, TSD<service_client_id_t, TSB<ReceivedMessage>>>`
+
+The returned dictionaries have no node dependency on outgoing requests or initial
+messages. Separate maps manage connection setup, receive messages, and send
+messages. The outer graph owns transport sources; per-address graphs can stop
+without stopping those sources.
+
+Protocol client IDs are process-wide unique. The manager combines received replies
+by client ID independently of outgoing requests. Clients allocate fresh protocol
+client IDs for each connection session. Client-removal records and connection
+teardown remove the corresponding reply entries.
+
+The proxy selects its encoder and decoder from the connected session's address.
+A change to the session ID creates fresh codec graphs, including when the address
+changes between connections that are already ready. An unregistered URI scheme
+does not create a connection.
+
+## In-process transport
+
+`<hg/protocol/in_process_transport.hpp>` provides
+`register_in_process_remote_transport(transports)` and
+`in_process_handler(address, process_requests)`. The `inproc` scheme uses native tick
+encoding; its symbol set is empty because the graphs share the process symbol
+registry. The decoder receives the single buffer chain produced by the matching
+encoder.
+
+Each transport graph owns one outer queue source of type
+`TSD<i64, TS<List<buffer>>>`. Each endpoint allocates its own connection IDs.
+Connecting stores the peer's queue and peer-local ID. Sends write complete framed
+messages to that queue using a cached destination. An empty buffer-list tick
+announces a connection; removing its key announces disconnection. Opening ticks
+drive readiness and do not enter `protocol_receiver`.
+
+The queue preserves complete message boundaries, so the in-process receiver calls
+`protocol_receiver` directly. The sender writes each message from
+`SenderOutput.messages` separately. A connection failure retries with bounded
+randomised exponential delay while the address remains requested.
+Stopping an address graph disconnects its peer. A protocol error is logged and
+disconnects the affected connection.
+
 ## WebSocket transport
+
+`register_remote_transport(transports, options)` registers the `ws` and `wss`
+schemes with wire encoding. Both use the existing WebSocket client service.
 
 `<hg/web/protocol.hpp>` provides
 `register_websocket_protocol_client(catalogue, endpoint, url, options)`. It registers

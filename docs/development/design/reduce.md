@@ -1,11 +1,11 @@
 # Reduce
 
 `reduce(graph, values, "default"_n = ...)` combines the valid values in a TSD.
-The reducer graph has two explicit time-series inputs and returns a time series
-compatible with the TSD item type. For scalar-valued items, reduce returns that
-scalar-valued time series. For other item types, reduce returns a reference to
-the reduced time series. Context inputs and defaulted scalar parameters are
-allowed. Normal wiring resolves omitted scalar defaults, including
+The reducer graph has two inputs that accept the TSD item time-series type and
+returns a time series compatible with that type. For scalar-valued items, reduce
+returns that scalar-valued time series. For other item types, reduce returns a
+reference to the reduced time series. Context inputs and defaulted scalar
+parameters are allowed. Normal wiring resolves omitted scalar defaults, including
 `AUTO_RESOLVE`. A generic C++ lambda can
 be used when the TSD argument has a statically known item type.
 

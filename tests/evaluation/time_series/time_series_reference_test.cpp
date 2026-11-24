@@ -3436,8 +3436,8 @@ TEST_CASE("a reference dictionary item replacement, removal, and re-addition kee
     CHECK(observations[1].item == ReferenceObservation{true, true, false, false, 20,
                                                        start_time + std::chrono::microseconds{1}});
     CHECK_FALSE(observations[2].contains);
-    CHECK_FALSE(observations[2].item.valid);
-    CHECK_FALSE(observations[2].item.modified);
+    CHECK(observations[2].item == ReferenceObservation{false, true, false, true, 0,
+                                                       start_time + std::chrono::microseconds{2}});
     CHECK(observations[3].contains);
     CHECK(observations[3].item == ReferenceObservation{true, true, true, false, 10,
                                                        start_time + std::chrono::microseconds{3}});

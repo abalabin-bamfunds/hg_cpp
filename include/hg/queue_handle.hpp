@@ -11,11 +11,11 @@ class QueueMessageWriter;
 class QueueWriteGate;
 } // namespace details
 
-// A queue handle writes to one destination. Copying creates an independent writer cursor. Distinct handles may write
-// concurrently. Do not copy a handle during a write through it.
+// A queue handle writes to one destination. Copies share the chain writer state, and distinct handles may write
+// concurrently. Do not copy a handle or overlap writes through it during a write.
 class Queue {
   public:
-    // Engine construction API. The gate owns write admission and the writer owns a cursor into the supplied chain.
+    // Engine construction API. The gate owns write admission; the writer shares the supplied chain's state.
     Queue(std::shared_ptr<details::QueueWriteGate> gate, std::unique_ptr<details::QueueMessageWriter> writer) noexcept;
 
     Queue() noexcept;

@@ -168,11 +168,13 @@ void extension::InvocationEndRegistration::cancel() noexcept {
 }
 
 struct RuntimeGraph::QueueState {
-    explicit QueueState(details::EngineWakeup *wakeup) : control{wakeup} {}
+    explicit QueueState(details::EngineWakeup *wakeup)
+        : control{wakeup}, writer{4096, 64, allocator{*std::pmr::new_delete_resource()}},
+          reader{writer.current_block()} {}
 
     details::QueueControl control;
-    details::QueueMessageReader reader{util::buffer::concurrent_chain(
-        4096, 64, allocator{*std::pmr::new_delete_resource()})};
+    util::concurrent_buffer_writer writer;
+    details::QueueMessageReader reader;
 };
 
 details::NodeScheduler::NodeScheduler(const EvaluationContext &context) noexcept
@@ -1380,8 +1382,8 @@ Queue RuntimeGraph::make_queue(std::size_t target) {
         queue_state() = allocator_.new_object<QueueState>(nullptr);
     }
 
-    return queue_state()->control.make_queue(queue_state()->reader.current_block(), target,
-                                              *compiled_node.queue_binding().runtime_type, compiled_node.queue_mode());
+    return queue_state()->control.make_queue(queue_state()->writer, target,
+                                             *compiled_node.queue_binding().runtime_type, compiled_node.queue_mode());
 }
 
 void RuntimeGraph::bind_queue_wakeup(details::EngineWakeup &wakeup) {

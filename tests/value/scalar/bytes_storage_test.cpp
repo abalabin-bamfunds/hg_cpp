@@ -138,9 +138,10 @@ TEST_CASE("lists can own byte scalar values",
 TEST_CASE("queue ticks transfer byte payload ownership into graph storage",
           "[evaluation][feature:time-series-storage][series:value][scalar:bytes][queue]") {
     const auto &runtime_type = cpp_time_series_runtime_type<TS<bytes>>();
-    const auto buffer = util::buffer::concurrent_chain(128, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto control = details::QueueControl{};
-    auto queue = control.make_queue(buffer, 5, runtime_type);
+    auto queue = control.make_queue(buffer_writer_family, 5, runtime_type);
     auto builder = BytesBuilder{};
     auto tail = builder.writable_tail();
     tail[0] = byte{0x01};

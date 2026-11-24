@@ -213,13 +213,18 @@ only and require a wire codec for extension scalars. Wire payload cleanup does
 nothing; wire replay errors propagate immediately. Replay applies changes as it
 reads; an error does not roll back changes already applied to the output.
 
-`operators::serialise(value)` publishes each encoded delta as
+`operators::serialise(value)` uses wire encoding and publishes each encoded delta as
 `TSB<SerialisedMessage>`. Its `buffers` field is `TS<List<buffer>>` containing
 one payload; its `symbols` field is `TS<Set<symbol>>` containing the symbols
 referenced by that payload. Both fields publish after encoding succeeds. A
 payload without symbols publishes an empty set.
 
-The buffer blocks use the default memory resource independently of graph
+`operators::serialise(value, "encoding"_n = operators::native_tick)` selects native
+encoding during graph wiring. Its `symbols` field is a constant empty set because
+native records use the process's symbols directly. Native payloads use
+`std::pmr::new_delete_resource()` for storage that can outlive the sending graph.
+
+Wire buffer blocks use the default memory resource independently of graph
 storage, so retained buffers can outlive the graph. The resource must outlive
 every retained buffer allocated from it.
 
@@ -229,6 +234,13 @@ field is `TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>`, mapping sender
 identifiers to local symbols. Buffer ticks drive replay. Dictionary updates
 alone do not schedule decoding. The graph node provides dictionary access
 through the wire context's [borrowed callback](scalar-api.md#optional-operations).
+
+`operators::deserialise[type<TS_TYPE>](message, "encoding"_n = operators::native_tick)`
+reads native ticks from the same message schema and ignores its `symbols` field.
+The `buffers` list must contain exactly one buffer chain. Native replay consumes
+owning scalar values from that chain, so each payload can be decoded only once.
+Successful replay moves those values into the output; replay errors can leave
+the output partially updated, as with other tick replay.
 
 Each buffer-list entry contains complete scalars or structural fields. Wire
 replay advances entries between those operations; scalar codecs read from one
@@ -282,10 +294,11 @@ API](scalar-api.md#scalar-formatting).
 and writes after closure return `false`. Closed writes do not project or serialize
 the literal. Serialization errors propagate while the queue is open.
 
-Copying a `Queue` creates an independent writer for the same destination. Use
-distinct copies on distinct threads. Do not write through a handle while copying
-or using that same handle on another thread. Default-constructed and moved-from
-handles reject writes.
+Copying a `Queue` creates another handle to the same destination and shares its
+concurrent buffer writer state. Use distinct copies on distinct threads. Do not
+copy a handle during a write or write through the same handle from multiple
+threads.
+Default-constructed and moved-from handles reject writes.
 
 The engine owns `hg::details::QueueControl`. Its `close()` rejects new writes and
 waits for accepted writes to finish. Destroying the controller closes it. After
@@ -304,9 +317,10 @@ Inner graphs reject it.
 [Graph shutdown](evaluation.md#stop) defines closure and unread-message cleanup.
 
 Queue handles allocate scalar payloads through `std::pmr::new_delete_resource()`.
-The concurrent buffer's allocator must support concurrent allocation and
-deallocation and outlive every retained handle. Each handle retains its writer
-block until destruction; the controller does not retain a root buffer handle.
+The concurrent buffer allocator must support concurrent allocation and
+deallocation and outlive every writer, reader, reservation, and buffer handle
+created from the chain. The shared writer state retains its current block while
+queue handles exist; the controller does not retain a root buffer handle.
 
 `hg::details::QueueMessageWriter` is an engine-only writer. It serializes a
 `TimeSeriesLiteral` for a destination node into a concurrent buffer. Each frame

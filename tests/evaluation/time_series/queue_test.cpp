@@ -39,10 +39,11 @@ bool wait_for_notification(details::EngineWakeup &wakeup) {
 TEST_CASE("queue writes publish committed messages before notifying the engine",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue][wakeup]") {
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    const auto buffer = util::buffer::concurrent_chain(64, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{64, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto wakeup = details::EngineWakeup{};
     auto control = details::QueueControl{&wakeup};
-    auto queue = control.make_queue(buffer, 19, runtime_type);
+    auto queue = control.make_queue(buffer_writer_family, 19, runtime_type);
     REQUIRE(queue.write(::literal::TimeSeriesLiteral(i64{71})));
     REQUIRE(queue.write(::literal::TimeSeriesLiteral(i64{72})));
     REQUIRE(wait_for_notification(wakeup));
@@ -88,10 +89,11 @@ TEST_CASE("engine wakeups preserve early notifications and coalesce concurrent n
 TEST_CASE("accepted queue writes that throw still wake the engine",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue][wakeup][failure]") {
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    const auto buffer = util::buffer::concurrent_chain(64, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{64, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto wakeup = details::EngineWakeup{};
     auto control = details::QueueControl{&wakeup};
-    auto queue = control.make_queue(buffer, 20, runtime_type);
+    auto queue = control.make_queue(buffer_writer_family, 20, runtime_type);
     CHECK_THROWS_AS(queue.write(::literal::TimeSeriesLiteral(::literal::REMOVE)), std::invalid_argument);
     REQUIRE(wait_for_notification(wakeup));
     auto reader = details::QueueMessageReader{buffer};
@@ -104,10 +106,11 @@ TEST_CASE("the engine consumes committed queue messages while writers keep notif
     constexpr auto writes_per_writer = std::size_t{512};
     const auto expected_count = writer_count * writes_per_writer;
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    const auto buffer = util::buffer::concurrent_chain(64, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{64, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto wakeup = details::EngineWakeup{};
     auto control = details::QueueControl{&wakeup};
-    auto root = control.make_queue(buffer, 21, runtime_type);
+    auto root = control.make_queue(buffer_writer_family, 21, runtime_type);
     auto queues = std::array{root, root, root, root};
     auto writer_errors = std::array<std::exception_ptr, writer_count>{};
     auto writers = std::array<std::jthread, writer_count>{};
@@ -156,12 +159,13 @@ TEST_CASE("the engine consumes committed queue messages while writers keep notif
 TEST_CASE("queue copies write independently to their destination",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    const auto buffer = util::buffer::concurrent_chain(32, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{32, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto control = details::QueueControl{};
     auto empty = Queue{};
     CHECK_FALSE(empty.is_open());
     CHECK_FALSE(empty.write(::literal::TimeSeriesLiteral(::literal::SKIP)));
-    auto first = control.make_queue(buffer, 17, runtime_type);
+    auto first = control.make_queue(buffer_writer_family, 17, runtime_type);
     CHECK(first.is_open());
     auto second = first;
     auto moved = std::move(second);
@@ -191,9 +195,10 @@ TEST_CASE("queue copies write independently to their destination",
 TEST_CASE("queue closure rejects malformed writes before serialization and releases failed writes",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    const auto buffer = util::buffer::concurrent_chain(64, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{64, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto control = details::QueueControl{};
-    auto queue = control.make_queue(buffer, 8, runtime_type);
+    auto queue = control.make_queue(buffer_writer_family, 8, runtime_type);
 
     CHECK_THROWS_AS(queue.write(::literal::TimeSeriesLiteral(::literal::REMOVE)), std::invalid_argument);
     REQUIRE(queue.write(::literal::TimeSeriesLiteral(i64{23})));
@@ -210,11 +215,12 @@ TEST_CASE("queue closure rejects malformed writes before serialization and relea
 TEST_CASE("destroying queue control closes retained handles",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    const auto buffer = util::buffer::concurrent_chain(64, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{64, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto queue = Queue{};
     {
         auto control = details::QueueControl{};
-        queue = control.make_queue(buffer, 29, runtime_type);
+        queue = control.make_queue(buffer_writer_family, 29, runtime_type);
         REQUIRE(queue.write(::literal::TimeSeriesLiteral(i64{31})));
     }
 
@@ -246,12 +252,13 @@ class LocalRuntimeType final : public TimeSeriesValueRuntimeType {
 
 TEST_CASE("closed queue handles do not access an expired runtime type",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
-    const auto buffer = util::buffer::concurrent_chain(64, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{64, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto control = details::QueueControl{};
     auto queue = Queue{};
     {
         auto runtime_type = LocalRuntimeType{};
-        queue = control.make_queue(buffer, 33, runtime_type);
+        queue = control.make_queue(buffer_writer_family, 33, runtime_type);
         control.close();
     }
 
@@ -305,13 +312,14 @@ class BlockingResource : public std::pmr::memory_resource {
 TEST_CASE("queue control close waits for accepted writes",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
     auto memory = BlockingResource{};
-    const auto buffer = util::buffer::concurrent_chain(1, 4, allocator{memory});
+    auto buffer_writer_family = util::concurrent_buffer_writer{1, 4, allocator{memory}};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
     auto queue = Queue{};
     {
         auto wakeup = details::EngineWakeup{};
         auto control = details::QueueControl{&wakeup};
-        queue = control.make_queue(buffer, 41, runtime_type);
+        queue = control.make_queue(buffer_writer_family, 41, runtime_type);
         auto probe = queue;
         memory.block_next_allocation();
 
@@ -372,9 +380,10 @@ TEST_CASE("queue copies reserve across concurrent block rollover",
     constexpr auto writer_count = std::size_t{4};
     constexpr auto writes_per_writer = std::size_t{128};
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    const auto buffer = util::buffer::concurrent_chain(32, 4, allocator{*std::pmr::new_delete_resource()});
+    auto buffer_writer_family = util::concurrent_buffer_writer{32, 4, allocator{*std::pmr::new_delete_resource()}};
+    auto buffer = buffer_writer_family.current_block();
     auto control = details::QueueControl{};
-    auto root = control.make_queue(buffer, 0, runtime_type);
+    auto root = control.make_queue(buffer_writer_family, 0, runtime_type);
     auto queues = std::array{root, root, root, root};
     auto writer_errors = std::array<std::exception_ptr, writer_count>{};
     auto writers = std::array<std::jthread, writer_count>{};

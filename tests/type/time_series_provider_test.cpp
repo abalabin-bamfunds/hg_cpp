@@ -2214,8 +2214,9 @@ TEST_CASE("queue providers project, inspect, and apply their payloads",
 
     const auto previous_time = MIN_DT + std::chrono::microseconds{1};
     const auto evaluation_time = previous_time + std::chrono::microseconds{1};
-    const auto buffer = util::buffer::concurrent_chain(128, 4);
-    auto writer = details::QueueMessageWriter{buffer, 43, runtime_type};
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 43, runtime_type};
     REQUIRE(writer.write(literal::TimeSeriesLiteral(i64{37})));
     CHECK(provider::queue_operation_state.projected_type == &runtime_type);
     CHECK(provider::queue_operation_state.written_type == &runtime_type);
@@ -2257,8 +2258,10 @@ TEST_CASE("queue providers apply invalidation and discard encoded payloads",
     auto output_state = OutputState{runtime_type};
     output_state.bind(output_time, &output_value, evaluation_time);
 
-    const auto invalidation_buffer = util::buffer::concurrent_chain(128, 4);
-    auto invalidation_writer = details::QueueMessageWriter{invalidation_buffer, 44, runtime_type};
+    auto invalidation_writer_family = util::concurrent_buffer_writer{128, 4};
+
+    auto invalidation_buffer = invalidation_writer_family.current_block();
+    auto invalidation_writer = details::QueueMessageWriter{invalidation_writer_family, 44, runtime_type};
     REQUIRE(invalidation_writer.write(literal::TimeSeriesLiteral(literal::INVALID)));
     output_time.publish(previous_time);
     auto invalidation_reader = details::QueueMessageReader{invalidation_buffer};
@@ -2267,8 +2270,10 @@ TEST_CASE("queue providers apply invalidation and discard encoded payloads",
     CHECK_FALSE(provider::queue_operation_state.last_incoming_valid);
     CHECK(provider::queue_operation_state.conflict_calls == 1);
 
-    const auto discard_buffer = util::buffer::concurrent_chain(128, 4);
-    auto discard_writer = details::QueueMessageWriter{discard_buffer, 45, runtime_type};
+    auto discard_writer_family = util::concurrent_buffer_writer{128, 4};
+
+    auto discard_buffer = discard_writer_family.current_block();
+    auto discard_writer = details::QueueMessageWriter{discard_writer_family, 45, runtime_type};
     REQUIRE(discard_writer.write(literal::TimeSeriesLiteral(i64{91})));
     auto discard_reader = details::QueueMessageReader{discard_buffer};
     REQUIRE(discard_reader.discard(Series::type()));
@@ -2285,15 +2290,17 @@ TEST_CASE("queue providers use exact runtime registrations",
     provider::queue_operation_state = {};
     provider::register_queue_operations(runtime_type);
 
-    auto buffer = util::buffer::concurrent_chain(128, 4);
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+
+    auto buffer = buffer_writer_family.current_block();
     const auto &alternate_runtime_type = provider::series_view_runtime_type(Series::type());
     CHECK(&alternate_runtime_type.type() == &runtime_type.type());
-    CHECK_THROWS_AS((details::QueueMessageWriter{buffer, 46, alternate_runtime_type}), std::invalid_argument);
+    CHECK_THROWS_AS((details::QueueMessageWriter{buffer_writer_family, 46, alternate_runtime_type}), std::invalid_argument);
     auto reader = util::concurrent_buffer_reader{buffer};
     CHECK(reader.readable().empty());
 
     const auto &unsupported_runtime_type = provider::series_runtime_type(provider::Series<double>::type());
-    CHECK_THROWS_AS((details::QueueMessageWriter{buffer, 47, unsupported_runtime_type}), std::invalid_argument);
+    CHECK_THROWS_AS((details::QueueMessageWriter{buffer_writer_family, 47, unsupported_runtime_type}), std::invalid_argument);
     CHECK(reader.readable().empty());
 }
 
@@ -2341,8 +2348,10 @@ TEST_CASE("queue validation and replay select partial runtime-class actions inde
     });
     REQUIRE(dispatch.add(Series::type(), std::move(semantic)));
 
-    const auto buffer = util::buffer::concurrent_chain(128, 4);
-    auto writer = details::QueueMessageWriter{buffer, 48, runtime_type};
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 48, runtime_type};
     REQUIRE(writer.write(literal::TimeSeriesLiteral(i64{73})));
 
     auto output_time = TimeSeriesState{};
@@ -2370,10 +2379,10 @@ TEST_CASE("queue validation and replay select partial runtime-class actions inde
     REQUIRE(unprojected.set_write([](const TimeSeriesRuntimeType &, const literal::TimeSeriesLiteral &,
                                      ScalarBufferWriteContext &, allocator &) {}));
     REQUIRE(dispatch.add(unprojected_runtime, std::move(unprojected)));
-    CHECK_THROWS_AS((details::QueueMessageWriter{buffer, 49, unprojected_runtime}), std::invalid_argument);
+    CHECK_THROWS_AS((details::QueueMessageWriter{buffer_writer_family, 49, unprojected_runtime}), std::invalid_argument);
 
     const auto &view_runtime = provider::series_view_runtime_type(Series::type());
-    CHECK_THROWS_AS((details::QueueMessageWriter{buffer, 49, view_runtime}), std::invalid_argument);
+    CHECK_THROWS_AS((details::QueueMessageWriter{buffer_writer_family, 49, view_runtime}), std::invalid_argument);
 }
 
 TEST_CASE("queue provider replay consumes a failing payload and discards later siblings",
@@ -2388,8 +2397,9 @@ TEST_CASE("queue provider replay consumes a failing payload and discards later s
     auto resource = provider::allocation_counter{};
     {
         auto memory = allocator{resource};
-        const auto buffer = util::buffer::concurrent_chain(128, 4);
-        auto writer = details::QueueMessageWriter{buffer, 48, bundle_runtime_type, memory};
+        auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = details::QueueMessageWriter{buffer_writer_family, 48, bundle_runtime_type, memory};
         REQUIRE(writer.write(literal::TimeSeriesLiteral{{"first", i64{11}}, {"second", i64{22}}}));
 
         auto failure = std::string{};
@@ -2449,8 +2459,9 @@ TEST_CASE("provider queue conflicts retain owned payloads for retry and apply or
     auto resource = provider::allocation_counter{};
     {
         auto memory = allocator{resource};
-        const auto buffer = util::buffer::concurrent_chain(128, 4);
-        auto writer = details::QueueMessageWriter{buffer, 50, runtime_type, memory};
+        auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = details::QueueMessageWriter{buffer_writer_family, 50, runtime_type, memory};
         REQUIRE(writer.write(literal::TimeSeriesLiteral(i64{17})));
         REQUIRE(writer.write(literal::TimeSeriesLiteral(i64{23})));
         const auto deallocations_after_write = resource.deallocations;
@@ -2490,8 +2501,9 @@ TEST_CASE("failed provider queue writes discard their completed owned payload pr
     auto resource = provider::allocation_counter{};
     {
         auto memory = allocator{resource};
-        const auto buffer = util::buffer::concurrent_chain(128, 4);
-        auto writer = details::QueueMessageWriter{buffer, 51, runtime_type, memory};
+        auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = details::QueueMessageWriter{buffer_writer_family, 51, runtime_type, memory};
         provider::queue_owned_operation_state.fail_write = true;
         CHECK_THROWS_AS(writer.write(literal::TimeSeriesLiteral(i64{91})), std::runtime_error);
     }
@@ -2512,8 +2524,9 @@ TEST_CASE("queue provider invalidation conflicts through nested bundles",
 
     const auto previous_time = MIN_DT + std::chrono::microseconds{1};
     const auto evaluation_time = previous_time + std::chrono::microseconds{1};
-    const auto buffer = util::buffer::concurrent_chain(128, 4);
-    auto writer = details::QueueMessageWriter{buffer, 49, bundle_runtime_type};
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 49, bundle_runtime_type};
     REQUIRE(writer.write(literal::TimeSeriesLiteral(literal::INVALID)));
 
     auto memory = allocator{};
@@ -2556,9 +2569,10 @@ TEST_CASE("queue message projection selects the runtime provider projection and 
 
     auto resource = provider::allocation_counter{};
     auto memory = allocator{resource};
-    const auto buffer = util::buffer::concurrent_chain(1, 1);
+    auto buffer_writer_family = util::concurrent_buffer_writer{1, 1};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = cpp_time_series_runtime_type<TS<Value>>();
-    auto writer = details::QueueMessageWriter{buffer, 17, runtime_type, memory};
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 17, runtime_type, memory};
 
     REQUIRE(writer.write(literal::TimeSeriesLiteral(Value{17})));
     REQUIRE(writer.write(literal::TimeSeriesLiteral(Value{73})));
@@ -2598,8 +2612,9 @@ TEST_CASE("consuming queue replay keeps a custom scalar owner alive through its 
     auto resource = provider::allocation_counter{};
     auto memory = allocator{resource};
     const auto &runtime_type = cpp_time_series_runtime_type<TS<Value>>();
-    const auto buffer = util::buffer::concurrent_chain(256, 4);
-    auto writer = details::QueueMessageWriter{buffer, 29, runtime_type, memory};
+    auto buffer_writer_family = util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 29, runtime_type, memory};
     REQUIRE(writer.write(literal::TimeSeriesLiteral(Value{79})));
 
     auto message_reader = util::concurrent_buffer_reader{buffer};
@@ -2643,8 +2658,9 @@ TEST_CASE("consuming queue replay discards custom scalar payloads when the read 
         auto resource = provider::allocation_counter{};
         auto memory = allocator{resource};
         const auto &runtime_type = cpp_time_series_runtime_type<TS<Value>>();
-        const auto buffer = util::buffer::concurrent_chain(256, 4);
-        auto writer = details::QueueMessageWriter{buffer, 29, runtime_type, memory};
+        auto buffer_writer_family = util::concurrent_buffer_writer{256, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = details::QueueMessageWriter{buffer_writer_family, 29, runtime_type, memory};
         REQUIRE(writer.write(literal::TimeSeriesLiteral(Value{79})));
 
         auto message_reader = util::concurrent_buffer_reader{buffer};
@@ -2698,9 +2714,10 @@ TEST_CASE("queue inspection leaves a provider frame pending when its scalar read
     auto resource = provider::allocation_counter{};
     auto memory = allocator{resource};
     const auto &runtime_type = cpp_time_series_runtime_type<TS<Value>>();
-    const auto buffer = util::buffer::concurrent_chain(256, 4);
-    auto first_writer = details::QueueMessageWriter{buffer, 29, runtime_type, memory};
-    auto second_writer = details::QueueMessageWriter{buffer, 30, runtime_type, memory};
+    auto buffer_writer_family = util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto first_writer = details::QueueMessageWriter{buffer_writer_family, 29, runtime_type, memory};
+    auto second_writer = details::QueueMessageWriter{buffer_writer_family, 30, runtime_type, memory};
     REQUIRE(first_writer.write(literal::TimeSeriesLiteral(Value{79})));
     REQUIRE(second_writer.write(literal::TimeSeriesLiteral(Value{17})));
 
@@ -2740,9 +2757,10 @@ TEST_CASE("eliding queue replay consumes a provider frame when its scalar read h
     auto resource = provider::allocation_counter{};
     auto memory = allocator{resource};
     const auto &runtime_type = cpp_time_series_runtime_type<TS<Value>>();
-    const auto buffer = util::buffer::concurrent_chain(256, 4);
-    auto first_writer = details::QueueMessageWriter{buffer, 29, runtime_type, memory};
-    auto second_writer = details::QueueMessageWriter{buffer, 30, runtime_type, memory};
+    auto buffer_writer_family = util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto first_writer = details::QueueMessageWriter{buffer_writer_family, 29, runtime_type, memory};
+    auto second_writer = details::QueueMessageWriter{buffer_writer_family, 30, runtime_type, memory};
     REQUIRE(first_writer.write(literal::TimeSeriesLiteral(Value{79})));
     REQUIRE(second_writer.write(literal::TimeSeriesLiteral(Value{17})));
 
@@ -2802,7 +2820,8 @@ TEST_CASE("a custom TSD key hook that throws after its callback does not discard
     auto resource = provider::allocation_counter{};
     auto memory = allocator{resource};
     const auto &runtime_type = cpp_time_series_runtime_type<Dictionary>();
-    const auto buffer = util::buffer::concurrent_chain(256, 4);
+    auto buffer_writer_family = util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
     auto payload = util::buffer::contiguous(256);
     {
         auto writer = util::buffer_writer{payload};
@@ -2891,9 +2910,10 @@ TEST_CASE("a failed queue provider write destroys its emitted owned payload",
 
     auto resource = provider::allocation_counter{};
     auto memory = allocator{resource};
-    const auto buffer = util::buffer::concurrent_chain(256, 4);
+    auto buffer_writer_family = util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = cpp_time_series_runtime_type<TS<Value>>();
-    auto writer = details::QueueMessageWriter{buffer, 23, runtime_type, memory};
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 23, runtime_type, memory};
 
     CHECK_THROWS_AS(writer.write(literal::TimeSeriesLiteral(Value{91})), std::runtime_error);
     CHECK(resource.allocations > 0);
@@ -2916,8 +2936,9 @@ TEST_CASE("queue message projection does not borrow a semantic hook for an unpro
     const auto literal_value = literal::TimeSeriesLiteral(value);
     const auto &runtime_type =
         time_series_value_runtime_type(TS<Value>::type(), test_scalar_provider::canonicalizing_runtime_type());
-    const auto buffer = util::buffer::concurrent_chain(128, 4);
-    auto writer = details::QueueMessageWriter{buffer, 31, runtime_type};
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 31, runtime_type};
 
     CHECK_THROWS_AS(writer.write(literal_value), std::invalid_argument);
     auto reader = util::concurrent_buffer_reader{buffer};
@@ -2935,8 +2956,9 @@ TEST_CASE("a provider scalar write handler uses a concurrent reservation context
     REQUIRE(runtime != nullptr);
 
     provider::scalar_tick_state = {};
-    const auto buffer = util::buffer::concurrent_chain(32, 4);
-    auto writer = util::concurrent_buffer_writer{buffer};
+    auto buffer_writer_family = util::concurrent_buffer_writer{32, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = util::concurrent_buffer_writer{buffer_writer_family};
     auto memory = allocator{};
     const auto write = [&](int number) {
         const auto source = test_scalar_provider::storage{number};
@@ -2975,8 +2997,9 @@ TEST_CASE("a reserved scalar context aligns typed fields and retains owned value
     constexpr auto text = std::string_view{"an owned scalar payload that requires allocated storage"};
     auto resource = provider::allocation_counter{};
     auto memory = allocator{resource};
-    const auto buffer = util::buffer::concurrent_chain(256, 32);
-    auto writer = util::concurrent_buffer_writer{buffer};
+    auto buffer_writer_family = util::concurrent_buffer_writer{256, 32};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = util::concurrent_buffer_writer{buffer_writer_family};
     auto reservation = writer.reserve(128);
     const auto marker = std::byte{'x'};
 

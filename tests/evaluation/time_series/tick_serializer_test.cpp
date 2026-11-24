@@ -205,8 +205,10 @@ template <template <typename, auto...> typename Field> struct TickPair {
 };
 
 struct queue_retry_storage {
-    explicit queue_retry_storage(hg::util::buffer buffer) : buffer{std::move(buffer)} {}
+    explicit queue_retry_storage(hg::util::concurrent_buffer_writer writer)
+        : writer{std::move(writer)}, buffer{this->writer.current_block()} {}
 
+    hg::util::concurrent_buffer_writer writer;
     hg::util::buffer buffer;
     hg::util::buffer_reader *reader{};
 };
@@ -218,7 +220,7 @@ struct queue_string_key_retry_definition {
 
     void start(EvaluationContext *context) const {
         auto memory = context->runtime_graph().allocation();
-        *storage = memory.new_object<queue_retry_storage>(hg::util::buffer::concurrent_chain(512, 512, memory));
+        *storage = memory.new_object<queue_retry_storage>(hg::util::concurrent_buffer_writer{512, 512, memory});
     }
 
     void evaluate(EvaluationContext *context) const {
@@ -232,7 +234,7 @@ struct queue_string_key_retry_definition {
 
         if (*command == 1) {
             dictionary[key].set(11);
-            auto writer = hg::details::QueueMessageWriter{(*storage)->buffer, 4, output.runtime_type(), memory};
+            auto writer = hg::details::QueueMessageWriter{(*storage)->writer, 4, output.runtime_type(), memory};
             if (!writer.write(literal::TimeSeriesLiteral{{key, 20}})) {
                 throw std::logic_error{"queue writer skipped a scalar bundle message"};
             }
@@ -396,8 +398,9 @@ struct queue_apply_result {
 template <typename Variable>
 queue_apply_result apply_queue_literal(const Out<Variable> &output, const literal::TimeSeriesLiteral &value,
                                        QueueMode mode = QueueMode::standard) {
-    const auto buffer = hg::util::buffer::concurrent_chain(512, 4);
-    auto writer = hg::details::QueueMessageWriter{buffer, 1, output.runtime_type(), {}, mode};
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{512, 4};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 1, output.runtime_type(), {}, mode};
     if (!writer.write(value)) {
         return {false, 0, 0};
     }
@@ -960,7 +963,8 @@ TEST_CASE("queue replay transfers an owned scalar into count TSW history",
     auto memory = hg::allocator{retained_value_memory};
     const auto &runtime_type = hg::cpp_time_series_runtime_type<Window>();
     {
-        const auto buffer = hg::util::buffer::concurrent_chain(256, 4);
+        auto buffer_writer_family = hg::util::concurrent_buffer_writer{256, 4};
+        auto buffer = buffer_writer_family.current_block();
         auto *allocation_owner = hg::details::ScalarAllocationPool::create(memory);
         auto release_allocation_owner = hg::util::scope_exit{[&]() noexcept { allocation_owner->release(); }};
         const auto allocation_context =
@@ -986,7 +990,7 @@ TEST_CASE("queue replay transfers an owned scalar into count TSW history",
 
         evaluation_time += std::chrono::microseconds{1};
         output_state.bind(output_time, output_storage, evaluation_time);
-        auto writer = hg::details::QueueMessageWriter{buffer, 27, runtime_type, memory};
+        auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 27, runtime_type, memory};
         REQUIRE(writer.write(literal::TimeSeriesLiteral(literal::CLEAR("a queued string with owned storage"))));
 
         auto message_reader = hg::util::concurrent_buffer_reader{buffer};
@@ -1017,10 +1021,11 @@ TEST_CASE("queue replay transfers an owned scalar into count TSW history",
 TEST_CASE("queue messages cannot materialize duration TSW history",
           "[feature:time-series-storage][series:tsw][queue][scalar:i64]") {
     using DurationWindow = TSW<i64, std::chrono::seconds{10}>;
-    const auto buffer = hg::util::buffer::concurrent_chain(128, 8);
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{128, 8};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = hg::cpp_time_series_runtime_type<DurationWindow>();
 
-    CHECK_THROWS_AS((hg::details::QueueMessageWriter{buffer, 1, runtime_type}), std::invalid_argument);
+    CHECK_THROWS_AS((hg::details::QueueMessageWriter{buffer_writer_family, 1, runtime_type}), std::invalid_argument);
 }
 
 TEST_CASE("sparse queue admission tracks invalid members and same-cycle membership changes",
@@ -1660,10 +1665,11 @@ TEST_CASE("a tick writer rejects reference time series",
 
 TEST_CASE("a queue message writer frames and replays scalar literals",
           "[feature:time-series-storage][series:value][scalar:i64]") {
-    const auto buffer = hg::util::buffer::concurrent_chain(256, 4);
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = hg::cpp_time_series_runtime_type<TS<i64>>();
     auto writer = hg::details::QueueMessageWriter{
-        buffer, 17, runtime_type};
+        buffer_writer_family, 17, runtime_type};
 
     REQUIRE(writer.write(literal::TimeSeriesLiteral(42)));
 
@@ -1723,9 +1729,10 @@ TEST_CASE("scalar buffer projection tracks aligned fields from a nonzero positio
 TEST_CASE("a queue message writer stores a scalar sequence as one owning value",
           "[feature:time-series-storage][series:value][scalar:list]") {
     using List = hg::List<i64>;
-    const auto buffer = hg::util::buffer::concurrent_chain(256, 4);
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = hg::cpp_time_series_runtime_type<TS<List>>();
-    auto writer = hg::details::QueueMessageWriter{buffer, 23, runtime_type};
+    auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 23, runtime_type};
 
     REQUIRE(writer.write(literal::TimeSeriesLiteral{3, 5, 8}));
 
@@ -1774,9 +1781,10 @@ TEST_CASE("queue replay transfers an owning scalar list into output storage",
     retained_value_memory.deallocations = 0;
 
     auto memory = hg::allocator{retained_value_memory};
-    const auto buffer = hg::util::buffer::concurrent_chain(256, 4);
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{256, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = hg::cpp_time_series_runtime_type<TS<List>>();
-    auto writer = hg::details::QueueMessageWriter{buffer, 24, runtime_type, memory};
+    auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 24, runtime_type, memory};
     REQUIRE(writer.write(literal::TimeSeriesLiteral{
         "first retained list value with allocated string storage",
         "second retained list value with allocated string storage"}));
@@ -1830,8 +1838,9 @@ TEST_CASE("queue messages replay and discard nested scalar tuples through the ow
     retained_value_memory.allocations = 0;
     retained_value_memory.deallocations = 0;
     {
-        const auto buffer = hg::util::buffer::concurrent_chain(512, 4);
-        auto writer = hg::details::QueueMessageWriter{buffer, 25, runtime_type, memory};
+        auto buffer_writer_family = hg::util::concurrent_buffer_writer{512, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 25, runtime_type, memory};
         REQUIRE(writer.write(literal::TimeSeriesLiteral{7, {"NASDAQ", hg::symbol{"NQ"}}}));
 
         auto message_reader = hg::util::concurrent_buffer_reader{buffer};
@@ -1874,8 +1883,9 @@ TEST_CASE("queue messages replay and discard nested scalar tuples through the ow
     retained_value_memory.allocations = 0;
     retained_value_memory.deallocations = 0;
     {
-        const auto buffer = hg::util::buffer::concurrent_chain(512, 4);
-        auto writer = hg::details::QueueMessageWriter{buffer, 26, runtime_type, memory};
+        auto buffer_writer_family = hg::util::concurrent_buffer_writer{512, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 26, runtime_type, memory};
         REQUIRE(writer.write(literal::TimeSeriesLiteral{7, {"NASDAQ", hg::symbol{"NQ"}}}));
         auto message_reader = hg::util::concurrent_buffer_reader{buffer};
         const auto frame = message_reader.read<hg::details::QueueMessageHeader>();
@@ -2009,8 +2019,9 @@ TEST_CASE("eliding queue replay drains an owning suffix after a scalar mutation 
 
 TEST_CASE("queue message writers skip bare SKIP and reject invalid payloads",
           "[feature:time-series-storage]") {
-    const auto buffer = hg::util::buffer::concurrent_chain(128, 2);
-    auto writer = hg::details::QueueMessageWriter{buffer, 1, hg::cpp_time_series_runtime_type<TS<i64>>()};
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{128, 2};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 1, hg::cpp_time_series_runtime_type<TS<i64>>()};
     auto reader = hg::util::concurrent_buffer_reader{buffer};
 
     CHECK_FALSE(writer.write(literal::TimeSeriesLiteral(literal::SKIP)));
@@ -2029,57 +2040,68 @@ TEST_CASE("queue message writers skip bare SKIP and reject invalid payloads",
     consume_tombstone(reader);
     CHECK_THROWS_AS(writer.write(literal::TimeSeriesLiteral(literal::REMOVE)), std::invalid_argument);
     CHECK(reader.readable().empty());
-    CHECK_THROWS_AS((hg::details::QueueMessageWriter{buffer, std::numeric_limits<std::uint32_t>::max(),
+    CHECK_THROWS_AS((hg::details::QueueMessageWriter{buffer_writer_family, std::numeric_limits<std::uint32_t>::max(),
                                                      hg::cpp_time_series_runtime_type<TS<i64>>()}),
                     std::invalid_argument);
 
-    const auto reference_buffer = hg::util::buffer::concurrent_chain(128, 2);
+    auto reference_writer_family = hg::util::concurrent_buffer_writer{128, 2};
+
+    auto reference_buffer = reference_writer_family.current_block();
     auto reference_writer =
-        hg::details::QueueMessageWriter{reference_buffer, 1, hg::cpp_time_series_runtime_type<TSL<REF<TS<i64>>, 2>>()};
+        hg::details::QueueMessageWriter{reference_writer_family, 1, hg::cpp_time_series_runtime_type<TSL<REF<TS<i64>>, 2>>()};
     CHECK_THROWS_AS(reference_writer.write(literal::TimeSeriesLiteral{{0, literal::INVALID}}), std::invalid_argument);
     CHECK(hg::util::concurrent_buffer_reader{reference_buffer}.readable().empty());
 
-    const auto list_buffer = hg::util::buffer::concurrent_chain(128, 2);
+    auto list_writer_family = hg::util::concurrent_buffer_writer{128, 2};
+
+    auto list_buffer = list_writer_family.current_block();
     auto list_writer =
-        hg::details::QueueMessageWriter{list_buffer, 1, hg::cpp_time_series_runtime_type<TSL<TS<i64>, 2>>()};
+        hg::details::QueueMessageWriter{list_writer_family, 1, hg::cpp_time_series_runtime_type<TSL<TS<i64>, 2>>()};
     auto list_reader = hg::util::concurrent_buffer_reader{list_buffer};
     CHECK_THROWS_AS(list_writer.write(literal::TimeSeriesLiteral{{0, (literal::SKIP)(literal::ScalarLiteral{1})}}),
                     std::invalid_argument);
     consume_tombstone(list_reader);
 
-    const auto dictionary_buffer = hg::util::buffer::concurrent_chain(128, 2);
+    auto dictionary_writer_family = hg::util::concurrent_buffer_writer{128, 2};
+
+    auto dictionary_buffer = dictionary_writer_family.current_block();
     auto dictionary_writer =
-        hg::details::QueueMessageWriter{dictionary_buffer, 1, hg::cpp_time_series_runtime_type<TSD<i64, TS<i64>>>()};
+        hg::details::QueueMessageWriter{dictionary_writer_family, 1, hg::cpp_time_series_runtime_type<TSD<i64, TS<i64>>>()};
     auto dictionary_reader = hg::util::concurrent_buffer_reader{dictionary_buffer};
     CHECK_THROWS_AS(dictionary_writer.write(
                         literal::TimeSeriesLiteral{{1, literal::REMOVE(literal::ScalarLiteral{2})}}),
                     std::invalid_argument);
     consume_tombstone(dictionary_reader);
 
-    const auto set_buffer = hg::util::buffer::concurrent_chain(128, 2);
-    auto set_writer = hg::details::QueueMessageWriter{set_buffer, 1, hg::cpp_time_series_runtime_type<TSS<i64>>()};
+    auto set_writer_family = hg::util::concurrent_buffer_writer{128, 2};
+
+    auto set_buffer = set_writer_family.current_block();
+    auto set_writer = hg::details::QueueMessageWriter{set_writer_family, 1, hg::cpp_time_series_runtime_type<TSS<i64>>()};
     auto set_reader = hg::util::concurrent_buffer_reader{set_buffer};
     CHECK_THROWS_AS(set_writer.write(literal::TimeSeriesLiteral{literal::REMOVED}), std::invalid_argument);
     consume_tombstone(set_reader);
     CHECK_THROWS_AS(
-        (hg::details::QueueMessageWriter{buffer, std::uint64_t{1} + std::numeric_limits<std::uint32_t>::max(),
+        (hg::details::QueueMessageWriter{buffer_writer_family, std::uint64_t{1} + std::numeric_limits<std::uint32_t>::max(),
                                          hg::cpp_time_series_runtime_type<TS<i64>>()}),
         std::invalid_argument);
 }
 
 TEST_CASE("queue message projection rejects malformed collection selectors",
           "[feature:time-series-storage][series:fixed-tsl][series:tsb]") {
-    const auto list_buffer = hg::util::buffer::concurrent_chain(128, 2);
+    auto list_writer_family = hg::util::concurrent_buffer_writer{128, 2};
+    auto list_buffer = list_writer_family.current_block();
     auto list_writer =
-        hg::details::QueueMessageWriter{list_buffer, 1, hg::cpp_time_series_runtime_type<TSL<TS<i64>, 2>>()};
+        hg::details::QueueMessageWriter{list_writer_family, 1, hg::cpp_time_series_runtime_type<TSL<TS<i64>, 2>>()};
 
     CHECK_THROWS_AS(list_writer.write(literal::TimeSeriesLiteral{{0, 1}, {0, 2}}), std::invalid_argument);
     CHECK_THROWS_AS(list_writer.write(literal::TimeSeriesLiteral{{2, 1}}), std::invalid_argument);
     CHECK(hg::util::concurrent_buffer_reader{list_buffer}.readable().empty());
 
-    const auto bundle_buffer = hg::util::buffer::concurrent_chain(128, 2);
+    auto bundle_writer_family = hg::util::concurrent_buffer_writer{128, 2};
+
+    auto bundle_buffer = bundle_writer_family.current_block();
     auto bundle_writer =
-        hg::details::QueueMessageWriter{bundle_buffer, 2, hg::cpp_time_series_runtime_type<TSB<TickPair>>()};
+        hg::details::QueueMessageWriter{bundle_writer_family, 2, hg::cpp_time_series_runtime_type<TSB<TickPair>>()};
     CHECK_THROWS_AS(bundle_writer.write(literal::TimeSeriesLiteral{{"missing", 1}}), std::invalid_argument);
     CHECK(hg::util::concurrent_buffer_reader{bundle_buffer}.readable().empty());
 }
@@ -2088,8 +2110,9 @@ TEST_CASE("queue message nested dictionaries replay into output storage",
           "[evaluation][feature:test-graph][feature:time-series-storage][series:tsd][scalar:i64]") {
     const auto replay = hg::node([](In<TS<i64>> input, Out<TSD<i64, TSD<i64, TS<i64>>>> output) {
         const auto &runtime_type = hg::cpp_time_series_runtime_type<TSD<i64, TSD<i64, TS<i64>>>>();
-        const auto buffer = hg::util::buffer::concurrent_chain(256, 4);
-        auto writer = hg::details::QueueMessageWriter{buffer, 31, runtime_type};
+        auto buffer_writer_family = hg::util::concurrent_buffer_writer{256, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 31, runtime_type};
         if (!writer.write(literal::TimeSeriesLiteral{{1, {{2, *input}}}})) {
             return;
         }
@@ -2135,9 +2158,11 @@ TEST_CASE("a queue message writer preserves collection order and TSD tick operat
         reader.consume(second_frame.size - sizeof(second_frame));
     };
 
-    const auto list_buffer = hg::util::buffer::concurrent_chain(256, 4);
+    auto list_writer_family = hg::util::concurrent_buffer_writer{256, 4};
+
+    auto list_buffer = list_writer_family.current_block();
     auto list_writer =
-        hg::details::QueueMessageWriter{list_buffer, 2, hg::cpp_time_series_runtime_type<TSL<TS<i64>, 2>>()};
+        hg::details::QueueMessageWriter{list_writer_family, 2, hg::cpp_time_series_runtime_type<TSL<TS<i64>, 2>>()};
 
     REQUIRE(list_writer.write(literal::TimeSeriesLiteral{{1, 11}, {0, literal::INVALID}}));
     REQUIRE(list_writer.write(literal::TimeSeriesLiteral{{1, 11}, {0, literal::INVALID}}));
@@ -2161,9 +2186,11 @@ TEST_CASE("a queue message writer preserves collection order and TSD tick operat
     CHECK(list_frame.size >= sizeof(list_frame) + 1 + 2 * (1 + sizeof(hg::item_id_t)) + sizeof(i64) + 1);
     discard_following_frame(list_reader, 2, list_frame.size, TSL<TS<i64>, 2>::type());
 
-    const auto dict_buffer = hg::util::buffer::concurrent_chain(256, 4);
+    auto dict_writer_family = hg::util::concurrent_buffer_writer{256, 4};
+
+    auto dict_buffer = dict_writer_family.current_block();
     auto dict_writer =
-        hg::details::QueueMessageWriter{dict_buffer, 3, hg::cpp_time_series_runtime_type<TSD<i64, TS<i64>>>()};
+        hg::details::QueueMessageWriter{dict_writer_family, 3, hg::cpp_time_series_runtime_type<TSD<i64, TS<i64>>>()};
 
     REQUIRE(dict_writer.write(literal::TimeSeriesLiteral{{4, 44}, {7, literal::INVALID}}));
     REQUIRE(dict_writer.write(literal::TimeSeriesLiteral{{4, 44}, {7, literal::INVALID}}));
@@ -2190,8 +2217,9 @@ TEST_CASE("a queue message writer preserves collection order and TSD tick operat
 TEST_CASE("queue message collection payloads use the tick reader discard grammar",
           "[feature:time-series-storage][series:fixed-tsl][series:tss][series:tsd][series:tsb]") {
     const auto verify = [](const TimeSeriesType &type, const literal::TimeSeriesLiteral &value) {
-        const auto buffer = hg::util::buffer::concurrent_chain(512, 4);
-        auto writer = hg::details::QueueMessageWriter{buffer, 6, hg::resolve_time_series_runtime_type(type)};
+        auto buffer_writer_family = hg::util::concurrent_buffer_writer{512, 4};
+        auto buffer = buffer_writer_family.current_block();
+        auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 6, hg::resolve_time_series_runtime_type(type)};
         REQUIRE(writer.write(value));
         REQUIRE(writer.write(value));
 
@@ -2223,8 +2251,9 @@ TEST_CASE("queue message writes clean up a partial typed payload and commit a se
           "[feature:time-series-storage][series:fixed-tsl][scalar:string]") {
     allocation_counter resource;
     auto value_memory = hg::allocator{resource};
-    const auto buffer = hg::util::buffer::concurrent_chain(1, 1);
-    auto writer = hg::details::QueueMessageWriter{buffer, 5, hg::cpp_time_series_runtime_type<TSL<TS<hg::string>, 2>>(),
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{1, 1};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 5, hg::cpp_time_series_runtime_type<TSL<TS<hg::string>, 2>>(),
                                                   value_memory};
 
     CHECK_THROWS_AS(writer.write(literal::TimeSeriesLiteral{
@@ -2253,8 +2282,9 @@ TEST_CASE("queue message writes clean up a partial typed payload and commit a se
 
 TEST_CASE("queue message writers roll over with a one-slot concurrent buffer",
           "[feature:time-series-storage]") {
-    const auto buffer = hg::util::buffer::concurrent_chain(1, 1);
-    auto writer = hg::details::QueueMessageWriter{buffer, 9, hg::cpp_time_series_runtime_type<TS<i64>>()};
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{1, 1};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = hg::details::QueueMessageWriter{buffer_writer_family, 9, hg::cpp_time_series_runtime_type<TS<i64>>()};
 
     REQUIRE(writer.write(literal::TimeSeriesLiteral(1)));
     REQUIRE(writer.write(literal::TimeSeriesLiteral(2)));
@@ -2279,10 +2309,11 @@ TEST_CASE("queue message writers roll over with a one-slot concurrent buffer",
 
 TEST_CASE("concurrent queue message writers preserve each writer's order",
           "[feature:time-series-storage][series:value][scalar:i64]") {
-    const auto buffer = hg::util::buffer::concurrent_chain(1, 1);
+    auto buffer_writer_family = hg::util::concurrent_buffer_writer{1, 1};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = hg::cpp_time_series_runtime_type<TS<i64>>();
-    auto first_writer = hg::details::QueueMessageWriter{buffer, 41, runtime_type};
-    auto second_writer = hg::details::QueueMessageWriter{buffer, 42, runtime_type};
+    auto first_writer = hg::details::QueueMessageWriter{buffer_writer_family, 41, runtime_type};
+    auto second_writer = hg::details::QueueMessageWriter{buffer_writer_family, 42, runtime_type};
     constexpr auto value_count = 32;
     auto start = std::barrier{3};
     auto first_ok = true;

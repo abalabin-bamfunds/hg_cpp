@@ -19,10 +19,11 @@ using namespace hg;
 
 TEST_CASE("a queue message reader advances no-op frames and discards typed payloads",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
-    const auto buffer = util::buffer::concurrent_chain(128, 4);
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    auto invalidation_writer = details::QueueMessageWriter{buffer, 70, runtime_type};
-    auto value_writer = details::QueueMessageWriter{buffer, 71, runtime_type};
+    auto invalidation_writer = details::QueueMessageWriter{buffer_writer_family, 70, runtime_type};
+    auto value_writer = details::QueueMessageWriter{buffer_writer_family, 71, runtime_type};
     REQUIRE(invalidation_writer.write(literal::TimeSeriesLiteral(literal::INVALID)));
     REQUIRE(value_writer.write(literal::TimeSeriesLiteral(9)));
 
@@ -43,11 +44,12 @@ TEST_CASE("a queue message reader advances no-op frames and discards typed paylo
 
 TEST_CASE("a queue message reader skips sentinels across padded block frames",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
-    const auto buffer = util::buffer::concurrent_chain(32, 4);
+    auto buffer_writer_family = util::concurrent_buffer_writer{32, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
 
     for (auto target = std::size_t{}; target < 12; ++target) {
-        auto writer = details::QueueMessageWriter{buffer, target, runtime_type};
+        auto writer = details::QueueMessageWriter{buffer_writer_family, target, runtime_type};
         REQUIRE(writer.write(literal::TimeSeriesLiteral(static_cast<i64>(target))));
     }
 
@@ -67,9 +69,10 @@ TEST_CASE("a queue message reader skips sentinels across padded block frames",
 
 TEST_CASE("a queue message reader retains conflicts and batch rejection for retry",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
-    const auto buffer = util::buffer::concurrent_chain(128, 4);
+    auto buffer_writer_family = util::concurrent_buffer_writer{128, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
-    auto writer = details::QueueMessageWriter{buffer, 63, runtime_type};
+    auto writer = details::QueueMessageWriter{buffer_writer_family, 63, runtime_type};
     REQUIRE(writer.write(literal::TimeSeriesLiteral(42)));
 
     auto evaluation_time = MIN_DT + std::chrono::microseconds{1};
@@ -94,9 +97,10 @@ TEST_CASE("a queue message reader retains conflicts and batch rejection for retr
 TEST_CASE("a queue message reader respects an unfinished earlier reservation",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
     constexpr auto frame_size = std::size_t{32};
-    const auto buffer = util::buffer::concurrent_chain(64, 1);
-    auto first_writer = util::concurrent_buffer_writer{buffer};
-    auto second_writer = util::concurrent_buffer_writer{buffer};
+    auto buffer_writer_family = util::concurrent_buffer_writer{64, 1};
+    auto buffer = buffer_writer_family.current_block();
+    auto first_writer = util::concurrent_buffer_writer{buffer_writer_family};
+    auto second_writer = util::concurrent_buffer_writer{buffer_writer_family};
     auto first = first_writer.reserve(frame_size, alignof(details::QueueMessageHeader));
     auto second = second_writer.reserve(frame_size, alignof(details::QueueMessageHeader));
     const auto write_frame = [&](auto &reservation, std::uint32_t target, i64 value) {
@@ -126,8 +130,9 @@ TEST_CASE("a queue message reader respects an unfinished earlier reservation",
 
 TEST_CASE("queue message readiness preserves malformed frames for checked reading",
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue][failure]") {
-    const auto buffer = util::buffer::concurrent_chain(32, 1);
-    auto writer = util::concurrent_buffer_writer{buffer};
+    auto buffer_writer_family = util::concurrent_buffer_writer{32, 1};
+    auto buffer = buffer_writer_family.current_block();
+    auto writer = util::concurrent_buffer_writer{buffer_writer_family};
     auto reservation = writer.reserve(sizeof(details::QueueMessageHeader), alignof(details::QueueMessageHeader));
     auto context = ScalarBufferWriteContext{reservation};
     context.write(details::QueueMessageHeader{7, static_cast<std::uint32_t>(sizeof(details::QueueMessageHeader))});
@@ -144,14 +149,15 @@ TEST_CASE("a queue message reader drains while the writer grows its committed wa
           "[evaluation][feature:time-series-storage][series:value][scalar:i64][queue]") {
     constexpr auto message_count = std::size_t{1024};
     const auto block_capacity = GENERATE(std::size_t{65536}, std::size_t{32});
-    const auto buffer = util::buffer::concurrent_chain(block_capacity, 4);
+    auto buffer_writer_family = util::concurrent_buffer_writer{block_capacity, 4};
+    auto buffer = buffer_writer_family.current_block();
     const auto &runtime_type = cpp_time_series_runtime_type<TS<i64>>();
     auto reader = details::QueueMessageReader{buffer};
     auto writer_finished = std::atomic<bool>{};
     auto writes_succeeded = std::atomic<bool>{true};
     auto writer = std::jthread{[&] {
         try {
-            auto message_writer = details::QueueMessageWriter{buffer, 37, runtime_type};
+            auto message_writer = details::QueueMessageWriter{buffer_writer_family, 37, runtime_type};
             for (auto index = std::size_t{}; index < message_count; ++index) {
                 if (!message_writer.write(literal::TimeSeriesLiteral(static_cast<i64>(index)))) {
                     writes_succeeded.store(false, std::memory_order_relaxed);

@@ -259,6 +259,10 @@ add_library(
     src/library/protocol_framing.cpp
     src/library/protocol.cpp
     src/library/remote_service.cpp
+    src/library/remote_service_discovery.cpp
+    src/library/remote_transports.cpp
+    src/library/in_process_transport.cpp
+    src/library/in_process_transport_graph.cpp
     src/library/collect.cpp
     src/library/emit.cpp
     src/library/operators.cpp

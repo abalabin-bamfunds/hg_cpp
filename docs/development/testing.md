@@ -544,8 +544,9 @@ graph compilation or evaluation.
   selectors and markers, scalar ownership, concurrent reservation rollover, and failure cleanup
 - provider queue operations, runtime-class eligibility, nested collection traversal, invalidation admission,
   retry without consuming ownership, failed-write prefix cleanup, and complete payload cleanup after apply failure
-- queue handle copying and moving, independent concurrent writers, closed-write rejection before serialization,
-  retained handles after controller destruction, and shutdown waiting for accepted writes, including failures
+- queue handle copying and moving, concurrent writes through distinct handles, closed-write rejection before
+  serialization, retained handles after controller destruction, and shutdown waiting for accepted writes,
+  including failures
 - single-consumer engine wakeups, concurrent notification coalescing, publication visibility after wake,
   timed waits, failed-write notification, and wakeup lifetime through queue closure
 - outer runtime graph queue ownership, shared admission across target nodes, closure before stop callbacks,
@@ -793,6 +794,10 @@ For each reusable node and graph, test:
   arguments; test required-input gating, omission of invalid optional inputs,
   retained values across invalidation, duplicate set members, schema field order,
   optional fields, output guarantees, and typed empty packs
+- combine dictionary columns into reference-backed bundles; test inferred field
+  types, union keys, absent and invalid fields, dictionary invalidation and
+  revalidation, removal, reference retargeting, nested items, and propagation
+  without scalar copies or combine-node evaluation on ordinary value updates
 - emit FIFO order and one-item-per-tick scheduling for scalar collections,
   TSS additions, fixed TSL updates, TSD additions and modifications; test
   invalidation and removal filtering, value ownership, reference rebinding,
@@ -1000,6 +1005,10 @@ For each reusable node and graph, test:
 - reply-driven calls to the same remote service instance and routing multiple bindings over one connection
 - generic request/reply round trips, declared request guarantees, repeated client IDs on separate connections,
   and connection withdrawal
+- discovery identity matches remote bindings and distinguishes resolved types, scalar arguments, and public names
+- discovery follows address updates, missing keys, item invalidation, removal, revalidation, and client identity changes
+- discovery replies select remote destinations and follow directory changes through normal connection policies
+- remotely hosted discovery and discovered services share a connection manager without a dependency cycle
 
 ### Adaptors extension
 

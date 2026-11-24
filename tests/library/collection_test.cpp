@@ -629,6 +629,22 @@ TEST_CASE("dictionary selection follows references returned by an identity map",
                          {{2, literal::INVALID}}}));
 }
 
+TEST_CASE("dictionary selection accepts nested reference-valued items",
+          "[feature:operator][feature:getitem][series:tsd][series:reference][shape:nested]") {
+    const auto materialize = node([](In<TSD<string, TSD<i64, TS<i64>>>> input,
+                                     Out<TSD<string, TSD<i64, TS<i64>>>> output) {
+        output.copy_tick(input);
+    });
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> values, wp<TSD<i64, TS<string>>> groups,
+                            wp<TSS<string>> selected_groups) {
+        return materialize(operators::getitem(operators::partition(values, groups), selected_groups));
+    };
+
+    const auto actual = hg::run_graph(tested, {{{1, 10}, {2, 20}}}, {{{1, "east"}, {2, "west"}}}, {{"east"}});
+    INFO(actual);
+    CHECK(actual.equals({{{"east", {{1, 10}}}}}));
+}
+
 TEST_CASE("map can select its own changing key set",
           "[feature:operator][feature:getitem][feature:map][series:tsd][series:reference]"
           "[transition:update][transition:addition][transition:removal]") {

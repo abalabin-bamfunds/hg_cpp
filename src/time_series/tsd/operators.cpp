@@ -111,10 +111,6 @@ void register_time_series_dict_operators(Operator &getitem) {
         static const auto select = hg::node<tsd_getitem_tss<K, V, G>>();
         return select(dictionary.as<TSD<K, REF<V, G>, G>>(), keys);
     }));
-    getitem.overload(hg::graph([](wp<TSD<K, REF<V, G>, G>, optional> dictionary, wp<TSS<K>> keys) {
-        static const auto select = hg::node<tsd_getitem_tss<K, V, G>>();
-        return select(dictionary, keys);
-    }));
 }
 
 } // namespace hg::details

@@ -12,10 +12,13 @@
 #include <hg/util/scope_exit.hpp>
 
 #include <array>
+#include <memory_resource>
 #include <stdexcept>
 
 namespace hg::operators::details {
 namespace {
+
+using namespace hg::literals;
 
 struct SerialiseNode {
     In<TS_T, optional> value;
@@ -36,6 +39,26 @@ struct SerialiseNode {
 
         output->buffers.set_value(std::move(buffer_value));
         output->symbols.set_value(std::move(symbols_value));
+    }
+};
+
+struct NativeSerialiseNode {
+    In<TS_T, optional> value;
+    Out<TS<List<buffer>>> output;
+
+    void evaluate(EvaluationContext *context) const {
+        auto memory = allocator{*std::pmr::new_delete_resource()};
+        auto encoded = util::buffer::chain(256, memory);
+        auto writer = TimeSeriesTickWriter{encoded, memory};
+        if (!writer.write(value, context->evaluation_time())) {
+            return;
+        }
+
+        auto discard_encoded = util::scope_exit{[&]() noexcept {
+            auto cleanup = TimeSeriesTickReader{encoded, value.runtime_type().type()};
+        }};
+        output.set_value(ScalarValue<List<buffer>>{std::array{encoded}, memory});
+        discard_encoded.release();
     }
 };
 
@@ -77,12 +100,51 @@ struct DeserialiseNode {
     }
 };
 
+struct NativeDeserialiseNode {
+    In<TS<List<buffer>>, optional> buffers;
+    Out<OUT> output;
+
+    void evaluate() const {
+        if (!buffers.valid()) {
+            return;
+        }
+
+        const auto encoded = buffers.value_view();
+        if (encoded.size() != 1) {
+            throw std::invalid_argument{"native time series tick must contain exactly one buffer chain"};
+        }
+
+        auto reader = util::buffer_reader{encoded[0].value()};
+        auto context = NativeTickReadContext{reader, true};
+        auto replay = hg::details::TimeSeriesTickReplay<hg::details::NativeTickEncoding>{
+            context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+        replay.apply_erased(output.runtime_type().type(), output);
+        if (!reader.readable().empty()) {
+            throw std::invalid_argument{"native time series tick contains trailing bytes"};
+        }
+    }
+};
+
 struct tick_serialization_overloads {
     overload<serialise, SerialiseNode> serialise_impl;
+    overload<serialise> native_serialise_impl{graph<TS_T>(
+        {"value", "encoding"}, [implementation = node<NativeSerialiseNode>()](
+                                    wp<TS_T> value, Scalar<Opaque<NativeTick>>) {
+            return bundle<SerialisedMessage>(
+                "buffers"_n = implementation(value),
+                "symbols"_n = const_(ScalarValue<Set<symbol>>{std::array<symbol, 0>{}}));
+        })};
     overload<deserialise> deserialise_impl{graph<OUT>(
         [implementation = node<DeserialiseNode>()](const WiringArguments &arguments,
                                                    wp<TSB<ReceivedMessage>> message) -> wp<OUT> {
             return implementation[arguments.type_map()](message->buffers, message->symbols);
+        })};
+    overload<deserialise> native_deserialise_impl{graph<OUT>(
+        {"data", "encoding"},
+        [implementation = node<NativeDeserialiseNode>()](const WiringArguments &arguments,
+                                                          wp<TSB<ReceivedMessage>> message,
+                                                          Scalar<Opaque<NativeTick>>) -> wp<OUT> {
+            return implementation[arguments.type_map()](message->buffers);
         })};
 };
 

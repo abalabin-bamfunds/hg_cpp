@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/graph/wiring_argument.hpp>
+#include <hg/graph/wiring_template.hpp>
 
 #include <span>
 #include <utility>
@@ -8,25 +9,23 @@
 
 namespace hg {
 
-class WiringTemplate;
-
 struct default_switch_case_t {};
 inline constexpr default_switch_case_t DEFAULT{};
 
 struct SwitchCaseArgument {
-    SwitchCaseArgument(WiringArgument key, const WiringTemplate &function)
-        : keys{std::move(key)}, function{&function} {}
+    SwitchCaseArgument(WiringArgument key, WiringTemplate function)
+        : keys{std::move(key)}, function{std::move(function)} {}
 
     SwitchCaseArgument(std::span<const WiringArgument> case_keys,
-                       const WiringTemplate &function)
-        : keys{case_keys.begin(), case_keys.end()}, function{&function} {}
+                       WiringTemplate function)
+        : keys{case_keys.begin(), case_keys.end()}, function{std::move(function)} {}
 
-    SwitchCaseArgument(default_switch_case_t, const WiringTemplate &function)
-        : default_case{true}, function{&function} {}
+    SwitchCaseArgument(default_switch_case_t, WiringTemplate function)
+        : default_case{true}, function{std::move(function)} {}
 
     std::vector<WiringArgument> keys;
     bool default_case{};
-    const WiringTemplate *function{};
+    WiringTemplate function;
 };
 
 } // namespace hg

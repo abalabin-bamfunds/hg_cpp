@@ -114,15 +114,15 @@ QueueControl::QueueControl(EngineWakeup *wakeup) : gate_{std::make_shared<QueueW
 
 QueueControl::~QueueControl() { close(); }
 
-Queue QueueControl::make_queue(util::buffer buffer, std::size_t target,
+Queue QueueControl::make_queue(const util::concurrent_buffer_writer &writer, std::size_t target,
                                const TimeSeriesRuntimeType &runtime_type, QueueMode mode) const {
     if (gate_->closed()) {
         return Queue{gate_, {}};
     }
 
-    auto writer = std::make_unique<QueueMessageWriter>(std::move(buffer), target, runtime_type,
-                                                       allocator{*std::pmr::new_delete_resource()}, mode);
-    return Queue{gate_, std::move(writer)};
+    auto message_writer = std::make_unique<QueueMessageWriter>(
+        writer, target, runtime_type, allocator{*std::pmr::new_delete_resource()}, mode);
+    return Queue{gate_, std::move(message_writer)};
 }
 
 void QueueControl::close() noexcept {

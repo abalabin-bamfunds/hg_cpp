@@ -10,7 +10,7 @@
 namespace hg {
 
 namespace util {
-class buffer;
+class concurrent_buffer_writer;
 }
 
 class TimeSeriesRuntimeType;
@@ -35,9 +35,9 @@ class QueueControl {
     QueueControl &operator=(QueueControl &&) = delete;
     ~QueueControl();
 
-    // The buffer must be a concurrent chain with thread-safe allocation and deallocation; its allocator must outlive
-    // retained handles. The runtime type must outlive close() and reader cleanup of the queue's messages.
-    Queue make_queue(util::buffer buffer, std::size_t target, const TimeSeriesRuntimeType &runtime_type,
+    // The writer must belong to the outer graph's queue. The runtime type must outlive close() and reader cleanup.
+    Queue make_queue(const util::concurrent_buffer_writer &writer, std::size_t target,
+                     const TimeSeriesRuntimeType &runtime_type,
                      QueueMode mode = QueueMode::standard) const;
 
     // Rejects new writes, waits for accepted writes, and detaches the wakeup. A single controller calls close();

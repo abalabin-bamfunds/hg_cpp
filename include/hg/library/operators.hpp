@@ -21,6 +21,9 @@
 
 namespace hg::operators {
 
+struct NativeTick {};
+inline constexpr NativeTick native_tick{};
+
 using EQUALITY_SCALAR = ScalarVariable<"EQUALITY_SCALAR", EqualityComparable>;
 using ORDERED_SCALAR = ScalarVariable<"ORDERED_SCALAR", i64, double, string, date_t, date_time_t, timedelta_t, ENUM>;
 using BOOL = ScalarVariable<"BOOL", bool>;

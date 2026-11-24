@@ -18,6 +18,7 @@
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsb/tsb_input.hpp>
 #include <hg/time_series/tsb/tsb_output.hpp>
+#include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
 #include <hg/time_series/tss/tss_output.hpp>
 #include <hg/type/time_series_set_type.hpp>
@@ -58,6 +59,11 @@ template <template <typename, auto...> typename Field>
 using COMBINE_SCHEMA = BundleSchemaVariableDeclaration<"COMBINE_SCHEMA", Field>;
 template <template <typename, auto...> typename Field>
 using COMBINE_INPUT_SCHEMA = BundleSchemaVariableDeclaration<"COMBINE_INPUT_SCHEMA", Field>;
+template <template <typename, auto...> typename Field>
+using COMBINE_COLUMNS_INPUT_SCHEMA = BundleSchemaVariableDeclaration<"COMBINE_COLUMNS_INPUT_SCHEMA", Field>;
+template <template <typename, auto...> typename Field>
+using COMBINE_COLUMNS_OUTPUT_SCHEMA = BundleSchemaVariableDeclaration<"COMBINE_COLUMNS_OUTPUT_SCHEMA", Field>;
+using COMBINE_COLUMNS_KEY = ScalarVariable<"COMBINE_COLUMNS_KEY", Hashable>;
 enum class BundleConversionDirection { bundle_to_tsb, tsb_to_bundle };
 
 template <template <typename, auto...> typename Field>
@@ -70,6 +76,111 @@ inline constexpr auto combine_tsl_graph =
 
 inline constexpr auto combine_tsb_graph =
     [](wp<TSB<COMBINE_SCHEMA, G>, "values"_n, var_kwargs, optional> values) { return values.as<OUT>(); };
+
+struct combine_columns_impl {
+    In<TSB<COMBINE_COLUMNS_INPUT_SCHEMA>, optional> columns;
+    Out<TSD<COMBINE_COLUMNS_KEY, TSB<COMBINE_COLUMNS_OUTPUT_SCHEMA>>> output;
+
+    In<TSD<COMBINE_COLUMNS_KEY, REF<TS_T>>> column(std::size_t index) const {
+        return In<TSD<COMBINE_COLUMNS_KEY, REF<TS_T>>>{columns.input_data().item(static_cast<item_id_t>(index))};
+    }
+
+    bool contains_key(const Scalar<COMBINE_COLUMNS_KEY> &key) const {
+        for (auto index = std::size_t{}; index < columns.size(); ++index) {
+            const auto values = column(index);
+            if (values.valid() && values.contains(key)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    void update_field(const auto &field, const Scalar<COMBINE_COLUMNS_KEY> &key, std::size_t index) const {
+        const auto values = column(index);
+        field.visit([&](Out<REF<TS_T>> *typed_field) {
+            if (!values.valid() || !values.contains(key)) {
+                typed_field->invalidate();
+                return;
+            }
+
+            typed_field->copy(values[key]);
+        }, ddv::noop);
+    }
+
+    void reconcile(const Scalar<COMBINE_COLUMNS_KEY> &key) const {
+        if (!contains_key(key)) {
+            output.erase(key);
+            return;
+        }
+
+        auto row = output[key];
+        for (auto index = std::size_t{}; index < columns.size(); ++index) {
+            update_field(row[index], key, index);
+        }
+    }
+
+    void remove_column_key(const Scalar<COMBINE_COLUMNS_KEY> &key, std::size_t index) const {
+        if (!contains_key(key)) {
+            output.erase(key);
+            return;
+        }
+
+        update_field(output[key][index], key, index);
+    }
+
+    void evaluate() const {
+        if (!columns.valid()) {
+            output.invalidate();
+            return;
+        }
+
+        auto full_reconcile = !output.valid() || columns.became_valid();
+        for (auto index = std::size_t{}; index < columns.size(); ++index) {
+            const auto values = column(index);
+            full_reconcile |= values.became_valid() || values.became_invalid() || values.has_item_id_remapping();
+        }
+
+        if (!output.valid()) {
+            output.clear();
+        }
+
+        if (full_reconcile) {
+            output.for_each_key([&](const auto &key) {
+                reconcile(key);
+            });
+            for (auto index = std::size_t{}; index < columns.size(); ++index) {
+                const auto values = column(index);
+                if (!values.valid()) {
+                    continue;
+                }
+                values.for_each_key([&](const auto &key) {
+                    if (!output.contains(key)) {
+                        reconcile(key);
+                    }
+                });
+            }
+            return;
+        }
+
+        for (auto index = std::size_t{}; index < columns.size(); ++index) {
+            const auto values = column(index);
+            if (!values.modified()) {
+                continue;
+            }
+
+            values.for_each_modified([&](const auto &key) {
+                if (!output.contains(key)) {
+                    reconcile(key);
+                    return;
+                }
+
+                update_field(output[key][index], key, index);
+            });
+            values.for_each_removed([&](const auto &key) { remove_column_key(key, index); });
+        }
+    }
+};
 
 inline constexpr auto combine_tsl_mixed_graph =
     [](wp<TSB<COMBINE_SCHEMA>, "values"_n, var_args, optional> values) -> wp<OUT> {
@@ -125,6 +236,102 @@ WiringPoint wire_dict_to_tsd(WiringPoint input, const TimeSeriesDictionaryType &
 }
 
 struct conversion_overloads {
+    struct combine_columns_graph {
+        wp<TSB<COMBINE_SCHEMA>, "columns"_n> columns;
+
+        static const TimeSeriesBundleType *columns_type(const WiringArguments &arguments) {
+            const auto *time_series = type_cast<TimeSeriesType>(&arguments.resolved_type("columns"));
+            return time_series == nullptr ? nullptr
+                                          : type_cast<TimeSeriesBundleType>(&time_series->dereferenced_type());
+        }
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            const auto *source = columns_type(arguments);
+            if (source == nullptr || source->item_count() == 0) {
+                return reject("combine requires a non-empty TSB of TSD columns");
+            }
+
+            const ScalarType *key_type = nullptr;
+            for (auto index = std::size_t{}; index < source->item_count(); ++index) {
+                const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&source->item_type(index).dereferenced_type());
+                if (dictionary == nullptr) {
+                    return reject("combine requires every TSB field to be a TSD");
+                }
+                if (key_type == nullptr) {
+                    key_type = &dictionary->key_type();
+                } else if (key_type != &dictionary->key_type()) {
+                    return reject("combine requires every TSD column to have the same key type");
+                }
+            }
+
+            return accept;
+        }
+
+        static const TimeSeriesType *resolve(OUT, const WiringArguments &arguments) {
+            if (!require(arguments).accepted()) {
+                return nullptr;
+            }
+            const auto *source = columns_type(arguments);
+
+            const auto &key_type =
+                type_cast<TimeSeriesDictionaryType>(source->item_type(0).dereferenced_type()).key_type();
+            auto fields = std::vector<SchemaField>{};
+            fields.reserve(source->item_count());
+            for (auto index = std::size_t{}; index < source->item_count(); ++index) {
+                const auto &dictionary =
+                    type_cast<TimeSeriesDictionaryType>(source->item_type(index).dereferenced_type());
+                const auto &reference = time_series_reference_type(
+                    dictionary.value_type().dereferenced_type(), TimeSeriesGuarantee::ordinary);
+                fields.push_back({source->item_name(index), &reference.dereferenced_type(),
+                                  source->schema().field(index).optional});
+            }
+
+            const auto &row = TimeSeriesBundleType::from_fields(fields);
+            return &time_series_dictionary_type(key_type, row, TimeSeriesGuarantee::ordinary);
+        }
+
+        wp<OUT> wire() const {
+            const auto &source = type_cast<TimeSeriesBundleType>(columns.type().dereferenced_type());
+            const auto &key_type = type_cast<TimeSeriesDictionaryType>(source.item_type(0).dereferenced_type()).key_type();
+            auto input_fields = std::vector<SchemaField>{};
+            auto output_fields = std::vector<SchemaField>{};
+            auto field_arguments = std::vector<WiringArgument>{};
+            input_fields.reserve(source.item_count());
+            output_fields.reserve(source.item_count());
+            field_arguments.reserve(source.item_count());
+
+            for (auto index = std::size_t{}; index < source.item_count(); ++index) {
+                const auto &field = source.schema().field(index);
+                const auto &dictionary = type_cast<TimeSeriesDictionaryType>(source.item_type(index).dereferenced_type());
+                const auto &item_type = dictionary.value_type().dereferenced_type();
+                const auto &reference_type = time_series_reference_type(item_type, TimeSeriesGuarantee::ordinary);
+                const auto &reference_dictionary =
+                    time_series_dictionary_type(key_type, reference_type, TimeSeriesGuarantee::ordinary);
+
+                input_fields.push_back({field.name, &reference_dictionary, field.optional});
+                output_fields.push_back({field.name, &reference_type, field.optional});
+
+                auto argument = hg::details::time_series_bundle_argument(static_cast<WiringPoint>(columns), index);
+                argument.replace_time_series(argument.time_series().as(reference_dictionary));
+                argument.set_resolution_type(reference_dictionary);
+                argument.set_name(field.name);
+                field_arguments.push_back(std::move(argument));
+            }
+
+            const auto &input_bundle = TimeSeriesBundleType::from_fields(input_fields);
+            const auto &output_bundle = TimeSeriesBundleType::from_fields(output_fields);
+            const auto columns_with_references =
+                hg::details::make_free_time_series_bundle(std::span<const WiringArgument>{field_arguments},
+                                                          input_bundle);
+
+            static const auto implementation = node<combine_columns_impl>();
+            return wp<OUT>{implementation[
+                type<schema_type<COMBINE_COLUMNS_INPUT_SCHEMA>> = input_bundle.schema_type(),
+                type<schema_type<COMBINE_COLUMNS_OUTPUT_SCHEMA>> = output_bundle.schema_type(),
+                type<COMBINE_COLUMNS_KEY> = key_type]("columns"_n = columns_with_references)};
+        }
+    };
+
     static const TimeSeriesType *requested_result(const WiringArguments &arguments) {
         const auto *mapping = arguments.type_map().find(::hg::details::type_parameter<CONVERT_RESULT>());
         const auto *requested_mapping = mapping == nullptr ? nullptr : std::get_if<const Type *>(mapping);
@@ -913,6 +1120,8 @@ struct conversion_overloads {
     };
 
     overload<convert, convert_value_to_tss_impl> convert_value_to_tss;
+
+    overload<combine> combine_columns{graph<combine_columns_graph>()};
 
     overload<combine> combine_tsl{graph<OUT>(
         require = require_combine_tsl,

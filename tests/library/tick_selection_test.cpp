@@ -39,6 +39,16 @@ TEST_CASE("take drop and step count valid events and preserve skipped ticks",
               .equals({1, literal::SKIP, 2, literal::INVALID, literal::SKIP, 4, literal::SKIP}));
 }
 
+TEST_CASE("take defaults to the first valid tick",
+          "[feature:operator][series:value][transition:update][transition:invalidation]") {
+    const auto take_first = hg::graph([](wp<TS<i64>> value) { return operators::take(value).as<TS<i64>>(); });
+
+    CHECK(hg::run_graph(take_first, {literal::SKIP, literal::SKIP, 1, 2, 3})
+              .equals({literal::SKIP, literal::SKIP, 1, literal::SKIP, literal::SKIP}));
+    CHECK(hg::run_graph(take_first, {literal::INVALID, literal::SKIP, 1, literal::INVALID, 2})
+              .equals({literal::SKIP, literal::SKIP, 1, literal::SKIP, literal::SKIP}));
+}
+
 TEST_CASE("counted operators validate their counts and handle zero",
           "[feature:operator][feature:wiring]") {
     const auto take_none = hg::graph([](wp<TS<i64>> value) { return operators::take(value, 0).as<TS<i64>>(); });

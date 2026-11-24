@@ -90,7 +90,7 @@ decltype(merge) merge{"merge", {"values"}};
 decltype(race) race{"race", {"values"}};
 decltype(route_by_index) route_by_index{"route_by_index", {"index", "value"}};
 decltype(if_true) if_true{"if_true", {"condition", "tick_once_only"_n = false}};
-decltype(take) take{"take", {"value", "n"}};
+decltype(take) take{"take", {"value", "n"_n = i64{1}}};
 decltype(drop) drop{"drop", {"value", "n"}};
 decltype(step) step{"step", {"value", "n"}};
 decltype(slice_) slice_{"slice_", {"value", "start", "stop", "step"_n = i64{1}}};

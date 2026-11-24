@@ -1112,10 +1112,10 @@ writer propagates conversion and serialization errors without committing a
 partial message.
 
 Retain a `Queue` after its callback returns to submit later messages. Use
-`copy.copy(q)` to create an independent writer for another thread. A handle
-rejects overlapping writes and copying during a write. Graph shutdown closes
-all writers before stop callbacks; closed writes return `False` without
-converting the delta. Retained handles remain safe after graph destruction.
+`copy.copy(q)` to create another handle to the same destination for another
+thread. Do not copy a handle during a write or use one handle from multiple
+threads. Graph shutdown closes all writers before stop callbacks. Closed writes
+return `False` without converting the delta. Retained handles remain safe after graph destruction.
 Use [realtime execution](#graph-authoring) to wait for messages from producers.
 
 ## C++ extensions

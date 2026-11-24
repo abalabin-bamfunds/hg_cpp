@@ -3,6 +3,8 @@
 #include <hg/node.hpp>
 #include <hg/scalar/bundle/scalar.hpp>
 #include <hg/scalar/bundle/value.hpp>
+#include <hg/evaluation_profiler.hpp>
+#include <hg/graph/compiled_graph.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
@@ -53,6 +55,68 @@ template <template <typename, auto...> typename Field> struct ConversionOtherSer
     Field<TS<i64>> count;
     Field<TS<double>> different;
 };
+
+template <template <typename, auto...> typename Field> struct CombineNestedValue {
+    Field<TS<i64>> count;
+    Field<TS<string>> label;
+};
+
+template <template <typename, auto...> typename Field> struct CombineColumnsInput {
+    Field<TSD<i64, TS<i64>>, optional> left;
+    Field<TSD<i64, TS<string>>, optional> right;
+    Field<TSD<i64, TSB<CombineNestedValue>>, optional> nested;
+};
+
+template <template <typename, auto...> typename Field> struct CombineColumnsRow {
+    Field<TS<i64>, optional> left;
+    Field<TS<string>, optional> right;
+    Field<TSB<CombineNestedValue>, optional> nested;
+};
+
+template <template <typename, auto...> typename Field> struct CombineNonDictionaryInput {
+    Field<TS<i64>> value;
+};
+
+template <template <typename, auto...> typename Field> struct CombineMismatchedKeyInput {
+    Field<TSD<i64, TS<i64>>> integer_keys;
+    Field<TSD<string, TS<i64>>> string_keys;
+};
+
+template <template <typename, auto...> typename Field> struct CombineSingleColumnInput {
+    Field<TSD<i64, TS<i64>>> values;
+};
+
+template <template <typename, auto...> typename Field> struct CombineSingleColumnRow {
+    Field<TS<i64>> values;
+};
+
+const auto summarize_combine_columns = node([](In<TSD<i64, TSB<CombineColumnsRow>>, optional> rows) {
+    if (!rows.valid()) {
+        return i64{-1};
+    }
+
+    auto result = i64{};
+    rows.for_each_key_value([&](const auto &key, const auto &row) {
+        result += 100 + key.value();
+        if (row->left.valid()) {
+            result += *row->left;
+        }
+        if (row->right.valid()) {
+            result += static_cast<i64>(row->right.value_view().value().size());
+        }
+    });
+    return result;
+});
+
+const auto summarize_single_column = node([](In<TSD<i64, TSB<CombineSingleColumnRow>>, optional> rows) {
+    if (!rows.valid()) {
+        return i64{-1};
+    }
+
+    auto result = i64{};
+    rows.for_each_key_value([&](const auto &key, const auto &row) { result += 100 + key.value() + *row->values; });
+    return result;
+});
 
 TEST_CASE("convert copies scalar lists into fixed TSL snapshots",
           "[feature:operator][series:fixed-tsl][scalar:list]") {
@@ -1123,4 +1187,206 @@ TEST_CASE("an adapted combined TSL supplies a nested reference consumer",
 
     CHECK(hg::run_graph(outer, {1, 2, 3, 4}, {10, 20, 30, 40}, {true, true, false, true})
               .equals({11, 22, std::nullopt, 44}));
+}
+
+TEST_CASE("combine projects TSD columns with union keys and tracks removals and re-additions",
+          "[feature:operator][feature:reference][series:tsd][series:tsb][shape:nested]"
+          "[transition:addition][transition:removal]") {
+    const auto tested = [&](wp<TSB<CombineColumnsInput>> columns) {
+        return summarize_combine_columns(operators::combine(columns));
+    };
+
+    const auto actual = run_graph(
+        tested,
+        input<TSB<CombineColumnsInput>>({
+            {{"left", {{1, 10}, {2, 20}, {4, literal::INVALID}}}, {"right", {{1, "a"}, {3, "ccc"}}}},
+            {{"left", {{2, literal::REMOVE}}}, {"right", literal::SKIP}},
+            {{"left", literal::SKIP}, {"right", {{2, "bb"}}}},
+            {{"left", {{1, literal::REMOVE}}}, {"right", {{2, literal::REMOVE}}}},
+            {{"left", {{4, literal::REMOVE}}}, {"right", {{1, literal::REMOVE}, {3, literal::REMOVE}}}},
+        }));
+
+    CHECK(actual.equals<i64>({444, 322, 426, 312, 0}));
+}
+
+TEST_CASE("combine preserves a row when one column removes a key and another adds it in the same cycle",
+          "[feature:operator][feature:reference][series:tsd][series:tsb][transition:addition][transition:removal]") {
+    const auto tested = [&](wp<TSB<CombineColumnsInput>> columns) {
+        return summarize_combine_columns(operators::combine(columns));
+    };
+
+    const auto actual = run_graph(
+        tested,
+        input<TSB<CombineColumnsInput>>({
+            {{"left", {{1, 10}}}, {"right", {}}},
+            {{"left", {{1, literal::REMOVE}}}, {"right", {{1, "abc"}}}},
+            {{"left", {{1, 20}}}, {"right", {{1, literal::REMOVE}}}},
+        }));
+
+    CHECK(actual.equals<i64>({111, 104, 121}));
+}
+
+TEST_CASE("combine reconciles invalid columns and the TSB root across invalidation and revalidation",
+          "[feature:operator][feature:reference][feature:validity][series:tsd][series:tsb]"
+          "[transition:invalidation][transition:revalidation]") {
+    const auto tested = [&](wp<TSB<CombineColumnsInput>> columns) {
+        return summarize_combine_columns(operators::combine(columns));
+    };
+
+    const auto actual = run_graph(
+        tested,
+        input<TSB<CombineColumnsInput>>({
+            {{"left", {{1, 5}}}, {"right", {{1, "x"}}}},
+            {{"left", {{1, literal::INVALID}}}, {"right", literal::SKIP}},
+            {{"left", literal::SKIP}, {"right", literal::INVALID}},
+            {{"left", literal::SKIP}, {"right", {{1, "abc"}}}},
+            literal::INVALID,
+            {{"left", {{2, 7}}}, {"right", {{2, "yz"}}}},
+        }));
+
+    CHECK(actual.equals<i64>({107, 102, 101, 104, -1, 111}));
+}
+
+TEST_CASE("combine preserves unchanged column references when another column changes",
+          "[feature:operator][feature:reference][series:tsd][series:tsb]"
+          "[transition:update][transition:removal]") {
+    const auto observe_right = node([](In<TS<string>, optional> value) {
+        return value.valid() ? std::string{*value} : std::string{"invalid"};
+    });
+    const auto tested = [&](wp<TSB<CombineColumnsInput>> columns) {
+        const auto rows = operators::combine(columns).as<TSD<i64, TSB<CombineColumnsRow>>>();
+        const auto row = rows[i64{1}].as<TSB<CombineColumnsRow>>();
+        return observe_right(row->right);
+    };
+
+    const auto actual = run_graph(
+        tested,
+        input<TSB<CombineColumnsInput>>({
+            {{"left", {{1, 10}}}, {"right", {{1, "one"}}}},
+            {{"left", {{1, 11}}}, {"right", literal::SKIP}},
+            {{"left", {{1, literal::REMOVE}}}, {"right", literal::SKIP}},
+            {{"left", literal::SKIP}, {"right", {{1, "two"}}}},
+        }));
+
+    CHECK(actual.equals<string>({"one", std::nullopt, std::nullopt, "two"}));
+}
+
+TEST_CASE("combine weakens final and const column targets to ordinary row references",
+          "[feature:operator][feature:reference][series:tsd][series:tsb]"
+          "[guarantee:final][guarantee:const]") {
+    const auto final_values = node([](Out<TSD<i64, TS<i64, TimeSeriesGuarantee::final>>>) {});
+    const auto const_values = node([](Out<TSD<i64, TS<i64, TimeSeriesGuarantee::const_>>>) {});
+    const auto inspect = [](const auto &values) {
+        const auto columns = bundle("values"_n = values);
+        const auto rows = operators::combine(columns);
+        const auto &dictionary = type_cast<TimeSeriesDictionaryType>(rows.type().dereferenced_type());
+        const auto &row = type_cast<TimeSeriesBundleType>(dictionary.value_type().dereferenced_type());
+        CHECK(row.item_type(0).guarantee().value() == TimeSeriesGuarantee::ordinary);
+    };
+
+    testing::test_wiring([&] {
+        inspect(final_values());
+        inspect(const_values());
+    });
+}
+
+TEST_CASE("combine rejects non-dictionary fields and columns with different key types",
+          "[feature:operator][feature:wiring][series:tsd][series:tsb]") {
+    const auto non_dictionary = node([](Out<TSB<CombineNonDictionaryInput>>) {});
+    const auto mismatched_keys = node([](Out<TSB<CombineMismatchedKeyInput>>) {});
+
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS(operators::combine(non_dictionary()), WiringError);
+        CHECK_THROWS_AS(operators::combine(mismatched_keys()), WiringError);
+    });
+}
+
+TEST_CASE("combine switches dictionary references through an invalid source",
+          "[feature:operator][feature:reference][feature:validity][feature:switch]"
+          "[series:tsd][series:tsb][transition:invalidation][transition:revalidation]") {
+    const auto tested = [&](wp<TS<bool>> select_first, wp<TSD<i64, TS<i64>>> first,
+                            wp<TSD<i64, TS<i64>>> second) {
+        const auto selected = operators::if_then_else(select_first, first, second);
+        return summarize_single_column(operators::combine(bundle("values"_n = selected)));
+    };
+
+    const auto actual = run_graph(
+        tested, input<TS<bool>>({true, false, true, true, false}),
+        input<TSD<i64, TS<i64>>>({literal::INVALID, literal::SKIP, literal::SKIP, {{2, 30}}, literal::SKIP}),
+        input<TSD<i64, TS<i64>>>({{{1, 20}}, {{2, 30}}, literal::SKIP, literal::SKIP, {{2, 22}}}));
+
+    CHECK(actual.equals<i64>({-1, 253, -1, 132, 245}));
+}
+
+TEST_CASE("combine forwards nested column targets without evaluating on target updates",
+          "[feature:operator][feature:reference][feature:profiling][series:tsd][series:tsb]"
+          "[shape:nested][transition:update]") {
+    auto observations = std::vector<i64>{};
+    const auto read_nested = node([&](In<TSB<CombineNestedValue>, optional> original,
+                                      In<TSB<CombineNestedValue>, optional> value) {
+        if (!original.valid() || !value.valid()) {
+            observations.push_back(-1);
+            return;
+        }
+        const auto shares_scalar_storage =
+            original->count.input_data().data() == value->count.input_data().data() &&
+            original->label.input_data().data() == value->label.input_data().data();
+        observations.push_back((shares_scalar_storage ? i64{1000} : i64{}) + *value->count +
+                               static_cast<i64>(value->label.value_view().value().size()));
+    });
+    const auto tested = [&](wp<TSB<CombineColumnsInput>> columns) {
+        const auto rows = operators::combine(columns).as<TSD<i64, TSB<CombineColumnsRow>>>();
+        const auto row = rows[i64{1}].as<TSB<CombineColumnsRow>>();
+        const auto original = columns->nested[i64{1}].as<TSB<CombineNestedValue>>();
+        read_nested(original, row->nested);
+    };
+
+    auto profiler = EvaluationProfiler{};
+    run_graph(
+        tested, GraphRunOptions{.recorder = profiler.recorder(), .capture_output = false},
+        input<TSB<CombineColumnsInput>>({
+            {{"left", literal::SKIP}, {"right", literal::SKIP},
+             {"nested", {{1, {{"count", 4}, {"label", "a"}}}}}},
+            {{"left", literal::SKIP}, {"right", literal::SKIP},
+             {"nested", {{1, {{"count", 5}, {"label", literal::SKIP}}}}}},
+            {{"left", literal::SKIP}, {"right", literal::SKIP},
+             {"nested", {{1, {{"count", literal::SKIP}, {"label", "bb"}}}}}},
+        }));
+
+    CHECK(observations == std::vector<i64>{1005, 1006, 1007});
+    const auto root = profiler.root_graph_id();
+    REQUIRE(root);
+    const auto *profiled_graph = profiler.graph(*root);
+    REQUIRE(profiled_graph);
+    CHECK(profiled_graph->node_count > 0);
+    const auto profile_time = profiled_graph->last_updated;
+    REQUIRE(profile_time);
+
+    auto combine_index = std::size_t{};
+    testing::test_wiring([&] {
+        const auto source = node([](Out<TSB<CombineColumnsInput>>) {});
+        tested(source());
+        auto &wiring = WiringContext::current().wiring();
+        wiring.finalize();
+        const auto compiled = CompiledGraph{wiring};
+        CHECK(compiled.node_count() == profiled_graph->node_count);
+        const auto nodes = wiring.nodes();
+        const auto combine = std::ranges::find_if(nodes, [](const auto &node) {
+            return node.signature().name.text() == "combine_columns_impl";
+        });
+        REQUIRE(combine != nodes.end());
+        combine_index = compiled.node_count();
+        for (auto index = std::size_t{}; index < compiled.node_count(); ++index) {
+            const auto &path = compiled.wiring_path(index);
+            if (path.text() == combine->path().text()) {
+                combine_index = index;
+                break;
+            }
+        }
+        REQUIRE(combine_index < compiled.node_count());
+    });
+
+    profiler.advance_to(*profile_time + std::chrono::minutes{1});
+    REQUIRE(profiler.node_period(*root, static_cast<std::uint32_t>(combine_index), *profile_time));
+    CHECK(profiler.node_period(*root, static_cast<std::uint32_t>(combine_index), *profile_time)->evaluations == 1);
 }

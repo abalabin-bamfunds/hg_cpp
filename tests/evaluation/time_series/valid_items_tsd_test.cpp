@@ -389,6 +389,130 @@ TEST_CASE("valid_items reports removal of valid keys but hides removed invalid k
     CHECK(actual.equals<i64>({0, 1}));
 }
 
+TEST_CASE("valid_items reports removal of a dereferenced dictionary item",
+          "[evaluation][tsd][feature:validity][series:tsd][transition:removal]"
+          "[input-guarantee:valid-items][binding:reference-to-value]") {
+    const auto make_dictionary = node([](In<TS<i64>> command, In<REF<TS<i64>>> value,
+                                         Out<TSD<i64, REF<TS<i64>>>> output) {
+        if (*command == 0) {
+            output[1].copy(value);
+        } else {
+            output.erase(1);
+        }
+    });
+    const auto inspect = node([](In<TSD<i64, TS<i64>>, valid_items> input) {
+        auto removed = i64{};
+        input.for_each_removed([&](const auto &key) { removed += *key; });
+        return removed;
+    });
+    const auto value = node([](Out<TS<i64>> output) { output.set(10); });
+    const auto graph = [&](wp<TS<i64>> command) { return inspect(make_dictionary(command, value())); };
+
+    const auto actual = hg::run_graph(graph, {0, 1});
+
+    CHECK(actual.equals<i64>({0, 1}));
+}
+
+TEST_CASE("valid_items reports a same-cycle reference invalidation and key removal once",
+          "[evaluation][tsd][feature:validity][series:tsd][transition:invalidation][transition:removal]"
+          "[input-guarantee:valid-items][binding:reference-to-value]") {
+    const auto make_value = node([](In<TS<i64>> command, Out<TS<i64>> output) {
+        if (*command == 0) {
+            output.set(10);
+        } else {
+            output.invalidate();
+        }
+    });
+    const auto make_dictionary = node([](In<TS<i64>> command, In<REF<TS<i64>>> value,
+                                         Out<TSD<i64, REF<TS<i64>>>> output) {
+        if (*command == 0) {
+            output[1].copy(value);
+        } else {
+            output.erase(1);
+        }
+    });
+    const auto inspect = node([](In<TSD<i64, TS<i64>>, valid_items> input) {
+        auto removed = i64{};
+        input.for_each_removed([&](const auto &key) { removed += *key; });
+        return removed;
+    });
+    const auto graph = [&](wp<TS<i64>> command) {
+        return inspect(make_dictionary(command, make_value(command)));
+    };
+
+    const auto actual = hg::run_graph(graph, {0, 1});
+
+    CHECK(actual.equals<i64>({0, 1}));
+}
+
+TEST_CASE("valid_items does not repeat reference invalidation when its key is erased and re-added",
+          "[evaluation][tsd][feature:validity][series:tsd][transition:invalidation][transition:removal]"
+          "[transition:addition][input-guarantee:valid-items][binding:reference-to-value]") {
+    const auto make_value = node([](In<TS<i64>> command, Out<TS<i64>> output) {
+        if (*command == 1) {
+            output.invalidate();
+        } else if (*command == 0 || *command == 3) {
+            output.set(10);
+        }
+    });
+    const auto make_dictionary = node([](In<TS<i64>> command, In<REF<TS<i64>>> value,
+                                         Out<TSD<i64, REF<TS<i64>>>> output) {
+        if (*command == 0 || *command == 3) {
+            output[1].copy(value);
+        } else if (*command == 2) {
+            output.erase(1);
+        }
+    });
+    const auto inspect = node([](In<TSD<i64, TS<i64>>, valid_items> input) {
+        auto added = i64{};
+        input.for_each_added([&](const auto &) { ++added; });
+        auto removed = i64{};
+        input.for_each_removed([&](const auto &) { ++removed; });
+        return added * 10 + removed;
+    });
+    const auto graph = [&](wp<TS<i64>> command) {
+        const auto value = make_value(command);
+        return inspect(make_dictionary(command, value));
+    };
+
+    const auto actual = hg::run_graph(graph, {0, 1, 2, 3});
+
+    CHECK(actual.equals<i64>({10, 1, 0, 10}));
+}
+
+TEST_CASE("root invalidation handles current reference removals after an earlier key erase",
+          "[evaluation][tsd][feature:validity][series:tsd][transition:invalidation][transition:removal]"
+          "[transition:addition][input-guarantee:valid-items][binding:reference-to-value]") {
+    const auto value = node([](Out<TS<i64>> output) { output.set(10); });
+    const auto make_dictionary = node([](In<TS<i64>> command, In<REF<TS<i64>>> value,
+                                         Out<TSD<i64, REF<TS<i64>>>> output) {
+        if (*command == 0) {
+            output[1].copy(value);
+            output[2].copy(value);
+            output[3].copy(value);
+        } else if (*command == 1) {
+            output.erase(2);
+            output[1].invalidate();
+        } else {
+            output.invalidate();
+        }
+    });
+    const auto inspect = node([](In<TSD<i64, TS<i64>>, valid_items, optional> input) {
+        auto added = i64{};
+        input.for_each_added([&](const auto &) { ++added; });
+        auto removed = i64{};
+        input.for_each_removed([&](const auto &) { ++removed; });
+        return added * 10 + removed;
+    });
+    const auto graph = [&](wp<TS<i64>> command) {
+        return inspect(make_dictionary(command, value()));
+    };
+
+    const auto actual = hg::run_graph(graph, {0, 1, 2});
+
+    CHECK(actual.equals<i64>({30, 2, 1}));
+}
+
 TEST_CASE("valid_items does not report a second removal when an invalid item is erased",
           "[evaluation][tsd][feature:validity][series:tsd][transition:invalidation][transition:removal]"
           "[input-guarantee:valid-items][binding:direct]") {

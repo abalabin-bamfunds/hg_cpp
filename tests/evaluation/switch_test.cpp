@@ -10,6 +10,7 @@
 #include <hg/testing/test_wiring.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
+#include <hg/time_series/time_series_variable.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
 #include <hg/time_series/tsl/tsl_input.hpp>
 #include <hg/time_series/tsl/tsl_output.hpp>
@@ -24,11 +25,14 @@
 #include <optional>
 #include <span>
 #include <tuple>
+#include <vector>
 
 namespace {
 
 using namespace hg;
 using namespace hg::literals;
+
+using SWITCH_RESULT = TimeSeriesVariable<"SWITCH_RESULT">;
 
 template <template <typename, auto...> typename Field> struct SwitchBase {
     Field<symbol> name;
@@ -586,6 +590,27 @@ TEST_CASE("switch accepts fully runtime cases and arguments",
 
     CHECK(hg::run_graph(tested, {1, 2}, {2, 5})
               .equals<i64>({5, 8}));
+}
+
+TEST_CASE("runtime switch case arguments retain configured graphs across relocation",
+          "[feature:switch][feature:nested-graph][feature:operator][shape:nested]"
+          "[series:value][definition:runtime]") {
+    const auto tested = [](wp<TS<i64>> key, wp<TS<i64>> value) {
+        auto cases = std::vector<SwitchCaseArgument>{};
+        cases.emplace_back(
+            WiringArgument{i64{-1}},
+            graph<SWITCH_RESULT>("name"_n = "runtime_switch_configured_identity",
+                                 [](wp<TS<i64>> input) -> wp<SWITCH_RESULT> { return input.as<SWITCH_RESULT>(); })
+                [type<SWITCH_RESULT> = type<TS<i64>>]);
+        cases.reserve(cases.capacity() + 1);
+
+        const auto arguments = std::array{WiringArgument{value}};
+        return switch_(static_cast<WiringPoint>(key), std::span<const SwitchCaseArgument>{cases},
+                       std::span<const WiringArgument>{arguments})
+            .as<TS<i64>>();
+    };
+
+    CHECK(hg::run_graph(tested, {-1}, {7}).equals<i64>({7}));
 }
 
 TEST_CASE("runtime switch preserves an optional key qualifier",

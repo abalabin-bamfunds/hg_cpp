@@ -105,10 +105,10 @@ Conversion or serialization failure leaves no partial message. Closed handles re
 false before inspecting the delta. Shutdown closes handles before stop callbacks.
 Handles remain safe after graph destruction.
 
-Each handle has one writer cursor. Use a separate copy for each producer; do not copy or
-overlap writes through one handle during a write. Python uses `copy.copy(q)`; C++ copies
-`Queue`. Retaining a queue handle beyond its callback is supported, unlike retaining an
-input view.
+Copies share the destination's concurrent writer state. Use a separate copy for each
+producer; do not copy a handle or overlap writes through one handle during a write.
+Python uses `copy.copy(q)`; C++ copies `Queue`. Retaining a queue handle beyond its
+callback is supported, unlike retaining an input view.
 
 Choose a queue mode according to whether consumers need every message, the latest
 pending state, or a batch of values:

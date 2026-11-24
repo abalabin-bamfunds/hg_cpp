@@ -203,6 +203,19 @@ Missing required fields and incompatible item types are wiring errors.
 Input changes schedule evaluation; these forms do not schedule on start.
 Scalar snapshots with optional arguments have ordinary output guarantees.
 
+`combine(columns)` infers a TSD of bundles from a nonempty TSB of dictionaries
+with one common key type. It preserves field names and uses the union of input
+keys. Missing keys and invalid values produce invalid bundle fields. An output
+key remains present while at least one input dictionary contains it.
+
+Wiring adapts the input dictionaries to dictionaries of references. One node
+maintains bundle fields containing those references. Initialization and
+whole-dictionary changes sample the dictionaries; other changes process affected keys only.
+Ordinary target updates propagate through the
+[reference representations](time-series-references.md#collection-item-selection)
+without evaluating the node. The public result exposes the referenced values
+through ordinary collection adaptation.
+
 ## Collection accumulation and emission
 
 `collect[OUT](value, reset=...)` accumulates valid value ticks into a scalar

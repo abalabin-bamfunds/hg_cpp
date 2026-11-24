@@ -550,10 +550,8 @@ std::optional<WiringPoint> wire_dispatch(GraphWiring &wiring, const Signature &d
         wiring, prototype, selected_inputs, supplied, implementations, seed_type_map, combinations, failed_probes);
 
     auto selector_candidates = std::vector<DispatchSelectorCandidate>{};
-    auto branches = std::vector<std::unique_ptr<WiringTemplate>>{};
     auto switch_cases = std::vector<SwitchCaseArgument>{};
     selector_candidates.reserve(combinations.size());
-    branches.reserve(combinations.size());
     switch_cases.reserve(combinations.size());
 
     for (const auto &combination : combinations) {
@@ -642,9 +640,9 @@ std::optional<WiringPoint> wire_dispatch(GraphWiring &wiring, const Signature &d
 
         const auto selector_index = selector_candidates.size();
         selector_candidates.push_back({dispatch_types});
-        branches.push_back(std::make_unique<WiringTemplate>(std::make_shared<DispatchBranchDefinition>(
-            dispatch_signature, branch_output, std::move(branch))));
-        switch_cases.emplace_back(WiringArgument{ScalarValue<>{static_cast<i64>(selector_index)}}, *branches.back());
+        switch_cases.emplace_back(WiringArgument{ScalarValue<>{static_cast<i64>(selector_index)}},
+                                  WiringTemplate{std::make_shared<DispatchBranchDefinition>(
+                                      dispatch_signature, branch_output, std::move(branch))});
     }
 
     if (selector_candidates.empty()) {

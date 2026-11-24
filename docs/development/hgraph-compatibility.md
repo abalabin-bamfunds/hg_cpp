@@ -53,11 +53,15 @@ HG support before implementing an overload or declaring a capability absent.
   extension types, and mixed scalar/time-series arguments.
 - Compare temporal rounding, fields, formatting, timezone types, and
   wall-clock observation against the documented HG temporal interfaces.
-- Assess runtime callable `apply` and `call` separately from wiring-time
-  `map` and `mesh`; define callable ownership and result typing first.
 - Compare durable record/replay, checkpoint recovery, distributed execution,
   inspection tools, and external adapters as separate workflows. Tick
   serialization and concurrent queues do not establish those capabilities.
+
+Functions supplied during wiring are covered by `node(fn)(x, y)` and its normal
+[plain parameter](design/node-api.md#plain-c-parameters) promotion and output
+rules. Separate `apply` and `call` operators are not required for these functions.
+Runtime callable values, including functions carried by time series, remain
+deferred until a concrete use case requires them.
 
 Resettable `count`, collection event-count lag, TSS subset membership, scalar
 extrema, and empty-result defaults are implemented and covered by native and

@@ -1265,9 +1265,9 @@ std::optional<QueueMessageReader::Frame> QueueMessageReader::next_frame() {
     return std::nullopt;
 }
 
-QueueMessageWriter::QueueMessageWriter(util::buffer buffer, std::size_t target,
+QueueMessageWriter::QueueMessageWriter(util::concurrent_buffer_writer writer, std::size_t target,
                                        const TimeSeriesRuntimeType &runtime_type, allocator memory, QueueMode mode)
-    : writer_{std::move(buffer)}, runtime_type_{&runtime_type}, memory_{memory}, mode_{mode} {
+    : writer_{std::move(writer)}, runtime_type_{&runtime_type}, memory_{memory}, mode_{mode} {
     if (target > std::numeric_limits<std::uint32_t>::max()) {
         throw std::invalid_argument{"queue message target is outside the 32-bit range"};
     }

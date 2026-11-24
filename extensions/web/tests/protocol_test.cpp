@@ -202,7 +202,7 @@ void run_protocol_loopback(bool reject_first_handshake, std::size_t close_after_
     auto client_catalogue = ServiceCatalogue{};
     web::register_client_transports(client_catalogue, "protocol-test");
     const auto url = "ws://127.0.0.1:" + std::to_string(port) + "/protocol";
-    const auto endpoint = symbol{"protocol-test"};
+    const auto endpoint = symbol{url};
     web::register_websocket_protocol_client(client_catalogue, endpoint, url, reconnect_options);
     auto client_stop = std::stop_source{};
     run_graph([&] { client_graph(endpoint, client_stop, client_catalogue); },
@@ -300,6 +300,49 @@ TEST_CASE("remote service routes scalar bindings over one protocol connection",
 
     REQUIRE(received.has_value());
     CHECK(*received == 15);
+    CHECK(connections.load() == 1);
+}
+
+TEST_CASE("remote transport routes WebSocket service replies",
+          "[protocol][feature:websocket][feature:remote-service][feature:service]") {
+    const auto echo = service<auto(TS<i64>)->TS<i64>>{"remote_web_transport_echo", {"value"}};
+    auto published = RemoteServices{};
+    published.publish("public_web_transport_echo", echo);
+
+    auto server_transports = RemoteTransports{};
+    web::register_remote_transport(server_transports);
+    const auto handler = remote_service_handler(published, server_transports, symbol{"ws"});
+
+    auto client_transports = RemoteTransports{};
+    web::register_remote_transport(client_transports,
+                                   {.initial_delay = std::chrono::milliseconds{1},
+                                    .max_delay = std::chrono::milliseconds{4}});
+
+    auto connections = std::atomic<int>{};
+    auto handshakes = 0;
+    auto received = std::optional<i64>{};
+    const auto client_graph = [&](symbol address, std::stop_source &client_stop, ServiceCatalogue &catalogue) {
+        client_transports.register_services(catalogue);
+        remote_service(catalogue, echo, address.text(), "public_web_transport_echo", client_transports);
+        const auto first = echo("value"_n = const_(i64{42}));
+        node([&](i64 value) {
+            received = value;
+            client_stop.request_stop();
+        })(echo("value"_n = first));
+    };
+    const auto add_one = node([](i64 value) { return value + 1; });
+    const auto server_setup = [&](ServiceCatalogue &catalogue) {
+        const auto implementation = graph([add_one](wp<TSD<service_client_id_t, TS<i64>>, "value"_n> requests) {
+            return map(add_one, requests);
+        });
+        catalogue.register_impl(echo, implementation);
+    };
+
+    run_protocol_loopback(false, false, client_graph, {}, connections, handshakes, std::chrono::seconds{5}, handler,
+                          server_setup);
+
+    REQUIRE(received.has_value());
+    CHECK(*received == 44);
     CHECK(connections.load() == 1);
 }
 

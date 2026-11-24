@@ -188,10 +188,7 @@ struct switch_operator_implementation {
         auto prepared_cases = std::vector<PreparedSwitchCase>{};
         prepared_cases.reserve(cases.size());
         for (const auto &item : cases) {
-            if (item.function == nullptr) {
-                throw WiringError{"a switch case requires a graph"};
-            }
-            prepared_cases.push_back({item.keys, item.default_case, item.function, true, {}});
+            prepared_cases.push_back({item.keys, item.default_case, &item.function, true, {}});
         }
 
         auto prepared = build_switch_graph_argument(key_point, arguments, prepared_cases);

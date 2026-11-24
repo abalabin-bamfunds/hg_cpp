@@ -311,8 +311,12 @@ add_executable(
     library/tick_serialization_test.cpp
     library/protocol_framing_test.cpp
     library/protocol_connection_test.cpp
+    library/in_process_transport_test.cpp
+    library/in_process_remote_service_test.cpp
+    library/remote_transports_test.cpp
     library/remote_service_test.cpp
     library/remote_service_connection_test.cpp
+    library/remote_service_discovery_test.cpp
     library/timed_test.cpp
     library/window_test.cpp
     library/window_reference_test.cpp

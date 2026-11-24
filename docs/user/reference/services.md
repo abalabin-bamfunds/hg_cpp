@@ -116,23 +116,48 @@ published.publish("quotes", quote[type<PRICE> = type<double>],
                   "venue"_n = symbol{"LSE"});
 ```
 
-Pass `remote_service_handler(published)` to the protocol transport handler. For the
-WebSocket transport, this is
-`web::websocket_handler("/services", web::protocol_handler(remote_service_handler(published)))()`.
-The server catalogue supplies the ordinary local implementation of `quote`.
+Configure the transports that the application uses. Transport configuration stays
+outside the service catalogue. Register transport definitions before constructing
+remote implementations and handlers. Include `<hg/protocol/in_process_transport.hpp>`
+for in-process transport or `<hg/web/protocol.hpp>` and link `hg::web` for WebSockets:
+
+```cpp
+RemoteTransports transports;
+protocol::register_in_process_remote_transport(transports);
+web::register_remote_transport(transports);
+transports.register_services(catalogue);
+```
+
+The in-process transport uses native tick encoding and can carry owning C++ scalars
+without wire codecs. WebSocket transports use wire encoding. Register the existing
+WebSocket client transport when using `ws` or `wss` addresses.
 
 Register the consumer's implementation with the same public name, resolved types,
 and scalar arguments:
 
 ```cpp
 remote_service(catalogue, quote[type<PRICE> = type<double>],
-               "wss://host/services", "quotes", "venue"_n = symbol{"LSE"});
+               "wss://host/services", "quotes", transports,
+               "venue"_n = symbol{"LSE"});
 ```
 
-Install the transport in that catalogue for the destination endpoint. For WebSocket,
-use `web::register_websocket_protocol_client(catalogue, endpoint, url)` and register
-the existing WebSocket client transport. Client graph code then calls `quote(...)` normally.
-The public name can be reused for different resolved types or scalar arguments.
+The address can also be a `wp<TS<string>>`. Changing it selects the connection for
+the new address. Equal addresses share a connection, and the URI scheme selects the
+registered transport and encoding. Client graph code calls `quote(...)` normally.
+
+On the server, pass a handler using the listener's encoding to the transport:
+
+```cpp
+protocol::in_process_handler(
+    "inproc://quotes", remote_service_handler(published, transports, symbol{"inproc"}))();
+
+web::websocket_handler(
+    "/services", web::protocol_handler(remote_service_handler(published, transports, symbol{"ws"})))();
+```
+
+The server catalogue supplies the ordinary local implementation of `quote`. One
+publication can serve several listeners. The public name can be reused for
+different resolved types or scalar arguments.
 Publish all instances during ordinary graph wiring, before constructing the handler.
 Constructing the handler closes publication on that registry, including its copies;
 later `publish()` calls throw. Service implementations must not publish remote services.
@@ -151,9 +176,44 @@ The flags are independent and can accompany scalar filters:
 
 ```cpp
 remote_service(catalogue, quote[type<PRICE> = type<double>],
-               "wss://host/services", "quotes", retain_replies, resend_requests,
+               "wss://host/services", "quotes", transports, retain_replies, resend_requests,
                "venue"_n = symbol{"LSE"});
 ```
+
+### Remote service discovery
+
+To select a destination from a directory, include `<hg/remote_service_discovery.hpp>`
+and call `discover_service`. It accepts the remote binding identity and returns a
+live `TS<string>` address. Construct the identity with the same public name,
+resolved service declaration, and scalar arguments used by `remote_service`:
+
+```cpp
+const auto instance = quote[type<PRICE> = type<double>];
+const auto identity = remote_service_identity("quotes", instance, "venue"_n = symbol{"LSE"});
+const auto address = discover_service(const_(identity)).as<TS<string>>();
+
+remote_service(catalogue, instance, address, "quotes", transports,
+               "venue"_n = symbol{"LSE"});
+```
+
+The application supplies a `TSD<symbol, TS<string>>` keyed by these identities.
+During outer graph wiring, register its provider once the dictionary wiring point
+is available:
+
+```cpp
+catalogue.register_impl(discover_service, remote_service_discovery_impl(addresses));
+```
+
+An address update selects the new destination. A missing or invalid dictionary
+item invalidates the discovery reply; adding or revalidating the item makes its
+address available again. Existing `retain_replies` and `resend_requests` policies
+apply to the remote implementation.
+
+The directory can itself be remote. Register `discover_service` with a known
+bootstrap address before using its replies as other services' addresses. Both
+registrations can use the same `RemoteTransports`. Connection address requests
+take effect at the next minimum evaluation time; message delivery uses the
+existing connection directly.
 
 ## Feedback implementations
 
