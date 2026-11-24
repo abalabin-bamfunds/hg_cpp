@@ -13,8 +13,8 @@ to match an overload.
 
 | Operators | Supported scalar types |
 | --- | --- |
-| `add` | `i64`, `double`, `timedelta_t`, `string`; timestamp plus duration in either order |
-| `sub` | `i64`, `double`, `timedelta_t`; timestamp minus duration or timestamp |
+| `add` | `i64`, `double`, `timedelta_t`, `string`; date or timestamp plus duration in either order |
+| `sub` | `i64`, `double`, `timedelta_t`; date or timestamp minus duration; two dates or two timestamps produce a duration |
 | `mul` | `i64`, `double`; `timedelta_t` by `i64` or `double` in either order |
 | `div` | `i64`, `double` to `double`; `timedelta_t` by `i64` or `double` to `timedelta_t`; duration ratio to `double` |
 | `divmod` | Matching `i64` or `double` operands; returns a two-item TSL |
@@ -28,8 +28,8 @@ to match an overload.
 | `neg`, `pos`, `abs` | `i64`, `double`, `timedelta_t` |
 | `bit_and`, `bit_or`, `bit_xor`, `invert` | `i64` |
 | `eq`, `ne` | Compatible values of an equality-comparable scalar type |
-| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_time_t`, `timedelta_t` |
-| `cmp_` | `i64`, `double`, `string`, `date_time_t`, `timedelta_t`; returns -1, 0, or 1 |
+| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_t`, `date_time_t`, `timedelta_t` |
+| `cmp_` | `i64`, `double`, `string`, `date_t`, `date_time_t`, `timedelta_t`; returns -1, 0, or 1 |
 | `and_`, `or_`, `not_` | `bool` |
 
 Generic `eq` and `ne` overloads accept two time series of the same equality-comparable
@@ -39,7 +39,7 @@ and extension types are not yet supplied.
 Integer arithmetic wraps at `i64` width. Negation and absolute value of the minimum
 integer return that same minimum value. Floating-point arithmetic uses native C++
 operations. String operations process bytes, including embedded NUL bytes.
-[Timestamp and duration operations](library-temporal.md) describe temporal arithmetic
+[Date, timestamp, and duration operations](library-temporal.md) describe temporal arithmetic
 and field access.
 
 `cmp_(lhs, rhs)` returns `CmpResult.LT`, `CmpResult.EQ`, or `CmpResult.GT` as `i64` in Python and
@@ -52,7 +52,7 @@ by reference. Pass scalar branches as explicit constants, such as `const_(10)`.
 
 Use `in_range(value, lower, upper, closed=RangeClosed.BOTH)` to test whether a value lies
 between two bounds. Arguments can be scalars or time series of the same type: `i64`,
-`double`, `string`, `symbol`, `date_time_t`, or `timedelta_t`. The output is `TS<bool>`.
+`double`, `string`, `symbol`, `date_t`, `date_time_t`, or `timedelta_t`. The output is `TS<bool>`.
 All inputs must be valid. Changes to the value or either bound recompute the result;
 the output retains their weakest guarantee.
 
@@ -467,6 +467,8 @@ truncates toward zero; NaN raises `domain_error`, and infinities or values outsi
 source time-series types, including collections; each overload's output must be
 compatible with the requested result type. The requested type checks compatibility and
 does not replace the overload's inferred output guarantee.
+
+For dates and timestamps, see [temporal conversion](library-temporal.md#temporal-conversion).
 
 Required operands gate evaluation. Their invalidation invalidates the result, and
 revalidation permits another calculation. Equal results from ordinary inputs still

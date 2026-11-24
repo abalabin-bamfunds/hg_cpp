@@ -44,7 +44,7 @@ class BuiltinScalarType : public ScalarType {
     VISITOR_SUPPORT()
 
     template <typename Visitor> decltype(auto) visit_builtin_type(Visitor &&visitor) const {
-        static_assert(tp::size(details::builtin_scalar_declarations) == 9,
+        static_assert(tp::size(details::builtin_scalar_declarations) == 10,
                       "Update BuiltinScalarType dispatch when adding a built-in scalar");
 
         switch (index_) {
@@ -66,6 +66,8 @@ class BuiltinScalarType : public ScalarType {
             return std::forward<Visitor>(visitor).template operator()<tp::get_t<7, details::BuiltinScalarTypes>>();
         case 8:
             return std::forward<Visitor>(visitor).template operator()<tp::get_t<8, details::BuiltinScalarTypes>>();
+        case 9:
+            return std::forward<Visitor>(visitor).template operator()<tp::get_t<9, details::BuiltinScalarTypes>>();
         default:
             std::unreachable();
         }
@@ -94,6 +96,7 @@ const ScalarType &bool_type() noexcept;
 const ScalarType &int64_type() noexcept;
 const ScalarType &float_type() noexcept;
 const ScalarType &double_type() noexcept;
+const ScalarType &date_type() noexcept;
 const ScalarType &evaluation_time_type() noexcept;
 const ScalarType &timedelta_type() noexcept;
 const ScalarType &string_type() noexcept;
@@ -129,6 +132,10 @@ template <> struct scalar_type_traits<double> {
 };
 
 template <> struct scalar_type_traits<date_time_t> {
+    static const ScalarType &type() noexcept;
+};
+
+template <> struct scalar_type_traits<date_t> {
     static const ScalarType &type() noexcept;
 };
 

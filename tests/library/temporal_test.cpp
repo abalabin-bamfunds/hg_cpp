@@ -1,6 +1,7 @@
 #include <hg/graph.hpp>
 #include <hg/library.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/testing/test_wiring.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -9,15 +10,22 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 using namespace hg;
+using namespace hg::literals;
 using namespace hg::util::literals;
+using namespace std::chrono_literals;
 
 namespace {
 
 date_time_t date_time(int year, unsigned month, unsigned day) {
     return std::chrono::time_point_cast<timedelta_t>(
         std::chrono::sys_days{std::chrono::year{year} / std::chrono::month{month} / std::chrono::day{day}});
+}
+
+date_t date(int year, unsigned month, unsigned day) {
+    return std::chrono::sys_days{std::chrono::year{year} / std::chrono::month{month} / std::chrono::day{day}};
 }
 
 } // namespace
@@ -67,6 +75,299 @@ TEST_CASE("date_time fields extract calendar and clock components",
     CHECK(hg::run_graph(isoweekday, timestamps).equals<i64>({4, 3}));
     CHECK(hg::run_graph(year, {leap_day, literal::INVALID, date_time(1969, 12, 31)})
               .equals<i64>({2024, std::nullopt, 1969}));
+}
+
+TEST_CASE("date fields expose calendar components and weekday conventions",
+          "[feature:operator][series:value][scalar:date]") {
+    const auto year = [](wp<TS<date_t>> value) { return operators::getattr(value, "year"_sym).as<TS<i64>>(); };
+    const auto month = [](wp<TS<date_t>> value) { return operators::getattr(value, "month"_sym).as<TS<i64>>(); };
+    const auto day = [](wp<TS<date_t>> value) { return operators::getattr(value, "day"_sym).as<TS<i64>>(); };
+    const auto weekday = [](wp<TS<date_t>> value) {
+        return operators::getattr(value, "weekday"_sym).as<TS<i64>>();
+    };
+    const auto isoweekday = [](wp<TS<date_t>> value) {
+        return operators::getattr(value, "isoweekday"_sym).as<TS<i64>>();
+    };
+    const auto dates = std::array{date(2024, 2, 29), date(1969, 12, 31)};
+
+    CHECK(hg::run_graph(year, dates).equals<i64>({2024, 1969}));
+    CHECK(hg::run_graph(month, dates).equals<i64>({2, 12}));
+    CHECK(hg::run_graph(day, dates).equals<i64>({29, 31}));
+    CHECK(hg::run_graph(weekday, dates).equals<i64>({3, 2}));
+    CHECK(hg::run_graph(isoweekday, dates).equals<i64>({4, 3}));
+    CHECK(hg::run_graph(year, {dates[0], literal::INVALID, dates[1]}).equals<i64>({2024, std::nullopt, 1969}));
+}
+
+TEST_CASE("date calendar fields check chrono bounds and weekday fields handle extreme day counts",
+          "[feature:operator][series:value][scalar:date]") {
+    const auto year = [](wp<TS<date_t>> value) { return operators::getattr(value, "year"_sym).as<TS<i64>>(); };
+    const auto weekday = [](wp<TS<date_t>> value) {
+        return operators::getattr(value, "weekday"_sym).as<TS<i64>>();
+    };
+    const auto isoweekday = [](wp<TS<date_t>> value) {
+        return operators::getattr(value, "isoweekday"_sym).as<TS<i64>>();
+    };
+    const auto extremes = std::array{date_t::min(), date_t::max()};
+
+    CHECK_THROWS_AS(hg::run_graph(year, {extremes[0]}), std::out_of_range);
+    CHECK_THROWS_AS(hg::run_graph(year, {extremes[1]}), std::out_of_range);
+
+    CHECK(hg::run_graph(weekday, extremes).equals<i64>({2, 3}));
+    CHECK(hg::run_graph(isoweekday, extremes).equals<i64>({3, 4}));
+}
+
+TEST_CASE("date conversion parses ISO dates and keeps date and date_time distinct",
+          "[feature:operator][series:value][scalar:date][scalar:evaluation-time][scalar:string][scalar:symbol]") {
+    const auto parse_date = [](wp<TS<string>> value) {
+        return operators::convert[type<TS<date_t>>](value);
+    };
+    const auto parse_date_time = [](wp<TS<string>> value) {
+        return operators::convert[type<TS<date_time_t>>](value);
+    };
+    const auto parse_date_symbol = [](wp<TS<symbol>> value) {
+        return operators::convert[type<TS<date_t>>](value);
+    };
+    const auto parse_date_time_symbol = [](wp<TS<symbol>> value) {
+        return operators::convert[type<TS<date_time_t>>](value);
+    };
+    const auto date_to_time = [](wp<TS<date_t>> value) {
+        return operators::convert[type<TS<date_time_t>>](value);
+    };
+    const auto date_to_string = [](wp<TS<date_t>> value) {
+        return operators::convert[type<TS<string>>](value);
+    };
+    const auto date_to_symbol = [](wp<TS<date_t>> value) {
+        return operators::convert[type<TS<symbol>>](value);
+    };
+    const auto strings = std::array{std::string{"2024-02-29"}, std::string{"1969-12-31"}};
+    const auto symbols = std::array{symbol{"2024-02-29"}, symbol{"1969-12-31"}};
+    const auto dates = std::array{date(2024, 2, 29), date(1969, 12, 31)};
+
+    CHECK(hg::run_graph(parse_date, strings).equals<date_t>({dates[0], dates[1]}));
+    CHECK(hg::run_graph(parse_date_symbol, symbols).equals<date_t>({dates[0], dates[1]}));
+    CHECK(hg::run_graph(parse_date_time, strings).equals<date_time_t>(
+        {date_time(2024, 2, 29), date_time(1969, 12, 31)}));
+    CHECK(hg::run_graph(parse_date_time_symbol, symbols).equals<date_time_t>(
+        {date_time(2024, 2, 29), date_time(1969, 12, 31)}));
+    CHECK(hg::run_graph(date_to_time, dates).equals<date_time_t>(
+        {date_time(2024, 2, 29), date_time(1969, 12, 31)}));
+    CHECK(hg::run_graph(date_to_string, dates).equals<string>({"2024-02-29", "1969-12-31"}));
+    CHECK(hg::run_graph(date_to_symbol, dates).equals<symbol>({symbol{"2024-02-29"}, symbol{"1969-12-31"}}));
+    CHECK_THROWS_AS(hg::run_graph(parse_date, {std::string{"2023-02-29"}}), std::invalid_argument);
+    CHECK_THROWS_AS(hg::run_graph(parse_date, {std::string{"2024-2-09"}}), std::invalid_argument);
+    CHECK_THROWS_AS(hg::run_graph(parse_date_symbol, {symbol{"2023-02-29"}}), std::invalid_argument);
+    CHECK_THROWS_AS(hg::run_graph(parse_date_symbol, {symbol{}}), std::invalid_argument);
+    CHECK_THROWS_AS(hg::run_graph(parse_date_time_symbol, {symbol{}}), std::invalid_argument);
+}
+
+TEST_CASE("date to timestamp conversion rejects dates outside the timestamp range",
+          "[feature:operator][series:value][scalar:date][scalar:evaluation-time]") {
+    const auto date_to_time = [](wp<TS<date_t>> value) {
+        return operators::convert[type<TS<date_time_t>>](value);
+    };
+    constexpr auto microseconds_per_day = i64{86'400'000'000};
+    const auto first_out_of_range_day = date_t{std::chrono::days{
+        std::numeric_limits<i64>::max() / microseconds_per_day + 1}};
+
+    CHECK_THROWS_AS(hg::run_graph(date_to_time, {first_out_of_range_day}), std::overflow_error);
+}
+
+TEST_CASE("ISO timestamp conversion normalizes UTC offsets and fractional seconds",
+          "[feature:operator][series:value][scalar:evaluation-time][scalar:string]") {
+    const auto parse = [](wp<TS<string>> value) {
+        return operators::convert[type<TS<date_time_t>>](value);
+    };
+    const auto strings = std::array{
+        std::string{"2024-03-01T00:30:00.125+01:00"},
+        std::string{"1969-12-31 23:59:59.999999Z"},
+        std::string{"2024-02-29T23:59:59.5-00:01"},
+    };
+
+    CHECK(hg::run_graph(parse, strings).equals<date_time_t>(
+        {date_time(2024, 2, 29) + std::chrono::hours{23} + std::chrono::minutes{30} +
+             std::chrono::milliseconds{125},
+         date_time(1970, 1, 1) - std::chrono::microseconds{1},
+         date_time(2024, 3, 1) + std::chrono::minutes{1} - std::chrono::milliseconds{500}}));
+    CHECK_THROWS_AS(hg::run_graph(parse, {std::string{"2024-01-01T12:00:00.1234567Z"}}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(hg::run_graph(parse, {std::string{"2024-01-01T12:00"}}), std::invalid_argument);
+    CHECK_THROWS_AS(hg::run_graph(parse, {std::string{"2024-01-01T12:00:00+24:00"}}),
+                    std::invalid_argument);
+}
+
+TEST_CASE("date arithmetic floors durations for addition and subtraction",
+          "[feature:operator][series:value][scalar:date][scalar:timedelta]") {
+    const auto plus_duration = [](wp<TS<date_t>> value, wp<TS<timedelta_t>> duration) { return value + duration; };
+    const auto duration_plus_date = [](wp<TS<timedelta_t>> duration, wp<TS<date_t>> value) {
+        return duration + value;
+    };
+    const auto minus_duration = [](wp<TS<date_t>> value, wp<TS<timedelta_t>> duration) { return value - duration; };
+    const auto date_difference = [](wp<TS<date_t>> lhs, wp<TS<date_t>> rhs) { return lhs - rhs; };
+    const auto start = date(2024, 3, 1);
+    const auto durations = std::array{timedelta_t{std::chrono::hours{23}}, timedelta_t{-1},
+                                      timedelta_t{std::chrono::days{1} - std::chrono::microseconds{1}}};
+
+    CHECK(hg::run_graph(plus_duration, std::array{start, start, start}, durations)
+              .equals<date_t>({start, date(2024, 2, 29), start}));
+    CHECK(hg::run_graph(duration_plus_date, durations, std::array{start, start, start})
+              .equals<date_t>({start, date(2024, 2, 29), start}));
+    CHECK(hg::run_graph(minus_duration, {start}, {timedelta_t{-1}}).equals<date_t>({date(2024, 3, 2)}));
+    CHECK(hg::run_graph(date_difference, {date(2024, 3, 1)}, {date(2024, 2, 29)})
+              .equals<timedelta_t>({std::chrono::days{1}}));
+    CHECK_THROWS_AS(hg::run_graph(date_difference, {date_t{std::chrono::days::max()}},
+                                  {date_t{std::chrono::days::min()}}),
+                    std::overflow_error);
+}
+
+TEST_CASE("chrono duration literals canonicalize in graph-first scalar inputs",
+          "[feature:operator][feature:scalar-api][scalar:evaluation-time][scalar:timedelta]") {
+    const auto add_seconds = [](wp<TS<date_time_t>> value) { return value + 10s; };
+    const auto add_milliseconds = [](wp<TS<date_time_t>> value) { return value + 10ms; };
+    const auto add_day = [](wp<TS<date_t>> value) { return value + 24h; };
+    const auto constant_duration = [] { return operators::const_(10s); };
+    const auto start = MIN_DT;
+
+    CHECK(hg::run_graph(add_seconds, {start}).equals<date_time_t>({start + 10s}));
+    CHECK(hg::run_graph(add_milliseconds, {start}).equals<date_time_t>({start + 10ms}));
+    CHECK(hg::run_graph(add_day, {date(2024, 3, 1)}).equals<date_t>({date(2024, 3, 2)}));
+    CHECK(hg::run_graph(constant_duration).equals<timedelta_t>({timedelta_t{10s}}));
+    testing::test_wiring([] {
+        const auto value = WiringContext::current().wiring().borrowed_input(TS<i64>::type());
+        CHECK(&operators::to_window(value, 10ms).type() ==
+              &operators::to_window(value, timedelta_t{10'000}).type());
+    });
+}
+
+TEST_CASE("date arithmetic checks the date_t limits",
+          "[feature:operator][series:value][scalar:date][scalar:timedelta]") {
+    const auto plus_duration = [](wp<TS<date_t>> value, wp<TS<timedelta_t>> duration) { return value + duration; };
+    const auto minus_duration = [](wp<TS<date_t>> value, wp<TS<timedelta_t>> duration) { return value - duration; };
+    const auto minimum = date_t::min();
+    const auto maximum = date_t::max();
+    const auto one_day = timedelta_t{std::chrono::days{1}};
+
+    CHECK(hg::run_graph(plus_duration, {minimum}, {one_day})
+              .equals<date_t>({date_t{minimum.time_since_epoch() + std::chrono::days{1}}}));
+    CHECK(hg::run_graph(minus_duration, {maximum}, {one_day})
+              .equals<date_t>({date_t{maximum.time_since_epoch() - std::chrono::days{1}}}));
+    CHECK_THROWS_AS(hg::run_graph(plus_duration, {minimum}, {timedelta_t{-1}}), std::overflow_error);
+    CHECK_THROWS_AS(hg::run_graph(minus_duration, {maximum}, {timedelta_t{-1}}), std::overflow_error);
+}
+
+TEST_CASE("combine constructs dates and durations from named components",
+          "[feature:operator][series:value][scalar:date][scalar:timedelta]") {
+    const auto combine_date = [](wp<TS<i64>> year, wp<TS<i64>> month, wp<TS<i64>> day) {
+        return operators::combine[type<TS<date_t>>]("year"_n = year, "month"_n = month, "day"_n = day);
+    };
+    const auto combine_date_scalar = [] {
+        return operators::combine[type<TS<date_t>>]("year"_n = 2024, "month"_n = 2, "day"_n = 29);
+    };
+    const auto combine_duration = [](wp<TS<i64>> days, wp<TS<i64>> milliseconds) {
+        return operators::combine[type<TS<timedelta_t>>]("days"_n = days, "milliseconds"_n = milliseconds);
+    };
+
+    CHECK(hg::run_graph(combine_date, {2024, 2023}, {2, 3}, {29, 1})
+              .equals<date_t>({date(2024, 2, 29), date(2023, 3, 1)}));
+    CHECK(hg::run_graph(combine_date_scalar).equals<date_t>({date(2024, 2, 29)}));
+    CHECK_THROWS_AS(hg::run_graph(combine_date, {2023}, {2}, {29}), std::invalid_argument);
+    CHECK(hg::run_graph(combine_duration, {1, 2}, {3, -4})
+              .equals<timedelta_t>({std::chrono::days{1} + std::chrono::milliseconds{3},
+                                    std::chrono::days{2} - std::chrono::milliseconds{4}}));
+}
+
+TEST_CASE("duration combine gates required inputs and treats invalid optional inputs as zero",
+          "[feature:operator][series:value][scalar:timedelta]") {
+    const auto combine_duration = [](wp<TS<i64>> days, wp<TS<i64>, optional> seconds) {
+        return operators::combine[type<TS<timedelta_t>>]("days"_n = days, "seconds"_n = opt(seconds));
+    };
+
+    CHECK(hg::run_graph(combine_duration, {1, literal::INVALID, 2}, {literal::INVALID, 3, literal::INVALID})
+              .equals<timedelta_t>({std::chrono::days{1}, std::nullopt, std::chrono::days{2}}));
+    const auto combine_optional_only = [](wp<TS<i64>, optional> seconds) {
+        return operators::combine[type<TS<timedelta_t>>]("seconds"_n = opt(seconds));
+    };
+    CHECK(hg::run_graph(combine_optional_only, {literal::INVALID, 2})
+              .equals<timedelta_t>({std::nullopt, std::chrono::seconds{2}}));
+}
+
+TEST_CASE("duration combine accepts empty, scalar, and mixed components",
+          "[feature:operator][series:value][scalar:timedelta]") {
+    const auto empty = [] { return operators::combine[type<TS<timedelta_t>>](); };
+    const auto scalar_components = [] {
+        return operators::combine[type<TS<timedelta_t>>]("days"_n = 2, "seconds"_n = -3);
+    };
+    const auto mixed_components = [](wp<TS<i64>> hours) {
+        return operators::combine[type<TS<timedelta_t>>]("days"_n = 1, "hours"_n = hours,
+                                                          "microseconds"_n = 7);
+    };
+
+    CHECK(hg::run_graph(empty).equals<timedelta_t>({timedelta_t{}}));
+    CHECK(hg::run_graph(scalar_components).equals<timedelta_t>(
+        {std::chrono::days{2} - std::chrono::seconds{3}}));
+    CHECK(hg::run_graph(mixed_components, {2, -1}).equals<timedelta_t>(
+        {std::chrono::days{1} + std::chrono::hours{2} + std::chrono::microseconds{7},
+         std::chrono::days{1} - std::chrono::hours{1} + std::chrono::microseconds{7}}));
+}
+
+TEST_CASE("duration combine rejects unknown component names and non-integer types",
+          "[feature:operator][feature:wiring][series:value][scalar:timedelta]") {
+    const auto unknown_name = [] {
+        return operators::combine[type<TS<timedelta_t>>]("fortnights"_n = 2);
+    };
+    const auto floating_scalar = [] {
+        return operators::combine[type<TS<timedelta_t>>]("seconds"_n = 1.5);
+    };
+    const auto string_series = [](wp<TS<string>> value) {
+        return operators::combine[type<TS<timedelta_t>>]("seconds"_n = value);
+    };
+
+    CHECK_THROWS_AS(hg::run_graph(unknown_name), WiringError);
+    CHECK_THROWS_AS(hg::run_graph(floating_scalar), WiringError);
+    CHECK_THROWS_AS(hg::run_graph(string_series, {"invalid"}), WiringError);
+}
+
+TEST_CASE("duration combine propagates required guarantees and makes optional output ordinary",
+          "[feature:operator][feature:wiring][series:value][scalar:timedelta]") {
+    const auto final_source = node([](Out<TS<i64, TimeSeriesGuarantee::final>> output) { output.set(1); });
+    const auto constant_source = node([](Out<TS<i64, TimeSeriesGuarantee::const_>> output) { output.set(1); });
+    const auto optional_final_source = node([](Out<TS<i64, TimeSeriesGuarantee::final>> output) { output.set(1); });
+
+    testing::test_wiring([&] {
+        const auto final_result = operators::combine[type<TS<timedelta_t>>]("days"_n = final_source());
+        const auto constant_result = operators::combine[type<TS<timedelta_t>>]("days"_n = constant_source());
+        const auto optional_result = operators::combine[type<TS<timedelta_t>>](
+            "days"_n = opt(optional_final_source()));
+
+        CHECK(&final_result.type() == &TS<timedelta_t, TimeSeriesGuarantee::final>::type());
+        CHECK(&constant_result.type() == &TS<timedelta_t, TimeSeriesGuarantee::const_>::type());
+        CHECK(&optional_result.type() == &TS<timedelta_t>::type());
+    });
+}
+
+TEST_CASE("duration combine rejects scaled and accumulated overflow",
+          "[feature:operator][series:value][scalar:timedelta]") {
+    constexpr auto microseconds_per_day = i64{86'400'000'000};
+    constexpr auto maximum = std::numeric_limits<i64>::max();
+    constexpr auto days = maximum / microseconds_per_day;
+    constexpr auto day_remainder = maximum - days * microseconds_per_day;
+    constexpr auto microseconds = day_remainder + 1;
+
+    const auto scaled_component = [=] {
+        return operators::combine[type<TS<timedelta_t>>]("days"_n = days + 1);
+    };
+    const auto accumulated_components = [=] {
+        return operators::combine[type<TS<timedelta_t>>]("days"_n = days, "microseconds"_n = microseconds);
+    };
+    const auto accumulated_series = [](wp<TS<i64>> day_values, wp<TS<i64>> microsecond_values) {
+        return operators::combine[type<TS<timedelta_t>>]("days"_n = day_values,
+                                                          "microseconds"_n = microsecond_values);
+    };
+    const auto day_values = std::array{days};
+    const auto microsecond_values = std::array{microseconds};
+
+    CHECK_THROWS_AS(hg::run_graph(scaled_component), WiringError);
+    CHECK_THROWS_AS(hg::run_graph(accumulated_components), WiringError);
+    CHECK_THROWS_AS(hg::run_graph(accumulated_series, day_values, microsecond_values), std::overflow_error);
 }
 
 TEST_CASE("date_time calendar fields reject years outside the chrono calendar range",

@@ -280,6 +280,7 @@ std::string details::normalize_schema_qualified_name(std::string_view name) {
         return Replacement{source, std::move(target)};
     };
     const auto replacements = std::array{
+        replacement.template operator()<date_t>(util::type_name<date_t>()),
         replacement.template operator()<date_time_t>(util::type_name<date_time_t>()),
         replacement.template operator()<timedelta_t>(util::type_name<timedelta_t>()),
         replacement.template operator()<string>(util::type_name<string>()),

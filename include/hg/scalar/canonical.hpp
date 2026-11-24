@@ -5,13 +5,16 @@
 #include <hg/scalar/struct/declaration.hpp>
 
 #include <array>
+#include <chrono>
 #include <concepts>
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace hg {
 
@@ -28,6 +31,16 @@ template <typename T, std::size_t Size> struct array_traits<std::array<T, Size>>
     using type = T;
 };
 
+template <typename T> struct chrono_duration_traits {
+    static constexpr bool is_duration = false;
+};
+
+template <typename Rep, typename Period> struct chrono_duration_traits<std::chrono::duration<Rep, Period>> {
+    static constexpr bool is_duration = true;
+    using rep = Rep;
+    using period = Period;
+};
+
 template <typename T>
 concept canonical_integer_source =
     std::integral<std::remove_cvref_t<T>> && !std::same_as<std::remove_cvref_t<T>, bool> &&
@@ -39,8 +52,27 @@ template <typename T>
 concept canonical_boolean_source = std::same_as<std::remove_cvref_t<T>, bool>;
 
 template <typename T>
+concept canonical_duration_source = [] {
+    using Duration = std::remove_cvref_t<T>;
+    if constexpr (!chrono_duration_traits<Duration>::is_duration || std::same_as<Duration, timedelta_t>) {
+        return false;
+    } else {
+        using Rep = typename chrono_duration_traits<Duration>::rep;
+        using Period = typename chrono_duration_traits<Duration>::period;
+        if constexpr (!std::integral<Rep> || std::same_as<Rep, bool> || 1'000'000 % Period::den != 0) {
+            return false;
+        } else {
+            constexpr auto microseconds_per_period = 1'000'000 / Period::den;
+            return Period::num <= std::numeric_limits<std::intmax_t>::max() / microseconds_per_period;
+        }
+    }
+}();
+
+template <typename T>
 concept canonical_exact_source =
     std::same_as<std::remove_cvref_t<T>, byte> ||
+    std::same_as<std::remove_cvref_t<T>, date_t> ||
+    std::same_as<std::remove_cvref_t<T>, date_time_t> ||
     std::same_as<std::remove_cvref_t<T>, timedelta_t> ||
     std::same_as<std::remove_cvref_t<T>, symbol>;
 
@@ -72,6 +104,10 @@ template <canonical_boolean_source T> struct canonical_scalar<T> {
     using type = bool;
 };
 
+template <canonical_duration_source T> struct canonical_scalar<T> {
+    using type = timedelta_t;
+};
+
 template <canonical_exact_source T> struct canonical_scalar<T> {
     using type = std::remove_cvref_t<T>;
 };
@@ -82,12 +118,6 @@ template <canonical_bytes_source T> struct canonical_scalar<T> {
 
 template <canonical_string_source T> struct canonical_scalar<T> {
     using type = string;
-};
-
-template <typename T>
-    requires std::same_as<std::remove_cvref_t<T>, date_time_t>
-struct canonical_scalar<T> {
-    using type = date_time_t;
 };
 
 template <typename T>
@@ -156,6 +186,24 @@ template <details::canonical_boolean_source T> constexpr bool canonical_scalar(T
     return value;
 }
 
+template <details::canonical_duration_source T> constexpr timedelta_t canonical_scalar(T value) {
+    using Duration = std::remove_cvref_t<T>;
+    using Rep = typename details::chrono_duration_traits<Duration>::rep;
+    using Period = typename details::chrono_duration_traits<Duration>::period;
+    constexpr auto factor = Period::num * (1'000'000 / Period::den);
+    constexpr auto maximum = std::numeric_limits<i64>::max() / factor;
+    constexpr auto minimum = std::numeric_limits<i64>::min() / factor;
+    const auto count = value.count();
+    auto outside_range = count > maximum;
+    if constexpr (std::signed_integral<Rep>) {
+        outside_range = outside_range || count < minimum;
+    }
+    if (outside_range) {
+        throw std::overflow_error{"chrono duration is outside the timedelta_t range"};
+    }
+    return timedelta_t{static_cast<i64>(count) * factor};
+}
+
 template <details::canonical_exact_source T>
 constexpr std::remove_cvref_t<T> canonical_scalar(T value) noexcept {
     return value;
@@ -199,7 +247,14 @@ constexpr decltype(auto) canonical_scalar(T &&value) noexcept {
 
 template <typename Target, typename Source>
     requires scalar_source_for<Target, Source>
-constexpr decltype(auto) scalar_source_value(Source &&source) noexcept {
+constexpr decltype(auto) scalar_source_value(Source &&source)
+    noexcept([] {
+        if constexpr (std::same_as<std::remove_cvref_t<Source>, Target>) {
+            return true;
+        } else {
+            return noexcept(canonical_scalar(std::declval<Source>()));
+        }
+    }()) {
     if constexpr (std::same_as<std::remove_cvref_t<Source>, Target>) {
         return std::forward<Source>(source);
     } else {

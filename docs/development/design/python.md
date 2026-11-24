@@ -725,11 +725,12 @@ invalid. The delta is `None` on a later unchanged invalid cycle. This also
 applies when a nested TSS or TSD item becomes invalid.
 
 The built-in scalar annotations are `bool`, `int`, `float`, `str`,
-`datetime.datetime`, `datetime.timedelta`, and `hgraph.Symbol`. A `datetime`
+`datetime.date`, `datetime.datetime`, `datetime.timedelta`, and `hgraph.Symbol`.
+A `date` maps to `date_t`, independently of `datetime`. A `datetime`
 maps to `EvaluationTime` as a timezone-naive UTC timestamp with microsecond
 precision. Conversion uses UTC calendar fields and signed microseconds since
 the Unix epoch. Scalar values and evaluation timestamps use the same conversion.
-Timezone-aware values, `date`, and `time` objects are rejected.
+Timestamp conversion rejects timezone-aware values, `date`, and `time` objects.
 See the [UTC datetime decision](../decisions/0099-utc-python-datetimes.md).
 Durations map to signed 64-bit microseconds; conversion rejects values outside
 that range.

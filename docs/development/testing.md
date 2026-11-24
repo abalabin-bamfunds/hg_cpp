@@ -30,7 +30,7 @@ Use `[dimension:value]` for each applicable dimension:
 - `series`: `value`, `fixed-tsl`, `sparse-tsl`, `tss`, `tsd`, `tsb`, `tsw`, `reference`, or `generic`
 - `schema`: `named`, `unnamed`, `generic`, or `local`
 - `representation`: `native`, `free`, or `covariant`
-- `scalar`: `byte`, `bytes`, `buffer`, `i64`, `integer`, `floating-point`, `boolean`, `string`, `symbol`, `evaluation-time`, `timedelta`,
+- `scalar`: `byte`, `bytes`, `buffer`, `i64`, `integer`, `floating-point`, `boolean`, `string`, `symbol`, `date`, `evaluation-time`, `timedelta`,
   `enum`, `opaque`, `compound`, `hierarchical`, `list`, `tuple`, `set`, `dict`, or `generic`
 - `storage`: `inline`, `fixed`, or `variable`
 - `declaration`: `concrete`, `partially-generic`, `generic`, or `runtime`

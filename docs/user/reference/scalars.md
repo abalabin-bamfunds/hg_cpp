@@ -17,6 +17,7 @@ and C++ nodes:
 | `bool` | `bool` | Boolean |
 | `str` | `string` | UTF-8 text at the Python boundary |
 | `Symbol` | `util::symbol` | Interned text; null differs from empty text |
+| `datetime.date` | `date_t` | Calendar date without a time or timezone |
 | `datetime.datetime` | `date_time_t` | Timezone-naive UTC timestamp with microsecond precision |
 | `datetime.timedelta` | `timedelta_t` | Signed 64-bit microseconds |
 | `tuple[T, ...]` | `List<T>` | Homogeneous immutable scalar sequence |
@@ -38,6 +39,16 @@ Timestamp conversion interprets a timezone-naive `datetime` as UTC:
 `datetime(1970, 1, 1)` maps to the Unix epoch. Values before and after the epoch
 retain microsecond precision, independently of the machine's timezone.
 Conversion rejects timezone-aware values, `date`, and `time` objects.
+
+Date conversion uses Python's year range, 1 through 9999. Native dates outside
+that range raise `OverflowError` when converted to Python. A `datetime` does not
+implicitly convert to a date; use the library's explicit temporal conversion.
+
+C++ chrono literals such as `10s`, `10ms`, and `1h` work directly as duration
+scalar arguments after `using namespace std::chrono_literals;`. Wiring converts
+them to `timedelta_t` and checks the signed 64-bit microsecond range. Finer units
+and floating-point durations require an explicit
+`std::chrono::duration_cast<timedelta_t>`.
 
 Python dictionary node arguments use a read-only callback-scoped mapping view. `copy()`
 materializes it. C++ `Scalar<T>` borrows a value; `ScalarValue<T>` owns one. Retain

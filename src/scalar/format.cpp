@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -41,6 +42,18 @@ void format_bytes(Scalar<bytes> value, fmt::format_context &context) {
 
 void format_date_time(Scalar<date_time_t> value, fmt::format_context &context) {
     write(context, "{:%Y-%m-%dT%H:%M:%S}Z", value.value());
+}
+
+void format_date(Scalar<date_t> value, fmt::format_context &context) {
+    constexpr auto first_day = std::chrono::sys_days{
+        std::chrono::year::min() / std::chrono::January / std::chrono::day{1}};
+    constexpr auto last_day = std::chrono::sys_days{
+        std::chrono::year::max() / std::chrono::December / std::chrono::day{31}};
+    const auto day = value.value();
+    if (day < first_day || day > last_day) {
+        throw std::out_of_range{"date_t is outside the supported chrono calendar"};
+    }
+    write(context, "{:%Y-%m-%d}", std::chrono::year_month_day{day});
 }
 
 void format_duration(timedelta_t value, fmt::format_context &context) {
@@ -85,6 +98,7 @@ void format_value(Scalar<SCALAR> value, fmt::format_context &context) {
         [&](const Scalar<bool> *item) { write(context, "{}", item->value()); },
         [&](const Scalar<i64> *item) { write(context, "{}", item->value()); },
         [&](const Scalar<double> *item) { write(context, "{}", item->value()); },
+        [&](const Scalar<date_t> *item) { format_date(*item, context); },
         [&](const Scalar<date_time_t> *item) { format_date_time(*item, context); },
         [&](const Scalar<timedelta_t> *item) { format_duration(item->value(), context); },
         [&](const Scalar<string> *item) { format_string(item->value(), context); },

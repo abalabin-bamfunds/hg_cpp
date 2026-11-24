@@ -39,12 +39,49 @@ i64 wrapping_negate(i64 value) noexcept {
 
 inline constexpr auto DIVMOD_G = guarantee_variable<"DIVMOD_G">;
 
-struct arithmetic_overloads {
+struct add_sub_overloads {
+    static date_t date_with_duration(date_t value, timedelta_t duration, bool subtract) {
+        using Rep = date_t::duration::rep;
+        const auto date_days = static_cast<i64>(value.time_since_epoch().count());
+        const auto duration_days = static_cast<i64>(std::chrono::floor<std::chrono::days>(duration).count());
+        const auto offset = subtract ? -duration_days : duration_days;
+        constexpr auto minimum = static_cast<i64>(std::numeric_limits<Rep>::min());
+        constexpr auto maximum = static_cast<i64>(std::numeric_limits<Rep>::max());
+
+        if ((offset > 0 && date_days > maximum - offset) || (offset < 0 && date_days < minimum - offset)) {
+            throw std::overflow_error{"date arithmetic is outside the date_t range"};
+        }
+        return date_t{std::chrono::days{static_cast<Rep>(date_days + offset)}};
+    }
+
+    static timedelta_t date_difference(date_t lhs, date_t rhs) {
+        using Unsigned = std::make_unsigned_t<timedelta_t::rep>;
+        constexpr auto microseconds_per_day = timedelta_t::rep{86'400'000'000};
+        constexpr auto maximum_days = std::numeric_limits<timedelta_t::rep>::max() / microseconds_per_day;
+        const auto left_days = static_cast<timedelta_t::rep>(lhs.time_since_epoch().count());
+        const auto right_days = static_cast<timedelta_t::rep>(rhs.time_since_epoch().count());
+        const auto difference = left_days >= right_days
+                                    ? static_cast<Unsigned>(left_days) - static_cast<Unsigned>(right_days)
+                                    : static_cast<Unsigned>(right_days) - static_cast<Unsigned>(left_days);
+        if (difference > static_cast<Unsigned>(maximum_days)) {
+            throw std::overflow_error{"date difference is outside the timedelta_t range"};
+        }
+
+        const auto microseconds = static_cast<timedelta_t::rep>(difference) * microseconds_per_day;
+        return timedelta_t{left_days >= right_days ? microseconds : -microseconds};
+    }
+
     // Addition.
     overload<add> add_double{[](double lhs, double rhs) { return lhs + rhs; }};
     overload<add> add_i64{[](i64 lhs, i64 rhs) { return wrapping_add(lhs, rhs); }};
     overload<add> add_timedelta{[](timedelta_t lhs, timedelta_t rhs) {
         return timedelta_t{wrapping_add(lhs.count(), rhs.count())};
+    }};
+    overload<add> add_date_timedelta{[](date_t lhs, timedelta_t rhs) {
+        return date_with_duration(lhs, rhs, false);
+    }};
+    overload<add> add_timedelta_date{[](timedelta_t lhs, date_t rhs) {
+        return date_with_duration(rhs, lhs, false);
     }};
     overload<add> add_double_optional{[](std::optional<double> lhs, std::optional<double> rhs) {
         return lhs.value_or(0.0) + rhs.value_or(0.0);
@@ -68,102 +105,19 @@ struct arithmetic_overloads {
     overload<sub> sub_timedelta{[](timedelta_t lhs, timedelta_t rhs) {
         return timedelta_t{wrapping_subtract(lhs.count(), rhs.count())};
     }};
+    overload<sub> sub_date_timedelta{[](date_t lhs, timedelta_t rhs) {
+        return date_with_duration(lhs, rhs, true);
+    }};
+    overload<sub> sub_date{[](date_t lhs, date_t rhs) { return date_difference(lhs, rhs); }};
     overload<sub> sub_date_time_timedelta{[](date_time_t timestamp, timedelta_t duration) {
         return date_time_t{timedelta_t{wrapping_subtract(timestamp.time_since_epoch().count(), duration.count())}};
     }};
     overload<sub> sub_date_time{[](date_time_t lhs, date_time_t rhs) {
         return timedelta_t{wrapping_subtract(lhs.time_since_epoch().count(), rhs.time_since_epoch().count())};
     }};
+};
 
-    // Multiplication.
-    overload<mul> mul_i64{[](i64 lhs, i64 rhs) { return wrapping_multiply(lhs, rhs); }};
-    overload<mul> mul_double{[](double lhs, double rhs) { return lhs * rhs; }};
-    overload<mul> mul_i64_optional{[](std::optional<i64> lhs, std::optional<i64> rhs) {
-        return wrapping_multiply(lhs.value_or(1), rhs.value_or(1));
-    }};
-    overload<mul> mul_double_optional{[](std::optional<double> lhs, std::optional<double> rhs) {
-        return lhs.value_or(1.0) * rhs.value_or(1.0);
-    }};
-    overload<mul> mul_timedelta_i64{[](timedelta_t value, i64 factor) {
-        return timedelta_t{wrapping_multiply(value.count(), factor)};
-    }};
-    overload<mul> mul_i64_timedelta{[](i64 factor, timedelta_t value) {
-        return timedelta_t{wrapping_multiply(value.count(), factor)};
-    }};
-    overload<mul> mul_timedelta_double{[](timedelta_t value, double factor) {
-        return scale_duration(value, factor);
-    }};
-    overload<mul> mul_double_timedelta{[](double factor, timedelta_t value) {
-        return scale_duration(value, factor);
-    }};
-
-    // Division.
-    overload<div> div_i64{[](i64 lhs, i64 rhs) {
-        if (rhs == 0) {
-            throw std::domain_error{"division by zero"};
-        }
-        return static_cast<double>(lhs) / static_cast<double>(rhs);
-    }};
-    overload<div> div_double{[](double lhs, double rhs) {
-        if (rhs == 0.0) {
-            throw std::domain_error{"division by zero"};
-        }
-        return lhs / rhs;
-    }};
-    overload<div> div_timedelta_i64{[](timedelta_t value, i64 divisor) {
-        return timedelta_t{integer_round_division(value.count(), divisor)};
-    }};
-    overload<div> div_timedelta_double{[](timedelta_t value, double divisor) {
-        return divide_duration(value, divisor);
-    }};
-    overload<div> div_timedelta{[](timedelta_t lhs, timedelta_t rhs) {
-        if (rhs.count() == 0) {
-            throw std::domain_error{"division by zero"};
-        }
-        return static_cast<double>(lhs.count()) / static_cast<double>(rhs.count());
-    }};
-
-    // Floor division.
-    static i64 integer_floor_division(i64 lhs, i64 rhs) {
-        if (rhs == 0) {
-            throw std::domain_error{"division by zero"};
-        }
-        if (lhs == std::numeric_limits<i64>::min() && rhs == -1) {
-            return std::numeric_limits<i64>::min();
-        }
-
-        auto quotient = lhs / rhs;
-        const auto remainder = lhs % rhs;
-        if (remainder != 0 && (remainder < 0) != (rhs < 0)) {
-            --quotient;
-        }
-        return quotient;
-    }
-
-    static double float_floor_division(double lhs, double rhs) {
-        if (rhs == 0.0) {
-            throw std::domain_error{"division by zero"};
-        }
-
-        auto remainder = std::fmod(lhs, rhs);
-        auto quotient = (lhs - remainder) / rhs;
-        if (remainder != 0.0) {
-            if (std::signbit(remainder) != std::signbit(rhs)) {
-                quotient -= 1.0;
-            }
-        }
-
-        if (quotient == 0.0) {
-            return std::copysign(0.0, lhs / rhs);
-        }
-
-        auto result = std::floor(quotient);
-        if (quotient - result > 0.5) {
-            result += 1.0;
-        }
-        return result;
-    }
-
+struct mul_div_overloads {
     static i64 integer_round_division(i64 numerator, i64 denominator) {
         if (denominator == 0) {
             throw std::domain_error{"division by zero"};
@@ -229,6 +183,98 @@ struct arithmetic_overloads {
             throw std::domain_error{"division by zero"};
         }
         return timedelta_t{rounded_duration_count(static_cast<long double>(value.count()) / divisor)};
+    }
+
+    // Multiplication.
+    overload<mul> mul_i64{[](i64 lhs, i64 rhs) { return wrapping_multiply(lhs, rhs); }};
+    overload<mul> mul_double{[](double lhs, double rhs) { return lhs * rhs; }};
+    overload<mul> mul_i64_optional{[](std::optional<i64> lhs, std::optional<i64> rhs) {
+        return wrapping_multiply(lhs.value_or(1), rhs.value_or(1));
+    }};
+    overload<mul> mul_double_optional{[](std::optional<double> lhs, std::optional<double> rhs) {
+        return lhs.value_or(1.0) * rhs.value_or(1.0);
+    }};
+    overload<mul> mul_timedelta_i64{[](timedelta_t value, i64 factor) {
+        return timedelta_t{wrapping_multiply(value.count(), factor)};
+    }};
+    overload<mul> mul_i64_timedelta{[](i64 factor, timedelta_t value) {
+        return timedelta_t{wrapping_multiply(value.count(), factor)};
+    }};
+    overload<mul> mul_timedelta_double{[](timedelta_t value, double factor) {
+        return scale_duration(value, factor);
+    }};
+    overload<mul> mul_double_timedelta{[](double factor, timedelta_t value) {
+        return scale_duration(value, factor);
+    }};
+
+    // Division.
+    overload<div> div_i64{[](i64 lhs, i64 rhs) {
+        if (rhs == 0) {
+            throw std::domain_error{"division by zero"};
+        }
+        return static_cast<double>(lhs) / static_cast<double>(rhs);
+    }};
+    overload<div> div_double{[](double lhs, double rhs) {
+        if (rhs == 0.0) {
+            throw std::domain_error{"division by zero"};
+        }
+        return lhs / rhs;
+    }};
+    overload<div> div_timedelta_i64{[](timedelta_t value, i64 divisor) {
+        return timedelta_t{integer_round_division(value.count(), divisor)};
+    }};
+    overload<div> div_timedelta_double{[](timedelta_t value, double divisor) {
+        return divide_duration(value, divisor);
+    }};
+    overload<div> div_timedelta{[](timedelta_t lhs, timedelta_t rhs) {
+        if (rhs.count() == 0) {
+            throw std::domain_error{"division by zero"};
+        }
+        return static_cast<double>(lhs.count()) / static_cast<double>(rhs.count());
+    }};
+
+};
+
+struct floordiv_mod_overloads {
+    // Floor division.
+    static i64 integer_floor_division(i64 lhs, i64 rhs) {
+        if (rhs == 0) {
+            throw std::domain_error{"division by zero"};
+        }
+        if (lhs == std::numeric_limits<i64>::min() && rhs == -1) {
+            return std::numeric_limits<i64>::min();
+        }
+
+        auto quotient = lhs / rhs;
+        const auto remainder = lhs % rhs;
+        if (remainder != 0 && (remainder < 0) != (rhs < 0)) {
+            --quotient;
+        }
+        return quotient;
+    }
+
+    static double float_floor_division(double lhs, double rhs) {
+        if (rhs == 0.0) {
+            throw std::domain_error{"division by zero"};
+        }
+
+        auto remainder = std::fmod(lhs, rhs);
+        auto quotient = (lhs - remainder) / rhs;
+        if (remainder != 0.0) {
+            if (std::signbit(remainder) != std::signbit(rhs)) {
+                quotient -= 1.0;
+            }
+        }
+
+        if (quotient == 0.0) {
+            return std::copysign(0.0, lhs / rhs);
+        }
+
+        auto result = std::floor(quotient);
+        if (quotient - result > 0.5) {
+            result += 1.0;
+        }
+        return result;
     }
 
     overload<floordiv> floordiv_i64{[](i64 lhs, i64 rhs) { return integer_floor_division(lhs, rhs); }};
@@ -507,37 +553,45 @@ i64 compare_enum_values(Scalar<ENUM> lhs, Scalar<ENUM> rhs) {
     return signed_left < signed_right ? CmpResult::LT : CmpResult::GT;
 }
 
-struct comparison_overloads {
+struct equality_overloads {
     // Equality.
     overload<eq> eq_i64{[](i64 lhs, i64 rhs) { return lhs == rhs; }};
     overload<eq> eq_double{[](double lhs, double rhs) { return lhs == rhs; }};
+    overload<eq> eq_date{[](date_t lhs, date_t rhs) { return lhs == rhs; }};
     overload<eq> eq_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs == rhs; }};
     overload<eq> eq_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs == rhs; }};
 
     // Inequality.
     overload<ne> ne_i64{[](i64 lhs, i64 rhs) { return lhs != rhs; }};
     overload<ne> ne_double{[](double lhs, double rhs) { return lhs != rhs; }};
+    overload<ne> ne_date{[](date_t lhs, date_t rhs) { return lhs != rhs; }};
     overload<ne> ne_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs != rhs; }};
     overload<ne> ne_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs != rhs; }};
+};
 
+struct ordering_overloads {
     // Ordering.
     overload<lt> lt_i64{[](i64 lhs, i64 rhs) { return lhs < rhs; }};
     overload<lt> lt_double{[](double lhs, double rhs) { return lhs < rhs; }};
+    overload<lt> lt_date{[](date_t lhs, date_t rhs) { return lhs < rhs; }};
     overload<lt> lt_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs < rhs; }};
     overload<lt> lt_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs < rhs; }};
 
     overload<le> le_i64{[](i64 lhs, i64 rhs) { return lhs <= rhs; }};
     overload<le> le_double{[](double lhs, double rhs) { return lhs <= rhs; }};
+    overload<le> le_date{[](date_t lhs, date_t rhs) { return lhs <= rhs; }};
     overload<le> le_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs <= rhs; }};
     overload<le> le_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs <= rhs; }};
 
     overload<gt> gt_i64{[](i64 lhs, i64 rhs) { return lhs > rhs; }};
     overload<gt> gt_double{[](double lhs, double rhs) { return lhs > rhs; }};
+    overload<gt> gt_date{[](date_t lhs, date_t rhs) { return lhs > rhs; }};
     overload<gt> gt_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs > rhs; }};
     overload<gt> gt_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs > rhs; }};
 
     overload<ge> ge_i64{[](i64 lhs, i64 rhs) { return lhs >= rhs; }};
     overload<ge> ge_double{[](double lhs, double rhs) { return lhs >= rhs; }};
+    overload<ge> ge_date{[](date_t lhs, date_t rhs) { return lhs >= rhs; }};
     overload<ge> ge_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs >= rhs; }};
     overload<ge> ge_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs >= rhs; }};
 
@@ -552,6 +606,7 @@ struct comparison_overloads {
     overload<cmp_> cmp_i64{[](i64 lhs, i64 rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_double{[](double lhs, double rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_string{[](std::string_view lhs, std::string_view rhs) { return compare(lhs, rhs); }};
+    overload<cmp_> cmp_date{[](date_t lhs, date_t rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_date_time{[](date_time_t lhs, date_time_t rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return compare(lhs, rhs); }};
 };
@@ -583,12 +638,15 @@ struct enum_comparison_overloads {
 } // namespace
 
 void register_numeric_operators() {
-    register_overloads<arithmetic_overloads>();
+    register_overloads<add_sub_overloads>();
+    register_overloads<mul_div_overloads>();
+    register_overloads<floordiv_mod_overloads>();
     register_overloads<power_overloads>();
     register_overloads<bitwise_overloads>();
     register_overloads<quotient_remainder_overloads>();
     register_overloads<transform_overloads>();
-    register_overloads<comparison_overloads>();
+    register_overloads<equality_overloads>();
+    register_overloads<ordering_overloads>();
     register_overloads<enum_comparison_overloads>();
 }
 

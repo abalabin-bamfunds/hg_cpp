@@ -81,11 +81,12 @@ TEST_CASE("a scalar visitor identifies each collection type",
 
 TEST_CASE("a scalar visitor selects every built-in type by its type index",
           "[feature:visitor][scalar:byte][scalar:bytes][scalar:boolean][scalar:i64][scalar:floating-point]"
-          "[scalar:evaluation-time][scalar:timedelta][scalar:string][scalar:symbol]") {
+          "[scalar:date][scalar:evaluation-time][scalar:timedelta][scalar:string][scalar:symbol]") {
     const auto byte = ScalarValue{hg::byte{0x2a}};
     const auto boolean = ScalarValue{true};
     const auto integer = ScalarValue{i64{42}};
     const auto floating_point = ScalarValue{42.0};
+    const auto date = ScalarValue{date_t{std::chrono::year{2024} / std::chrono::February / std::chrono::day{29}}};
     const auto evaluation_time = ScalarValue{MIN_DT + std::chrono::microseconds{42}};
     const auto timedelta = ScalarValue{timedelta_t{42}};
     const auto text = ScalarValue{"value"};
@@ -111,11 +112,30 @@ TEST_CASE("a scalar visitor selects every built-in type by its type index",
     check_builtin(boolean);
     check_builtin(integer);
     check_builtin(floating_point);
+    check_builtin(date);
     check_builtin(evaluation_time);
     check_builtin(timedelta);
     check_builtin(text);
     check_builtin(payload);
     check_builtin(name);
+}
+
+TEST_CASE("date values use the typed built-in scalar visitor", "[feature:visitor][scalar:date]") {
+    const auto date = date_t{std::chrono::year{2024} / std::chrono::February / std::chrono::day{29}};
+    const auto value = ScalarValue{date};
+    auto typed_called = false;
+    auto erased_called = false;
+
+    value.view().visit(
+        [&](const Scalar<date_t> *view) {
+            typed_called = true;
+            CHECK(view->value() == date);
+            CHECK(&view->type() == &date_type());
+        },
+        [&](const Scalar<> *) { erased_called = true; }, ddv::noop);
+
+    CHECK(typed_called);
+    CHECK_FALSE(erased_called);
 }
 
 TEST_CASE("a scalar visitor reserves the erased view for extension types",

@@ -52,11 +52,12 @@ view retains no owner; referenced storage must remain valid while it is used.
 ## Built-in declarations
 
 The built-in atomic declarations are `byte`, `bool`, `i64`, `double`,
-`date_time_t`, `timedelta_t`, `string`, `bytes`, and `symbol`. They have these C++
+`date_t`, `date_time_t`, `timedelta_t`, `string`, `bytes`, and `symbol`. They have these C++
 representations:
 
 - `byte` is `std::byte`.
 - `i64` is `std::int64_t`.
+- `date_t` is `std::chrono::sys_days` and represents a calendar date.
 - `date_time_t` is the existing `EvaluationTime` representation.
 - `timedelta_t` is `std::chrono::microseconds`.
 - `bytes` is `std::span<const std::byte>`.
@@ -127,7 +128,9 @@ Formatting and buffer operations use the scalar operation dispatch interfaces.
 context. For example, `fmt::format("{}", value.view())` formats an owning
 scalar value. Strings and symbols use quoted debug formatting; an empty symbol
 formats as `""`. Bytes use `bytes("...")` with two lowercase hexadecimal
-digits per byte. Date-time values use UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ`.
+digits per byte. Dates use `YYYY-MM-DD`; formatting rejects day counts outside
+`std::chrono::year_month_day`'s range. Date-time values use UTC
+`YYYY-MM-DDTHH:MM:SS.ffffffZ`.
 Durations use `HH:MM:SS.ffffff`, with a leading `-` for negative values and a
 `<days>d ` prefix when the whole-day component is nonzero; the sign precedes
 the day prefix. Other atomic values use fmt's default representation.
@@ -241,6 +244,12 @@ allocated from it. `StringBuilder` appends text into allocator-owned storage and
 Signed and unsigned integers that fit convert to `std::int64_t`. Character
 strings convert to `hg::string`, whose read API returns `std::string_view`.
 `EvaluationTime` retains its type.
+
+Integral `std::chrono::duration` values whose units are whole microseconds
+canonicalize to `timedelta_t`. This includes `10s`, `10ms`, and `1h` from
+`std::chrono_literals`. Conversion rejects a count outside signed 64-bit
+microseconds. Finer units and floating-point durations require an explicit
+`std::chrono::duration_cast<timedelta_t>`.
 
 Wiring applies the same conversion to raw C++ scalar arguments before type
 resolution. An explicit `ScalarValue<T>` retains a concrete `T` as its semantic
@@ -468,7 +477,7 @@ for nested ownership.
 
 A native C++ aggregate is a compound scalar when it is non-empty,
 standard-layout, trivially copyable, has at most 32 fields, and each field is
-`byte`, `bool`, `i64`, `double`, `date_time_t`, `timedelta_t`, `symbol`, or
+`byte`, `bool`, `i64`, `double`, `date_t`, `date_time_t`, `timedelta_t`, `symbol`, or
 another compound scalar.
 
 The C++ type gives a compound scalar its nominal identity. The engine

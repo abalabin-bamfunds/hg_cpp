@@ -70,6 +70,7 @@ struct range_overloads {
     overload<in_range> in_range_double{graph<in_range_graph<double>>()};
     overload<in_range> in_range_string{graph<in_range_graph<string>>()};
     overload<in_range> in_range_symbol{graph<in_range_graph<symbol>>()};
+    overload<in_range> in_range_date{graph<in_range_graph<date_t>>()};
     overload<in_range> in_range_date_time{graph<in_range_graph<date_time_t>>()};
     overload<in_range> in_range_timedelta{graph<in_range_graph<timedelta_t>>()};
 };

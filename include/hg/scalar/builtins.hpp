@@ -16,6 +16,7 @@ namespace hg {
 
 using byte = std::byte;
 using i64 = std::int64_t;
+using date_t = std::chrono::sys_days;
 using date_time_t = EvaluationTime;
 using timedelta_t = std::chrono::microseconds;
 using symbol = util::symbol;
@@ -24,7 +25,7 @@ namespace details {
 
 // Drives generic handling of the atomic scalar declarations supplied by the engine.
 inline constexpr auto builtin_scalar_declarations =
-    tp::tpack_v<byte, bool, i64, double, date_time_t, timedelta_t, string, bytes, symbol>;
+    tp::tpack_v<byte, bool, i64, double, date_time_t, timedelta_t, string, bytes, symbol, date_t>;
 using BuiltinScalarTypes = decltype(builtin_scalar_declarations);
 
 } // namespace details

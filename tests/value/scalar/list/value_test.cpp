@@ -14,9 +14,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace hg;
+
+static_assert(noexcept(scalar_source_value<List<i64>>(std::declval<const List<i64> &>())));
 
 TEST_CASE("a scalar list owns its items", "[value][scalar][list][scalar:list][feature:scalar-collection]") {
     auto source = std::vector{1.0F, 2.0F};
@@ -71,6 +74,21 @@ TEST_CASE("a std::array source canonicalizes to an owning scalar list",
 
     const auto empty_value = ScalarValue{std::array<int, 0>{}};
     CHECK(empty_value.view().empty());
+}
+
+TEST_CASE("a scalar list canonicalizes chrono duration items",
+          "[feature:scalar-api][feature:scalar-collection][scalar:list][scalar:timedelta]") {
+    const auto source = std::array{std::chrono::seconds{2}, std::chrono::seconds{3}};
+    const auto value = ScalarValue{source};
+
+    STATIC_CHECK(std::same_as<decltype(value), const ScalarValue<List<timedelta_t>>>);
+    const auto items = value.view();
+    REQUIRE(items.size() == 2);
+    CHECK(items[0].value() == timedelta_t{2'000'000});
+    CHECK(items[1].value() == timedelta_t{3'000'000});
+
+    const auto overflowing = std::array{std::chrono::seconds{std::numeric_limits<i64>::max()}};
+    CHECK_THROWS_AS((ScalarValue{overflowing}), std::overflow_error);
 }
 
 TEST_CASE("a scalar list can contain scalar lists", "[value][scalar][list][scalar:list][feature:scalar-collection]") {

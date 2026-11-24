@@ -25,6 +25,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -318,6 +319,25 @@ TEST_CASE("portable scalar integers use little-endian bytes across buffer blocks
     CHECK(read_bytes(encoded) == std::vector<std::byte>(expected.begin(), expected.end()));
     const auto decoded = decode_scalar(encoded, int64_type());
     CHECK(scalar_cast<i64>(decoded.view()).value() == value.view().value());
+}
+
+TEST_CASE("portable dictionaries retain date key types and values",
+          "[feature:scalar-storage][scalar:date][scalar:dict]") {
+    const auto leap_day = date_t{std::chrono::year{2024} / std::chrono::February / std::chrono::day{29}};
+    const auto source = ScalarValue<Dict<date_t, i64>>{std::array{std::pair{leap_day, i64{29}}}};
+    const auto &type = cpp_scalar_type<Dict<date_t, i64>>();
+    const auto *dictionary_type = type_cast<DictScalarType>(&type);
+
+    REQUIRE(dictionary_type != nullptr);
+    CHECK(&dictionary_type->key_type() == &date_type());
+    CHECK(type.supports_hash());
+
+    const auto encoded = encode_scalar(source.view());
+    const auto decoded = decode_scalar(encoded, type);
+    const auto dictionary = scalar_cast<Dict<date_t, i64>>(decoded.view());
+
+    REQUIRE(dictionary.contains(leap_day));
+    CHECK(dictionary.at(leap_day).value() == 29);
 }
 
 TEST_CASE("portable buffer scalars retain their bytes across chained blocks",

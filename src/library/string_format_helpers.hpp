@@ -4,7 +4,9 @@
 
 #include <fmt/args.h>
 
+#include <chrono>
 #include <cstddef>
+#include <stdexcept>
 #include <utility>
 
 namespace hg::operators::details {
@@ -29,6 +31,17 @@ void push_scalar_format_argument(fmt::dynamic_format_arg_store<fmt::format_conte
         [&](const Scalar<bool> *item) { push_format_argument(store, name, item->value()); },
         [&](const Scalar<i64> *item) { push_format_argument(store, name, item->value()); },
         [&](const Scalar<double> *item) { push_format_argument(store, name, item->value()); },
+        [&](const Scalar<date_t> *item) {
+            constexpr auto first_day = std::chrono::sys_days{
+                std::chrono::year::min() / std::chrono::January / std::chrono::day{1}};
+            constexpr auto last_day = std::chrono::sys_days{
+                std::chrono::year::max() / std::chrono::December / std::chrono::day{31}};
+            const auto day = item->value();
+            if (day < first_day || day > last_day) {
+                throw std::out_of_range{"date_t is outside the supported chrono calendar"};
+            }
+            push_format_argument(store, name, day);
+        },
         [&](const Scalar<date_time_t> *item) { push_format_argument(store, name, item->value()); },
         [&](const Scalar<timedelta_t> *item) { push_format_argument(store, name, item->value()); },
         [&](const Scalar<string> *item) { push_format_argument(store, name, item->value()); },

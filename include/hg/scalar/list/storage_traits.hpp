@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hg/scalar/canonical.hpp>
 #include <hg/scalar/details/handle_traits.hpp>
 #include <hg/scalar/details/collection_storage.hpp>
 #include <hg/scalar/list/details/shared_runtime_type.hpp>
@@ -70,8 +71,13 @@ template <typename T> struct scalar_storage_traits<List<T>> {
                 if constexpr (requires { ItemTraits::construct(
                                   static_cast<typename ItemTraits::stored_type *>(item_destination), item,
                                   item_memory); }) {
-                    ItemTraits::construct(static_cast<typename ItemTraits::stored_type *>(item_destination), item,
-                                          item_memory);
+                    if constexpr (scalar_source_for<T, decltype(item)>) {
+                        ItemTraits::construct(static_cast<typename ItemTraits::stored_type *>(item_destination),
+                                              scalar_source_value<T>(item), item_memory);
+                    } else {
+                        ItemTraits::construct(static_cast<typename ItemTraits::stored_type *>(item_destination),
+                                              item, item_memory);
+                    }
                 } else {
                     details::scalar_data(item).copy_construct(item_destination, list_runtime.item_runtime_type(),
                                                               item_memory);

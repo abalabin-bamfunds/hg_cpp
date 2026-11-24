@@ -32,8 +32,8 @@ types; an integer operand does not convert to double to match an overload.
 
 | Operators | Supported scalar types |
 | --- | --- |
-| `add` | `i64`, `double`, `timedelta_t`, `string`; timestamp plus duration in either order |
-| `sub` | `i64`, `double`, `timedelta_t`; timestamp minus duration or timestamp |
+| `add` | `i64`, `double`, `timedelta_t`, `string`; date or timestamp plus duration in either order |
+| `sub` | `i64`, `double`, `timedelta_t`; date or timestamp minus duration; two dates or two timestamps produce a duration |
 | `mul` | `i64`, `double`; string or symbol repeated by an `i64` in either order; duration scaling |
 | `div` | `i64`, `double`; result is `double`; duration scaling or ratio |
 | `divmod` | `i64`/`i64` and `double`/`double`; fixed two-item TSL of floor quotient and remainder; ordinary root guarantee |
@@ -46,7 +46,7 @@ types; an integer operand does not convert to double to match an overload.
 | `sign` | `i64`, `double` |
 | `neg`, `pos`, `abs` | `i64`, `double`, `timedelta_t` |
 | `eq`, `ne` | Compatible values of an equality-comparable scalar type |
-| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_time_t`, `timedelta_t` |
+| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_t`, `date_time_t`, `timedelta_t` |
 | `and_`, `or_`, `not_` | `bool` |
 
 Generic `eq` and `ne` overloads accept two time series of the same
@@ -54,17 +54,18 @@ equality-comparable scalar type. Scalar-only and mixed scalar/time-series
 calls for compound, collection, and extension types are not yet supplied.
 
 Timestamp subtraction produces a duration. Timestamp minus duration produces a
-timestamp. Integer and temporal arithmetic wraps at the underlying integer
+timestamp. Integer, timestamp, and duration arithmetic wraps at the underlying integer
 width. Negation and absolute value of the minimum integer or duration return
 that same minimum value. Floating-point arithmetic uses normal C++ operations.
 String concatenation, text repetition, string comparison, and substring search process
 UTF-8 bytes, including embedded NUL bytes. Character operations follow the
 [text rules](#text-operations). Temporal operators are native C++ overloads.
-Python `datetime.datetime` and `datetime.timedelta` map to `date_time_t` and
-`timedelta_t`; datetime values use timezone-naive UTC conversion.
+Python `datetime.date`, `datetime.datetime`, and `datetime.timedelta` map to
+`date_t`, `date_time_t`, and `timedelta_t`; datetime values use timezone-naive UTC conversion.
 
 The operator behavior and supported temporal fields are specified in the public
-[numeric reference](../../user/reference/library-numeric.md).
+[numeric reference](../../user/reference/library-numeric.md) and
+[temporal reference](../../user/reference/library-temporal.md).
 
 `convert` requires an explicit full result time-series type:
 
@@ -83,6 +84,11 @@ Usually the requested type only checks compatibility; scalar Dict to TSD
 conversion also uses its requested root and item guarantees. See
 [collection conversion](#collection-conversion-and-construction) for the
 collection overloads.
+
+Date construction, date arithmetic, and temporal parsing follow the
+[temporal reference](../../user/reference/library-temporal.md). Date arithmetic
+rejects a result outside the `date_t` day-count range. Date subtraction rejects a
+duration outside the signed 64-bit microsecond range.
 
 Required operands gate evaluation. Their invalidation invalidates the result,
 and revalidation permits another calculation. Equal results from ordinary

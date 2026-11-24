@@ -25,7 +25,7 @@ specify imports and headers.
 | `cmp_` | [Reference](library-numeric.md#arithmetic) |
 | `collapse_keys` | [Reference](library-collections.md#dictionary-transforms) |
 | `collect` | [Reference](library-collections.md#construction-and-conversion) |
-| `combine` | [Reference](library-collections.md#construction-and-conversion) |
+| `combine` | [Collections](library-collections.md#construction-and-conversion), [dates](library-temporal.md#calendar-dates), [durations](library-temporal.md#duration-construction) |
 | `const_` | [Reference](sources.md#const_) |
 | `contains_` | [Reference](library-collections.md#collection-queries) |
 | `convert` | [Reference](library-numeric.md#convert) |

@@ -8,7 +8,7 @@ direct Python imports or C++ namespace imports.
 
 Use `min_(first, second, ...)` or `max_(first, second, ...)` to compare scalar
 time series. Arguments can mix scalars and time series of one type: `i64`,
-`double`, `string`, `date_time_t`, or `timedelta_t`. Numeric types do not convert
+`double`, `string`, `date_t`, `date_time_t`, or `timedelta_t`. Numeric types do not convert
 to one another. A single argument returns that time series unchanged; use
 [`mins` or `maxs`](library-stateful.md#sums-mins-maxs-means) for running extrema.
 
@@ -26,7 +26,7 @@ dictionary time series. They accept `i64` and `double` items. Sums and extrema r
 the item scalar type. `mean` returns `double` and accumulates in `double`; integer sums use the
 [wrapping policy](library-numeric.md#arithmetic).
 
-Fixed-size TSL extrema also accept string, timestamp, and duration items.
+Fixed-size TSL extrema also accept string, date, timestamp, and duration items.
 
 These reductions also accept numeric `TSW` inputs produced by
 [`to_window`](library-stateful.md#to_window). They calculate over current observations.

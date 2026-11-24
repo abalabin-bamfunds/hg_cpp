@@ -4,14 +4,21 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <chrono>
 #include <cstdint>
+#include <forward_list>
+#include <limits>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 using namespace hg;
+
+static_assert(noexcept(scalar_source_value<Dict<i64, i64>>(std::declval<const Dict<i64, i64> &>())));
 
 TEST_CASE("a scalar dictionary owns and exposes its entries",
           "[value][scalar][dict][scalar:dict][feature:scalar-collection]") {
@@ -93,6 +100,30 @@ TEST_CASE("a scalar dictionary accepts its exact non-canonical key type",
     CHECK(*dict.at(1) == 2);
 }
 
+TEST_CASE("scalar dictionary construction checks chrono duration keys and values",
+          "[value][scalar][dict][scalar:dict][scalar:timedelta][feature:scalar-collection]") {
+    const auto maximum = std::numeric_limits<i64>::max();
+    using Seconds = std::chrono::seconds;
+
+    const auto sized_keys = std::array{std::pair{Seconds{1}, i64{1}}, std::pair{Seconds{maximum}, i64{2}}};
+    CHECK_THROWS_AS((ScalarValue<Dict<timedelta_t, i64>>{sized_keys}), std::overflow_error);
+
+    const auto sized_values = std::array{std::pair{i64{1}, Seconds{1}}, std::pair{i64{2}, Seconds{maximum}}};
+    CHECK_THROWS_AS((ScalarValue<Dict<i64, timedelta_t>>{sized_values}), std::overflow_error);
+
+    const auto unsized_keys =
+        std::forward_list{std::pair{Seconds{1}, i64{1}}, std::pair{Seconds{maximum}, i64{2}}};
+    CHECK_THROWS_AS((ScalarValue<Dict<timedelta_t, i64>>{unsized_keys}), std::overflow_error);
+
+    const auto unsized_values =
+        std::forward_list{std::pair{i64{1}, Seconds{1}}, std::pair{i64{2}, Seconds{maximum}}};
+    CHECK_THROWS_AS((ScalarValue<Dict<i64, timedelta_t>>{unsized_values}), std::overflow_error);
+
+    const auto converted = ScalarValue<Dict<timedelta_t, timedelta_t>>{
+        std::array{std::pair{Seconds{2}, Seconds{3}}}};
+    CHECK(converted.view().at(timedelta_t{2'000'000}).value() == timedelta_t{3'000'000});
+}
+
 TEST_CASE("scalar dictionary equality is independent of insertion order",
           "[value][scalar][dict][scalar:dict][feature:scalar-collection]") {
     using Entry = std::pair<i64, std::string_view>;
@@ -105,6 +136,24 @@ TEST_CASE("scalar dictionary equality is independent of insertion order",
     CHECK(first == second);
     CHECK_FALSE(first == different);
     CHECK(first.view().hash() == second.view().hash());
+}
+
+TEST_CASE("date dictionary keys support lookup, equality, and hashing",
+          "[feature:scalar-collection][scalar:date][scalar:dict]") {
+    const auto leap_day = date_t{std::chrono::year{2024} / std::chrono::February / std::chrono::day{29}};
+    const auto previous_day = leap_day - std::chrono::days{1};
+    using Entry = std::pair<date_t, i64>;
+    using Value = ScalarValue<Dict<date_t, i64>>;
+
+    const auto first = Value{std::array{Entry{leap_day, 29}, Entry{previous_day, 28}}};
+    const auto same = Value{std::array{Entry{previous_day, 28}, Entry{leap_day, 29}}};
+    const auto different = Value{std::array{Entry{leap_day, 28}, Entry{previous_day, 29}}};
+
+    CHECK(first.view().contains(leap_day));
+    CHECK(first.view().at(leap_day).value() == 29);
+    CHECK(first == same);
+    CHECK_FALSE(first == different);
+    CHECK(first.hash() == same.hash());
 }
 
 TEST_CASE("a scalar dictionary owns variable-size keys and values",

@@ -1,5 +1,7 @@
 #include <hg/library.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/scalar/format.hpp>
+#include <hg/scalar/value.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/util/scope_exit.hpp>
 
@@ -53,6 +55,33 @@ TEST_CASE("str_ renders non-finite floats and normalized date-time values",
     CHECK(hg::run_graph(epoch).equals<string>({"1970-01-01 00:00:00"}));
     CHECK(hg::run_graph(positive_date_microsecond).equals<string>({"1970-01-01 00:00:00.000001"}));
     CHECK(hg::run_graph(negative_date_microsecond).equals<string>({"1969-12-31 23:59:59.999999"}));
+}
+
+TEST_CASE("date formatting rejects values outside the chrono calendar range",
+          "[feature:operator][series:value][scalar:date][scalar:string]") {
+    const auto format_date = [](date_t value) {
+        const auto scalar = ScalarValue<date_t>{value};
+        return fmt::format("{}", scalar.view());
+    };
+    const auto stringify_date = [](wp<TS<date_t>> value) { return operators::str_(value); };
+    const auto format_date_value = [](wp<TS<date_t>> value) { return operators::format_("{}", value); };
+    const auto format_date_with_spec = [](wp<TS<date_t>> value) {
+        return operators::format_("{:%Y-%m-%d}", value);
+    };
+    const auto first_calendar_day = std::chrono::sys_days{
+        std::chrono::year::min() / std::chrono::January / std::chrono::day{1}};
+    const auto last_calendar_day = std::chrono::sys_days{
+        std::chrono::year::max() / std::chrono::December / std::chrono::day{31}};
+
+    CHECK_NOTHROW(format_date(first_calendar_day));
+    CHECK_NOTHROW(format_date(last_calendar_day));
+    CHECK_NOTHROW(hg::run_graph(stringify_date, {first_calendar_day}));
+    CHECK_NOTHROW(hg::run_graph(format_date_value, {last_calendar_day}));
+    CHECK_THROWS_AS(format_date(date_t::min()), std::out_of_range);
+    CHECK_THROWS_AS(format_date(date_t::max()), std::out_of_range);
+    CHECK_THROWS_AS(hg::run_graph(stringify_date, {date_t::min()}), std::out_of_range);
+    CHECK_THROWS_AS(hg::run_graph(format_date_value, {date_t::min()}), std::out_of_range);
+    CHECK_THROWS_AS(hg::run_graph(format_date_with_spec, {date_t::max()}), std::out_of_range);
 }
 
 TEST_CASE("str_ accepts scalar time-series values",

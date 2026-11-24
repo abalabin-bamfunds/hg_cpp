@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <string>
 #include <string_view>
@@ -46,6 +47,28 @@ TEST_CASE("a scalar value accepts lossless unsigned integer conversion",
 
     STATIC_CHECK(std::same_as<decltype(value), const ScalarValue<i64>>);
     CHECK(value.view().value() == 42);
+}
+
+TEST_CASE("a scalar value converts exact chrono durations to microseconds",
+          "[value][scalar][feature:scalar-api][scalar:timedelta]") {
+    const auto seconds = ScalarValue{std::chrono::seconds{3}};
+    const auto milliseconds = ScalarValue{std::chrono::milliseconds{25}};
+    const auto hours = ScalarValue{std::chrono::hours{1}};
+    const auto character_rep = ScalarValue{std::chrono::duration<char>{42}};
+
+    STATIC_CHECK(std::same_as<decltype(seconds), const ScalarValue<timedelta_t>>);
+    CHECK(seconds.view().value() == timedelta_t{3'000'000});
+    CHECK(milliseconds.view().value() == timedelta_t{25'000});
+    CHECK(hours.view().value() == timedelta_t{3'600'000'000});
+    CHECK(character_rep.view().value() == timedelta_t{42'000'000});
+
+    CHECK_THROWS_AS((ScalarValue{std::chrono::seconds{std::numeric_limits<i64>::max()}}),
+                    std::overflow_error);
+    CHECK_THROWS_AS((ScalarValue{std::chrono::seconds{std::numeric_limits<i64>::min()}}),
+                    std::overflow_error);
+    CHECK_THROWS_AS((ScalarValue{std::chrono::duration<unsigned long long>{
+                        std::numeric_limits<unsigned long long>::max()}}),
+                    std::overflow_error);
 }
 
 TEST_CASE("a pointer-sized scalar value uses inline storage",

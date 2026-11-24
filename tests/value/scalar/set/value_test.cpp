@@ -5,12 +5,19 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <forward_list>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace hg;
+
+static_assert(noexcept(scalar_source_value<Set<i64>>(std::declval<const Set<i64> &>())));
 
 namespace {
 
@@ -43,6 +50,16 @@ TEST_CASE("a scalar set accepts its exact non-canonical item type",
 
     CHECK(set.contains(1));
     CHECK_FALSE(set.contains(3));
+}
+
+TEST_CASE("scalar set construction checks chrono duration items",
+          "[value][scalar][set][scalar:set][scalar:timedelta][feature:scalar-collection]") {
+    const auto maximum = std::numeric_limits<i64>::max();
+    const auto sized_items = std::array{std::chrono::seconds{1}, std::chrono::seconds{maximum}};
+    CHECK_THROWS_AS((ScalarValue<Set<timedelta_t>>{sized_items}), std::overflow_error);
+
+    const auto unsized_items = std::forward_list{std::chrono::seconds{1}, std::chrono::seconds{maximum}};
+    CHECK_THROWS_AS((ScalarValue<Set<timedelta_t>>{unsized_items}), std::overflow_error);
 }
 
 TEST_CASE("scalar set equality is independent of insertion order",

@@ -319,6 +319,24 @@ template <> struct WireScalarEncoding<date_time_t> {
     }
 };
 
+template <> struct WireScalarEncoding<date_t> {
+    static constexpr std::size_t minimum_size = sizeof(std::uint64_t);
+    static void write(date_t value, WireTickWriteContext &writer) {
+        const auto days = value.time_since_epoch().count();
+        if (!std::in_range<std::int64_t>(days)) {
+            throw std::overflow_error{"date_t day count is outside the portable wire range"};
+        }
+        writer.write_integer(std::bit_cast<std::uint64_t>(static_cast<std::int64_t>(days)));
+    }
+    static date_t read(WireTickReadContext &reader) {
+        const auto days = std::bit_cast<std::int64_t>(reader.template read_integer<std::uint64_t>());
+        if (!std::in_range<std::chrono::days::rep>(days)) {
+            throw std::invalid_argument{"date_t day count is outside the local date range"};
+        }
+        return date_t{std::chrono::days{static_cast<std::chrono::days::rep>(days)}};
+    }
+};
+
 template <> struct WireScalarEncoding<timedelta_t> {
     static constexpr std::size_t minimum_size = sizeof(std::uint64_t);
     static void write(timedelta_t value, WireTickWriteContext &writer) {

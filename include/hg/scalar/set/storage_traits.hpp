@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hg/scalar/canonical.hpp>
 #include <hg/scalar/details/collection_storage.hpp>
 #include <hg/scalar/details/handle_traits.hpp>
 #include <hg/scalar/details/value_access.hpp>
@@ -76,6 +77,9 @@ template <typename T> struct scalar_storage_traits<Set<T>> {
                 [&](std::size_t, void *stored, allocator &item_memory) {
                     if constexpr (details::scalar_data_source<Source>) {
                         details::scalar_data(*item).copy_construct(stored, runtime_type.item_runtime_type(), item_memory);
+                    } else if constexpr (scalar_source_for<T, decltype(*item)>) {
+                        ItemTraits::construct(static_cast<typename ItemTraits::stored_type *>(stored),
+                                              scalar_source_value<T>(*item), item_memory);
                     } else {
                         ItemTraits::construct(static_cast<typename ItemTraits::stored_type *>(stored), *item,
                                               item_memory);
@@ -110,6 +114,9 @@ template <typename T> struct scalar_storage_traits<Set<T>> {
                 const auto &source = *static_cast<const Context *>(opaque_context)->source;
                 if constexpr (details::scalar_data_source<Source>) {
                     details::scalar_data(source).copy_construct(stored, item_runtime_type, item_memory);
+                } else if constexpr (scalar_source_for<T, decltype(source)>) {
+                    ItemTraits::construct(static_cast<typename ItemTraits::stored_type *>(stored),
+                                          scalar_source_value<T>(source), item_memory);
                 } else {
                     ItemTraits::construct(static_cast<typename ItemTraits::stored_type *>(stored), source,
                                           item_memory);

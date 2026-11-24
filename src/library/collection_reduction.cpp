@@ -570,6 +570,9 @@ struct extrema_variadic {
         if (type == &string_type()) {
             return wire_typed<string, Reducer>(values, options, operation);
         }
+        if (type == &date_type()) {
+            return wire_typed<date_t, Reducer>(values, options, operation);
+        }
         if (type == &evaluation_time_type()) {
             return wire_typed<date_time_t, Reducer>(values, options, operation);
         }
@@ -629,7 +632,7 @@ struct extrema_variadic {
 
     static bool ordered(const ScalarType &type) {
         return &type == &int64_type() || &type == &double_type() || &type == &string_type() ||
-               &type == &evaluation_time_type() || &type == &timedelta_type();
+               &type == &date_type() || &type == &evaluation_time_type() || &type == &timedelta_type();
     }
 
     static bool positional(std::string_view name) {
@@ -739,12 +742,12 @@ struct min_scalar_overloads {
         scalar_pair_reduction_impl<T, minimum_view_reducer<T>, required, optional>;
     template <typename T> using min_pair_optional_impl =
         scalar_pair_reduction_impl<T, minimum_view_reducer<T>, optional, optional>;
-    instantiate_overloads<min_, min_pair_impl, i64, double, string, date_time_t, timedelta_t> min_ts_scalar;
-    instantiate_overloads<min_, min_pair_lhs_optional_impl, i64, double, string, date_time_t, timedelta_t>
+    instantiate_overloads<min_, min_pair_impl, i64, double, string, date_t, date_time_t, timedelta_t> min_ts_scalar;
+    instantiate_overloads<min_, min_pair_lhs_optional_impl, i64, double, string, date_t, date_time_t, timedelta_t>
         min_ts_scalar_lhs_optional;
-    instantiate_overloads<min_, min_pair_rhs_optional_impl, i64, double, string, date_time_t, timedelta_t>
+    instantiate_overloads<min_, min_pair_rhs_optional_impl, i64, double, string, date_t, date_time_t, timedelta_t>
         min_ts_scalar_rhs_optional;
-    instantiate_overloads<min_, min_pair_optional_impl, i64, double, string, date_time_t, timedelta_t>
+    instantiate_overloads<min_, min_pair_optional_impl, i64, double, string, date_t, date_time_t, timedelta_t>
         min_ts_scalar_optional;
     overload<min_> min_ts_scalar_unary{graph(
         [](wp<TS<ORDERED_SCALAR>, "values"_n, optional> values) { return values.as<TS<ORDERED_SCALAR>>(); })};
@@ -845,9 +848,9 @@ struct min_reduction_overloads {
         time_series_list_reduction_impl<T, minimum_view_reducer<T>, InputValidity::all_valid>;
     template <typename T> using min_tsl_view_optional_family =
         time_series_list_reduction_impl<T, minimum_view_reducer<T>, optional>;
-    instantiate_overloads<min_, min_tsl_view_all_valid_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<min_, min_tsl_view_all_valid_family, string, date_t, date_time_t, timedelta_t>
         min_tsl_ordered_scalar_all_valid;
-    instantiate_overloads<min_, min_tsl_view_optional_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<min_, min_tsl_view_optional_family, string, date_t, date_time_t, timedelta_t>
         min_tsl_ordered_scalar_optional;
 
     template <typename T, InputValidity Validity>
@@ -877,9 +880,9 @@ struct min_reduction_overloads {
         time_series_list_reduction_default_impl<T, minimum_view_reducer<T>, InputValidity::all_valid>;
     template <typename T> using min_tsl_view_default_optional_family =
         time_series_list_reduction_default_impl<T, minimum_view_reducer<T>, optional>;
-    instantiate_overloads<min_, min_tsl_view_default_all_valid_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<min_, min_tsl_view_default_all_valid_family, string, date_t, date_time_t, timedelta_t>
         min_tsl_ordered_scalar_default_value_all_valid;
-    instantiate_overloads<min_, min_tsl_view_default_optional_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<min_, min_tsl_view_default_optional_family, string, date_t, date_time_t, timedelta_t>
         min_tsl_ordered_scalar_default_value_optional;
 
     template <typename T>
@@ -951,12 +954,12 @@ struct max_scalar_overloads {
         scalar_pair_reduction_impl<T, maximum_view_reducer<T>, required, optional>;
     template <typename T> using max_pair_optional_impl =
         scalar_pair_reduction_impl<T, maximum_view_reducer<T>, optional, optional>;
-    instantiate_overloads<max_, max_pair_impl, i64, double, string, date_time_t, timedelta_t> max_ts_scalar;
-    instantiate_overloads<max_, max_pair_lhs_optional_impl, i64, double, string, date_time_t, timedelta_t>
+    instantiate_overloads<max_, max_pair_impl, i64, double, string, date_t, date_time_t, timedelta_t> max_ts_scalar;
+    instantiate_overloads<max_, max_pair_lhs_optional_impl, i64, double, string, date_t, date_time_t, timedelta_t>
         max_ts_scalar_lhs_optional;
-    instantiate_overloads<max_, max_pair_rhs_optional_impl, i64, double, string, date_time_t, timedelta_t>
+    instantiate_overloads<max_, max_pair_rhs_optional_impl, i64, double, string, date_t, date_time_t, timedelta_t>
         max_ts_scalar_rhs_optional;
-    instantiate_overloads<max_, max_pair_optional_impl, i64, double, string, date_time_t, timedelta_t>
+    instantiate_overloads<max_, max_pair_optional_impl, i64, double, string, date_t, date_time_t, timedelta_t>
         max_ts_scalar_optional;
     overload<max_> max_ts_scalar_unary{graph(
         [](wp<TS<ORDERED_SCALAR>, "values"_n, optional> values) { return values.as<TS<ORDERED_SCALAR>>(); })};
@@ -1057,9 +1060,9 @@ struct max_reduction_overloads {
         time_series_list_reduction_impl<T, maximum_view_reducer<T>, InputValidity::all_valid>;
     template <typename T> using max_tsl_view_optional_family =
         time_series_list_reduction_impl<T, maximum_view_reducer<T>, optional>;
-    instantiate_overloads<max_, max_tsl_view_all_valid_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<max_, max_tsl_view_all_valid_family, string, date_t, date_time_t, timedelta_t>
         max_tsl_ordered_scalar_all_valid;
-    instantiate_overloads<max_, max_tsl_view_optional_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<max_, max_tsl_view_optional_family, string, date_t, date_time_t, timedelta_t>
         max_tsl_ordered_scalar_optional;
 
     template <typename T, InputValidity Validity>
@@ -1089,9 +1092,9 @@ struct max_reduction_overloads {
         time_series_list_reduction_default_impl<T, maximum_view_reducer<T>, InputValidity::all_valid>;
     template <typename T> using max_tsl_view_default_optional_family =
         time_series_list_reduction_default_impl<T, maximum_view_reducer<T>, optional>;
-    instantiate_overloads<max_, max_tsl_view_default_all_valid_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<max_, max_tsl_view_default_all_valid_family, string, date_t, date_time_t, timedelta_t>
         max_tsl_ordered_scalar_default_value_all_valid;
-    instantiate_overloads<max_, max_tsl_view_default_optional_family, string, date_time_t, timedelta_t>
+    instantiate_overloads<max_, max_tsl_view_default_optional_family, string, date_t, date_time_t, timedelta_t>
         max_tsl_ordered_scalar_default_value_optional;
 
     template <typename T>

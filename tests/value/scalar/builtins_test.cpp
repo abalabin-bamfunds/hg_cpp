@@ -1,4 +1,5 @@
 #include <hg/scalar/value.hpp>
+#include <hg/scalar/details/value_access.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -6,10 +7,31 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <ratio>
 #include <string>
 #include <type_traits>
 
 using namespace hg;
+
+namespace {
+
+using UnrepresentableDuration =
+    std::chrono::duration<i64, std::ratio<std::numeric_limits<std::intmax_t>::max()>>;
+
+static_assert(scalar_source<std::chrono::seconds>);
+static_assert(scalar_source<std::chrono::milliseconds>);
+static_assert(scalar_source<std::chrono::hours>);
+static_assert(scalar_source<std::chrono::duration<i64, std::ratio<1, 5>>>);
+static_assert(scalar_source<std::chrono::duration<char>>);
+static_assert(std::same_as<canonical_scalar_t<std::chrono::seconds>, timedelta_t>);
+static_assert(std::same_as<canonical_scalar_t<std::chrono::milliseconds>, timedelta_t>);
+static_assert(!scalar_source<std::chrono::duration<double>>);
+static_assert(!scalar_source<std::chrono::nanoseconds>);
+static_assert(!scalar_source<std::chrono::duration<i64, std::ratio<1, 3>>>);
+static_assert(!scalar_source<UnrepresentableDuration>);
+
+} // namespace
 
 TEST_CASE("built-in scalar aliases expose their C++ representations",
           "[feature:type-system][declaration:concrete][scalar:byte][scalar:i64][scalar:evaluation-time]"
@@ -18,11 +40,14 @@ TEST_CASE("built-in scalar aliases expose their C++ representations",
     STATIC_CHECK(std::same_as<i64, std::int64_t>);
     STATIC_CHECK(std::same_as<date_time_t, EvaluationTime>);
     STATIC_CHECK(std::same_as<timedelta_t, std::chrono::microseconds>);
+    STATIC_CHECK(std::same_as<date_t, std::chrono::sys_days>);
     STATIC_CHECK(std::same_as<symbol, util::symbol>);
     STATIC_CHECK(sizeof(Scalar<byte>) == 2 * sizeof(void *));
     STATIC_CHECK(sizeof(Scalar<timedelta_t>) == 2 * sizeof(void *));
     STATIC_CHECK(sizeof(ScalarValue<byte>) == 2 * sizeof(void *));
     STATIC_CHECK(sizeof(ScalarValue<timedelta_t>) == 2 * sizeof(void *));
+    STATIC_CHECK(sizeof(Scalar<date_t>) == 2 * sizeof(void *));
+    STATIC_CHECK(sizeof(ScalarValue<date_t>) == 2 * sizeof(void *));
 }
 
 TEST_CASE("built-in scalar aliases retain their semantic type identities",
@@ -32,6 +57,7 @@ TEST_CASE("built-in scalar aliases retain their semantic type identities",
     CHECK(&cpp_scalar_type<i64>() == &int64_type());
     CHECK(&cpp_scalar_type<date_time_t>() == &evaluation_time_type());
     CHECK(&cpp_scalar_type<timedelta_t>() == &timedelta_type());
+    CHECK(&cpp_scalar_type<date_t>() == &date_type());
     CHECK(&cpp_scalar_type<symbol>() == &symbol_type());
 }
 
@@ -51,6 +77,28 @@ TEST_CASE("built-in scalar types have diagnostic names",
     CHECK(integer_text == "i64");
     CHECK(date_time_text == "date_time_t");
     CHECK(timedelta_text == "timedelta_t");
+    auto date_text = std::string{};
+    date_type().format_name(date_text);
+    CHECK(date_text == "date_t");
+}
+
+TEST_CASE("date scalar values use inline storage, equality, and hashing",
+          "[feature:scalar-api][feature:scalar-storage][scalar:date][storage:inline]") {
+    const auto date = std::chrono::sys_days{std::chrono::year{2024} / std::chrono::February / std::chrono::day{29}};
+    const auto value = ScalarValue{date};
+    const auto equal = ScalarValue{date};
+    const auto different = ScalarValue{date + std::chrono::days{1}};
+    const auto &runtime_type = value.runtime_type();
+
+    STATIC_CHECK(details::inline_scalar_value<date_t>);
+    CHECK(value.view().value() == date);
+    CHECK(value == equal);
+    CHECK_FALSE(value == different);
+    CHECK(value.hash() == equal.hash());
+    CHECK(runtime_type.size() == sizeof(date_t));
+    CHECK(runtime_type.alignment() == alignof(date_t));
+    CHECK_FALSE(runtime_type.uses_variable_memory());
+    CHECK(runtime_type.supports_byte_copy_initialization());
 }
 
 TEST_CASE("byte scalar values use canonical storage, equality, and hashing",

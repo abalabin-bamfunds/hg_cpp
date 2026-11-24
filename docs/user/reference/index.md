@@ -17,7 +17,7 @@ errors; the guide provides complete task examples.
 
 - [Alphabetical index](library-index.md)
 - [Arithmetic, comparison, and conversion](library-numeric.md)
-- [Timestamps and durations](library-temporal.md)
+- [Dates, timestamps, and durations](library-temporal.md)
 - [Selection and validity](library-selection.md)
 - [Successive-update calculations](library-stateful.md)
 - [Time operators](library-time.md)

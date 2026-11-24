@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/evaluation_time.hpp>
+#include <hg/scalar/builtins.hpp>
 #include <hg/python/export.hpp>
 
 #include <nanobind/stl/chrono.h>
@@ -18,6 +19,7 @@ enum class TimestampReadResult { converted, rejected, error };
 // sets OverflowError in either mode.
 HG_PYTHON_API TimestampReadResult read_evaluation_time(
     nanobind::handle source, EvaluationTime &value, bool strict);
+HG_PYTHON_API TimestampReadResult read_date(nanobind::handle source, date_t &value, bool strict);
 HG_PYTHON_API TimestampReadResult read_timedelta(
     nanobind::handle source, std::chrono::microseconds &value, bool strict);
 

@@ -738,6 +738,14 @@ date_time_t read_python_date_time(nanobind::handle value, const PythonScalarConv
     return converted;
 }
 
+date_t read_python_date(nanobind::handle value, const PythonScalarConversions &) {
+    auto converted = date_t{};
+    if (read_date(value, converted, true) != TimestampReadResult::converted) {
+        nanobind::raise_python_error();
+    }
+    return converted;
+}
+
 timedelta_t read_python_timedelta(nanobind::handle value, const PythonScalarConversions &) {
     auto converted = std::chrono::microseconds{};
     if (read_timedelta(value, converted, true) != TimestampReadResult::converted) {
@@ -830,6 +838,9 @@ PythonDirectScalarConstructor direct_python_scalar_constructor(PythonToScalar co
     }
     if (conversion == &from_python_primitive<date_time_t, &read_python_date_time>) {
         return &construct_python_scalar<date_time_t, &read_python_date_time>;
+    }
+    if (conversion == &from_python_primitive<date_t, &read_python_date>) {
+        return &construct_python_scalar<date_t, &read_python_date>;
     }
     if (conversion == &from_python_primitive<timedelta_t, &read_python_timedelta>) {
         return &construct_python_scalar<timedelta_t, &read_python_timedelta>;
@@ -1210,6 +1221,21 @@ nanobind::object to_python_date_time(Scalar<> value, const PythonScalarConversio
     return nanobind::cast(unchecked_scalar_cast<date_time_t>(value).value());
 }
 
+nanobind::object to_python_date(Scalar<> value, const PythonScalarConversions &) {
+    const auto days = unchecked_scalar_cast<date_t>(value).value();
+    constexpr auto first_day = date_t{std::chrono::year{1} / std::chrono::January / std::chrono::day{1}};
+    constexpr auto last_day = date_t{std::chrono::year{9999} / std::chrono::December / std::chrono::day{31}};
+    if (days < first_day || days > last_day) {
+        PyErr_SetString(PyExc_OverflowError, "hgraph.date_t is outside the datetime.date range");
+        nanobind::raise_python_error();
+    }
+
+    const auto date = std::chrono::year_month_day{days};
+    const auto year = static_cast<int>(date.year());
+    const auto date_type = nanobind::module_::import_("datetime").attr("date");
+    return date_type(year, static_cast<unsigned>(date.month()), static_cast<unsigned>(date.day()));
+}
+
 nanobind::object to_python_timedelta(Scalar<> value, const PythonScalarConversions &) {
     const auto count = unchecked_scalar_cast<timedelta_t>(value).value().count();
     constexpr auto microseconds_per_day = std::int64_t{86'400'000'000};
@@ -1569,6 +1595,7 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
     add_from_python(bool_type(), &from_python_primitive<bool, &read_python_bool>);
     add_from_python(int64_type(), &from_python_primitive<i64, &read_python_i64>);
     add_from_python(double_type(), &from_python_primitive<double, &read_python_double>);
+    add_from_python(date_type(), &from_python_primitive<date_t, &read_python_date>);
     add_from_python(evaluation_time_type(), &from_python_primitive<date_time_t, &read_python_date_time>);
     add_from_python(timedelta_type(), &from_python_primitive<timedelta_t, &read_python_timedelta>);
     add_from_python(string_type(), &from_python_string);
@@ -1585,6 +1612,7 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
     add_to_python(bool_type(), &to_python_bool);
     add_to_python(int64_type(), &to_python_i64);
     add_to_python(double_type(), &to_python_double);
+    add_to_python(date_type(), &to_python_date);
     add_to_python(evaluation_time_type(), &to_python_date_time);
     add_to_python(timedelta_type(), &to_python_timedelta);
     add_to_python(string_type(), &to_python_string);
@@ -1603,6 +1631,7 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
     add_python_builtin(builtins.attr("bytes"), bytes_type());
     add_python_builtin(builtins.attr("memoryview"), bytes_type());
     const auto datetime = nanobind::module_::import_("datetime");
+    add_python_builtin(datetime.attr("date"), date_type());
     add_python_builtin(datetime.attr("datetime"), evaluation_time_type());
     add_python_builtin(datetime.attr("timedelta"), timedelta_type());
 }

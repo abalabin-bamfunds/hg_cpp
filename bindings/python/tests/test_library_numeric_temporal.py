@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import math
 
 import hgraph as hg
@@ -169,3 +169,92 @@ def test_date_time_and_timedelta_attributes_are_available_to_python_graphs():
         hg.run_graph(missing_date_field, [datetime(2024, 1, 1)])
     with pytest.raises(ValueError):
         hg.run_graph(missing_duration_field, [timedelta(days=1)])
+
+
+def test_date_is_distinct_from_datetime_and_exposes_calendar_attributes():
+    @hg.graph
+    def identity(value: hg.TS[date]) -> hg.TS[date]:
+        return value
+
+    @hg.graph
+    def weekday(value: hg.TS[date]) -> hg.TS[int]:
+        return hg.operators.getattr(value, hg.symbol("weekday"))
+
+    dates = [date(2024, 2, 29), date(1969, 12, 31)]
+    assert hg.run_graph(identity, dates) == dates
+    assert hg.run_graph(weekday, dates) == [3, 2]
+
+    with pytest.raises(TypeError, match="expected datetime.date"):
+        hg.run_graph(identity, [datetime(2024, 2, 29)])
+
+
+def test_date_convert_parses_iso_values_and_converts_to_datetime_and_text():
+    @hg.graph
+    def parse_date(value: hg.TS[str]) -> hg.TS[date]:
+        return hg.operators.convert[hg.TS[date]](value)
+
+    @hg.graph
+    def parse_timestamp(value: hg.TS[str]) -> hg.TS[datetime]:
+        return hg.operators.convert[hg.TS[datetime]](value)
+
+    @hg.graph
+    def date_to_datetime(value: hg.TS[date]) -> hg.TS[datetime]:
+        return hg.operators.convert[hg.TS[datetime]](value)
+
+    @hg.graph
+    def date_to_string(value: hg.TS[date]) -> hg.TS[str]:
+        return hg.operators.convert[hg.TS[str]](value)
+
+    assert hg.run_graph(parse_date, ["2024-02-29", "1969-12-31"]) == [date(2024, 2, 29), date(1969, 12, 31)]
+    assert hg.run_graph(parse_timestamp, ["2024-03-01T00:30:00.125+01:00", "1969-12-31"]) == [
+        datetime(2024, 2, 29, 23, 30, 0, 125000),
+        datetime(1969, 12, 31),
+    ]
+    assert hg.run_graph(date_to_datetime, [date(2024, 2, 29)]) == [datetime(2024, 2, 29)]
+    assert hg.run_graph(date_to_string, [date(2024, 2, 29)]) == ["2024-02-29"]
+
+    with pytest.raises(ValueError):
+        hg.run_graph(parse_date, ["2023-02-29"])
+
+
+def test_date_arithmetic_and_temporal_combine_support_python_values():
+    @hg.graph
+    def add_duration(value: hg.TS[date], duration: hg.TS[timedelta]) -> hg.TS[date]:
+        return value + duration
+
+    @hg.graph
+    def combine_date(year: hg.TS[int], month: hg.TS[int], day: hg.TS[int]) -> hg.TS[date]:
+        return hg.operators.combine[hg.TS[date]](year=year, month=month, day=day)
+
+    @hg.graph
+    def combine_duration(days: hg.TS[int], seconds: hg.TS[int]) -> hg.TS[timedelta]:
+        return hg.operators.combine[hg.TS[timedelta]](days=days, seconds=seconds)
+
+    assert hg.run_graph(add_duration, [date(2024, 3, 1), date(2024, 3, 1)],
+                        [timedelta(hours=23), timedelta(microseconds=-1)]) == [
+        date(2024, 3, 1),
+        date(2024, 2, 29),
+    ]
+    assert hg.run_graph(combine_date, [2024], [2], [29]) == [date(2024, 2, 29)]
+    assert hg.run_graph(combine_duration, [1], [2]) == [timedelta(days=1, seconds=2)]
+
+
+def test_optional_duration_components_preserve_invalidity_and_do_not_start_with_zero():
+    @hg.graph
+    def combine_optional(seconds: hg.TS[int]) -> hg.TS[timedelta]:
+        return hg.operators.combine[hg.TS[timedelta]](seconds=hg.opt(seconds))
+
+    assert hg.run_graph(combine_optional, [hg.INVALID, 2, hg.INVALID]) == [
+        None,
+        timedelta(seconds=2),
+        timedelta(0),
+    ]
+
+
+def test_date_output_rejects_values_outside_python_date_range():
+    @hg.graph
+    def next_day(value: hg.TS[date]) -> hg.TS[date]:
+        return value + timedelta(days=1)
+
+    with pytest.raises(OverflowError, match="outside the datetime.date range"):
+        hg.run_graph(next_day, [date(9999, 12, 31)])

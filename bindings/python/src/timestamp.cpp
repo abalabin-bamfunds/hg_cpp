@@ -25,6 +25,7 @@ Object interned_name(const char *name) {
 }
 
 struct TimestampMetadata {
+    Object date_type;
     Object datetime_type;
     Object timedelta_type;
     Object year;
@@ -41,6 +42,7 @@ struct TimestampMetadata {
 
     TimestampMetadata() {
         const auto module = nanobind::module_::import_("datetime");
+        date_type = Object{module.attr("date")};
         datetime_type = Object{module.attr("datetime")};
         timedelta_type = Object{module.attr("timedelta")};
         year = interned_name("year");
@@ -131,6 +133,37 @@ TimestampReadResult read_evaluation_time(nanobind::handle source, EvaluationTime
 
     value = EvaluationTime{sys_days{date}} + hours{parts[3]} + minutes{parts[4]} + seconds{parts[5]} +
             microseconds{parts[6]};
+    return TimestampReadResult::converted;
+}
+
+TimestampReadResult read_date(nanobind::handle source, date_t &value, bool strict) {
+    const auto &cached = metadata();
+    auto *date_type = reinterpret_cast<PyTypeObject *>(cached.date_type.get().ptr());
+    auto *datetime_type = reinterpret_cast<PyTypeObject *>(cached.datetime_type.get().ptr());
+    if (PyType_IsSubtype(Py_TYPE(source.ptr()), date_type) == 0 ||
+        PyType_IsSubtype(Py_TYPE(source.ptr()), datetime_type) != 0) {
+        return rejected_value(strict, "expected datetime.date for hgraph.date_t");
+    }
+
+    std::int64_t parts[3];
+    const std::array names{&cached.year, &cached.month, &cached.day};
+    for (std::size_t index = 0; index < std::size(parts); ++index) {
+        if (!integer_attribute(source, *names[index], parts[index])) {
+            return TimestampReadResult::error;
+        }
+    }
+    if (parts[0] < 1 || parts[0] > 9999 || parts[1] < 1 || parts[1] > 12 || parts[2] < 1 || parts[2] > 31) {
+        return rejected_value(strict, "expected a valid datetime.date for hgraph.date_t");
+    }
+
+    using namespace std::chrono;
+    const auto date = year{static_cast<int>(parts[0])} / month{static_cast<unsigned>(parts[1])} /
+                      day{static_cast<unsigned>(parts[2])};
+    if (!date.ok()) {
+        return rejected_value(strict, "expected a valid datetime.date for hgraph.date_t");
+    }
+
+    value = sys_days{date};
     return TimestampReadResult::converted;
 }
 

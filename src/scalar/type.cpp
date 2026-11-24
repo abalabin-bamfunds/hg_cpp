@@ -43,6 +43,8 @@ template <typename T> class CppScalarType final : public CppScalarTypeBase<T> {
             result += "float";
         } else if constexpr (std::same_as<T, double>) {
             result += "double";
+        } else if constexpr (std::same_as<T, date_t>) {
+            result += "date_t";
         } else if constexpr (std::same_as<T, date_time_t>) {
             result += "date_time_t";
         } else if constexpr (std::same_as<T, timedelta_t>) {
@@ -97,6 +99,10 @@ const ScalarType &double_type() noexcept {
     return registered_cpp_scalar_type<double>();
 }
 
+const ScalarType &date_type() noexcept {
+    return registered_cpp_scalar_type<date_t>();
+}
+
 const ScalarType &evaluation_time_type() noexcept {
     return registered_cpp_scalar_type<date_time_t>();
 }
@@ -143,6 +149,10 @@ const ScalarType &scalar_type_traits<double>::type() noexcept {
 
 const ScalarType &scalar_type_traits<date_time_t>::type() noexcept {
     return evaluation_time_type();
+}
+
+const ScalarType &scalar_type_traits<date_t>::type() noexcept {
+    return date_type();
 }
 
 const ScalarType &scalar_type_traits<timedelta_t>::type() noexcept {

@@ -10,6 +10,7 @@ template const ScalarRuntimeType &cpp_scalar_runtime_type<int>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<i64>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<float>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<double>();
+template const ScalarRuntimeType &cpp_scalar_runtime_type<date_t>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<date_time_t>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<timedelta_t>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<string>();

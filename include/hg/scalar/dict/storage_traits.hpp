@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hg/scalar/canonical.hpp>
 #include <hg/scalar/details/collection_storage.hpp>
 #include <hg/scalar/details/handle_traits.hpp>
 #include <hg/scalar/details/value_access.hpp>
@@ -88,6 +89,9 @@ template <typename K, typename V> struct scalar_storage_traits<Dict<K, V>> {
                     if constexpr (details::scalar_data_source<KeySource>) {
                         details::scalar_data(source).copy_construct(stored, runtime_type.key_runtime_type(),
                                                                     item_memory);
+                    } else if constexpr (scalar_source_for<K, decltype(source)>) {
+                        KeyTraits::construct(static_cast<typename KeyTraits::stored_type *>(stored),
+                                             scalar_source_value<K>(source), item_memory);
                     } else {
                         KeyTraits::construct(static_cast<typename KeyTraits::stored_type *>(stored), source,
                                              item_memory);
@@ -98,6 +102,9 @@ template <typename K, typename V> struct scalar_storage_traits<Dict<K, V>> {
                     if constexpr (details::scalar_data_source<MappedSource>) {
                         details::scalar_data(source).copy_construct(stored, runtime_type.mapped_runtime_type(),
                                                                     item_memory);
+                    } else if constexpr (scalar_source_for<V, decltype(source)>) {
+                        ValueTraits::construct(static_cast<typename ValueTraits::stored_type *>(stored),
+                                               scalar_source_value<V>(source), item_memory);
                     } else {
                         ValueTraits::construct(static_cast<typename ValueTraits::stored_type *>(stored), source,
                                                item_memory);
@@ -130,6 +137,9 @@ template <typename K, typename V> struct scalar_storage_traits<Dict<K, V>> {
                 const auto &source = *static_cast<const Context *>(opaque_context)->key;
                 if constexpr (details::scalar_data_source<Key>) {
                     details::scalar_data(source).copy_construct(stored, key_runtime_type, item_memory);
+                } else if constexpr (scalar_source_for<K, decltype(source)>) {
+                    KeyTraits::construct(static_cast<typename KeyTraits::stored_type *>(stored),
+                                         scalar_source_value<K>(source), item_memory);
                 } else {
                     KeyTraits::construct(static_cast<typename KeyTraits::stored_type *>(stored), source, item_memory);
                 }
@@ -139,6 +149,9 @@ template <typename K, typename V> struct scalar_storage_traits<Dict<K, V>> {
                 const auto &source = *static_cast<const Context *>(opaque_context)->mapped;
                 if constexpr (details::scalar_data_source<Mapped>) {
                     details::scalar_data(source).copy_construct(stored, mapped_runtime_type, item_memory);
+                } else if constexpr (scalar_source_for<V, decltype(source)>) {
+                    ValueTraits::construct(static_cast<typename ValueTraits::stored_type *>(stored),
+                                           scalar_source_value<V>(source), item_memory);
                 } else {
                     ValueTraits::construct(static_cast<typename ValueTraits::stored_type *>(stored), source,
                                            item_memory);

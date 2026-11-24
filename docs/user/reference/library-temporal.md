@@ -1,13 +1,57 @@
-# Timestamps and durations
+# Dates, timestamps, and durations
 
-When a calculation needs a deadline, an elapsed amount, or a calendar field, use
-timestamp and duration values with ordinary graph operators. They update with their
+When a calculation needs a calendar date, a deadline, or an elapsed amount, use
+date, timestamp, and duration values with ordinary graph operators. They update with their
 inputs just like numbers. To schedule graph evaluation or delay events, use the
 [time operators](library-time.md) instead.
 
-Python uses `datetime.datetime` and `datetime.timedelta`. C++ uses `date_time_t`
+Python uses `datetime.date`, `datetime.datetime`, and `datetime.timedelta`. C++ uses
+`date_t` (`std::chrono::sys_days`), `date_time_t`
 (a microsecond-resolution `std::chrono::sys_time`) and `timedelta_t`
 (`std::chrono::microseconds`). Python datetimes represent timezone-naive UTC values.
+
+## Calendar dates
+
+Use `date_t` or Python `datetime.date` when a value has a calendar day without a
+time of day. Dates support equality, ordering, hashing, and collection keys.
+Dates and timestamps are distinct scalar types; use `convert` to cross that boundary.
+
+Adding or subtracting a duration shifts a date by the duration's normalized
+whole-day component, following Python. Adding `23h` leaves the date unchanged;
+adding `-1us` moves it back one day. Subtracting `-1us` moves it forward one day.
+Subtracting two dates returns their difference as a duration.
+
+Use `combine[TS[date]](year=year, month=month, day=day)` to construct a date
+from changing calendar fields. C++ spells the result `TS<date_t>` and uses named
+arguments such as `"year"_n = year`. All three fields are required, and an invalid
+calendar combination raises an error. Construction accepts years 1 through 9999.
+Calendar field extraction uses the same
+`getattr` interface as timestamps: `year`, `month`, `day`, `weekday`, and
+`isoweekday`.
+
+## Temporal conversion
+
+Use `convert` with an explicit result type to parse text or change the temporal
+representation. Python uses `convert[TS[date]](value)`; C++ uses
+`convert[type<TS<date_t>>](value)`.
+
+| Source | Result | Behavior |
+| --- | --- | --- |
+| Date | Timestamp | Midnight UTC on that date |
+| Timestamp | Date | Its UTC calendar date |
+| String or symbol | Date | Parse `YYYY-MM-DD` |
+| String or symbol | Timestamp | Parse an ISO date, optionally followed by a time |
+| Date | String or symbol | ISO `YYYY-MM-DD` text |
+
+Timestamp text accepts `YYYY-MM-DD`, or
+`YYYY-MM-DDTHH:MM:SS` with an optional fraction of one to six decimal digits.
+A space can replace `T`. A time can end in `Z` or a numeric offset `+HH:MM` or
+`-HH:MM`; parsing normalizes the result to UTC. Without a time, the result is
+midnight. Without an offset, the time is UTC.
+
+Invalid calendar dates, malformed text, and unrepresentable results raise an
+error. These parsing rules describe the supported ISO forms; they do not use
+the machine's locale or timezone. Date text uses years 1 through 9999.
 
 ## Timestamp arithmetic
 
@@ -95,6 +139,29 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 Timestamp and duration addition and subtraction wrap at the underlying integer
 width. Comparisons require matching temporal types. Duration negation and `abs`
 are supported; the minimum representable duration remains unchanged by either.
+
+## Duration construction
+
+Use `combine[TS[timedelta]]` to construct a duration from named integer components:
+`weeks`, `days`, `hours`, `minutes`, `seconds`, `milliseconds`, and `microseconds`.
+Components can be scalars or time series. Omitted components contribute zero.
+C++ uses `combine[type<TS<timedelta_t>>]` with named arguments.
+
+Supplied inputs require validity by default. Mark a component with `opt()` to
+use zero while it is invalid. Input changes schedule calculation; marking an
+input optional does not request an initial zero tick.
+Required components propagate their weakest guarantee; an optional component
+makes the result ordinary. Scalar-only construction produces a const result.
+Each scaled component and the accumulated total must fit signed 64-bit
+microseconds; an overflow raises an error.
+
+```python
+combine[TS[timedelta]](hours=hours, minutes=opt(minutes))
+```
+
+```cpp
+combine[type<TS<timedelta_t>>]("hours"_n = hours, "minutes"_n = opt(minutes));
+```
 
 ## Scaling and comparing durations
 
@@ -288,6 +355,8 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 
 | Value | Fields | Result |
 | --- | --- | --- |
+| Date | `year`, `month`, `day` | `i64` component |
+| Date | `weekday`, `isoweekday` | `i64`; Monday is 0 or 1 respectively |
 | Timestamp | `year`, `month`, `day`, `hour`, `minute`, `second`, `microsecond` | `i64` component |
 | Timestamp | `weekday`, `isoweekday` | `i64`; Monday is 0 or 1 respectively |
 | Duration | `days`, `seconds`, `microseconds` | Normalized `i64` component |
@@ -297,6 +366,7 @@ Duration components match Python's normalization: `-1us` has `days=-1`,
 `seconds=86399`, and `microseconds=999999`. `seconds` is the remainder within a day;
 `total_seconds` includes the days and fractional seconds.
 
-Calendar fields raise `out_of_range` when the timestamp's year is outside
-`std::chrono::year_month_day`'s range. Time-of-day and weekday fields support the
-full `date_time_t` representation. An unsupported field is a wiring error.
+Calendar fields raise `out_of_range` when the date or timestamp is outside
+`std::chrono::year_month_day`'s range. Weekday fields support the full date and
+timestamp representations; time-of-day fields support the full timestamp
+representation. An unsupported field is a wiring error.
