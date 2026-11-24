@@ -178,3 +178,7 @@ const auto registered = [] {
 
 } // namespace
 } // namespace hg::operators
+
+extern "C" bool hg_library_registration_anchor() noexcept {
+    return hg::operators::registered;
+}

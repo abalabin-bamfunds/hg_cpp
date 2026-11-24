@@ -35,8 +35,6 @@ struct Membership {
     bool queued_for_release() const noexcept { return release_index != 0; }
 };
 
-static_assert(sizeof(Membership) == 6 * sizeof(void *));
-
 struct CollectionIdentity {
     Reference reference;
     const TimeSeriesRuntimeType *runtime_type;

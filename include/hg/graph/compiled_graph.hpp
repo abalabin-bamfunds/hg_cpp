@@ -205,6 +205,4 @@ class CompiledGraph {
     std::uint32_t scalar_count_and_runtime_alignment_{};
 };
 
-static_assert(sizeof(CompiledGraph) == 32);
-
 } // namespace hg

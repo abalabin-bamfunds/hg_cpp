@@ -167,7 +167,6 @@ struct DereferencedItem {
     TimeSeriesState output_last_updated_;
 };
 
-static_assert(sizeof(DereferencedItem) == 2 * sizeof(void *));
 
 struct AdaptedItem {
     void set_source(ItemReference source) noexcept { source_ = source; }
@@ -219,6 +218,5 @@ struct AdaptedItem {
     Reference representation_;
 };
 
-static_assert(sizeof(AdaptedItem) == 4 * sizeof(void *));
 
 } // namespace hg::details

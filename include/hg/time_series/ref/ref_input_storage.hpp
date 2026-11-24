@@ -8,7 +8,8 @@
 
 namespace hg {
 
-struct DeferredReferenceInputState {
+// ReferenceInputStorage uses the low three pointer bits while this state is deferred.
+struct alignas(8) DeferredReferenceInputState {
     Reference reference{};
     TimeSeriesState last_updated{};
 };
@@ -90,12 +91,10 @@ struct ReferenceInputStorage {
     std::uintptr_t bits_{};
 };
 
-static_assert(sizeof(DeferredReferenceInputState) == 2 * sizeof(void *));
 static_assert(std::is_trivially_copyable_v<DeferredReferenceInputState>);
 static_assert(sizeof(ReferenceInputStorage) == sizeof(void *));
-static_assert(alignof(ReferenceInputStorage) >= 4);
+static_assert(alignof(DeferredReferenceInputState) >= 8);
 static_assert(std::is_trivially_copyable_v<ReferenceInputStorage>);
 static_assert(sizeof(Reference) == sizeof(std::uintptr_t));
-static_assert(alignof(ReferenceInputStorage) >= 8);
 
 } // namespace hg

@@ -14,8 +14,14 @@ elseif(NOT TARGET hg::hg)
     find_package(hg CONFIG REQUIRED)
 endif()
 
+if(EMSCRIPTEN)
+    set(frame_library_type STATIC)
+else()
+    set(frame_library_type SHARED)
+endif()
+
 add_library(
-    hg_frame SHARED
+    hg_frame ${frame_library_type}
     src/aggregation_count.cpp
     src/aggregation_statistics.cpp
     src/aggregation_sum.cpp
@@ -40,6 +46,7 @@ add_library(
     src/reduction.cpp
     src/reference_sample.cpp
     src/tick_capture.cpp
+    src/tick_reader.cpp
     src/queue_operations.cpp
     src/with_columns.cpp
     src/collection.cpp
@@ -50,7 +57,10 @@ add_library(hg::frame ALIAS hg_frame)
 target_compile_features(hg_frame PUBLIC cxx_std_23)
 target_link_libraries(hg_frame PUBLIC hg::hg hg::library)
 target_compile_definitions(hg_frame PRIVATE HG_FRAME_BUILDING_LIBRARY)
-set_target_properties(hg_frame PROPERTIES CXX_EXTENSIONS OFF WINDOWS_EXPORT_ALL_SYMBOLS ON)
+set_target_properties(hg_frame PROPERTIES CXX_EXTENSIONS OFF)
+if(NOT EMSCRIPTEN)
+    set_target_properties(hg_frame PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+endif()
 target_include_directories(
     hg_frame
     PUBLIC

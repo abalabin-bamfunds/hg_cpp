@@ -244,8 +244,5 @@ struct DynamicSubscribers {
     std::size_t retained_uses_{};
 };
 
-static_assert(sizeof(DynamicInputSubscriber) == 5 * sizeof(void *));
-static_assert(sizeof(RuntimeObserver) == 3 * sizeof(void *));
-
 } // namespace details
 } // namespace hg

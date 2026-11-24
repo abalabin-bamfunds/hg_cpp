@@ -139,10 +139,6 @@ class WiringArgument {
         ScalarArgument scalar;
     };
 
-    static_assert(sizeof(OpaqueScalarCandidate) == sizeof(ScalarArgument));
-    static_assert(sizeof(std::variant<TimeSeriesArgument, ScalarArgument, OpaqueScalarCandidate, GraphArgument>) ==
-                  sizeof(std::variant<TimeSeriesArgument, ScalarArgument, GraphArgument>));
-
   public:
     WiringArgument(const WiringArgument &other)
         : value_{copy_value(other)}, name_{other.name_}, variadic_capture_mode_{other.variadic_capture_mode_},

@@ -30,8 +30,8 @@ history and are marked `superseded`.
 | Time series | [Types](design/time-series-types.md), [TSW](design/time-series-window.md), [validity](design/time-series-validity.md), [references](design/time-series-references.md), [providers](design/time-series-providers.md), [dictionary layout](design/tsd-layout.md) |
 | Nested graphs | [Boundaries and lifecycle](design/nested-graphs.md), [map](design/map.md), [reduce](design/reduce.md), [mesh](design/mesh.md), [switch](design/switch.md) |
 | Shared state and services | [Global state](design/global-state.md), [services](design/services.md), [protocol framing](design/protocol-framing.md) |
-| Authoring integration | [Python](design/python.md), [library contracts](design/library.md) |
-| Extensions | [Grouped frame aggregation](design/frame-group-by.md), [pivots](design/frame-pivot.md), [frame storage and operations](../../extensions/frame/docs/design/index.md) |
+| Authoring integration | [Python](design/python.md), [library contracts](design/library.md), [experimental browser extension](design/browser.md) |
+| Extensions | [Grouped frame aggregation](design/frame-group-by.md), [pivots](design/frame-pivot.md), [frame storage and operations](../../extensions/frame/docs/design/index.md), [browser frame bridge](../../extensions/browser_frame/README.md) |
 
 ## Contributor guidance
 

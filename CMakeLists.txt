@@ -13,14 +13,21 @@ include(GNUInstallDirs)
 
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
-find_package(Threads REQUIRED)
-find_package(ICU REQUIRED COMPONENTS uc i18n)
+option(HG_BUILD_LIBRARY "Build and install the HG standard library" ON)
+if(HG_BUILD_LIBRARY AND NOT EMSCRIPTEN)
+    find_package(ICU REQUIRED COMPONENTS uc i18n)
+endif()
+set(HG_WASM_ICU_DATA_FILE "" CACHE FILEPATH "Full ICU data package matching the Emscripten ICU port")
 
 option(HG_BUNDLE_FMT "Build and install fmt into the package prefix" OFF)
 if(HG_BUNDLE_FMT)
     set(FMT_INSTALL ON CACHE BOOL "Install fmt with HG" FORCE)
     set(_hg_build_shared_libs "${BUILD_SHARED_LIBS}")
-    set(BUILD_SHARED_LIBS ON)
+    if(EMSCRIPTEN)
+        set(BUILD_SHARED_LIBS OFF)
+    else()
+        set(BUILD_SHARED_LIBS ON)
+    endif()
     FetchContent_Declare(
         fmt
         GIT_REPOSITORY https://github.com/fmtlib/fmt.git
@@ -29,9 +36,11 @@ if(HG_BUNDLE_FMT)
     )
     FetchContent_MakeAvailable(fmt)
     set(BUILD_SHARED_LIBS "${_hg_build_shared_libs}")
-    get_target_property(fmt_type fmt TYPE)
-    if(NOT fmt_type STREQUAL "SHARED_LIBRARY")
-        message(FATAL_ERROR "HG_BUNDLE_FMT requires fmt to be built as a shared library")
+    if(NOT EMSCRIPTEN)
+        get_target_property(fmt_type fmt TYPE)
+        if(NOT fmt_type STREQUAL "SHARED_LIBRARY")
+            message(FATAL_ERROR "HG_BUNDLE_FMT requires fmt to be built as a shared library")
+        endif()
     endif()
 else()
     find_package(fmt CONFIG REQUIRED)
@@ -60,15 +69,26 @@ set(HG_PGO_PROFILE_DIR "${PROJECT_BINARY_DIR}/pgo-data" CACHE PATH "GCC PGO prof
 
 include(cmake/BuildOptimizations.cmake)
 
-set(QUILL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(QUILL_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(QUILL_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+if(EMSCRIPTEN)
+    if(HG_BUILD_PYTHON OR HG_BUILD_BENCHMARKS OR HG_BUILD_WEB OR HG_BUILD_ADAPTORS)
+        message(FATAL_ERROR "The Emscripten build supports the HG core and standard library targets only")
+    endif()
+else()
+    find_package(Threads REQUIRED)
+    if(BUILD_TESTING AND NOT HG_BUILD_LIBRARY)
+        message(FATAL_ERROR "BUILD_TESTING requires HG_BUILD_LIBRARY")
+    endif()
+    set(QUILL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(QUILL_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(QUILL_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+endif()
 
 FetchContent_Declare(
     tpack
     GIT_REPOSITORY https://github.com/uentity/tpack.git
     GIT_TAG v0.3.4
     GIT_SHALLOW TRUE
+    OVERRIDE_FIND_PACKAGE
 )
 FetchContent_MakeAvailable(tpack)
 
@@ -80,22 +100,22 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(ddvisitor)
 
-FetchContent_Declare(
-    quill
-    GIT_REPOSITORY https://github.com/odygrd/quill.git
-    GIT_TAG v13.1.0
-    GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(quill)
+if(NOT EMSCRIPTEN)
+    FetchContent_Declare(
+        quill
+        GIT_REPOSITORY https://github.com/odygrd/quill.git
+        GIT_TAG v13.1.0
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(quill)
+endif()
 
-add_library(
-    hg SHARED
+set(hg_sources
     src/compiled_graph.cpp
     src/context.cpp
     src/evaluation_profile.cpp
     src/evaluation_profiler.cpp
     src/global_state.cpp
-    src/logging.cpp
     src/graph_instance_id.cpp
     src/graph_argument.cpp
     src/graph_run.cpp
@@ -227,12 +247,30 @@ add_library(
     src/wired_output.cpp
     src/wiring_template.cpp
 )
+if(EMSCRIPTEN)
+    list(APPEND hg_sources src/logging_disabled.cpp)
+else()
+    list(APPEND hg_sources src/logging.cpp)
+endif()
+
+if(EMSCRIPTEN)
+    add_library(hg STATIC ${hg_sources})
+else()
+    add_library(hg SHARED ${hg_sources})
+endif()
 add_library(hg::hg ALIAS hg)
 
 target_compile_features(hg PUBLIC cxx_std_23)
 target_compile_options(hg PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
-target_compile_definitions(hg PRIVATE HG_BUILDING_ENGINE HG_VERSION="${PROJECT_VERSION}" QUILL_DLL_EXPORT)
-target_link_libraries(hg PUBLIC ddv::ddvisitor fmt::fmt PRIVATE quill::quill Threads::Threads)
+target_compile_definitions(hg PRIVATE HG_BUILDING_ENGINE HG_VERSION="${PROJECT_VERSION}")
+if(EMSCRIPTEN)
+    target_link_libraries(hg PUBLIC ddv::ddvisitor fmt::fmt-header-only)
+    target_compile_options(hg PUBLIC -fwasm-exceptions)
+    target_link_options(hg INTERFACE -fwasm-exceptions)
+else()
+    target_compile_definitions(hg PRIVATE QUILL_DLL_EXPORT)
+    target_link_libraries(hg PUBLIC ddv::ddvisitor fmt::fmt PRIVATE quill::quill Threads::Threads)
+endif()
 target_include_directories(
     hg
     PUBLIC
@@ -250,67 +288,139 @@ set_target_properties(
         SOVERSION ${PROJECT_VERSION_MAJOR}
 )
 
-add_library(
-    hg_library SHARED
-    src/library/logical.cpp
-    src/library/numeric.cpp
-    src/library/temporal.cpp
-    src/library/conversion.cpp
-    src/library/tick_serialization.cpp
-    src/library/protocol_framing.cpp
-    src/library/protocol.cpp
-    src/library/remote_service.cpp
-    src/library/remote_service_discovery.cpp
-    src/library/remote_transports.cpp
-    src/library/in_process_transport.cpp
-    src/library/in_process_transport_graph.cpp
-    src/library/collect.cpp
-    src/library/emit.cpp
-    src/library/operators.cpp
-    src/library/graph_utilities.cpp
-    src/library/range.cpp
-    src/library/filter_by.cpp
-    src/library/collection.cpp
-    src/library/tss.cpp
-    src/library/tsd_transform.cpp
-    src/library/string.cpp
-    src/library/string_regex.cpp
-    src/library/string_collection.cpp
-    src/library/string_format.cpp
-    src/library/stream.cpp
-    src/library/buffering.cpp
-    src/library/merge.cpp
-    src/library/analytical.cpp
-    src/library/random.cpp
-    src/library/timed.cpp
-    src/library/window.cpp
-    src/library/running.cpp
-    src/library/collection_reduction.cpp
-    src/library/log.cpp
-)
-add_library(hg::library ALIAS hg_library)
+if(HG_BUILD_LIBRARY)
+    set(hg_library_sources
+        src/library/logical.cpp
+        src/library/numeric.cpp
+        src/library/temporal.cpp
+        src/library/conversion.cpp
+        src/library/tick_serialization.cpp
+        src/library/protocol_framing.cpp
+        src/library/protocol.cpp
+        src/library/remote_service.cpp
+        src/library/remote_service_discovery.cpp
+        src/library/remote_transports.cpp
+        src/library/in_process_transport.cpp
+        src/library/in_process_transport_graph.cpp
+        src/library/collect.cpp
+        src/library/emit.cpp
+        src/library/operators.cpp
+        src/library/graph_utilities.cpp
+        src/library/range.cpp
+        src/library/filter_by.cpp
+        src/library/collection.cpp
+        src/library/tss.cpp
+        src/library/tsd_transform.cpp
+        src/library/string.cpp
+        src/library/string_regex.cpp
+        src/library/string_collection.cpp
+        src/library/string_format.cpp
+        src/library/stream.cpp
+        src/library/buffering.cpp
+        src/library/merge.cpp
+        src/library/analytical.cpp
+        src/library/random.cpp
+        src/library/timed.cpp
+        src/library/window.cpp
+        src/library/running.cpp
+        src/library/collection_reduction.cpp
+        src/library/log.cpp
+    )
 
-target_compile_features(hg_library PUBLIC cxx_std_23)
-target_compile_definitions(hg_library PRIVATE HG_BUILDING_LIBRARY)
-target_link_libraries(hg_library PUBLIC hg::hg PRIVATE ICU::uc ICU::i18n fmt::fmt)
-target_include_directories(
-    hg_library
-    PUBLIC
-        $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-)
+    if(EMSCRIPTEN)
+        get_filename_component(_emscripten_root "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        set(_emscripten_icu_port "${_emscripten_root}/tools/ports/icu.py")
+        if(NOT EXISTS "${_emscripten_icu_port}")
+            message(FATAL_ERROR "Could not locate the Emscripten ICU port at ${_emscripten_icu_port}")
+        endif()
+        file(READ "${_emscripten_icu_port}" _emscripten_icu_port_source)
+        string(REGEX MATCH "VERSION = '([0-9]+)_[0-9]+'" _emscripten_icu_version_match
+               "${_emscripten_icu_port_source}")
+        if(NOT _emscripten_icu_version_match)
+            message(FATAL_ERROR "Could not read the ICU version from ${_emscripten_icu_port}")
+        endif()
+        set(_emscripten_icu_major "${CMAKE_MATCH_1}")
+        set(_emscripten_icu_data_name "icudt${_emscripten_icu_major}l.dat")
+        if(NOT HG_WASM_ICU_DATA_FILE)
+            execute_process(
+                COMMAND "${_emscripten_root}/em-config" CACHE
+                RESULT_VARIABLE _em_config_result
+                OUTPUT_VARIABLE _em_cache_dir
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+            )
+            if(_em_config_result EQUAL 0)
+                set(_emscripten_icu_cache_data
+                    "${_em_cache_dir}/ports/icu/icu/source/data/in/${_emscripten_icu_data_name}")
+                if(EXISTS "${_emscripten_icu_cache_data}")
+                    set(HG_WASM_ICU_DATA_FILE "${_emscripten_icu_cache_data}" CACHE FILEPATH
+                        "Full ICU data package matching the Emscripten ICU port" FORCE)
+                endif()
+            endif()
+        endif()
+        if(NOT EXISTS "${HG_WASM_ICU_DATA_FILE}")
+            message(FATAL_ERROR
+                "HG_BUILD_LIBRARY with Emscripten requires the matching full ICU data file "
+                "${_emscripten_icu_data_name}. Set HG_WASM_ICU_DATA_FILE to that file."
+            )
+        endif()
+        get_filename_component(_icu_data_name "${HG_WASM_ICU_DATA_FILE}" NAME)
+        if(NOT _icu_data_name STREQUAL _emscripten_icu_data_name)
+            message(FATAL_ERROR
+                "HG_WASM_ICU_DATA_FILE must be ${_emscripten_icu_data_name} for the "
+                "Emscripten ICU port, got ${_icu_data_name}"
+            )
+        endif()
+        file(TO_CMAKE_PATH "${HG_WASM_ICU_DATA_FILE}" ICU_DATA_FILE_ASM_PATH)
+        string(REPLACE "\\" "\\\\" ICU_DATA_FILE_ASM_PATH "${ICU_DATA_FILE_ASM_PATH}")
+        string(REPLACE "\"" "\\\"" ICU_DATA_FILE_ASM_PATH "${ICU_DATA_FILE_ASM_PATH}")
+        set(ICU_DATA_ASM_SYMBOL "icudt${_emscripten_icu_major}_dat")
+        configure_file(cmake/icu_data.S.in "${CMAKE_CURRENT_BINARY_DIR}/icu_data.S" @ONLY)
+        set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/icu_data.S" PROPERTIES
+            OBJECT_DEPENDS "${HG_WASM_ICU_DATA_FILE}")
+        enable_language(ASM)
+        add_library(hg_wasm_icu_data STATIC "${CMAKE_CURRENT_BINARY_DIR}/icu_data.S")
+        add_library(hg::wasm_icu_data ALIAS hg_wasm_icu_data)
+        set_target_properties(hg_wasm_icu_data PROPERTIES EXPORT_NAME wasm_icu_data)
+    endif()
 
-set_target_properties(
-    hg_library
-    PROPERTIES
-        CXX_EXTENSIONS OFF
-        EXPORT_NAME library
-        INSTALL_RPATH "${native_library_install_rpath}"
-        VERSION ${PROJECT_VERSION}
-        SOVERSION ${PROJECT_VERSION_MAJOR}
-)
+    if(EMSCRIPTEN)
+        add_library(hg_library STATIC ${hg_library_sources})
+    else()
+        add_library(hg_library SHARED ${hg_library_sources})
+    endif()
+    add_library(hg::library ALIAS hg_library)
 
-if(BUILD_TESTING)
+    target_compile_features(hg_library PUBLIC cxx_std_23)
+    target_compile_definitions(hg_library PRIVATE HG_BUILDING_LIBRARY)
+    if(EMSCRIPTEN)
+        target_compile_options(hg_library PRIVATE --use-port=icu)
+        target_link_options(hg_library INTERFACE -Wl,--undefined=hg_library_registration_anchor
+                             -Wl,--export=hg_library_registration_anchor)
+        target_link_libraries(hg_library PUBLIC hg::hg hg::wasm_icu_data fmt::fmt-header-only)
+        target_link_options(hg_library INTERFACE --use-port=icu)
+        set_property(TARGET hg_library APPEND PROPERTY INTERFACE_LINK_LIBRARIES_DIRECT hg::hg)
+    else()
+        target_link_libraries(hg_library PUBLIC hg::hg PRIVATE ICU::uc ICU::i18n fmt::fmt)
+    endif()
+    target_include_directories(
+        hg_library
+        PUBLIC
+            $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+            $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+
+    set_target_properties(
+        hg_library
+        PROPERTIES
+            CXX_EXTENSIONS OFF
+            EXPORT_NAME library
+            INSTALL_RPATH "${native_library_install_rpath}"
+            VERSION ${PROJECT_VERSION}
+            SOVERSION ${PROJECT_VERSION_MAJOR}
+    )
+endif()
+
+if(BUILD_TESTING AND NOT EMSCRIPTEN)
     add_subdirectory(tests)
 endif()
 
@@ -344,14 +454,22 @@ write_basic_package_version_file(
     COMPATIBILITY SameMajorVersion
 )
 
+if(HG_BUILD_LIBRARY)
+    set(hg_install_targets hg hg_library)
+else()
+    set(hg_install_targets hg)
+endif()
 install(
-    TARGETS hg hg_library
+    TARGETS ${hg_install_targets}
     EXPORT hgTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
 )
+if(EMSCRIPTEN AND HG_BUILD_LIBRARY)
+    install(TARGETS hg_wasm_icu_data EXPORT hgTargets ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+endif()
 
 install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 

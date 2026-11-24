@@ -1,0 +1,6 @@
+.section .rodata.icudata,"",@
+.p2align 4
+.globl @ICU_DATA_ASM_SYMBOL@
+@ICU_DATA_ASM_SYMBOL@:
+.incbin "@ICU_DATA_FILE_ASM_PATH@"
+.size @ICU_DATA_ASM_SYMBOL@, .-@ICU_DATA_ASM_SYMBOL@

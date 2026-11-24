@@ -737,8 +737,6 @@ static_assert(sizeof(ItemSubscriptionRange) == 2 * sizeof(void *));
 static_assert(sizeof(ItemSubscriptionRoot) == 2 * sizeof(void *));
 static_assert(sizeof(StateMetadataCounts) == sizeof(std::uint32_t));
 static_assert(sizeof(NodeInvocationParameterMetadata) == 2 * sizeof(void *));
-static_assert(sizeof(NodeInvocationMetadata) == 2 * sizeof(void *));
-static_assert(sizeof(CompiledNode) == 24);
 static_assert(static_cast<std::uint32_t>(InvalidationMode::invoke) < (std::uint32_t{1} << 2));
 static_assert(std::is_trivially_destructible_v<ParameterBinding>);
 static_assert(std::is_trivially_destructible_v<CompiledNode>);

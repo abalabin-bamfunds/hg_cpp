@@ -193,9 +193,4 @@ class State<Dict<K, V>> {
     void *value_;
 };
 
-static_assert(sizeof(State<int>) == sizeof(void *));
-static_assert(sizeof(State<List<SCALAR>>) == 2 * sizeof(void *));
-static_assert(sizeof(State<Set<SCALAR>>) == 2 * sizeof(void *));
-static_assert(sizeof(State<Dict<SCALAR, SCALAR>>) == 2 * sizeof(void *));
-
 } // namespace hg

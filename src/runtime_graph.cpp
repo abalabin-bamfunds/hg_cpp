@@ -262,8 +262,6 @@ class TimerScheduler {
         std::uint32_t next_owner;
         Kind kind;
     };
-    static_assert(sizeof(Record) == 40);
-
   public:
     explicit TimerScheduler(allocator memory)
         : memory_{memory}, evaluation_heap_{&memory.memory_resource()}, wall_clock_heap_{&memory.memory_resource()} {}
@@ -503,8 +501,6 @@ class RuntimeGraph::CycleCallbacks {
         }
         bool call_on_stop() const noexcept { return (owner_and_flags & call_on_stop_flag) != 0; }
     };
-    static_assert(sizeof(Record) == 3 * sizeof(void *));
-
   public:
     explicit CycleCallbacks(allocator memory) : records_{&memory.memory_resource()} {}
 

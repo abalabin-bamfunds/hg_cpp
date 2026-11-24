@@ -601,7 +601,7 @@ template <> class index<dynamic_index_extent> {
     }
 
     static constexpr std::size_t word_count(size_type size) noexcept {
-        return (static_cast<std::size_t>(size) + bits_per_word - 1) / bits_per_word;
+        return size / bits_per_word + static_cast<std::size_t>(size % bits_per_word != 0);
     }
 
     static std::size_t allocation_size(size_type capacity) noexcept {
@@ -821,7 +821,7 @@ template <std::uint32_t Extent> class index {
     friend class details::index_iterator<index>;
 
     static constexpr auto bits_per_word = size_type{64};
-    static constexpr auto words = (Extent + bits_per_word - 1) / bits_per_word;
+    static constexpr auto words = Extent / bits_per_word + static_cast<size_type>(Extent % bits_per_word != 0);
 
     static void require_position(size_type position) {
         if (position >= Extent) {
@@ -841,7 +841,7 @@ template <std::uint32_t Extent> class index {
     std::array<std::uint64_t, words> words_{};
 };
 
-static_assert(sizeof(index<>) == sizeof(void *));
+static_assert(sizeof(index<>) == sizeof(std::uint64_t));
 static_assert(byte_copy_initializable<index<>>);
 
 } // namespace hg::util

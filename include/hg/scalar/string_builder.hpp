@@ -5,6 +5,7 @@
 #include <hg/scalar/value.hpp>
 
 #include <cstddef>
+#include <span>
 #include <string_view>
 
 namespace hg {
@@ -25,6 +26,10 @@ class StringBuilder {
     StringBuilder &operator=(StringBuilder &&other) noexcept;
 
     void reserve(std::size_t capacity);
+    // The returned span is invalidated by reserve, append, move, or finish.
+    std::span<char> writable_tail() noexcept;
+    // Commit the first `size` bytes of the current writable tail.
+    void commit(std::size_t size);
     void append(std::string_view value);
     void append(char value);
 

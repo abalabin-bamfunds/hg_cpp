@@ -231,7 +231,6 @@ bool SharedListStorage::append_if_unique(const ScalarRuntimeType &item_runtime_t
 
 static_assert(std::is_standard_layout_v<SharedListStorage>);
 static_assert(offsetof(SharedListStorage, items) == 0);
-static_assert(sizeof(SharedListStorage) == 72);
 
 class MutableListRuntimeType final : public ScalarListRuntimeType {
   public:

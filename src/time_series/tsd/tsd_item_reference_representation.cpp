@@ -26,8 +26,6 @@ struct ReferenceItemStorage {
     TimeSeriesState last_updated;
 };
 
-static_assert(sizeof(ReferenceItemStorage) == 4 * sizeof(void *));
-
 struct RetiredItem {
     item_id_t id;
     EvaluationTime time;

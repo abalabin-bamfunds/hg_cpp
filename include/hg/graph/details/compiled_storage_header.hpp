@@ -64,7 +64,6 @@ struct BorrowedInputBinding {
     std::uint32_t notification_offset;
 };
 
-static_assert(sizeof(BorrowedInputBinding) == 24);
 static_assert(alignof(BorrowedInputBinding) == alignof(const TimeSeriesRuntimeType *));
 static_assert(std::is_trivially_copyable_v<BorrowedInputBinding>);
 

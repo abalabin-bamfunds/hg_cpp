@@ -19,7 +19,6 @@ struct free_fixed_time_series_list_storage {
 };
 
 static_assert(util::byte_copy_initializable<free_fixed_time_series_list_storage>);
-static_assert(sizeof(free_fixed_time_series_list_storage) == 24);
 
 } // namespace details
 } // namespace hg

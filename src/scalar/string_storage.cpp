@@ -198,6 +198,21 @@ void StringBuilder::reserve(std::size_t capacity) {
     previous->release();
 }
 
+std::span<char> StringBuilder::writable_tail() noexcept {
+    if (storage_ == nullptr) {
+        return {};
+    }
+    auto *begin = storage_->mutable_data() + storage_->size();
+    return {begin, storage_->capacity() - storage_->size()};
+}
+
+void StringBuilder::commit(std::size_t size) {
+    if (size > storage_->capacity() - storage_->size()) {
+        throw std::length_error{"string builder commit exceeds writable capacity"};
+    }
+    storage_->set_size(storage_->size() + size);
+}
+
 void StringBuilder::append(std::string_view value) {
     if (value.empty()) {
         return;

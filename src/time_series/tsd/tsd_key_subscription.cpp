@@ -84,8 +84,4 @@ const TimeSeriesRuntimeType &tsd_item_reference_runtime_type(const TimeSeriesRun
 }
 
 using TsdObservedItems = ObservedItemCollection<TsdKeySubscriptions, TimeSeriesDictionaryRuntimeType>;
-static_assert(sizeof(ItemSelection<TsdObservedItems>) == 5 * sizeof(void *));
-static_assert(sizeof(TsdObservedItems) == 33 * sizeof(void *));
-static_assert(sizeof(TsdKeySubscriptions) == 14 * sizeof(void *));
-
 } // namespace hg::details

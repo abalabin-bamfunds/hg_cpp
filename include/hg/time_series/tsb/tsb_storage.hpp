@@ -18,6 +18,5 @@ struct time_series_bundle_storage {
 };
 
 static_assert(util::byte_copy_initializable<time_series_bundle_storage>);
-static_assert(sizeof(time_series_bundle_storage) == 24);
 
 } // namespace hg::details

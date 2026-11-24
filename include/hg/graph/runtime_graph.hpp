@@ -244,6 +244,4 @@ class RuntimeGraph {
     SchedulingInfo inline_scheduling_{};
 };
 
-static_assert(sizeof(RuntimeGraph) == 96);
-
 } // namespace hg

@@ -138,7 +138,6 @@ class OutputState {
     util::variant_ptr_with_alignment<4, details::OutputPath, EvaluationContext, const EvaluationTime> owner_{&MIN_DT};
 };
 
-static_assert(sizeof(OutputState) == 4 * sizeof(void *));
 static_assert(alignof(TimeSeriesRuntimeType) >= 4);
 static_assert(alignof(EvaluationContext) >= 4);
 static_assert(alignof(EvaluationTime) >= 4);

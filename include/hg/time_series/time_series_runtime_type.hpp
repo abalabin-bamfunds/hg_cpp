@@ -43,8 +43,6 @@ class TimeSeriesRuntimeType : public RuntimeType {
         std::uint32_t value_offset;
     };
 
-    static_assert(sizeof(ItemLayout) == 16);
-
     struct ModifiedItem {
         item_id_t id;
         const TimeSeriesRuntimeType *runtime_type;

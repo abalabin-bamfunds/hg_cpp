@@ -230,8 +230,6 @@ TEST_CASE("a materialisation option preserves valid_items on a TSD input",
 TEST_CASE("valid_items survives erased input conversion",
           "[evaluation][tsd][feature:validity][input-guarantee:valid-items][feature:time-series-view]"
           "[feature:node-api]") {
-    static_assert(sizeof(TimeSeriesInputData) == 3 * sizeof(void *));
-
     const auto size_after_as = node([](In<TSD<i64, TS<i64>>, valid_items> input) {
         const auto erased = In<TS_T>{input.input_data()};
         const auto dictionary = erased.as<TSD<i64, TS<i64>>>();

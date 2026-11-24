@@ -128,38 +128,35 @@ auto Out<Variable>::visit(Visitor &&visitor, Arguments &&...arguments) const {
     auto dispatch = ddv::make_visitable_visitor<TimeSeriesOutputTypes>(
         std::forward_as_tuple(std::forward<Arguments>(arguments)...), std::forward<Visitor>(visitor));
     auto &types = static_cast<TimeSeriesOutputTypes &>(dispatch);
+    const auto visit_as = [&]<typename Output>() {
+        auto output = details::output_factory::make<Output>(state_.get());
+        types.visit(&output);
+    };
     runtime_type().type().visit(
         [&](const TimeSeriesValueType *) {
-            auto output = details::output_factory::make<Out<TS<SCALAR>>>(state_.get());
-            types.visit(&output);
+            visit_as.template operator()<Out<TS<SCALAR>>>();
         },
         [&](const TimeSeriesListType *) {
-            auto output = details::output_factory::make<Out<TSL<TS_T, SIZE>>>(state_.get());
-            types.visit(&output);
+            visit_as.template operator()<Out<TSL<TS_T, SIZE>>>();
         },
         [&](const TimeSeriesBundleType *) {
-            auto output = details::output_factory::make<Out<TSB<SCHEMA>>>(state_.get());
-            types.visit(&output);
+            visit_as.template operator()<Out<TSB<SCHEMA>>>();
         },
         [&](const TimeSeriesSetType *) {
-            auto output = details::output_factory::make<Out<TSS<SCALAR>>>(state_.get());
-            types.visit(&output);
+            visit_as.template operator()<Out<TSS<SCALAR>>>();
         },
         [&](const TimeSeriesDictionaryType *) {
-            auto output = details::output_factory::make<Out<TSD<SCALAR, TS_T>>>(state_.get());
-            types.visit(&output);
+            visit_as.template operator()<Out<TSD<SCALAR, TS_T>>>();
         },
         [&](const TimeSeriesWindowType *) {
             auto output = details::output_factory::make<Out<TSW<SCALAR, PERIOD, MIN_PERIOD>>>(state_.get());
             types.visit(&output);
         },
         [&](const TimeSeriesReferenceType *) {
-            auto output = details::output_factory::make<Out<REF<TS_T>>>(state_.get());
-            types.visit(&output);
+            visit_as.template operator()<Out<REF<TS_T>>>();
         },
         [&] {
-            auto output = details::output_factory::make<Out<TS_T>>(state_.get());
-            types.visit(&output);
+            visit_as.template operator()<Out<TS_T>>();
         });
 
     if constexpr (!decltype(dispatch)::is_result_void) {

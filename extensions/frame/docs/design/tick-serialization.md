@@ -40,6 +40,14 @@ The existing tick registrations select native and wire handlers. Encoded ticks
 use HG's serialized buffer list and can span buffer blocks. The frame wire codec
 has no Arrow dependency.
 
+`<hg/frame/tick_reader.hpp>` exposes `read_native_tick(reader, type, visitor)`
+for valid TSC and flat TSF payloads after the caller reads HG's root header.
+The visitor receives remappings, published column indices, and row changes.
+`FrameTickCell` uses `std::monostate` for an omitted cell and an empty typed
+`std::optional` for a null cell. Callback spans are borrowed for the callback.
+String views borrow the retained tick buffer and require its owner to remain
+alive. Reading leaves retained scalar owners intact.
+
 ## Grouped native capture
 
 Grouped schemas use an owning native diagnostic capture containing recursive

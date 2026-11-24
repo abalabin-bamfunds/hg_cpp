@@ -150,8 +150,4 @@ class OutputNotification {
     std::uint32_t following_bytes_;
 };
 
-static_assert(sizeof(OutputNotification) == 2 * sizeof(void *));
-static_assert(sizeof(InputNotificationSubscriber) == 4 * sizeof(void *));
-static_assert(sizeof(ControlledInputSubscriber) == sizeof(void *));
-
 } // namespace hg

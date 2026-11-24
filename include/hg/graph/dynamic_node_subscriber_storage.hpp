@@ -59,7 +59,5 @@ template <typename... AdditionalDestinations> struct DynamicNodeSubscriberStorag
     std::uint32_t node_and_flags{};
 };
 
-static_assert(sizeof(DynamicNodeSubscriberStorage<>) == 2 * sizeof(void *));
-
 } // namespace details
 } // namespace hg

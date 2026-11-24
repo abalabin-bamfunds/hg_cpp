@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/frame/frame.hpp>
+#include <hg/frame/tick_reader.hpp>
 #include <hg/time_series/tick_serializer.hpp>
 
 #include <algorithm>
@@ -12,8 +13,7 @@
 
 namespace hg::frame::details::tick_codec {
 
-using Cell = std::variant<std::monostate, std::optional<bool>, std::optional<i64>, std::optional<double>,
-                          std::optional<std::string_view>, std::optional<symbol>>;
+using Cell = FrameTickCell;
 
 struct FrameChange {
     hg::details::TickOperation operation;

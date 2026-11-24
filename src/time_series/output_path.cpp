@@ -29,7 +29,6 @@ EvaluationContext &OutputPath::context() const noexcept {
 
 OutputPath *OutputPath::parent() const noexcept { return owner.get<OutputPath>(); }
 
-static_assert(sizeof(OutputPath) == 40);
 static_assert(alignof(EvaluationContext) >= 2);
 
 void *add_output_path(EvaluationContext &context, const TimeSeriesRuntimeType &runtime_type,

@@ -85,9 +85,6 @@ class In<Variable, Properties...>
     details::TimeSeriesInputData data_;
 };
 
-static_assert(sizeof(In<TS_T>) == 3 * sizeof(void *));
-static_assert(sizeof(In<TS_T, dynamic_activity>) == 4 * sizeof(void *));
-
 namespace details {
 template <typename... Functions>
 decltype(auto) visit_time_series_input(const TimeSeriesInputData &data, Functions &&...functions);

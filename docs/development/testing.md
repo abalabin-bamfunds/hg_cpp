@@ -25,7 +25,7 @@ Use `[dimension:value]` for each applicable dimension:
   `wiring-defaults`,
   `time-series-storage`, `time-series-view`, `time-series-provider`, `collection-change`, `reference`, `sampling`, `feedback`,
   `item-id-remapping`, `service`, `remote-service`, `protocol`, `getitem`, `getattr`, `nested-graph`, `mesh`,
-  `multiservice`, `reduce`, `late-bound-wiring`, `http`, `websocket`,
+  `multiservice`, `reduce`, `late-bound-wiring`, `http`, `websocket`, `browser`,
   `variadic-wiring`, `pivot`, or `wiring-materialisation`
 - `series`: `value`, `fixed-tsl`, `sparse-tsl`, `tss`, `tsd`, `tsb`, `tsw`, `reference`, or `generic`
 - `schema`: `named`, `unnamed`, `generic`, or `local`
@@ -1024,6 +1024,21 @@ For each reusable node and graph, test:
 - status severity, invalid inputs, duplicate messages, registered message patterns, and origin combination
 - TSD and TSL reductions over current valid items, empty collections, invalidation, removal, and reinsertion
 - Python object payload identity, interpreter shutdown, and installed C++ and Python use
+
+### Browser extension
+
+- adaptor discovery after service expansion, multiple instances, typed configuration, and duplicate port rejection
+- queue attachment, startup sampling, ordered cycle outputs, invalidation, and nested collection removals
+- bounded evaluation, timer deadlines, pending queue work, failed-cycle discard, and terminal admission closure
+- built-in and provider conversions, hierarchical scalar types, missing hooks, and malformed input
+- direct and worker queue-to-sink round trips for `TS`, fixed `TSL`, `TSB`, `TSS`, `TSD`, and provider time series
+- successive-cycle partial updates, omitted unchanged items, removals, empty collections, invalidation, and revalidation
+- bulk allocation reuse, sealing ownership transfer, released-value rejection, rollback, and retained capacity
+- readers and sealed values surviving host disposal, evaluation cancellation, and transport startup cleanup
+- worker execution, input and output pressure, network cancellation, and wasm32 browser execution
+- frame bridge scalar snapshots and incremental changes through direct and worker APIs,
+  nullable cells, omitted updates, symbol identity, row removals and remappings,
+  retained typed-array lifetime, malformed input, and unsupported grouped schemas
 
 ### HTTP extension
 

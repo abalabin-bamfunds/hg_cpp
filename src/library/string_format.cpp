@@ -130,7 +130,11 @@ void append_repr(std::string &result, Scalar<SCALAR> value, bool quote_strings) 
             if (day < first_day || day > last_day) {
                 throw std::out_of_range{"date_t is outside the supported chrono calendar"};
             }
-            result.append(fmt::format("{:%Y-%m-%d}", std::chrono::year_month_day{day}));
+            const auto date = std::chrono::year_month_day{day};
+            result.append(fmt::format("{:%Y-%m-%d}",
+                                      fmt::year_month_day{fmt::year{static_cast<int>(date.year())},
+                                                          fmt::month{static_cast<unsigned>(date.month())},
+                                                          fmt::day{static_cast<unsigned>(date.day())}}));
         },
         [&](const Scalar<date_time_t> *item) {
             const auto whole_seconds = std::chrono::floor<std::chrono::seconds>(item->value());

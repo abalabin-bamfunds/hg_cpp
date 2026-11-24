@@ -15,6 +15,7 @@
 #include <hg/scalar/literal_operations.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/testing/time_series_tick_comparison.hpp>
 #include <hg/time_series/cpp_runtime_type.hpp>
 #include <hg/time_series/input_data.hpp>
 #include <hg/time_series/literal_operations.hpp>

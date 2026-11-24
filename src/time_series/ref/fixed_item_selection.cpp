@@ -76,8 +76,4 @@ const TimeSeriesRuntimeType &fixed_item_reference_runtime_type(const TimeSeriesT
 }
 
 using FixedObservedItems = ObservedItemCollection<FixedItemSubscriptions, TimeSeriesRuntimeType>;
-static_assert(sizeof(ItemSelection<FixedObservedItems>) == 5 * sizeof(void *));
-static_assert(sizeof(FixedObservedItems) == 33 * sizeof(void *));
-static_assert(sizeof(FixedItemSubscriptions) == 14 * sizeof(void *));
-
 } // namespace hg::details

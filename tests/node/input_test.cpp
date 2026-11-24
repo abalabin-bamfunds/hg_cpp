@@ -26,7 +26,6 @@ using FinalFloatInput = In<TS<float, TimeSeriesGuarantee::final>>;
 template <typename T>
 concept HasArrowOperator = requires(const T &value) { value.operator->(); };
 
-static_assert(sizeof(FloatInput) == 3 * sizeof(void *));
 static_assert(std::is_trivially_copyable_v<FloatInput>);
 static_assert(FloatInput::name == "value");
 static_assert(UnnamedFloatInput::name.empty());

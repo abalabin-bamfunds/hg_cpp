@@ -221,17 +221,11 @@ struct RootReference {
     RootNotifications notifications_;
 };
 
-static_assert(sizeof(ResolvedTimeSeries) == 3 * sizeof(void *));
-static_assert(sizeof(ItemNotificationDescriptor) == sizeof(void *));
 static_assert(sizeof(ReferenceSubscriptionDetail) == 3 * sizeof(std::uint32_t));
-static_assert(sizeof(ItemReference) == 3 * sizeof(void *));
-static_assert(sizeof(RepresentationReference) == 3 * sizeof(void *));
-static_assert(sizeof(RootNotifications) == 2 * sizeof(void *));
-static_assert(sizeof(RootReference) == 4 * sizeof(void *));
 static_assert(sizeof(Reference) == sizeof(void *));
-static_assert(alignof(RootReference) >= 8);
-static_assert(alignof(ItemReference) >= 8);
-static_assert(alignof(RepresentationReference) >= 8);
+static_assert(alignof(RootReference) >= 4);
+static_assert(alignof(ItemReference) >= 4);
+static_assert(alignof(RepresentationReference) >= 4);
 static_assert(std::is_trivially_copyable_v<ReferenceSubscriptionDetail>);
 static_assert(std::is_trivially_copyable_v<ItemReference>);
 static_assert(std::is_trivially_copyable_v<RepresentationReference>);

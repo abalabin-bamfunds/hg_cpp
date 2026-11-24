@@ -31,7 +31,7 @@ template <typename T> const ScalarData &scalar_data(const ScalarValue<T> &value)
 
 // Defines scalar storage operations for extension and runtime implementers. Node definitions use Scalar and
 // ScalarValue.
-class ScalarRuntimeType : public RuntimeType {
+class alignas(8) ScalarRuntimeType : public RuntimeType {
   public:
     ~ScalarRuntimeType() override;
 

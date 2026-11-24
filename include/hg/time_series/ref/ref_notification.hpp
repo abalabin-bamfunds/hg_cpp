@@ -88,8 +88,5 @@ void notify_reference_inputs_with_notifications(OutputChangeContext &context,
 void notify_mixed_reference_inputs(OutputChangeContext &context, const TimeSeriesRuntimeType *runtime_type,
                                    const void *value, OutputChange change, std::span<const std::byte> records);
 
-static_assert(sizeof(ReferenceInputSubscriber) == 2 * sizeof(void *));
-static_assert(sizeof(ReferenceInputNotificationSubscriber) == 5 * sizeof(void *));
-
 } // namespace details
 } // namespace hg

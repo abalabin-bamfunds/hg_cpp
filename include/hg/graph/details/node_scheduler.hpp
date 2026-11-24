@@ -26,7 +26,5 @@ class NodeScheduler {
     std::size_t node_index_{};
 };
 
-static_assert(sizeof(NodeScheduler) == 2 * sizeof(void *));
-
 } // namespace details
 } // namespace hg

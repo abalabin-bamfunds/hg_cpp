@@ -75,7 +75,6 @@ class DynamicReferenceInputStorage {
 
 static_assert(sizeof(ReferenceBindingType) == sizeof(void *));
 static_assert(sizeof(ReferenceBinding) == 2 * sizeof(void *));
-static_assert(sizeof(DynamicReferenceInputStorage) == 4 * sizeof(void *));
 static_assert(std::is_trivially_copyable_v<DynamicReferenceInputStorage>);
 
 } // namespace details

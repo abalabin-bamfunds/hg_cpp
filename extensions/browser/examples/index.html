@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>HG WebAssembly graph</title>
+    <style>
+      body { font: 16px system-ui, sans-serif; margin: 2rem auto; max-width: 48rem; padding: 0 1rem; }
+      label { display: block; margin: 1rem 0 .4rem; }
+      input { box-sizing: border-box; font: inherit; max-width: 100%; padding: .4rem; width: 30rem; }
+      button { font: inherit; margin: .8rem .4rem .8rem 0; padding: .45rem .8rem; }
+      pre { background: #f2f2f2; min-height: 8rem; overflow-wrap: anywhere; padding: 1rem; }
+      #status { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>HG WebAssembly graph</h1>
+    <p id="status">Initializing graph…</p>
+    <label for="number">Signed 64-bit integer</label>
+    <input id="number" value="9223372036854775807" inputmode="numeric">
+    <button id="send-number" disabled>Send integer</button>
+    <label for="bytes">UTF-8 bytes</label>
+    <input id="bytes" value="Hello from Safari" autocomplete="off">
+    <button id="send-bytes" disabled>Send bytes</button>
+    <label><input id="retain" type="checkbox"> Retain cycle outputs</label>
+    <button id="release" disabled>Release retained cycle outputs</button>
+    <pre id="output" aria-live="polite"></pre>
+    <script type="module" src="./main.mjs"></script>
+  </body>
+</html>

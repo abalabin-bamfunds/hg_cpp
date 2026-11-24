@@ -57,7 +57,11 @@ void format_date(Scalar<date_t> value, fmt::format_context &context) {
     if (day < first_day || day > last_day) {
         throw std::out_of_range{"date_t is outside the supported chrono calendar"};
     }
-    write(context, "{:%Y-%m-%d}", std::chrono::year_month_day{day});
+    const auto date = std::chrono::year_month_day{day};
+    write(context, "{:%Y-%m-%d}",
+          fmt::year_month_day{fmt::year{static_cast<int>(date.year())},
+                              fmt::month{static_cast<unsigned>(date.month())},
+                              fmt::day{static_cast<unsigned>(date.day())}});
 }
 
 void format_duration(timedelta_t value, fmt::format_context &context) {

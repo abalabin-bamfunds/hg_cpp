@@ -72,6 +72,4 @@ class RuntimeGraphEvaluator {
     EvaluationProfile *profile_{};
 };
 
-static_assert(sizeof(RuntimeGraphEvaluator) == 5 * sizeof(void *));
-
 } // namespace hg

@@ -400,7 +400,11 @@ struct temporal_conversion_overloads {
         if (value < first_day || value > last_day) {
             throw std::out_of_range{"date_t is outside the supported ISO calendar"};
         }
-        return fmt::format("{:%Y-%m-%d}", std::chrono::year_month_day{value});
+        const auto date = std::chrono::year_month_day{value};
+        return fmt::format("{:%Y-%m-%d}",
+                           fmt::year_month_day{fmt::year{static_cast<int>(date.year())},
+                                               fmt::month{static_cast<unsigned>(date.month())},
+                                               fmt::day{static_cast<unsigned>(date.day())}});
     }
 
     static RequirementResult convert_result_matches(const WiringArguments &arguments) {

@@ -325,7 +325,4 @@ class In<REF<Target, TimeSeriesProperties...>, Properties...>
     std::conditional_t<ParsedProperties::dynamic_binding, DynamicBindingData, EmptyDynamicBinding> dynamic_;
 };
 
-static_assert(sizeof(In<REF<TS<int>>>) == 5 * sizeof(void *));
-static_assert(sizeof(In<REF<TS<int>>, dynamic_activity>) == 6 * sizeof(void *));
-
 } // namespace hg

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>HG browser WebAssembly integration</title>
+  </head>
+  <body>
+    <h1>HG browser WebAssembly integration</h1>
+    <pre id="result">Running…</pre>
+    <script type="module">
+      import {run} from "./integration.mjs";
+
+      const result = document.querySelector("#result");
+      try {
+        const outcomes = await run();
+        result.textContent = JSON.stringify(outcomes, null, 2);
+        document.body.dataset.status = outcomes.every(outcome => outcome.pass) ? "passed" : "failed";
+      } catch (error) {
+        result.textContent = error?.stack ?? String(error);
+        document.body.dataset.status = "failed";
+      }
+    </script>
+  </body>
+</html>

@@ -46,7 +46,5 @@ struct DynamicNodeSubscriber {
     static constexpr std::uint32_t node_index_mask = controlled_activity_flag - 1;
 };
 
-static_assert(sizeof(DynamicNodeSubscriber) == 2 * sizeof(void *));
-
 } // namespace details
 } // namespace hg

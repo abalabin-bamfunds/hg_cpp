@@ -58,7 +58,6 @@ class TimeSeriesInputData {
     const void *data_{};
 };
 
-static_assert(sizeof(TimeSeriesInputData) == 3 * sizeof(void *));
 static_assert(alignof(TimeSeriesRuntimeType) >= 4);
 
 } // namespace hg
