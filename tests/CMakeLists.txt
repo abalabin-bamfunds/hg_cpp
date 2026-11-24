@@ -78,6 +78,7 @@ add_executable(
     evaluation/engine/graph_run_limits_test.cpp
     evaluation/engine/evaluation_profile_test.cpp
     evaluation/engine/evaluation_profiler_test.cpp
+    evaluation/engine/evaluation_profiler_report_test.cpp
     evaluation/lifecycle/runtime_lifecycle_test.cpp
     evaluation/borrowed_input_test.cpp
     evaluation/map_runtime_node_test.cpp

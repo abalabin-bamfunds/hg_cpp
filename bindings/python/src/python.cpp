@@ -57,6 +57,7 @@
 #include <hg/version.hpp>
 
 #include "delta.hpp"
+#include "evaluation_profiler_report.hpp"
 #include "graph_run_input.hpp"
 #include "graph_run_output.hpp"
 #include "dict_view.hpp"
@@ -1465,6 +1466,7 @@ void bind_core(nb::module_ &module) {
 
     module.def("version", [] { return std::string{hg::version()}; });
     module.def("_clear_python_type_annotations", [] { scalar_conversions().clear_python_type_annotations(); });
+    bind_evaluation_profiler_reports(module);
     nb::class_<PythonServiceDefinition>(module, "_PythonServiceDefinition");
     nb::class_<PythonFeedbackServiceImplementation>(module, "_PythonFeedbackServiceImplementation");
     nb::class_<PythonServiceCatalogue>(module, "_ServiceCatalogue").def(nb::init<>());
@@ -2178,6 +2180,7 @@ void bind_core(nb::module_ &module) {
              "node_period"_a = std::chrono::minutes{1}, "retained_node_periods"_a = 30,
              "outer_period"_a = std::chrono::seconds{1}, "retained_outer_periods"_a = 24 * 60 * 60)
         .def("recorder", &EvaluationProfiler::recorder, nb::keep_alive<0, 1>())
+        .def("add_report", &add_evaluation_profiler_report, "every"_a, "callback"_a)
         .def("root_graph_id", [](const EvaluationProfiler &profiler) -> nb::object {
             const auto id = profiler.root_graph_id();
             if (!id) {

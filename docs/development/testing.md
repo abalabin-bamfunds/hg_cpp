@@ -598,6 +598,12 @@ graph compilation or evaluation.
   and rollback after evaluation failure; plain evaluation without a profile
 - profiler node and outer-cycle histories with independent periods and retention, steady-clock durations,
   post-run enumeration and reporting, graph-ID reuse, and final-period closure
+- scheduled profiler intervals with borrowed compact graph and node views, count overflow,
+  independent schedules, stopped-graph metadata, callback failure cleanup, and final delivery before shutdown
+- Python profiler callbacks on the reader thread, borrowed-view expiry, retained owning reports,
+  and callback exception identity with graph-error precedence
+- node report containment trees, static wiring paths, runtime labels, branch aggregation,
+  inclusive measurements, own and total time, and checkpoint conversion to nanoseconds
 - outer and inner graph failure behavior
 - cycle callbacks and deferred storage reclamation
 - extension invocation-end callbacks on lifecycle, evaluation, invalidation,

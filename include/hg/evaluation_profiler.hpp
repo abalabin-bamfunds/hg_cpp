@@ -8,6 +8,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -17,6 +19,11 @@
 namespace hg {
 
 class RuntimeGraph;
+
+namespace details {
+struct EvaluationProfilerIntervalStorage;
+struct EvaluationProfilerGraphStorage;
+}
 
 struct EvaluationProfilerStats {
     std::uint64_t evaluations{};
@@ -47,6 +54,135 @@ struct EvaluationProfilerConfig {
     std::size_t retained_outer_periods{24 * 60 * 60};
 };
 
+class EvaluationProfilerNodeView {
+  public:
+    std::uint32_t node_index() const noexcept;
+    std::uint64_t evaluations() const noexcept;
+    std::uint64_t checkpoint_ticks() const noexcept;
+
+    // Engine API. The view borrows interval storage and is valid during the report callback.
+    EvaluationProfilerNodeView(const details::EvaluationProfilerGraphStorage &storage,
+                               std::size_t record_index) noexcept
+        : storage_{&storage}, record_index_{record_index} {}
+
+  private:
+    const details::EvaluationProfilerGraphStorage *storage_;
+    std::size_t record_index_;
+};
+
+class EvaluationProfilerNodeRange {
+  public:
+    class iterator {
+      public:
+        using value_type = EvaluationProfilerNodeView;
+        using difference_type = std::ptrdiff_t;
+        using iterator_category = std::forward_iterator_tag;
+        using iterator_concept = std::forward_iterator_tag;
+
+        iterator() = default;
+
+        value_type operator*() const noexcept;
+        iterator &operator++() noexcept;
+        iterator operator++(int) noexcept;
+        friend bool operator==(const iterator &, const iterator &) = default;
+
+        // Engine API. The iterator borrows interval storage.
+        iterator(const details::EvaluationProfilerGraphStorage *storage, std::size_t index) noexcept
+            : storage_{storage}, index_{index} {}
+
+      private:
+        const details::EvaluationProfilerGraphStorage *storage_{};
+        std::size_t index_{};
+    };
+
+    iterator begin() const noexcept;
+    iterator end() const noexcept;
+    std::size_t size() const noexcept;
+    bool empty() const noexcept { return size() == 0; }
+
+    // Engine API. The range borrows interval storage.
+    explicit EvaluationProfilerNodeRange(const details::EvaluationProfilerGraphStorage &storage) noexcept
+        : storage_{&storage} {}
+
+  private:
+    const details::EvaluationProfilerGraphStorage *storage_{};
+};
+
+class EvaluationProfilerGraphView {
+  public:
+    GraphInstanceId graph_id() const noexcept;
+    GraphInstanceId parent_graph_id() const noexcept;
+    // Index of the parent graph row in the containing interval's graphs() range.
+    std::optional<std::size_t> parent_index() const noexcept;
+    std::uint32_t owner_node_index() const noexcept;
+    const CompiledGraph &compiled_graph() const noexcept;
+    std::optional<Scalar<>> label() const noexcept;
+    std::uint64_t evaluations() const noexcept;
+    std::uint64_t checkpoint_ticks() const noexcept;
+    EvaluationProfilerNodeRange nodes() const noexcept;
+
+    // Engine API. The view borrows interval storage and is valid during the report callback.
+    explicit EvaluationProfilerGraphView(const details::EvaluationProfilerGraphStorage &storage) noexcept
+        : storage_{&storage} {}
+
+  private:
+    const details::EvaluationProfilerGraphStorage *storage_;
+};
+
+class EvaluationProfilerGraphRange {
+  public:
+    class iterator {
+      public:
+        using value_type = EvaluationProfilerGraphView;
+        using difference_type = std::ptrdiff_t;
+        using iterator_category = std::forward_iterator_tag;
+        using iterator_concept = std::forward_iterator_tag;
+
+        iterator() = default;
+
+        value_type operator*() const noexcept;
+        iterator &operator++() noexcept;
+        iterator operator++(int) noexcept;
+        friend bool operator==(const iterator &, const iterator &) = default;
+
+        // Engine API. The iterator borrows interval storage.
+        iterator(const details::EvaluationProfilerIntervalStorage *storage, std::size_t index) noexcept
+            : storage_{storage}, index_{index} {}
+
+      private:
+        const details::EvaluationProfilerIntervalStorage *storage_{};
+        std::size_t index_{};
+    };
+
+    iterator begin() const noexcept;
+    iterator end() const noexcept;
+    std::size_t size() const noexcept;
+    bool empty() const noexcept { return size() == 0; }
+
+    // Engine API. The range borrows interval storage.
+    explicit EvaluationProfilerGraphRange(const details::EvaluationProfilerIntervalStorage &storage) noexcept
+        : storage_{&storage} {}
+
+  private:
+    const details::EvaluationProfilerIntervalStorage *storage_{};
+};
+
+class EvaluationProfilerInterval {
+  public:
+    EvaluationTime start() const noexcept;
+    EvaluationTime end() const noexcept;
+    bool final() const noexcept;
+    EvaluationProfilerGraphRange graphs() const noexcept;
+    double nanoseconds_per_tick() const noexcept;
+
+    // Engine API. The view borrows interval storage and is valid during the report callback.
+    explicit EvaluationProfilerInterval(const details::EvaluationProfilerIntervalStorage &storage) noexcept
+        : storage_{&storage} {}
+
+  private:
+    const details::EvaluationProfilerIntervalStorage *storage_{};
+};
+
 struct EvaluationProfilerGraph {
     GraphInstanceId graph_id{};
     GraphInstanceId parent_graph_id{};
@@ -63,6 +199,8 @@ struct EvaluationProfilerGraph {
 // successive starts into the same period results.
 class EvaluationProfiler {
   public:
+    using ReportCallback = std::function<void(const EvaluationProfilerInterval &)>;
+
     class Recorder {
       public:
         explicit Recorder(EvaluationProfiler &profiler) : profiler_{profiler} {}
@@ -82,6 +220,9 @@ class EvaluationProfiler {
     EvaluationProfiler &operator=(const EvaluationProfiler &) = delete;
 
     Recorder recorder() noexcept { return Recorder{*this}; }
+    // Register before recording. The callback borrows interval data until it returns.
+    // Recorder runs callbacks on its reader thread and rethrows failures after cleanup.
+    void add_report(std::chrono::microseconds every, ReportCallback callback);
     std::optional<GraphInstanceId> root_graph_id() const noexcept;
 
     std::size_t poll(EvaluationProfileReader &reader);

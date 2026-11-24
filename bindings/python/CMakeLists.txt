@@ -36,6 +36,7 @@ add_library(
     src/python_context.cpp
     src/graph_run_input.cpp
     src/graph_run_output.cpp
+    src/evaluation_profiler_report.cpp
     src/python.cpp
     src/gil.cpp
 )

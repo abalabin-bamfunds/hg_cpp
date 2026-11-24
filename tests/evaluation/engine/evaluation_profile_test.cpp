@@ -671,7 +671,7 @@ TEST_CASE("profile cycle end stores its exact wall time without repeating evalua
     profile.end_cycle(end_wall_time);
     profile.finish();
 
-    CHECK(profile.recorded_bytes() == 100);
+    CHECK(profile.recorded_bytes() == 108);
     auto reader = EvaluationProfileReader{profile.take_recording()};
     auto cycle_starts = std::size_t{};
     auto cycle_ends = std::size_t{};

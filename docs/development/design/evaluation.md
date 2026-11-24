@@ -464,15 +464,18 @@ reader; dropping the raw buffer without a reader does not destroy typed labels.
 `recorded_bytes()` counts record payload bytes and excludes buffer alignment
 padding and unused block capacity.
 
-On x86, node checkpoints use the timestamp counter. Other targets use
-`steady_clock` nanoseconds. The cycle-start record stores evaluation time,
+On x86, node checkpoints use an invariant timestamp counter when its rate is
+available or can be calibrated reliably against `steady_clock`. Clock selection
+and calibration happen once per process before recording. Otherwise checkpoints
+use `steady_clock` nanoseconds. The recording header identifies the clock and
+its nanoseconds-per-tick conversion. The cycle-start record stores evaluation time,
 `WallClock::now()`, and a steady-clock reading. The cycle-end record stores the
 two clock readings; the reader carries evaluation time from the start record.
 A node checkpoint marks completion before output publication. The interval
 since the preceding checkpoint includes intervening publication and
 scheduling, so it is not an isolated node-function duration. Timestamp-counter
 values are comparable across thread migration only when the system synchronizes
-its counters across cores. The reader reports the checkpoint clock.
+its counters across cores. The reader exposes the clock and conversion factor.
 
 The caller calls `finish()` after stop to publish remaining lifecycle records
 and checks `failed()` to detect an incomplete recording. Recording failure or
@@ -502,8 +505,8 @@ that condition. Period queries return closed periods. Outer-cycle timing uses
 the steady-clock interval between cycle start and end, including all inner graph
 work. Each timing record contains cycle count, total duration, minimum, and
 maximum in nanoseconds. Empty outer periods are omitted from enumeration;
-missing periods represent no completed cycles. Graph-level checkpoint
-ticks include nested graph execution; node checkpoint ticks exclude nested graph
+missing periods represent no completed cycles. Graph-level checkpoint ticks
+include nested graph execution; node checkpoint ticks exclude nested graph
 execution and include other work between checkpoints in that graph. Checkpoint
 ticks use the reader's clock.
 
@@ -522,6 +525,33 @@ starts. Stopped graphs no longer have live `node_totals()`. Node results use
 compiled node indices. The profiler does not retain compiled
 graph metadata after the run.
 A profiler recorder accepts one run.
+
+`add_report(every, callback)` registers a positive interval before recording
+starts. The profiler accumulates flat measurements for each registration and
+passes an `EvaluationProfilerInterval` to the callback on its reader thread.
+Graph and node ranges borrow compact interval storage, including count-overflow
+decoding. Graph views provide the parent row index in the interval's graph
+range, owner node, typed label, and compiled graph. A graph ID can occur in
+multiple rows when it is reused with a different compiled graph, owner node,
+label, or parent. Restarts with the same graph identity, parent row, and label
+reuse the same row. Callbacks use compiled metadata directly; the profiler does
+not copy wiring metadata or construct report trees.
+
+Committed outer-cycle wall-clock times select report intervals. Final draining
+delivers the remaining intervals before the reader joins and compiled graphs
+are released. Callback views are valid until the callback returns.
+
+`EvaluationProfilerReport` consumes an interval and owns its resulting tree.
+It groups by wiring containment, optionally includes runtime branch labels,
+preserves node checkpoint values as own time and adds directly owned nested
+graph totals to calculate total time. It converts checkpoint ticks to time for
+output and preserves static wiring labels in both grouping modes. Grouping and
+cost derivation belong to the report, independently of profiler accumulation.
+Reports retain existing symbols for names and labels. Composed paths and
+formatted non-symbol labels use ordinary strings.
+Report paths omit brackets for unlabelled segments. `write(std::ostream&)`
+writes CSV with full paths and total nanoseconds, own nanoseconds, and evaluation
+counts. `text()` returns the same CSV as a string.
 
 ## Deferred cleanup
 

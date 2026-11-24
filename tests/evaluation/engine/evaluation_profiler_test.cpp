@@ -12,16 +12,22 @@
 #include <hg/wall_clock.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ranges>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace hg;
+
+static_assert(std::ranges::forward_range<EvaluationProfilerNodeRange>);
+static_assert(std::ranges::forward_range<EvaluationProfilerGraphRange>);
 
 namespace {
 
@@ -40,6 +46,27 @@ struct profiler_source {
     void start(EvaluationContext *context) const { context->schedule_now(); }
     void evaluate() const { output.set(1); }
 };
+
+struct ReportSnapshot {
+    EvaluationTime start;
+    EvaluationTime end;
+    bool final;
+    std::size_t graphs;
+    std::uint64_t evaluations;
+    std::uint64_t node_evaluations;
+};
+
+ReportSnapshot snapshot(const EvaluationProfilerInterval &interval) {
+    auto result = ReportSnapshot{interval.start(), interval.end(), interval.final(), 0, 0, 0};
+    for (const auto graph : interval.graphs()) {
+        ++result.graphs;
+        result.evaluations += graph.evaluations();
+        for (const auto node : graph.nodes()) {
+            result.node_evaluations += node.evaluations();
+        }
+    }
+    return result;
+}
 
 } // namespace
 
@@ -325,6 +352,7 @@ TEST_CASE("evaluation profiler consumes committed runtime records",
     profile.finish();
 
     auto reader = EvaluationProfileReader{profile.take_recording()};
+    CHECK(reader.nanoseconds_per_tick() > 0);
     auto profiler = EvaluationProfiler{};
     CHECK(profiler.poll(reader) > 0);
     CHECK(profiler.poll(reader) == 0);
@@ -370,6 +398,141 @@ TEST_CASE("run_graph records a completed profile", "[evaluation][profile][featur
     CHECK(nodes.front().node_index == 0);
     CHECK(nodes.front().totals.evaluations == 1);
     CHECK(profiler.report().find("1 cycle") != std::string::npos);
+}
+
+TEST_CASE("evaluation profiler delivers independent intervals for reused graph IDs",
+          "[evaluation][profile][feature:profiling]") {
+    const auto source = hg::node([](Out<TS<i64>> output) { output.set(1); });
+    auto wiring = GraphWiring{};
+    {
+        auto context = WiringContext{wiring};
+        (void)source();
+    }
+    wiring.finalize();
+    const auto compiled = CompiledGraph{wiring};
+
+    auto profiler = EvaluationProfiler{};
+    auto short_reports = std::vector<ReportSnapshot>{};
+    auto long_reports = std::vector<ReportSnapshot>{};
+    profiler.add_report(std::chrono::seconds{1}, [&](const auto &interval) {
+        short_reports.push_back(snapshot(interval));
+    });
+    profiler.add_report(std::chrono::seconds{2}, [&](const auto &interval) {
+        long_reports.push_back(snapshot(interval));
+    });
+
+    const auto graph_id = GraphInstanceId{31};
+    const auto graph_record = [&] {
+        return EvaluationProfileGraph{graph_id, &compiled, {}, UINT32_MAX, std::nullopt};
+    };
+    profiler.consume(graph_record());
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::start, EvaluationTime{}, 100, 100));
+    profiler.consume(EvaluationProfileNode{graph_id, 0, 101});
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::end, EvaluationTime{}, 102, 110));
+    profiler.consume(EvaluationProfileGraphStop{graph_id});
+
+    // Reused graph IDs aggregate into the interval row and rebuild the released node lookup.
+    profiler.consume(graph_record());
+    const auto half_second = EvaluationTime{std::chrono::milliseconds{500}};
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::start, half_second, 200, 200));
+    profiler.consume(EvaluationProfileNode{graph_id, 0, 201});
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::end, half_second, 202, 210));
+
+    const auto one_second = EvaluationTime{std::chrono::seconds{1}};
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::start, one_second, 300, 300));
+    profiler.consume(EvaluationProfileNode{graph_id, 0, 301});
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::end, one_second, 302, 310));
+
+    const auto two_seconds = EvaluationTime{std::chrono::seconds{2}};
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::start, two_seconds, 400, 400));
+    profiler.consume(EvaluationProfileNode{graph_id, 0, 401});
+    profiler.consume(cycle(graph_id, EvaluationProfileCycle::Boundary::end, two_seconds, 402, 410));
+    profiler.consume(EvaluationProfileGraphStop{graph_id});
+
+    REQUIRE(short_reports.size() == 2);
+    CHECK(short_reports[0].start == EvaluationTime{});
+    CHECK(short_reports[0].end == one_second);
+    CHECK_FALSE(short_reports[0].final);
+    CHECK(short_reports[0].graphs == 1);
+    CHECK(short_reports[0].evaluations == 2);
+    CHECK(short_reports[0].node_evaluations == 2);
+    CHECK(short_reports[1].start == one_second);
+    CHECK(short_reports[1].end == two_seconds);
+    CHECK(short_reports[1].evaluations == 1);
+    CHECK(short_reports[1].node_evaluations == 1);
+
+    REQUIRE(long_reports.size() == 1);
+    CHECK(long_reports[0].start == EvaluationTime{});
+    CHECK(long_reports[0].end == two_seconds);
+    CHECK(long_reports[0].evaluations == 3);
+    CHECK(long_reports[0].node_evaluations == 3);
+}
+
+TEST_CASE("evaluation profiler reports validate registration and require registration before profiling",
+          "[evaluation][profile][feature:profiling]") {
+    const auto callback = [](const auto &) {};
+    auto validation = EvaluationProfiler{};
+    CHECK_THROWS_AS(validation.add_report(std::chrono::microseconds{0}, callback), std::invalid_argument);
+    CHECK_THROWS_AS(validation.add_report(std::chrono::microseconds{1}, {}), std::invalid_argument);
+
+    const auto source = hg::node([](Out<TS<i64>> output) { output.set(1); });
+    auto wiring = GraphWiring{};
+    {
+        auto context = WiringContext{wiring};
+        (void)source();
+    }
+    wiring.finalize();
+    const auto compiled = CompiledGraph{wiring};
+
+    auto consumed = EvaluationProfiler{};
+    consumed.consume(EvaluationProfileGraph{GraphInstanceId{1}, &compiled, {}, UINT32_MAX, std::nullopt});
+    CHECK_THROWS_AS(consumed.add_report(std::chrono::microseconds{1}, callback), std::logic_error);
+
+    auto polled = EvaluationProfiler{};
+    auto profile = EvaluationProfile{};
+    auto reader = EvaluationProfileReader{profile.take_recording()};
+    CHECK(polled.poll(reader) == 0);
+    CHECK_THROWS_AS(polled.add_report(std::chrono::microseconds{1}, callback), std::logic_error);
+}
+
+TEST_CASE("run_graph delivers final profiler reports and propagates callback failures after cleanup",
+          "[evaluation][profile][feature:profiling]") {
+    const auto source = hg::node<profiler_source>();
+    auto profiler = EvaluationProfiler{};
+    auto reports = std::vector<ReportSnapshot>{};
+    profiler.add_report(std::chrono::seconds{1}, [&](const auto &interval) { reports.push_back(snapshot(interval)); });
+    auto global_state = GlobalState{};
+    auto services = ServiceCatalogue{};
+
+    hg::run_graph([&] { (void)source(); }, GraphRunOptions{.global_state = &global_state,
+                                                           .services = &services,
+                                                           .recorder = profiler.recorder()});
+
+    REQUIRE(reports.size() == 1);
+    CHECK(reports.front().final);
+    CHECK(reports.front().graphs == 1);
+    CHECK(reports.front().evaluations == 1);
+    CHECK(reports.front().node_evaluations == 1);
+
+    auto failing_profiler = EvaluationProfiler{};
+    failing_profiler.add_report(std::chrono::seconds{1}, [](const auto &) {
+        throw std::runtime_error{"report callback failure"};
+    });
+    auto healthy_calls = 0;
+    auto report_thread = std::thread::id{};
+    const auto calling_thread = std::this_thread::get_id();
+    failing_profiler.add_report(std::chrono::seconds{1}, [&](const auto &) {
+        ++healthy_calls;
+        report_thread = std::this_thread::get_id();
+    });
+    const auto options = GraphRunOptions{.recorder = failing_profiler.recorder()};
+    CHECK_THROWS_AS(hg::run_graph([&] { (void)source(); }, options), std::runtime_error);
+    CHECK(healthy_calls == 1);
+    CHECK(report_thread != calling_thread);
+    const auto root = failing_profiler.root_graph_id();
+    REQUIRE(root);
+    REQUIRE(failing_profiler.graph(*root));
+    CHECK_FALSE(failing_profiler.graph(*root)->active);
 }
 
 namespace {
@@ -476,4 +639,16 @@ TEST_CASE("run_graph releases compiled metadata after a later-cycle failure",
     const auto period = std::chrono::floor<std::chrono::minutes>(*graph->last_updated);
     REQUIRE(profiler.graph_period(*root, period));
     CHECK(profiler.graph_period(*root, period)->evaluations == 1);
+}
+
+TEST_CASE("evaluation profiler preserves graph errors when a report callback also fails",
+          "[evaluation][profile][feature:profiling]") {
+    const auto failing = hg::node<profiler_failing_after_tick>();
+    auto profiler = EvaluationProfiler{};
+    profiler.add_report(std::chrono::microseconds{1}, [](const auto &) {
+        throw std::runtime_error{"report callback failure"};
+    });
+
+    CHECK_THROWS_WITH(hg::run_graph([&] { (void)failing(); }, GraphRunOptions{.recorder = profiler.recorder()}),
+                      "graph failure");
 }

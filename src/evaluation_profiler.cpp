@@ -22,6 +22,173 @@
 
 namespace hg {
 
+namespace details {
+
+struct EvaluationProfilerNodeRecord {
+    std::uint32_t node_index;
+    std::uint32_t evaluations;
+    std::uint64_t checkpoint_ticks;
+};
+static_assert(sizeof(EvaluationProfilerNodeRecord) == 16);
+
+struct EvaluationProfilerCountOverflow {
+    std::size_t record_index;
+    std::uint64_t evaluations;
+};
+
+struct EvaluationProfilerGraphStorage {
+    GraphInstanceId graph_id{};
+    GraphInstanceId parent_graph_id{};
+    std::optional<std::size_t> parent_index;
+    std::uint32_t owner_node_index{};
+    const CompiledGraph *compiled_graph{};
+    std::optional<ScalarValue<>> label;
+    EvaluationProfilerStats totals;
+    std::vector<EvaluationProfilerNodeRecord> nodes;
+    std::vector<EvaluationProfilerCountOverflow> count_overflows;
+    std::vector<std::uint32_t> node_record_indices;
+
+    void reset() {
+        graph_id = {};
+        parent_graph_id = {};
+        parent_index.reset();
+        owner_node_index = 0;
+        compiled_graph = nullptr;
+        label.reset();
+        totals = {};
+        nodes.clear();
+        count_overflows.clear();
+        node_record_indices.clear();
+    }
+};
+
+struct EvaluationProfilerIntervalStorage {
+    EvaluationTime start{};
+    EvaluationTime end{};
+    bool final{};
+    double nanoseconds_per_tick{1.0};
+    std::vector<EvaluationProfilerGraphStorage> graph_rows;
+    std::unordered_map<std::uint64_t, std::size_t> active_graph_row_indices;
+    // Stopped rows remain available for reuse when an ID restarts with the same path identity.
+    std::unordered_multimap<std::uint64_t, std::size_t> graph_row_history_indices;
+    std::size_t graph_count{};
+};
+
+} // namespace details
+
+std::uint32_t EvaluationProfilerNodeView::node_index() const noexcept {
+    return storage_->nodes[record_index_].node_index;
+}
+
+std::uint64_t EvaluationProfilerNodeView::evaluations() const noexcept {
+    const auto count = storage_->nodes[record_index_].evaluations;
+    if (count != 0) {
+        return count;
+    }
+    const auto overflow = std::lower_bound(
+        storage_->count_overflows.begin(), storage_->count_overflows.end(), record_index_,
+        [](const auto &entry, auto index) { return entry.record_index < index; });
+    return overflow == storage_->count_overflows.end() || overflow->record_index != record_index_ ? 0
+                                                                                                  : overflow->evaluations;
+}
+
+std::uint64_t EvaluationProfilerNodeView::checkpoint_ticks() const noexcept {
+    return storage_->nodes[record_index_].checkpoint_ticks;
+}
+
+EvaluationProfilerNodeView EvaluationProfilerNodeRange::iterator::operator*() const noexcept {
+    return EvaluationProfilerNodeView{*storage_, index_};
+}
+
+EvaluationProfilerNodeRange::iterator &EvaluationProfilerNodeRange::iterator::operator++() noexcept {
+    ++index_;
+    return *this;
+}
+
+EvaluationProfilerNodeRange::iterator EvaluationProfilerNodeRange::iterator::operator++(int) noexcept {
+    auto previous = *this;
+    ++*this;
+    return previous;
+}
+
+EvaluationProfilerNodeRange::iterator EvaluationProfilerNodeRange::begin() const noexcept {
+    return iterator{storage_, 0};
+}
+
+EvaluationProfilerNodeRange::iterator EvaluationProfilerNodeRange::end() const noexcept {
+    return iterator{storage_, storage_->nodes.size()};
+}
+
+std::size_t EvaluationProfilerNodeRange::size() const noexcept { return storage_->nodes.size(); }
+
+GraphInstanceId EvaluationProfilerGraphView::graph_id() const noexcept { return storage_->graph_id; }
+
+GraphInstanceId EvaluationProfilerGraphView::parent_graph_id() const noexcept { return storage_->parent_graph_id; }
+
+std::optional<std::size_t> EvaluationProfilerGraphView::parent_index() const noexcept {
+    return storage_->parent_index;
+}
+
+std::uint32_t EvaluationProfilerGraphView::owner_node_index() const noexcept { return storage_->owner_node_index; }
+
+const CompiledGraph &EvaluationProfilerGraphView::compiled_graph() const noexcept { return *storage_->compiled_graph; }
+
+std::optional<Scalar<>> EvaluationProfilerGraphView::label() const noexcept {
+    if (!storage_->label) {
+        return std::nullopt;
+    }
+    return storage_->label->view();
+}
+
+std::uint64_t EvaluationProfilerGraphView::evaluations() const noexcept { return storage_->totals.evaluations; }
+
+std::uint64_t EvaluationProfilerGraphView::checkpoint_ticks() const noexcept {
+    return storage_->totals.checkpoint_ticks;
+}
+
+EvaluationProfilerNodeRange EvaluationProfilerGraphView::nodes() const noexcept {
+    return EvaluationProfilerNodeRange{*storage_};
+}
+
+EvaluationProfilerGraphView EvaluationProfilerGraphRange::iterator::operator*() const noexcept {
+    return EvaluationProfilerGraphView{storage_->graph_rows[index_]};
+}
+
+EvaluationProfilerGraphRange::iterator &EvaluationProfilerGraphRange::iterator::operator++() noexcept {
+    ++index_;
+    return *this;
+}
+
+EvaluationProfilerGraphRange::iterator EvaluationProfilerGraphRange::iterator::operator++(int) noexcept {
+    auto previous = *this;
+    ++*this;
+    return previous;
+}
+
+EvaluationProfilerGraphRange::iterator EvaluationProfilerGraphRange::begin() const noexcept {
+    return iterator{storage_, 0};
+}
+
+EvaluationProfilerGraphRange::iterator EvaluationProfilerGraphRange::end() const noexcept {
+    return iterator{storage_, storage_->graph_count};
+}
+
+std::size_t EvaluationProfilerGraphRange::size() const noexcept { return storage_->graph_count; }
+
+EvaluationTime EvaluationProfilerInterval::start() const noexcept { return storage_->start; }
+
+EvaluationTime EvaluationProfilerInterval::end() const noexcept { return storage_->end; }
+
+bool EvaluationProfilerInterval::final() const noexcept { return storage_->final; }
+
+EvaluationProfilerGraphRange EvaluationProfilerInterval::graphs() const noexcept {
+    return EvaluationProfilerGraphRange{*storage_};
+}
+
+double EvaluationProfilerInterval::nanoseconds_per_tick() const noexcept {
+    return storage_->nanoseconds_per_tick;
+}
+
 struct EvaluationProfiler::State {
     struct OuterHistory {
         struct Bucket {
@@ -135,11 +302,7 @@ struct EvaluationProfiler::State {
         std::vector<Bucket> buckets;
     };
 
-    struct NodePeriodRecord {
-        std::uint32_t node_index;
-        std::uint32_t evaluations;
-        std::uint64_t checkpoint_ticks;
-    };
+    using NodePeriodRecord = details::EvaluationProfilerNodeRecord;
     static_assert(sizeof(NodePeriodRecord) == 16);
 
     struct NodeBaseline {
@@ -148,10 +311,7 @@ struct EvaluationProfiler::State {
         std::uint64_t checkpoint_ticks;
     };
 
-    struct CountOverflow {
-        std::size_t record_index;
-        std::uint64_t evaluations;
-    };
+    using CountOverflow = details::EvaluationProfilerCountOverflow;
 
     struct GraphPeriodRange {
         GraphInstanceId graph_id;
@@ -193,6 +353,16 @@ struct EvaluationProfiler::State {
         bool period_touched{};
     };
 
+    using ReportCallback = std::function<void(const details::EvaluationProfilerIntervalStorage &)>;
+
+    struct ReportSchedule {
+        std::chrono::microseconds every;
+        ReportCallback callback;
+        details::EvaluationProfilerIntervalStorage interval;
+        bool initialized{};
+        bool enabled{true};
+    };
+
     struct Frame {
         GraphData *graph;
         std::uint64_t started_at;
@@ -231,6 +401,202 @@ struct EvaluationProfiler::State {
         return end - start;
     }
 
+    void add_report(std::chrono::microseconds every, ReportCallback callback) {
+        if (run_started) {
+            throw std::logic_error{"evaluation profiler reports must be registered before profiling starts"};
+        }
+        if (every <= std::chrono::microseconds::zero() || !callback) {
+            throw std::invalid_argument{"evaluation profiler report requires a positive interval and callback"};
+        }
+        reports.push_back({every, std::move(callback)});
+    }
+
+    details::EvaluationProfilerGraphStorage &report_graph(ReportSchedule &schedule, GraphData &graph) {
+        if (!schedule.enabled || !schedule.initialized) {
+            throw std::logic_error{"evaluation profiler report interval is not initialized"};
+        }
+
+        auto &interval = schedule.interval;
+        auto found = interval.active_graph_row_indices.find(graph.info.graph_id.value);
+        if (found != interval.active_graph_row_indices.end()) {
+            return interval.graph_rows[found->second];
+        }
+
+        const auto labels_match = [](const auto &left, const auto &right) {
+            return left.has_value() == right.has_value() && (!left || left->view().equals(right->view()));
+        };
+        auto parent_index = std::optional<std::size_t>{};
+        if (graph.info.parent_graph_id.value != 0) {
+            auto &parent = active_graph(graph.info.parent_graph_id);
+            (void)report_graph(schedule, parent);
+            parent_index = interval.active_graph_row_indices.at(graph.info.parent_graph_id.value);
+        }
+
+        const auto [history_start, history_end] = interval.graph_row_history_indices.equal_range(
+            graph.info.graph_id.value);
+        for (auto history_row = history_start; history_row != history_end; ++history_row) {
+            const auto row_index = history_row->second;
+            auto &row = interval.graph_rows[row_index];
+            if (row.parent_index != parent_index || row.compiled_graph != graph.info.compiled_graph ||
+                row.parent_graph_id != graph.info.parent_graph_id ||
+                row.owner_node_index != graph.info.owner_node_index || !labels_match(row.label, graph.info.label)) {
+                continue;
+            }
+
+            row.node_record_indices.resize(graph.info.node_count, std::numeric_limits<std::uint32_t>::max());
+            for (auto record_index = std::size_t{}; record_index < row.nodes.size(); ++record_index) {
+                row.node_record_indices[row.nodes[record_index].node_index] = static_cast<std::uint32_t>(record_index);
+            }
+            interval.active_graph_row_indices.emplace(graph.info.graph_id.value, row_index);
+            return row;
+        }
+
+        if (interval.graph_count == interval.graph_rows.size()) {
+            interval.graph_rows.emplace_back();
+        }
+        const auto row_index = interval.graph_count++;
+        auto &row = interval.graph_rows[row_index];
+        row.reset();
+        row.graph_id = graph.info.graph_id;
+        row.parent_graph_id = graph.info.parent_graph_id;
+        row.parent_index = parent_index;
+        row.owner_node_index = graph.info.owner_node_index;
+        row.compiled_graph = graph.info.compiled_graph;
+        row.node_record_indices.resize(graph.info.node_count, std::numeric_limits<std::uint32_t>::max());
+        if (graph.info.label) {
+            row.label.emplace(graph.info.label->view(), memory);
+        }
+
+        interval.graph_row_history_indices.emplace(graph.info.graph_id.value, row_index);
+        const auto [position, was_inserted] = interval.active_graph_row_indices.emplace(graph.info.graph_id.value,
+                                                                                        row_index);
+        if (!was_inserted) {
+            throw std::logic_error{"evaluation profiler report graph was already active"};
+        }
+        return interval.graph_rows[position->second];
+    }
+
+    void start_report_graphs(GraphData &graph) {
+        for (auto &schedule : reports) {
+            if (schedule.enabled && schedule.initialized) {
+                (void)report_graph(schedule, graph);
+            }
+        }
+    }
+
+    void record_report_node(GraphData &graph, std::uint32_t node_index, std::uint64_t checkpoint_ticks) {
+        for (auto &schedule : reports) {
+            if (!schedule.enabled || !schedule.initialized) {
+                continue;
+            }
+            auto &interval = schedule.interval;
+            auto &row = report_graph(schedule, graph);
+
+            if (node_index >= row.node_record_indices.size()) {
+                throw std::runtime_error{"evaluation profile report node index is outside its compiled graph"};
+            }
+            auto &record_index = row.node_record_indices[node_index];
+            if (record_index == std::numeric_limits<std::uint32_t>::max()) {
+                if (row.nodes.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                    throw std::runtime_error{"evaluation profile report contains too many nodes"};
+                }
+                record_index = static_cast<std::uint32_t>(row.nodes.size());
+                row.nodes.push_back({node_index, 1, checkpoint_ticks});
+                continue;
+            }
+
+            auto &record = row.nodes[static_cast<std::size_t>(record_index)];
+            record.checkpoint_ticks += checkpoint_ticks;
+            if (record.evaluations == std::numeric_limits<std::uint32_t>::max()) {
+                record.evaluations = 0;
+                const auto overflow = std::lower_bound(
+                    row.count_overflows.begin(), row.count_overflows.end(), record_index,
+                    [](const auto &entry, auto index) { return entry.record_index < index; });
+                row.count_overflows.insert(overflow, {record_index, std::uint64_t{1} << 32});
+            } else if (record.evaluations == 0) {
+                const auto overflow = std::lower_bound(
+                    row.count_overflows.begin(), row.count_overflows.end(), record_index,
+                    [](const auto &entry, auto index) { return entry.record_index < index; });
+                ++overflow->evaluations;
+            } else {
+                ++record.evaluations;
+            }
+        }
+    }
+
+    static bool has_report_data(const details::EvaluationProfilerIntervalStorage &interval) {
+        for (auto index = std::size_t{}; index < interval.graph_count; ++index) {
+            const auto &graph = interval.graph_rows[index];
+            if (graph.totals.evaluations != 0 || !graph.nodes.empty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void clear_report_interval(ReportSchedule &schedule) {
+        auto &interval = schedule.interval;
+        for (auto index = std::size_t{}; index < interval.graph_count; ++index) {
+            interval.graph_rows[index].reset();
+        }
+        interval.active_graph_row_indices.clear();
+        interval.graph_row_history_indices.clear();
+        interval.graph_count = 0;
+    }
+
+    void deliver_report(ReportSchedule &schedule, EvaluationTime end, bool final) {
+        auto &interval = schedule.interval;
+        interval.end = end;
+        interval.final = final;
+        if (schedule.enabled && has_report_data(interval)) {
+            try {
+                schedule.callback(interval);
+            } catch (...) {
+                schedule.enabled = false;
+                if (!report_error) {
+                    report_error = std::current_exception();
+                }
+            }
+        }
+        clear_report_interval(schedule);
+    }
+
+    void begin_report_cycle(EvaluationTime wall_clock_time) {
+        for (auto &schedule : reports) {
+            if (!schedule.enabled) {
+                continue;
+            }
+            auto &interval = schedule.interval;
+            if (!schedule.initialized) {
+                schedule.initialized = true;
+                interval.start = wall_clock_time;
+                interval.end = wall_clock_time + schedule.every;
+                interval.final = false;
+                interval.nanoseconds_per_tick = nanoseconds_per_tick;
+            } else if (wall_clock_time >= interval.end) {
+                const auto original_start = interval.start;
+                const auto elapsed = wall_clock_time - original_start;
+                const auto intervals = elapsed / schedule.every;
+                deliver_report(schedule, interval.end, false);
+                interval.start = original_start + schedule.every * intervals;
+                interval.end = interval.start + schedule.every;
+                interval.final = false;
+                interval.nanoseconds_per_tick = nanoseconds_per_tick;
+            }
+        }
+    }
+
+    void finish_reports() {
+        if (!last_cycle_end) {
+            return;
+        }
+        for (auto &schedule : reports) {
+            if (schedule.initialized && schedule.enabled) {
+                deliver_report(schedule, *last_cycle_end, true);
+            }
+        }
+    }
+
     GraphData &active_graph(GraphInstanceId graph_id) {
         const auto found = graphs.find(graph_id.value);
         if (found == graphs.end() || !found->second.info.active) {
@@ -257,6 +623,15 @@ struct EvaluationProfiler::State {
         ++graph.period_totals.evaluations;
         graph.period_totals.checkpoint_ticks += ticks;
         graph.info.last_updated = cycle_wall_clock_time;
+
+        for (auto &schedule : reports) {
+            if (!schedule.enabled || !schedule.initialized) {
+                continue;
+            }
+            auto &totals = report_graph(schedule, graph).totals;
+            ++totals.evaluations;
+            totals.checkpoint_ticks += ticks;
+        }
     }
 
     void flush(GraphData &graph) {
@@ -377,11 +752,14 @@ struct EvaluationProfiler::State {
 
         if (found == graphs.end()) {
             graphs.emplace(record.graph_id.value, std::move(graph));
-            return;
+        } else {
+            graph.info.totals = found->second.info.totals;
+            graph.info.last_updated = found->second.info.last_updated;
+            found->second = std::move(graph);
         }
-        graph.info.totals = found->second.info.totals;
-        graph.info.last_updated = found->second.info.last_updated;
-        found->second = std::move(graph);
+
+        auto &started_graph = graphs.at(record.graph_id.value);
+        start_report_graphs(started_graph);
     }
 
     void stop_graph(EvaluationProfileGraphStop record) {
@@ -392,6 +770,17 @@ struct EvaluationProfiler::State {
         graph.nodes = {};
         graph.touched_bits = {};
         graph.touched_nodes = {};
+        for (auto &schedule : reports) {
+            if (!schedule.enabled || !schedule.initialized) {
+                continue;
+            }
+            const auto row_index = schedule.interval.active_graph_row_indices.find(record.graph_id.value);
+            if (row_index != schedule.interval.active_graph_row_indices.end()) {
+                std::vector<std::uint32_t>{}.swap(
+                    schedule.interval.graph_rows[row_index->second].node_record_indices);
+                schedule.interval.active_graph_row_indices.erase(row_index);
+            }
+        }
         if (current_period) {
             graph.stopped_period = *current_period;
             stopped.emplace_back(*current_period, record.graph_id);
@@ -402,6 +791,7 @@ struct EvaluationProfiler::State {
 
     void finish_run() {
         frames.clear();
+        reports.clear();
         for (auto &entry : graphs) {
             auto &graph = entry.second;
             if (!graph.info.active) {
@@ -437,6 +827,7 @@ struct EvaluationProfiler::State {
             advance_to(record.wall_clock_time);
             cycle_wall_clock_time = record.wall_clock_time;
             cycle_started_steady_nanoseconds = record.steady_clock_nanoseconds;
+            begin_report_cycle(record.wall_clock_time);
             frames.push_back({&active_graph(record.graph_id), record.checkpoint, record.checkpoint});
             return;
         }
@@ -452,6 +843,7 @@ struct EvaluationProfiler::State {
         frame.graph->info.last_updated = record.wall_clock_time;
         outer_history.record(static_cast<std::uint64_t>(record.steady_clock_nanoseconds -
                                                         cycle_started_steady_nanoseconds));
+        last_cycle_end = record.wall_clock_time;
         frames.pop_back();
     }
 
@@ -497,13 +889,16 @@ struct EvaluationProfiler::State {
         }
 
         ++totals.evaluations;
-        totals.checkpoint_ticks += elapsed(frame.previous_checkpoint, record.checkpoint) + frame.pending_ticks;
+        const auto checkpoint_ticks = elapsed(frame.previous_checkpoint, record.checkpoint) + frame.pending_ticks;
+        totals.checkpoint_ticks += checkpoint_ticks;
         frame.previous_checkpoint = record.checkpoint;
         frame.pending_ticks = 0;
         graph.info.last_updated = cycle_wall_clock_time;
+        record_report_node(graph, record.node_index, checkpoint_ticks);
     }
 
     void consume(EvaluationProfileRecord record) {
+        run_started = true;
         if (auto *value = std::get_if<EvaluationProfileGraph>(&record)) {
             start_graph(std::move(*value));
         } else if (auto *value = std::get_if<EvaluationProfileGraphStop>(&record)) {
@@ -534,14 +929,18 @@ struct EvaluationProfiler::State {
     std::optional<std::int64_t> current_period;
     std::optional<GraphInstanceId> root_graph_id;
     EvaluationTime cycle_wall_clock_time{};
+    std::optional<EvaluationTime> last_cycle_end;
     std::int64_t cycle_started_steady_nanoseconds{};
+    double nanoseconds_per_tick{1.0};
     bool run_started{};
     std::unordered_map<std::uint64_t, GraphData> graphs;
     std::vector<Frame> frames;
     std::vector<GraphInstanceId> touched_graphs;
     std::deque<std::pair<std::int64_t, GraphInstanceId>> stopped;
     std::vector<PeriodBucket> periods;
+    std::vector<ReportSchedule> reports;
     OuterHistory outer_history;
+    std::exception_ptr report_error;
 };
 
 EvaluationProfiler::EvaluationProfiler(EvaluationProfilerConfig config, allocator memory)
@@ -575,6 +974,7 @@ void EvaluationProfiler::Recorder::run(RuntimeGraph &runtime_graph, EvaluationTi
             }
             lock.unlock();
             profiler.poll(reader);
+            profiler.state_->finish_reports();
         } catch (...) {
             reader_error = std::current_exception();
         }
@@ -600,6 +1000,7 @@ void EvaluationProfiler::Recorder::run(RuntimeGraph &runtime_graph, EvaluationTi
     wait_condition.notify_one();
     reader_thread.join();
 
+    auto report_error = std::exchange(profiler.state_->report_error, std::exception_ptr{});
     profiler.state_->finish_run();
     if (!reader_error) {
         profiler.state_->seal();
@@ -614,6 +1015,18 @@ void EvaluationProfiler::Recorder::run(RuntimeGraph &runtime_graph, EvaluationTi
     if (profile.failed()) {
         throw std::runtime_error{"evaluation profile recording failed"};
     }
+    if (report_error) {
+        std::rethrow_exception(report_error);
+    }
+}
+
+void EvaluationProfiler::add_report(std::chrono::microseconds every, ReportCallback callback) {
+    if (!callback) {
+        throw std::invalid_argument{"evaluation profiler report callback is empty"};
+    }
+    state_->add_report(every, [callback = std::move(callback)](const auto &storage) {
+        callback(EvaluationProfilerInterval{storage});
+    });
 }
 
 std::optional<GraphInstanceId> EvaluationProfiler::root_graph_id() const noexcept {
@@ -621,6 +1034,8 @@ std::optional<GraphInstanceId> EvaluationProfiler::root_graph_id() const noexcep
 }
 
 std::size_t EvaluationProfiler::poll(EvaluationProfileReader &reader) {
+    state_->run_started = true;
+    state_->nanoseconds_per_tick = reader.nanoseconds_per_tick();
     auto count = std::size_t{};
     while (auto record = reader.read()) {
         state_->consume(std::move(*record));
@@ -630,7 +1045,10 @@ std::size_t EvaluationProfiler::poll(EvaluationProfileReader &reader) {
 }
 
 void EvaluationProfiler::consume(EvaluationProfileRecord record) { state_->consume(std::move(record)); }
-void EvaluationProfiler::advance_to(EvaluationTime time) { state_->advance_to(time); }
+void EvaluationProfiler::advance_to(EvaluationTime time) {
+    state_->run_started = true;
+    state_->advance_to(time);
+}
 
 const EvaluationProfilerGraph *EvaluationProfiler::graph(GraphInstanceId graph_id) const {
     const auto found = state_->graphs.find(graph_id.value);

@@ -74,6 +74,7 @@ class EvaluationProfileReader {
 
     std::optional<EvaluationProfileRecord> read();
     EvaluationProfileClock clock() const noexcept { return clock_; }
+    double nanoseconds_per_tick() const noexcept { return nanoseconds_per_tick_; }
 
   private:
     util::buffer_reader reader_;
@@ -81,6 +82,7 @@ class EvaluationProfileReader {
     GraphInstanceId cycle_graph_id_{};
     EvaluationTime cycle_evaluation_time_{};
     EvaluationProfileClock clock_{};
+    double nanoseconds_per_tick_{1.0};
 };
 
 // Records evaluation checkpoints into a caller-owned single-writer buffer chain.
@@ -131,6 +133,7 @@ class EvaluationProfile {
     bool failed_{};
     bool finished_{};
     bool recording_taken_{};
+    EvaluationProfileClock clock_{};
 };
 
 } // namespace hg

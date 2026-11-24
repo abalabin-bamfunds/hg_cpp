@@ -1,7 +1,11 @@
-from datetime import datetime, timedelta, timezone
+import csv
 import gc
 import subprocess
 import sys
+import threading
+import weakref
+from datetime import datetime, timedelta, timezone
+from io import StringIO
 from time import monotonic
 
 import hgraph as hg
@@ -132,6 +136,209 @@ def test_run_graph_accepts_profiler_recorder():
 
     assert profiler.root_graph_id() is not None
     assert profiler.outer_totals()["cycles"] == 1
+
+
+def test_scheduled_profiler_reports_expose_nested_views_and_own_report_rows():
+    callback_threads = []
+    final_intervals = []
+    stale_views_during_later_callback = []
+    reports = []
+    saved = {}
+
+    @hg.compute_node
+    def increment(value: hg.TS[int]) -> hg.TS[int]:
+        return value.value + 1
+
+    @hg.graph
+    def selected(value: hg.TS[int]) -> hg.TS[int]:
+        return increment(value)
+
+    @hg.graph
+    def fallback(value: hg.TS[int]) -> hg.TS[int]:
+        return increment(value)
+
+    @hg.graph
+    def graph(key: hg.TS[int], value: hg.TS[int]) -> hg.TS[int]:
+        return hg.switch_(key, {1: selected, hg.DEFAULT: fallback}, value)
+
+    profiler = hg.EvaluationProfiler()
+
+    def callback(interval):
+        callback_threads.append(threading.get_ident())
+        final_intervals.append(interval.final)
+        reports.append(hg.EvaluationProfilerReport(interval, nested_labels=True))
+        graph_views = list(interval.graphs())
+        for graph_view in graph_views:
+            if graph_view.parent_graph_id == 0:
+                assert graph_view.parent_index is None
+            else:
+                assert graph_view.parent_index is not None
+                assert graph_views[graph_view.parent_index].graph_id == graph_view.parent_graph_id
+        if not saved:
+            saved["interval"] = interval
+            saved["graph_range"] = interval.graphs()
+            saved["graph_iterator"] = iter(saved["graph_range"])
+            saved["graph"] = next(saved["graph_iterator"])
+            saved["child_graph"] = next(graph for graph in graph_views if graph.parent_index is not None)
+            saved["node_range"] = saved["graph"].nodes()
+            saved["node_iterator"] = iter(saved["node_range"])
+            saved["node"] = next(saved["node_iterator"])
+        else:
+            with pytest.raises(RuntimeError, match="only valid during their callback"):
+                saved["interval"].start
+            stale_views_during_later_callback.append(True)
+
+    profiler.add_report(timedelta(microseconds=1), callback)
+    profiler.add_report(timedelta(microseconds=2), lambda interval: reports.append(hg.EvaluationProfilerReport(interval)))
+    calling_thread = threading.get_ident()
+
+    assert hg.run_graph(graph, [1, 2, 9, 1], [10, 20, 30, 40], recorder=profiler.recorder()) == [11, 21, 31, 41]
+
+    assert len(reports) >= 2
+    assert False in final_intervals
+    assert final_intervals[-1] is True
+    assert stale_views_during_later_callback
+    assert all(thread_id != calling_thread for thread_id in callback_threads)
+    assert len(reports[0].rows()) > 0
+    assert isinstance(reports[0].rows()[0]["name"], str)
+    assert reports[0].text()
+    assert reports[0].rows()[0]["total_nanoseconds"] >= reports[0].rows()[0]["own_nanoseconds"]
+
+    combined_paths = "\n".join(row["path"] for report in reports for row in report.rows())
+    assert "branch[1]" in combined_paths
+    assert 'branch["DEFAULT"]' in combined_paths
+    assert any("increment" in row["path"] for row in reports[0].rows())
+    assert any("increment" in row["path"] for row in reports[1].rows())
+
+    stale_view_checks = [
+        lambda: saved["interval"].start,
+        lambda: len(saved["graph_range"]),
+        lambda: iter(saved["graph_range"]),
+        lambda: next(saved["graph_iterator"]),
+        lambda: saved["graph"].graph_id,
+        lambda: saved["child_graph"].parent_index,
+        lambda: saved["graph"].wiring_path(0),
+        lambda: len(saved["node_range"]),
+        lambda: iter(saved["node_range"]),
+        lambda: next(saved["node_iterator"]),
+        lambda: saved["node"].evaluations,
+    ]
+    for check in stale_view_checks:
+        with pytest.raises(RuntimeError, match="only valid during their callback"):
+            check()
+
+
+def test_evaluation_profiler_report_text_is_csv():
+    def emit(value: hg.TS[int]) -> hg.TS[int]:
+        return value.value
+
+    emit.__name__ = 'emit,\n"quoted"'
+    emit = hg.compute_node(emit)
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        return emit(value)
+
+    reports = []
+    profiler = hg.EvaluationProfiler()
+    profiler.add_report(
+        timedelta(microseconds=1),
+        lambda interval: reports.append(hg.EvaluationProfilerReport(interval)),
+    )
+
+    assert hg.run_graph(graph, [7], recorder=profiler.recorder()) == [7]
+    assert reports
+
+    text = reports[-1].text()
+    records = list(csv.reader(StringIO(text, newline="")))
+    assert records[0] == ["path", "total_nanoseconds", "own_nanoseconds", "evaluations"]
+    expected = [
+        [row["path"], str(row["total_nanoseconds"]), str(row["own_nanoseconds"]), str(row["evaluations"])]
+        for row in reports[-1].rows()
+    ]
+    assert records[1:] == expected
+    assert any('emit,\n"quoted"' in record[0] for record in records[1:])
+    assert '""quoted""' in text
+    assert all("[]" not in record[0] for record in records[1:])
+
+
+def test_scheduled_profiler_report_callbacks_preserve_exceptions_and_finish_other_callbacks():
+    callback_error = ValueError("report callback failed")
+    graph_error = LookupError("graph callback failed")
+    healthy_calls = []
+
+    @hg.compute_node
+    def fail_on_second(value: hg.TS[int]) -> hg.TS[int]:
+        if value.value == 2:
+            raise graph_error
+        return value.value
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        return fail_on_second(value)
+
+    profiler = hg.EvaluationProfiler()
+
+    def fail_report(_):
+        raise callback_error
+
+    profiler.add_report(timedelta(microseconds=1), fail_report)
+    profiler.add_report(timedelta(microseconds=1), lambda _: healthy_calls.append(True))
+
+    with pytest.raises(LookupError, match="graph callback failed") as raised:
+        hg.run_graph(graph, [1, 2], recorder=profiler.recorder())
+    assert raised.value is graph_error
+    assert healthy_calls == [True]
+
+
+def test_scheduled_profiler_report_callback_exception_identity():
+    error = ValueError("report callback failed")
+    saved = {}
+
+    @hg.graph
+    def graph() -> int:
+        return 1
+
+    profiler = hg.EvaluationProfiler()
+
+    def fail_report(interval):
+        saved["interval"] = interval
+        raise error
+
+    profiler.add_report(timedelta(microseconds=1), fail_report)
+
+    with pytest.raises(ValueError, match="report callback failed") as raised:
+        hg.run_graph(graph, recorder=profiler.recorder())
+    assert raised.value is error
+    with pytest.raises(RuntimeError, match="only valid during their callback"):
+        saved["interval"].start
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_profiler_releases_report_callbacks_after_the_run(fail):
+    class Callback:
+        def __call__(self, _interval):
+            if fail:
+                raise ValueError("report callback failed")
+
+    callback = Callback()
+    callback_reference = weakref.ref(callback)
+    profiler = hg.EvaluationProfiler()
+    profiler.add_report(timedelta(microseconds=1), callback)
+    del callback
+
+    @hg.graph
+    def graph() -> int:
+        return 1
+
+    if fail:
+        with pytest.raises(ValueError, match="report callback failed"):
+            hg.run_graph(graph, recorder=profiler.recorder())
+    else:
+        hg.run_graph(graph, recorder=profiler.recorder())
+
+    gc.collect()
+    assert callback_reference() is None
 
 
 def test_recorder_keeps_temporary_profiler_alive_for_the_run():

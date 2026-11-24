@@ -115,6 +115,7 @@ set(hg_sources
     src/context.cpp
     src/evaluation_profile.cpp
     src/evaluation_profiler.cpp
+    src/evaluation_profiler_report.cpp
     src/global_state.cpp
     src/graph_instance_id.cpp
     src/graph_argument.cpp

@@ -282,7 +282,7 @@ class SwitchNodeDefinition {
         if (selected != state.active_selection) {
             stop_active(invocation.context(), state);
             if (selected.active()) {
-                start_case(compiled.cases[selected.case_index].branch, invocation, selected);
+                start_case(compiled, selected, invocation);
             }
         } else if (selected.active()) {
             update_inputs(compiled.cases[selected.case_index].branch, invocation);
@@ -362,7 +362,8 @@ class SwitchNodeDefinition {
     }
 
     template <typename Invocation>
-    static void start_case(const CompiledSwitchBranch &branch, Invocation invocation, SwitchSelection selection) {
+    static void start_case(const CompiledSwitch &compiled, SwitchSelection selection, Invocation invocation) {
+        const auto &branch = compiled.cases[selection.case_index].branch;
         const auto inherited_count = branch.nested.graph->inherited_time_series_count();
         const auto input_count = branch.inputs.size();
         const auto storage_size = sizeof(NestedGraphInput) * input_count;
@@ -385,8 +386,17 @@ class SwitchNodeDefinition {
         }
         const auto inherited_start = branch.inherited_parameter_start.value_or(invocation.parameter_count());
         auto startup_context = NestedGraphStartupContext{invocation, branch.nested, inherited_start, inherited_count};
+        auto label = std::optional<Scalar<>>{};
+        if (selection.key_index != SwitchSelection::none) {
+            label = compiled.keys[selection.key_index].view();
+        } else {
+            using namespace hg::util::literals;
+            static const auto default_label = "DEFAULT"_sym;
+            label = Scalar<>::from<symbol>(default_label);
+        }
         state.graph.start(branch.nested, state.evaluator, startup_context.context(),
-                          std::span<NestedGraphInput>{inputs, branch.inputs.size()}, {}, selection.case_index);
+                          std::span<NestedGraphInput>{inputs, branch.inputs.size()}, {}, selection.case_index,
+                          label);
         state.active_selection = selection;
     }
 
