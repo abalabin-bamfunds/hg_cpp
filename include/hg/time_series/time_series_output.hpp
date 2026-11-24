@@ -90,6 +90,7 @@ void apply_time_series_literal(const Output &output, const literal::TimeSeriesLi
 
 #include <hg/time_series/ref/ref_output.hpp>
 #include <hg/time_series/ts/ts_output.hpp>
+#include <hg/time_series/tsw/tsw_output.hpp>
 #include <hg/time_series/tsb/tsb_output.hpp>
 #include <hg/time_series/tsd/tsd_output.hpp>
 #include <hg/time_series/tsl/tsl_output.hpp>
@@ -117,7 +118,8 @@ inline constexpr bool output_requires_runtime_type<Out<TimeSeries>> =
 namespace hg {
 
 using TimeSeriesOutputTypes = ddv::mux<Out<TS<SCALAR>>, Out<TSL<TS_T, SIZE>>, Out<TSB<SCHEMA>>, Out<TSS<SCALAR>>,
-                                       Out<TSD<SCALAR, TS_T>>, Out<REF<TS_T>>, Out<TS_T>>;
+                                       Out<TSD<SCALAR, TS_T>>, Out<TSW<SCALAR, PERIOD, MIN_PERIOD>>, Out<REF<TS_T>>,
+                                       Out<TS_T>>;
 
 template <details::time_series_variable Variable>
 template <typename Visitor, typename... Arguments>
@@ -145,6 +147,10 @@ auto Out<Variable>::visit(Visitor &&visitor, Arguments &&...arguments) const {
         },
         [&](const TimeSeriesDictionaryType *) {
             auto output = details::output_factory::make<Out<TSD<SCALAR, TS_T>>>(state_.get());
+            types.visit(&output);
+        },
+        [&](const TimeSeriesWindowType *) {
+            auto output = details::output_factory::make<Out<TSW<SCALAR, PERIOD, MIN_PERIOD>>>(state_.get());
             types.visit(&output);
         },
         [&](const TimeSeriesReferenceType *) {

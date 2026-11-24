@@ -12,6 +12,7 @@
 #include <hg/type/signature.hpp>
 #include <hg/type/size_variable_instance.hpp>
 #include <hg/type/time_series_variable.hpp>
+#include <hg/type/window_period.hpp>
 
 #include <concepts>
 #include <cstddef>
@@ -37,7 +38,8 @@ template <typename Result> TypeMapValue resolver_mapping(Result &&result, const 
         static_assert(std::is_lvalue_reference_v<Result &&>,
                       "a resolver must return a persistent type by reference or pointer");
         return static_cast<const Type *>(std::addressof(result));
-    } else if constexpr (std::same_as<Value, TimeSeriesGuarantee> || std::same_as<Value, Size>) {
+    } else if constexpr (std::same_as<Value, TimeSeriesGuarantee> || std::same_as<Value, Size> ||
+                         std::same_as<Value, WindowPeriod>) {
         return std::forward<Result>(result);
     } else if constexpr (std::same_as<Value, std::size_t>) {
         return Size{result};
@@ -59,11 +61,14 @@ template <typename Declaration> const Variable &resolver_variable() {
         return guarantee_variable_instance<Value>();
     } else if constexpr (size_variable_declaration<Value>) {
         return size_variable_instance<Value>();
+    } else if constexpr (window_period_variable_declaration<Value>) {
+        return window_period_variable_instance<Value::name>();
     } else if constexpr (schema_type_declaration<Value>) {
         using Traits = schema_type_traits<Value>;
         return schema_variable_instance<Traits::template declaration>();
     } else {
-        static_assert(std::same_as<Value, void>, "resolve<T> requires a type, guarantee, size, or schema variable");
+        static_assert(std::same_as<Value, void>,
+                      "resolve<T> requires a type, guarantee, size, period, or schema variable");
     }
 }
 

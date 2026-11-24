@@ -1,11 +1,8 @@
 # Expression-based frame filtering
 
-Status: implemented. The frame overload uses HG's existing filter operator,
-the shared expression compiler, and the TSF view output operation.
-
 ## Purpose
 
-Filter rows with the existing [column expression contract](block_operation_proposal.md).
+Filter rows with the existing [column expression contract](block-operations.md).
 The output owns row selection and change information and borrows source columns.
 The expression compiler supplies predicate blocks to the output.
 
@@ -63,7 +60,7 @@ to filter with a materialised `TSC<bool>` without adding an identity operation.
 The filter node receives the immutable compiled expression, the source frame,
 the concrete column bundle, and the scalar parameter snapshot. Its output is
 `Out<TSF<SCHEMA>, frame::view>`. Its binding cache follows the existing
-[expression node design](expression_node_proposal.md).
+[expression node design](expression-nodes.md).
 
 At invocation, the node performs these operations:
 
@@ -108,8 +105,8 @@ only during this call.
 6. Publish changed child columns and the frame after evaluation completes.
 
 The operation reuses the existing selection, selected order, and delta storage.
-It replaces the single-column cell callback prototype. Nodes do not maintain
-a second selection or publish partially processed predicate blocks.
+Nodes use that selection directly and publish after all predicate blocks
+have been processed.
 
 ## Verification
 

@@ -8,7 +8,10 @@
 #include <hg/scalar/dict/type.hpp>
 #include <hg/scalar/list/type.hpp>
 #include <hg/scalar/set/type.hpp>
+#include <hg/time_series/tsw/tsw_input.hpp>
+#include <hg/time_series/tsw/tsw_type.hpp>
 #include <hg/type/time_series_type.hpp>
+#include <hg/type/window_period.hpp>
 
 #include <concepts>
 #include <cstddef>
@@ -23,6 +26,8 @@ using namespace hg::literals;
 
 inline constexpr auto G = guarantee_variable<"COLLECTION_REDUCTION_G">;
 inline constexpr auto RESULT_G = guarantee_variable<"COLLECTION_REDUCTION_RESULT_G">;
+inline constexpr auto WINDOW_PERIOD = window_period_variable<"COLLECTION_REDUCTION_WINDOW_PERIOD">;
+inline constexpr auto WINDOW_MINIMUM = window_period_variable<"COLLECTION_REDUCTION_WINDOW_MINIMUM">;
 using KEY = ScalarVariable<"COLLECTION_REDUCTION_KEY", Hashable>;
 
 TimeSeriesGuarantee result_guarantee(const WiringArguments &arguments) {
@@ -180,6 +185,38 @@ auto calculate_collection_value(const Collection &values) {
     return reducer.result();
 }
 
+template <typename T, typename Reducer, bool RequireReady> struct time_series_window_reduction_impl {
+    In<TSW<T, WINDOW_PERIOD, WINDOW_MINIMUM, G>, optional> values;
+    Out<TS<typename Reducer::output_type, RESULT_G>> output;
+
+    static TimeSeriesGuarantee resolve(decltype(RESULT_G), const WiringArguments &arguments) {
+        if constexpr (std::same_as<Reducer, sum_reducer<T>>) {
+            return TimeSeriesGuarantee::ordinary;
+        }
+        return result_guarantee(arguments);
+    }
+
+    void evaluate() const {
+        if (!values.valid() || (RequireReady && !values.all_valid())) {
+            output.invalidate();
+            return;
+        }
+
+        auto reducer = Reducer{};
+        values.for_each_value([&](Scalar<T> value) { reducer.add(value.value()); });
+        const auto result = reducer.result();
+        if constexpr (requires { result.has_value(); }) {
+            if (result) {
+                output.set(*result);
+            } else {
+                output.invalidate();
+            }
+        } else {
+            output.set(result);
+        }
+    }
+};
+
 template <template <typename> typename COLLECTION, typename T, typename REDUCER, InputValidity VALIDITY>
 struct scalar_collection_reduction_impl {
     In<TS<COLLECTION<T>, G>, VALIDITY> values;
@@ -235,6 +272,9 @@ template <typename T, typename REDUCER, InputValidity VALIDITY> struct scalar_di
 
 struct sum_reduction_overloads {
     // Collection sum.
+    overload<sum_, time_series_window_reduction_impl<i64, sum_reducer<i64>, false>> sum_tsw_i64;
+    overload<sum_, time_series_window_reduction_impl<double, sum_reducer<double>, false>> sum_tsw_double;
+
     template <typename T, InputValidity Validity> struct sum_tsl_impl {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<T, RESULT_G>> output;
@@ -317,6 +357,9 @@ struct sum_reduction_overloads {
 
 struct min_reduction_overloads {
     // Collection minimum.
+    overload<min_, time_series_window_reduction_impl<i64, minimum_reducer<i64>, true>> min_tsw_i64;
+    overload<min_, time_series_window_reduction_impl<double, minimum_reducer<double>, true>> min_tsw_double;
+
     template <typename T, InputValidity Validity> struct min_tsl_impl {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<T, RESULT_G>> output;
@@ -414,6 +457,9 @@ struct min_reduction_overloads {
 
 struct max_reduction_overloads {
     // Collection maximum.
+    overload<max_, time_series_window_reduction_impl<i64, maximum_reducer<i64>, true>> max_tsw_i64;
+    overload<max_, time_series_window_reduction_impl<double, maximum_reducer<double>, true>> max_tsw_double;
+
     template <typename T, InputValidity Validity> struct max_tsl_impl {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<T, RESULT_G>> output;
@@ -511,6 +557,9 @@ struct max_reduction_overloads {
 
 struct mean_reduction_overloads {
     // Collection mean.
+    overload<mean, time_series_window_reduction_impl<i64, mean_reducer<i64>, true>> mean_tsw_i64;
+    overload<mean, time_series_window_reduction_impl<double, mean_reducer<double>, true>> mean_tsw_double;
+
     template <typename T, InputValidity Validity> struct mean_tsl_impl {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<double, RESULT_G>> output;

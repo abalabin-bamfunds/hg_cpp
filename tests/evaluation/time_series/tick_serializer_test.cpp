@@ -16,12 +16,16 @@
 #include <hg/time_series/tsl/tsl_input.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
 #include <hg/time_series/tss/tss_output.hpp>
+#include <hg/time_series/tsw/tsw_input.hpp>
+#include <hg/time_series/tsw/tsw_output.hpp>
+#include <hg/time_series/tsw/tsw_type.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/time_series/tick_serializer.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <barrier>
 #include <chrono>
@@ -93,6 +97,35 @@ TEST_CASE("a node can delay time series ticks by one evaluation cycle",
     const auto actual = hg::run_graph(graph, input);
 
     CHECK(actual.equals({std::nullopt, 1, 2, std::nullopt, 3}));
+}
+
+TEST_CASE("tick serialization preserves count TSW append and clear deltas",
+          "[feature:time-series-storage][feature:test-graph][series:tsw][scalar:i64]"
+          "[transition:addition][transition:removal]") {
+    const auto delay = hg::node<one_tick_delay_definition<TSW<i64, 2>>>();
+    const auto graph = [&](hg::wp<TSW<i64, 2>> input) { return delay(input); };
+
+    const auto actual = hg::run_graph(graph, {10, 20, 30, literal::CLEAR, literal::CLEAR(40)});
+
+    CHECK(actual.equals({literal::SKIP,
+                         {{"added", {10}}},
+                         {{"added", {20}}},
+                         {{"added", {30}}, {"removed", {10}}},
+                         {{"cleared", true}, {"removed", {20, 30}}},
+                         {{"added", {40}}, {"cleared", true}}}));
+}
+
+TEST_CASE("count TSW replay derives readiness from its configured minimum",
+          "[feature:time-series-storage][feature:test-graph][series:tsw][scalar:i64]"
+          "[transition:addition][transition:revalidation]") {
+    using Window = TSW<i64, 3, 2>;
+    const auto delay = hg::node<one_tick_delay_definition<Window>>();
+    const auto ready = hg::node([](In<Window> window) { return window.all_valid(); });
+    const auto graph = [&](hg::wp<Window> input) { return ready(delay(input)); };
+
+    const auto actual = hg::run_graph(graph, {10, 20, 30});
+
+    CHECK(actual.equals({std::nullopt, false, true, true}));
 }
 
 namespace {
@@ -381,8 +414,9 @@ queue_apply_result apply_queue_literal(const Out<Variable> &output, const litera
     }
 
     const auto pending_after = tick_reader.readable().size();
-    hg::details::TimeSeriesTickDiscard{tick_reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()}.apply(
-        output.runtime_type().type());
+    hg::details::TimeSeriesTickDiscard{tick_reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance(), mode,
+                                      &TimeSeriesDispatch<TimeSeriesQueueOperations>::instance()}
+        .apply(output.runtime_type().type());
     tick_reader.consume(tick_reader.readable().size());
     return {false, pending_before, pending_after};
 }
@@ -654,6 +688,31 @@ TEST_CASE("standard queue admission accepts independent nested TSD leaves and ch
     CHECK(atomic_result.equals({10}));
 }
 
+TEST_CASE("queue messages replay count TSW values nested in TSD",
+          "[evaluation][feature:time-series-storage][series:tsd][series:tsw][queue][transition:addition]") {
+    using Dictionary = TSD<i64, TSW<i64, 2>>;
+
+    auto nested_window_admitted = true;
+    const auto update = hg::node<TS_T>([&](In<TS<i64>> command, Out<TS_T> output) {
+        nested_window_admitted =
+            apply_queue_literal(output, literal::TimeSeriesLiteral{{1, *command}}).applied && nested_window_admitted;
+    });
+
+    const auto sum = hg::node([](In<Dictionary> dictionary) {
+        auto total = i64{};
+        if (dictionary.contains(1)) {
+            dictionary[1].for_each_value([&](Scalar<i64> value) { total += *value; });
+        }
+        return total;
+    });
+
+    const auto graph = [&](hg::wp<TS<i64>> command) { return sum(update[hg::type<Dictionary>](command)); };
+    const auto actual = hg::run_graph(graph, std::array<i64, 3>{10, 20, 30});
+
+    CHECK(nested_window_admitted);
+    CHECK(actual.equals({10, 30, 50}));
+}
+
 TEST_CASE("standard queue replay keeps ordered repeated TSD keys and ignores missing-key removal",
           "[evaluation][feature:test-graph][feature:time-series-storage][series:tsd][scalar:i64][queue]"
           "[shape:single-node][transition:update]") {
@@ -843,6 +902,125 @@ TEST_CASE("queue messages apply sparse TSL membership deltas",
 
     CHECK(hg::run_graph(graph, std::array<i64, 4>{0, 1, 2, 3}).equals({210, 120, -1, 0}));
     CHECK(all_messages_applied);
+}
+
+TEST_CASE("queue messages append and clear count TSW history",
+          "[evaluation][feature:time-series-storage][series:tsw][queue][scalar:i64]"
+          "[transition:addition][transition:removal]") {
+    auto same_cycle_append_conflicted = false;
+    auto append_admitted = false;
+    auto eviction_admitted = false;
+    auto clear_and_append_admitted = false;
+    auto clear_admitted = false;
+
+    const auto update = hg::node<TS_T>([&](In<TS<i64>> command, Out<TS_T> output) {
+        auto window = output.as<TSW<i64, 2>>();
+        if (*command == 0) {
+            const auto value = i64{5};
+            window.push(Scalar<i64>::from(value));
+            same_cycle_append_conflicted =
+                !apply_queue_literal(window, literal::TimeSeriesLiteral(i64{10})).applied;
+            return;
+        }
+
+        if (*command == 1) {
+            append_admitted = apply_queue_literal(window, literal::TimeSeriesLiteral(i64{20})).applied;
+        } else if (*command == 2) {
+            eviction_admitted = apply_queue_literal(window, literal::TimeSeriesLiteral(i64{30})).applied;
+        } else if (*command == 3) {
+            clear_and_append_admitted =
+                apply_queue_literal(window, literal::TimeSeriesLiteral(literal::CLEAR(i64{40}))).applied;
+        } else {
+            clear_admitted = apply_queue_literal(window, literal::TimeSeriesLiteral(literal::CLEAR)).applied;
+        }
+    });
+    const auto sum = hg::node([](In<TSW<i64, 2>> window) {
+        auto total = i64{};
+        window.for_each_value([&](Scalar<i64> value) { total += *value; });
+        return total;
+    });
+
+    const auto graph = [&](hg::wp<TS<i64>> command) { return sum(update[hg::type<TSW<i64, 2>>](command)); };
+    const auto actual = hg::run_graph(graph, std::array<i64, 5>{0, 1, 2, 3, 4});
+
+    CHECK(same_cycle_append_conflicted);
+    CHECK(append_admitted);
+    CHECK(eviction_admitted);
+    CHECK(clear_and_append_admitted);
+    CHECK(clear_admitted);
+    CHECK(actual.equals({5, 25, 50, 40, 0}));
+}
+
+TEST_CASE("queue replay transfers an owned scalar into count TSW history",
+          "[feature:time-series-storage][series:tsw][scalar:string][queue][lifetime]") {
+    using Window = TSW<hg::string, 2>;
+    retained_value_memory.allocations = 0;
+    retained_value_memory.deallocations = 0;
+
+    auto memory = hg::allocator{retained_value_memory};
+    const auto &runtime_type = hg::cpp_time_series_runtime_type<Window>();
+    {
+        const auto buffer = hg::util::buffer::concurrent_chain(256, 4);
+        auto *allocation_owner = hg::details::ScalarAllocationPool::create(memory);
+        auto release_allocation_owner = hg::util::scope_exit{[&]() noexcept { allocation_owner->release(); }};
+        const auto allocation_context =
+            hg::details::ScalarAllocationContext{memory, *allocation_owner, &buffer, 0};
+
+        auto *output_storage = memory.allocate_bytes(runtime_type.value_size(), runtime_type.value_alignment());
+        runtime_type.construct_runtime_value(output_storage, memory);
+        auto destroy_output = hg::util::scope_exit{[&]() noexcept {
+            runtime_type.destroy_value(output_storage, memory);
+            memory.deallocate_bytes(output_storage, runtime_type.value_size(), runtime_type.value_alignment());
+        }};
+
+        auto output_time = TimeSeriesState{};
+        auto output_state = OutputState{runtime_type};
+        const auto &window_runtime = static_cast<const TimeSeriesWindowRuntimeType &>(runtime_type);
+        auto evaluation_time = MIN_DT + std::chrono::microseconds{1};
+        output_state.bind(output_time, output_storage, evaluation_time);
+        window_runtime.push(output_state, ScalarValue<>{ScalarValue<hg::string>{"existing value", memory}});
+
+        evaluation_time += std::chrono::microseconds{1};
+        output_state.bind(output_time, output_storage, evaluation_time);
+        window_runtime.clear(output_state);
+
+        evaluation_time += std::chrono::microseconds{1};
+        output_state.bind(output_time, output_storage, evaluation_time);
+        auto writer = hg::details::QueueMessageWriter{buffer, 27, runtime_type, memory};
+        REQUIRE(writer.write(literal::TimeSeriesLiteral(literal::CLEAR("a queued string with owned storage"))));
+
+        auto message_reader = hg::util::concurrent_buffer_reader{buffer};
+        const auto frame = message_reader.read<hg::details::QueueMessageHeader>();
+        CHECK(frame.target == 27);
+        const auto body = message_reader.current_buffer().chunk(0, frame.size - sizeof(frame));
+        auto tick_reader = hg::util::buffer_reader{body};
+        const auto allocations_before_replay = retained_value_memory.allocations;
+
+        REQUIRE(hg::details::QueueTickApply{tick_reader, QueueMode::standard}.apply(output_state));
+        const auto padding = tick_reader.readable();
+        CHECK(padding.size() < alignof(hg::details::QueueMessageHeader));
+        CHECK(std::all_of(padding.begin(), padding.end(), [](std::byte value) { return value == std::byte{}; }));
+        CHECK(retained_value_memory.allocations == allocations_before_replay);
+
+        const auto input = In<Window>{TimeSeriesInputData{runtime_type, output_time, output_storage, true}};
+        REQUIRE(input.size() == 1);
+        CHECK(input[0].value() == "a queued string with owned storage");
+
+        destroy_output.release();
+        runtime_type.destroy_value(output_storage, memory);
+        memory.deallocate_bytes(output_storage, runtime_type.value_size(), runtime_type.value_alignment());
+    }
+
+    CHECK(retained_value_memory.allocations == retained_value_memory.deallocations);
+}
+
+TEST_CASE("queue messages cannot materialize duration TSW history",
+          "[feature:time-series-storage][series:tsw][queue][scalar:i64]") {
+    using DurationWindow = TSW<i64, std::chrono::seconds{10}>;
+    const auto buffer = hg::util::buffer::concurrent_chain(128, 8);
+    const auto &runtime_type = hg::cpp_time_series_runtime_type<DurationWindow>();
+
+    CHECK_THROWS_AS((hg::details::QueueMessageWriter{buffer, 1, runtime_type}), std::invalid_argument);
 }
 
 TEST_CASE("sparse queue admission tracks invalid members and same-cycle membership changes",

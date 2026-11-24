@@ -21,6 +21,24 @@ def test_scalar_type_variable_in_time_series_input_and_output():
     assert hg.run_graph(graph, [2, 5]) == [2, 5]
 
 
+def test_scalar_type_variable_in_count_time_series_window_input_and_output():
+    VALUE = TypeVar("VALUE")
+
+    @hg.graph
+    def identity(
+        value: hg.TSW[VALUE, hg.WindowSize[2], hg.WindowSize[1]],
+    ) -> hg.TSW[VALUE, hg.WindowSize[2], hg.WindowSize[1]]:
+        return value
+
+    @hg.graph
+    def graph(
+        value: hg.TSW[int, hg.WindowSize[2], hg.WindowSize[1]],
+    ) -> hg.TSW[int, hg.WindowSize[2], hg.WindowSize[1]]:
+        return identity(value)
+
+    assert hg.run_graph(graph, [10, 20]) == [{"added": (10,)}, {"added": (20,)}]
+
+
 def test_scalar_type_variable_in_plain_graph_input_and_output():
     VALUE = TypeVar("VALUE")
 

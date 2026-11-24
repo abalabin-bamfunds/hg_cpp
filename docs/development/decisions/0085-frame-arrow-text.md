@@ -23,5 +23,5 @@ and retain stable reader contexts. Scalar batches can read source values
 without converting them to native string handles; native snapshots copy those
 read values through HG scalar storage traits.
 
-See [Arrow values](../../extensions/frame/README.md#arrow-values) for formats,
+See [Arrow values](../../../extensions/frame/README.md#arrow-values) for formats,
 limits, and ownership.

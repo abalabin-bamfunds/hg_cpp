@@ -43,3 +43,10 @@ dist/
 .idea/
 .vscode/
 *~
+
+# Local benchmark runs; committed publication baselines remain tracked
+/benchmarks/results/
+/extensions/frame/benchmarks/results/
+*.callgrind
+*.profraw
+*.profdata

@@ -15,6 +15,7 @@
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
+#include <hg/time_series/tsw/tsw_type.hpp>
 #include <hg/type/scalar_variable.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -64,6 +65,8 @@ template <template <typename, auto...> typename Field> struct UnmatchedFormBundl
 inline constexpr auto RESOLVED_GUARANTEE = guarantee_variable<"RESOLVED_GUARANTEE">;
 using RESOLVED_GUARANTEE_DECLARATION = std::remove_cv_t<decltype(RESOLVED_GUARANTEE)>;
 using SIZE_DECLARATION = std::remove_cv_t<decltype(SIZE)>;
+using WINDOW_PERIOD_DECLARATION = std::remove_cv_t<decltype(PERIOD)>;
+using WINDOW_MIN_PERIOD_DECLARATION = std::remove_cv_t<decltype(MIN_PERIOD)>;
 
 struct resolved_source_definition {
     int kind;
@@ -164,6 +167,15 @@ struct collection_source_definition {
     }
 
     static std::size_t resolve(SIZE_DECLARATION, const WiringArguments &) { return 3; }
+
+    void evaluate() const {}
+};
+
+struct window_source_definition {
+    Out<TSW<i64, PERIOD, MIN_PERIOD>> output;
+
+    static WindowPeriod resolve(WINDOW_PERIOD_DECLARATION, const WiringArguments &) { return WindowPeriod{3}; }
+    static WindowPeriod resolve(WINDOW_MIN_PERIOD_DECLARATION, const WiringArguments &) { return WindowPeriod{1}; }
 
     void evaluate() const {}
 };
@@ -791,6 +803,16 @@ TEST_CASE("aggregate resolver discovery follows nested type traits",
 
     testing::test_wiring(
         [&] { CHECK(&operation().type() == &TSL<TS<i64, TimeSeriesGuarantee::final>, 3>::type()); });
+}
+
+TEST_CASE("aggregate resolver discovery retains window period declarations",
+          "[feature:operator][feature:wiring][definition:aggregate][declaration:generic][series:tsw]") {
+    auto operation = operator_<auto()->TSW<i64, WindowPeriod{3}, WindowPeriod{1}>>{"window_source"};
+    operation.overload(node<window_source_definition>());
+
+    testing::test_wiring([&] {
+        CHECK(&operation().type() == &TSW<i64, WindowPeriod{3}, WindowPeriod{1}>::type());
+    });
 }
 
 TEST_CASE("callable resolver discovery follows nested type traits",

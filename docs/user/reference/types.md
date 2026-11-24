@@ -20,11 +20,12 @@ named fields, a changing set of keys, or a selected source:
 | Named fields | `TSB[Sensor]` | `TSB<Sensor>` |
 | Dynamic keyed values | `TSD[int, TS[int]]` | `TSD<i64, TS<i64>>` |
 | Membership | `TSS[int]` | `TSS<i64>` |
+| Observation history | `TSW[float, WindowSize[10]]` | `TSW<double, 10>` |
 | Reference | `REF[TS[int]]` | `REF<TS<i64>>` |
 
-A time series retains its current value and last update time, not a history. History
-belongs to a node such as `lag` or `sums`. A scalar collection inside `TS` updates as
-one value; a time series collection has independently updating items. Collection types
+`TS` retains its current value and last update time. `TSW` retains ordered scalar
+observations and their timestamps. A scalar collection inside `TS` updates as one
+value; a time series collection has independently updating items. Collection types
 can nest.
 
 Omit the TSL size for a sparse list whose occupied indices can change.
@@ -32,6 +33,28 @@ Its size counts occupied indices: indices `3` and `100` give a size of `2`.
 Removing an index changes membership; invalidating its child preserves the index.
 Fixed and sparse lists have distinct types. Use a size variable in a generic
 declaration that accepts either form.
+
+## Observation histories
+
+To read recent observations, use `to_window(value, period, minimum)`.
+An integer period retains the latest observations; a duration retains observations
+in `(now - period, now]`. Python uses `timedelta`; C++ accepts chrono durations.
+Duration windows expire on timers while the source is silent. Invalid source ticks
+supply no observation and preserve history.
+
+`TSW[T, WindowSize[period], WindowSize[minimum]]` and
+`TSW<T, period, minimum>` declare the resulting type. The minimum defaults to the
+period. Count readiness requires the minimum number of observations. Duration
+readiness measures elapsed time from the first observation after initialization
+or reset. Completed duration warmup persists when the window becomes empty.
+
+Count minimums range from one through the period; duration minimums range from
+zero through the period. C++ generic consumers use
+`In<TSW<SCALAR, PERIOD, MIN_PERIOD>>`. Ordinary duration outputs cannot mutate
+history; `to_window()` owns its history and expiry schedule.
+
+See [window literals and deltas](literals.md#recorded-results) for test inputs and
+expected output changes.
 
 ## Guarantees
 

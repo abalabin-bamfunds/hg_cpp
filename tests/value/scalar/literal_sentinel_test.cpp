@@ -24,6 +24,7 @@ TEST_CASE("literal sentinels have shared scalar identity", "[feature:scalar-api]
     CHECK(&literal::INVALID == test_shared_literal_sentinel::invalid());
     CHECK(&literal::REMOVE == test_shared_literal_sentinel::remove());
     CHECK(&literal::REMOVED == test_shared_literal_sentinel::removed());
+    CHECK(&literal::CLEAR == test_shared_literal_sentinel::clear());
     CHECK(test_shared_literal_sentinel::extension()->name == symbol{"test.literal.extension"});
     const auto tagged = literal::TaggedLiteral::from(
         literal::ScalarLiteral(*test_shared_literal_sentinel::extension_call()));

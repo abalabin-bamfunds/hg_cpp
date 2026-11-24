@@ -21,7 +21,7 @@ Advance the mapping layout revision before the first committed move. Cached
 selected-order proofs are valid only for the revision where they were
 established; revalidate stale proofs before using them.
 
-See the [compaction proposal](../../extensions/frame/compaction_proposal.md)
+See the [compaction contract](../../../extensions/frame/docs/design/compaction.md)
 for the storage cases, failure behavior, and verification coverage. Automatic
 compaction policy is not selected by this decision.
 

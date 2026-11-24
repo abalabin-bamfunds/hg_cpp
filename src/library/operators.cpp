@@ -110,6 +110,7 @@ decltype(throttle) throttle{"throttle", {"value", "period", "delay_first_tick"}}
 decltype(debounce) debounce{"debounce", {"value", "period"}};
 decltype(timeout) timeout{"timeout", {"value", "period"}};
 decltype(resample) resample{"resample", {"value", "period"}};
+decltype(to_window) to_window{"to_window", {"value", "period", "minimum", "reset"}};
 decltype(sums) sums{"sums", {"value"}};
 decltype(mins) mins{"mins", {"value"}};
 decltype(maxs) maxs{"maxs", {"value"}};
@@ -163,6 +164,7 @@ const auto registered = [] {
     details::register_analytical_operators();
     details::register_running_operators();
     details::register_timed_operators();
+    details::register_window_operators();
     details::register_collection_operators();
     details::register_collection_reduction_operators();
     details::register_tss_operators();

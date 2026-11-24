@@ -1,23 +1,11 @@
 # Adding and replacing frame columns
 
-Status: approved design; inferred and explicit output schemas are implemented.
-
-The current implementation accepts concrete `TSC<T>` inputs, column expressions,
-scalar constants, and scalar time series. Shared-materialisation profiling
-remains future work.
-
-Combined HG and Arrow-on frame Release verification passes all nine frame CTest
-executables. The test that resolves the inferred schema inside an enclosing
-graph template also passes after HG fixed named-argument and helper forwarding
-lifetimes. See [HANDOFF](HANDOFF.md) for the exact verification and audit
-findings.
-
 ## Purpose
 
 `with_columns` adds or replaces columns while preserving the source frame's
 row IDs, row domain, visible row sequence, and key. It borrows column storage
 from its inputs. Expression computation uses the existing HG nodes and
-[block-operation implementation](block_operation_proposal.md).
+[block-operation implementation](block-operations.md).
 
 ## Graph API
 
@@ -110,7 +98,7 @@ distinct expressions follow the existing HG materialisation rules.
 Scalar assignments use an ordinary node with a `TSF` source, a `TS<T>` value,
 and an `Out<TSC<T>, frame::computed<>>` output. Constants use `operators::const_`.
 The computed output owns its cells and follows membership directly
-from the frame. The [node API](README.md#adding-and-replacing-columns) defines
+from the frame. The [node API](../../README.md#adding-and-replacing-columns) defines
 incremental writes, invalidation, and supported cell types.
 
 ## Frame binding change
@@ -144,17 +132,14 @@ The output borrows owners retained by ordinary HG input connections. Invocation
 descriptors remain invocation-local. HG owns signature resolution and
 materialisation; the frame extension owns schema calculation and column binding.
 
-## Implementation and verification
+## Schema resolution and validation
 
-Implemented stages generalise borrowed-column binding and add wiring-time schema
-calculation with inferred output and dynamic assignment names. HG resolves the
-graph output schema from the selected graph result after the graph body runs
-once. Combined Release verification passes all nine frame CTest executables.
+Wiring calculates the inferred schema from the resolved source and assignment
+names. HG resolves the graph output schema from the selected result after the
+graph body runs once.
 
-Outstanding stages complete the remaining binding and materialisation checks.
-Verification must cover concrete
-and runtime schemas, replacement, keys, nulls, source additions and removals,
-independent column updates, scalar captures, rebinding, and invalidation. Verify borrowed buffers and row domains
-are shared. Verify that shared expression results materialise once, then measure
-the expression and assembly nodes separately against the existing expression
-path.
+Validation covers concrete and runtime schemas, replacement, keys, nulls,
+source additions and removals, independent column updates, scalar captures,
+rebinding, and invalidation. Borrowed buffers and row domains must remain shared.
+Shared-expression materialisation and separate expression/assembly profiling
+remain additional validation work.

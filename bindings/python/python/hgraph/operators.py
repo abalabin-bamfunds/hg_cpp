@@ -98,6 +98,7 @@ throttle = _native.throttle
 debounce = _native.debounce
 timeout = _native.timeout
 resample = _native.resample
+to_window = _native.to_window
 sums = _native.sums
 mins = _native.mins
 maxs = _native.maxs
@@ -258,6 +259,7 @@ __all__ = [
     "sums",
     "throttle",
     "timeout",
+    "to_window",
     "until_true",
     "upper",
     "valid",

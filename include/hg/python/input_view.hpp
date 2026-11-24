@@ -53,6 +53,17 @@ class NB_HIDDEN TSInput final : public InputView {
     nanobind::object delta_value() const;
 };
 
+class NB_HIDDEN TSWInput final : public InputView {
+  public:
+    using InputView::InputView;
+    nanobind::object value() const;
+    nanobind::object value_times() const;
+    nanobind::object delta_value() const;
+    nanobind::object added() const;
+    nanobind::object removed() const;
+    bool cleared() const;
+};
+
 class NB_HIDDEN TSSInput final : public InputView {
   public:
     using InputView::InputView;

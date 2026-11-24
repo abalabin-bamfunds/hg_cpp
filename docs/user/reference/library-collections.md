@@ -12,6 +12,11 @@ dictionary time series. They accept `i64` and `double` items. Sums and extrema r
 the item scalar type. `mean` returns `double` and accumulates in `double`; integer sums use the
 [wrapping policy](library-numeric.md#arithmetic).
 
+These reductions also accept numeric `TSW` inputs produced by
+[`to_window`](library-stateful.md#to_window). They calculate over current observations.
+Window extrema and mean require readiness; sum accepts a valid window before readiness.
+An empty valid window sums to zero and has no extrema or mean.
+
 Scalar collection inputs are `TS<List<T>>`, `TS<Set<T>>`, or `TS<Dict<K, T>>`.
 Python uses `TS[tuple[T, ...]]`, `TS[frozenset[T]]`, or `TS[dict[K, T]]`.
 Dictionary reductions use values and ignore keys. Required overloads check root

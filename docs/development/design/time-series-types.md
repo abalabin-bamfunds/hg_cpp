@@ -36,6 +36,11 @@ target reports the same removals.
 | Time series list (sparse) | `TSL<TS_T>` | Added, updated, modified, and removed items |
 | Time series bundle | `TSB<Schema>` | Updated items |
 | Time series dictionary | `TSD<K, TS_T>` | Added, updated, modified, and removed items |
+| TSW | `TSW<T, period, minimum>` | Added and removed observations, clear, readiness |
+
+[TSW](time-series-window.md) retains scalar observations and timestamps in a
+count or duration window. Its observations have no independently mutable
+child time series.
 
 `TSL<TS_T>` has a variable set of occupied indices. `size()` counts occupied
 indices, not the highest index plus one. A fixed list and a sparse list have

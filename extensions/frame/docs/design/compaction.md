@@ -1,16 +1,4 @@
-# Compaction proposal
-
-Status: explicit compaction and its tests are implemented. Automatic scheduling
-is deferred until representative HG pipelines demonstrate enough consumer
-savings to justify maintenance. HG's invocation-end callback API is available;
-frame storage does not register automatic maintenance.
-
-For future automatic scheduling, mutations collect cheap statistics; storage assesses final
-occupancy after mutation and plans and allocates only when justified, at the
-end of the owning node invocation before downstream consumers run.
-Movement can pack rows toward either end or the middle while preserving current
-relative order. Algorithms retain their previous contributions; full removed
-rows are not retained for them.
+# Manual compaction
 
 ## Purpose
 
@@ -23,8 +11,8 @@ Buffer boundaries also continue to produce multiple batches.
 
 ## Policy ownership
 
-The storage owner decides whether, where, and how much to compact. Node authors
-do not call maintenance after removals or choose fragmentation thresholds.
+The storage owner decides whether, where, and how much to compact. The
+operation is explicit; storage does not schedule maintenance after removals.
 Native and computed storage coordinate their own columns:
 
 | Output | Storage moved |
@@ -38,51 +26,10 @@ Plain view outputs do not own cells and have no compaction operation. Computed
 outputs leave borrowed columns and source traversal order unchanged. Concrete
 and runtime schemas use the same storage operations.
 
-The decision uses occupancy runs, actual buffer boundaries, owned column widths,
-null storage, and allocation requirements. Evaluate candidates by both movement
-cost and the batches or Arrow chunks they remove. A deletion percentage alone
-does not describe either cost.
-
-Measure native batch traversal and Arrow export separately; their costs differ.
-The automatic policy, its thresholds, and any required statistics remain open
-pending measurements.
-
-Mutation only collects cheap statistics about affected buffer ranges. It does
-not construct movement plans or allocate compaction buffers. Assess the final
-occupancy after all mutations in the invocation: additions can refill holes
-created by earlier removals. Plan and allocate only if that final state warrants
-maintenance. Remember unsuccessful assessments until sufficient changes or
-additional changes justify another assessment.
-
-## Timing
-
-Run maintenance at a boundary where no invocation holds borrowed values or
-batches. Compaction can run without a logical mutation and must not reset cycle
-changes or recycle removed IDs. A consumer read must not trigger movement that
-invalidates another view already obtained in that invocation.
-
-Run maintenance at the end of the owning node invocation, after successful
-completion and before downstream consumers run. This timing is required to
-reduce the cost of downstream traversal in the current cycle. Provide explicit
-invocation-end callback registration independent of publication and subscriber
-structure. Contained output storage registers through the current invocation;
-collection runtimes do not recursively forward publication callbacks.
-
-Storage registers work when collected statistics justify reassessment. The
-callback checks final occupancy, then plans, allocates, and performs maintenance
-only when justified. Mutation does not prepare compaction allocations. The
-callback needs a defined allocation-failure contract.
-
-Callback records use invocation scratch. Run callbacks before invocation scratch
-resets; their allocations remain valid through callback execution.
-
-A node that returns pending must not modify outputs or leave active
-invocation-end callbacks. It may modify outputs on resumption only if that call
-returns complete. Returning pending with active callbacks is an evaluation
-error. Registrations do not need to survive suspension.
-
-The callback API must define owner cancellation and failure cleanup. No
-frame-specific policy belongs in HG core.
+Compaction runs at a boundary where no invocation holds borrowed values or
+batches. It preserves cycle changes and does not recycle removed IDs. A
+consumer read does not trigger movement. Automatic scheduling and thresholds
+remain a [working design](../proposals/automatic-compaction.md).
 
 ## Removal lifetime
 
@@ -143,7 +90,7 @@ Removed keys retain their existing cycle lifetime.
 
 ## Cached physical mappings
 
-Add a 64-bit layout revision to `NativeRowSlots`. Increment it before the first
+`NativeRowSlots` owns a 64-bit layout revision. It increments before the first
 committed move in a compaction call. No-op calls leave it unchanged.
 
 A cached `SelectedOrderMapping` records the revision under which its consecutive
@@ -207,29 +154,7 @@ Include that distinction in the cost comparison. Initialized mapping prefixes,
 packed Boolean bytes, bitmaps, and selected-ID buffers have separate retention
 rules.
 
-Capacity trimming is the next operation to design. It must not renumber live
-IDs or discard removal-cycle information.
-
-## Verification before integration
-
-- Check cells, nulls, keys, IDs, order, and deltas before and after compaction;
-  include packed Booleans, zero-column frames, and no-op calls.
-- Exercise native, computed, and mixed borrowed/computed outputs with concrete
-  and runtime schemas. Include independent physical mappings.
-- Read unticked filters, nested filters, selected columns, and Arrow views
-  after source compaction. Compare with an owning dense export.
-- Inject allocation failures during preparation of later columns and later
-  runs. Verify complete runs, unchanged logical values, safe cached proofs,
-  and retry through the storage API.
-- Benchmark maintenance separately from subsequent traversal and Arrow export.
-  Include early holes, clustered deletions, random deletion densities, and
-  scattered filters. Compare left, right, and middle packing within buffers and
-  across buffers. Record rows moved, chunk counts, and allocation costs.
-- Measure the break-even traversal/export count and policy overhead, including
-  outputs consumed only by ID-based incremental reads.
-
-Implemented mechanics: storage-owned manual compaction preserves row order,
-supports movement in either direction, and uses revision-checked cached proofs.
-The HG invocation-end callback API is available for storage registration.
-Automatic scheduling remains deferred. The [benchmark](benchmarks/compaction.md)
-records the maintenance and consumer costs measured so far.
+Capacity trimming remains a separate working design. It must not renumber
+live IDs or discard removal-cycle information. The
+[compaction benchmark](../../benchmarks/compaction.md) measures maintenance
+separately from traversal and Arrow export.

@@ -1,8 +1,114 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
 import hgraph as hg
+
+
+def test_time_series_window_annotation_accepts_zero_duration_minimum():
+    window_type = hg.TSW[
+        float,
+        hg.WindowSize[timedelta(seconds=10)],
+        hg.WindowSize[timedelta(0)],
+    ]
+
+    assert window_type.is_time_series
+
+
+def test_count_time_series_window_input_exposes_values_and_deltas():
+    @hg.compute_node
+    def inspect(window: hg.TSW[int, hg.WindowSize[2], hg.WindowSize[1]]) -> hg.TS[object]:
+        return (
+            window.value,
+            window.value_times,
+            window.delta_value,
+            window.cleared,
+            window.added,
+            window.removed,
+        )
+
+    @hg.graph
+    def graph(window: hg.TSW[int, hg.WindowSize[2], hg.WindowSize[1]]) -> hg.TS[object]:
+        return inspect(window)
+
+    actual = hg.run_graph(graph, [10, 20, 30, hg.CLEAR(40)])
+
+    assert [value for value, _, _, _, _, _ in actual] == [(10,), (10, 20), (20, 30), (40,)]
+    assert all(all(isinstance(time, datetime) for time in times) for _, times, *_ in actual)
+    assert [delta for _, _, delta, *_ in actual] == [
+        {"added": (10,)},
+        {"added": (20,)},
+        {"added": (30,), "removed": (10,)},
+        {"cleared": True, "added": (40,), "removed": (20, 30)},
+    ]
+    assert [cleared for _, _, _, cleared, _, _ in actual] == [False, False, False, True]
+    assert [added for _, _, _, _, added, _ in actual] == [(10,), (20,), (30,), (40,)]
+    assert [removed for _, _, _, _, _, removed in actual] == [(), (), (10,), (20, 30)]
+
+
+def test_count_time_series_window_root_invalidation_discards_history():
+    @hg.compute_node(valid=())
+    def inspect(window: hg.TSW[int, hg.WindowSize[2]]) -> hg.TS[object]:
+        return window.valid, window.value if window.valid else None
+
+    @hg.graph
+    def graph(window: hg.TSW[int, hg.WindowSize[2]]) -> hg.TS[object]:
+        return inspect(window)
+
+    assert hg.run_graph(graph, [10, 20, hg.INVALID, 30]) == [
+        (True, (10,)),
+        (True, (10, 20)),
+        (False, None),
+        (True, (30,)),
+    ]
+
+
+def test_count_time_series_window_node_output_clears_and_captures_removed_values():
+    @hg.compute_node
+    def make_window(trigger: hg.TS[int]) -> hg.TSW[int, hg.WindowSize[2]]:
+        return hg.CLEAR(40) if trigger.value == 4 else trigger.value
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TSW[int, hg.WindowSize[2]]:
+        return make_window(trigger)
+
+    assert hg.run_graph(graph, [1, 2, 3, 4]) == [
+        {"added": (1,)},
+        {"added": (2,)},
+        {"added": (3,), "removed": (1,)},
+        {"cleared": True, "added": (40,), "removed": (2, 3)},
+    ]
+
+
+def test_count_time_series_window_captures_structured_list_scalars():
+    @hg.graph
+    def graph(values: hg.TS[tuple[int, ...]]) -> hg.TSW[
+        tuple[int, ...], hg.WindowSize[2], hg.WindowSize[1]
+    ]:
+        return hg.operators.to_window(values, period=2, minimum=1)
+
+    result = hg.run_graph(graph, [[1, 2], [3], [4, 5, 6]])
+
+    assert result == [
+        {"added": ((1, 2),)},
+        {"added": ((3,),)},
+        {"added": ((4, 5, 6),), "removed": ((1, 2),)},
+    ]
+
+
+def test_duration_time_series_window_capture_includes_expiry_removals():
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TSW[
+        int, hg.WindowSize[timedelta(microseconds=2)], hg.WindowSize[timedelta(microseconds=1)]
+    ]:
+        return hg.operators.to_window(
+            value, period=timedelta(microseconds=2), minimum=timedelta(microseconds=1)
+        )
+
+    result = hg.run_graph(graph, [10])
+
+    assert any(delta.get("added") == (10,) for _, delta in result.events)
+    assert any(delta.get("removed") == (10,) for _, delta in result.events)
 
 
 def test_time_series_set_value_and_delta():

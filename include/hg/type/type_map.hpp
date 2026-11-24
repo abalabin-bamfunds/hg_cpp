@@ -3,6 +3,7 @@
 #include <hg/type/size.hpp>
 #include <hg/type/time_series_guarantee.hpp>
 #include <hg/type/type.hpp>
+#include <hg/type/window_period.hpp>
 #include <hg/type/variable.hpp>
 
 #include <algorithm>
@@ -13,7 +14,7 @@
 
 namespace hg {
 
-using TypeMapValue = std::variant<const Type *, TimeSeriesGuarantee, Size>;
+using TypeMapValue = std::variant<const Type *, TimeSeriesGuarantee, Size, WindowPeriod>;
 
 template <typename Category> class TypeVariableType;
 

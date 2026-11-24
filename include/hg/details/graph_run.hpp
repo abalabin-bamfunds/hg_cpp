@@ -598,6 +598,9 @@ class LiteralMatcher {
             [&](const TimeSeriesBundleType *bundle_type) {
                 return matches_bundle(reader, *bundle_type, expected, node, tick_index);
             },
+            [&](const TimeSeriesWindowType *window_type) {
+                return matches_window(reader, *window_type, expected);
+            },
             [&] {
                 const auto *operations =
                     TimeSeriesDispatch<testing::TickLiteralComparison>::instance().find(type);
@@ -620,6 +623,93 @@ class LiteralMatcher {
                 matched = matches_scalar_literal(actual, expected);
             });
         return read && matched;
+    }
+
+    static bool matches_window(util::buffer_reader &reader, const TimeSeriesWindowType &type,
+                               const literal::TimeSeriesLiteral &expected) {
+        const auto clear_flag = reader.read_raw<std::uint8_t>();
+        const auto removed_count = reader.read_raw<std::uint32_t>();
+        const auto period = type.period().value();
+        if (!period || clear_flag > 1 ||
+            (period->is_count() && removed_count > static_cast<std::uint64_t>(period->value))) {
+            return false;
+        }
+
+        auto expected_added = std::span<const literal::TimeSeriesLiteral>{};
+        auto expected_removed = std::span<const literal::TimeSeriesLiteral>{};
+        auto saw_clear = false;
+        auto saw_added = false;
+        auto saw_removed = false;
+        const auto fields = hg::details::scalar_literal::sequence(expected);
+        for (const auto &field : fields) {
+            const auto entry = hg::details::scalar_literal::pair(
+                field, "a TSW delta field requires a name and value");
+            const auto name = hg::details::scalar_literal::field_name(*entry.first);
+            if (name == "cleared") {
+                if (saw_clear) {
+                    return false;
+                }
+                saw_clear = true;
+                const auto actual_clear = clear_flag != 0;
+                const auto typed_clear = Scalar<bool>::from(actual_clear);
+                const auto actual = Scalar<>::from(typed_clear);
+                if (!matches_scalar_literal(actual, *entry.second)) {
+                    return false;
+                }
+            } else if (name == "added") {
+                if (saw_added) {
+                    return false;
+                }
+                saw_added = true;
+                expected_added = hg::details::scalar_literal::sequence(*entry.second);
+            } else if (name == "removed") {
+                if (saw_removed) {
+                    return false;
+                }
+                saw_removed = true;
+                expected_removed = hg::details::scalar_literal::sequence(*entry.second);
+            } else {
+                return false;
+            }
+        }
+
+        if ((clear_flag != 0 && !saw_clear) || removed_count != expected_removed.size()) {
+            return false;
+        }
+
+        const auto matches_values = [&](std::uint32_t count,
+                                        std::span<const literal::TimeSeriesLiteral> wanted) {
+            for (auto index = std::uint32_t{}; index < count; ++index) {
+                (void)reader.read_raw<EvaluationTime::duration::rep>();
+                auto matches = false;
+                const auto read = hg::details::TimeSeriesTickScalarRead::visit(
+                    reader, type.item_type(), [&](Scalar<> actual) {
+                        matches = matches_scalar_literal(actual, wanted[index]);
+                    });
+                if (!read || !matches) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        if (!matches_values(removed_count, expected_removed)) {
+            return false;
+        }
+
+        const auto addition_count = reader.read_raw<std::uint32_t>();
+        if ((period->is_count() && addition_count > static_cast<std::uint64_t>(period->value)) ||
+            addition_count != expected_added.size() || !matches_values(addition_count, expected_added)) {
+            return false;
+        }
+
+        if (period->is_duration()) {
+            (void)reader.read_raw<EvaluationTime::duration::rep>();
+            if (reader.read_raw<std::uint8_t>() > 1) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static bool matches_list(util::buffer_reader &reader, const TimeSeriesListType &type,

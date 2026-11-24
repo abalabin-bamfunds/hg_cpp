@@ -1,8 +1,5 @@
 # Shared column block operations
 
-Status: implemented and reviewed, including the
-[node and input-binding design](expression_node_proposal.md).
-
 ## Purpose
 
 Give column operators one expression contract and one materialisation path.
@@ -18,7 +15,7 @@ expression evaluation.
 
 ## Typed callback
 
-Extend `ColumnBlockFunction` to declare its result and each operand independently:
+`ColumnBlockFunction` declares its result and each operand independently:
 
 ```cpp
 template <cell_type RESULT, cell_type... ARGS>
@@ -63,9 +60,8 @@ Callbacks must check `is_valid(position)` before reading a column operand with
 
 ## Semantic and runtime types
 
-`ColumnBlockFunctionType` remains a registered HG `ScalarType`. Extend its
-identity from the result type to the ordered operand cell types and result
-cell type. These are references to HG's canonical `ScalarType` objects.
+`ColumnBlockFunctionType` is a registered HG `ScalarType`. Its identity
+includes the ordered operand cell types and result cell type. These are references to HG's canonical `ScalarType` objects.
 
 The extension's scalar runtime adapter provides the compiler with an erased
 block entry point. Each instruction retains the callback in an immutable
@@ -151,7 +147,7 @@ Parameter collection uses a separate node and publishes a scalar
 The collector requires `all_valid` on its immediate captured time series and
 publishes one bundle update when any captured time series changes.
 The accepted node signature and compiled input bindings are defined in the
-[node and input-binding proposal](expression_node_proposal.md).
+[node and input-binding contract](expression-nodes.md).
 
 ## Operator registration
 
@@ -160,4 +156,4 @@ Each operator supplies its callback and HG operator registration. The
 same compiler and computation path as arithmetic.
 
 Boolean storage is implemented by the frame types. Expression-based filtering
-uses this block-operation contract; see [filter_proposal.md](filter_proposal.md).
+uses this block-operation contract; see [filtering contract](filtering.md).

@@ -38,11 +38,13 @@
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_window_type.hpp>
 #include <hg/type/type_resolution_error.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/type/type.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/type/variable_registry.hpp>
+#include <hg/type/window_period.hpp>
 #include <hg/util/scope_exit.hpp>
 #include <hg/version.hpp>
 
@@ -89,6 +91,25 @@ using namespace nanobind::literals;
 
 namespace hg::python {
 namespace {
+
+WindowPeriod window_period_from_python(nb::handle value) {
+    if (PyLong_Check(value.ptr()) && !PyBool_Check(value.ptr())) {
+        const auto count = nb::cast<std::int64_t>(value);
+        if (count < 0) {
+            throw std::invalid_argument{"a TSW count cannot be negative"};
+        }
+        return WindowPeriod{count};
+    }
+
+    auto duration = std::chrono::microseconds{};
+    if (read_timedelta(value, duration, true) != TimestampReadResult::converted) {
+        throw std::invalid_argument{"a TSW period must be an integer count or datetime.timedelta"};
+    }
+    if (duration.count() < 0) {
+        throw std::invalid_argument{"a TSW duration cannot be negative"};
+    }
+    return WindowPeriod{duration};
+}
 
 PeriodicCallback python_periodic_callback() {
     return PeriodicCallback{
@@ -475,6 +496,9 @@ const TimeSeriesType &generic_time_series_type(const TimeSeriesType &type, Guara
     if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&type)) {
         return generic_time_series_dictionary_type(dictionary->key_type(), dictionary->value_type(),
                                                    dictionary->key_set_type(), guarantee);
+    }
+    if (const auto *window = type_cast<TimeSeriesWindowType>(&type)) {
+        return generic_time_series_window_type(window->item_type(), window->period(), window->minimum(), guarantee);
     }
     if (const auto *bundle = type_cast<TimeSeriesBundleType>(&type)) {
         return generic_time_series_bundle_type(bundle->schema_type(), guarantee);
@@ -1016,6 +1040,20 @@ void bind_core(nb::module_ &module) {
             throw std::invalid_argument{"TS[...] requires a scalar annotation"};
         }
         return TypeDescriptor{time_series_value_type(*scalar, GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
+    });
+    module.def("_time_series_window_type", [](const TypeDescriptor &value, nb::handle period,
+                                                nb::handle minimum) {
+        if (value.accepts_absent_scalar()) {
+            throw std::invalid_argument{"Optional[...] cannot be used inside TSW[...]"};
+        }
+        const auto *scalar = type_cast<ScalarType>(&value.type());
+        if (scalar == nullptr) {
+            throw std::invalid_argument{"TSW[...] requires a scalar item annotation"};
+        }
+        return TypeDescriptor{time_series_window_type(
+            *scalar, WindowPeriodParameter{window_period_from_python(period)},
+            WindowPeriodParameter{window_period_from_python(minimum)},
+            GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_reference_type", [](const TypeDescriptor &value) {
         const auto *target = type_cast<TimeSeriesType>(&value.type());
@@ -1770,6 +1808,13 @@ void bind_core(nb::module_ &module) {
     nb::class_<TSInput, InputView>(module, "TSInput")
         .def_prop_ro("value", &TSInput::value)
         .def_prop_ro("delta_value", &TSInput::delta_value);
+    nb::class_<TSWInput, InputView>(module, "TSWInput")
+        .def_prop_ro("value", &TSWInput::value)
+        .def_prop_ro("value_times", &TSWInput::value_times)
+        .def_prop_ro("delta_value", &TSWInput::delta_value)
+        .def_prop_ro("cleared", &TSWInput::cleared)
+        .def_prop_ro("added", &TSWInput::added)
+        .def_prop_ro("removed", &TSWInput::removed);
     nb::class_<TSSInput, InputView>(module, "TSSInput")
         .def_prop_ro("value", &TSSInput::value)
         .def_prop_ro("delta_value", &TSSInput::delta_value)

@@ -11,6 +11,7 @@
 #include <hg/switch.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
+#include <hg/time_series/tsw/tsw_type.hpp>
 #include <hg/time_series/time_series_variable.hpp>
 #include <hg/type/scalar_variable.hpp>
 #include <hg/type/type_variable.hpp>
@@ -183,6 +184,10 @@ extern HG_LIBRARY_EXPORT operator_<auto(TS_T, timedelta_t, bool) -> OUT> throttl
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T, timedelta_t) -> OUT> debounce;
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T, timedelta_t) -> TS<bool>> timeout;
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T, timedelta_t) -> OUT> resample;
+extern HG_LIBRARY_EXPORT
+    operator_<OUT, auto(TS<SCALAR>, Union<"period", i64, timedelta_t>, Union<"minimum", i64, timedelta_t>,
+                        Union<"reset", SIGNAL>) -> OUT>
+        to_window;
 
 // Running numeric aggregates. A valid reset-input tick clears the current aggregate.
 extern HG_LIBRARY_EXPORT operator_<auto(TS<NUMERIC>) -> OUT> sums;

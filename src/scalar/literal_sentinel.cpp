@@ -42,6 +42,7 @@ const Sentinel SKIP{hg::symbol{"hg.skip"}};
 const Sentinel INVALID{hg::symbol{"hg.invalid"}};
 const Sentinel REMOVE{hg::symbol{"hg.remove"}};
 const Sentinel REMOVED{hg::symbol{"hg.removed"}};
+const Sentinel CLEAR{hg::symbol{"hg.clear"}};
 
 const Sentinel *Sentinel::from(const hg::ScalarData &value) noexcept {
     if (value.empty() || &value.type() != &hg::cpp_scalar_type<Sentinel>()) {

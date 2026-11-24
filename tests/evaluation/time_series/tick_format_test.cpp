@@ -3,6 +3,8 @@
 #include <hg/time_series/tick_format.hpp>
 #include <hg/time_series/tick_format_operations.hpp>
 #include <hg/time_series/tick_serializer.hpp>
+#include <hg/time_series/tsw/tsw_input.hpp>
+#include <hg/time_series/tsw/tsw_type.hpp>
 #include <hg/util/static_storage.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -154,6 +156,28 @@ TEST_CASE("retained dictionary tick formatting preserves deltas and nested inval
     CHECK(format_tick(result, 1) == "{1: 11}");
     CHECK(format_tick(result, 2) == "{1: INVALID}");
     CHECK(format_tick(result, 3) == "{1: REMOVE}");
+}
+
+TEST_CASE("live and retained count TSW ticks format timestamps and removals",
+          "[feature:test-graph][series:tsw][scalar:i64][transition:addition][transition:removal]") {
+    const auto formatter = node<live_and_retained_tick_formatter<TSW<i64, 2>>>();
+    const auto graph = [&](wp<TSW<i64, 2>> input) { return formatter(input); };
+    const auto options = GraphRunOptions{.start_time = EvaluationTime{std::chrono::microseconds{100}}};
+    const auto result = run_graph(graph, options, {10, 20, 30, literal::CLEAR, literal::CLEAR(40)});
+
+    CHECK(result[0]->view().value() ==
+          "[{cleared: false, removed: [], added: [1970-01-01T00:00:00.000100Z: 10]}]|"
+          "[{cleared: false, removed: [], added: [1970-01-01T00:00:00.000100Z: 10]}]");
+    CHECK(result[2]->view().value() ==
+          "[{cleared: false, removed: [1970-01-01T00:00:00.000100Z: 10], "
+          "added: [1970-01-01T00:00:00.000102Z: 30]}]|"
+          "[{cleared: false, removed: [1970-01-01T00:00:00.000100Z: 10], "
+          "added: [1970-01-01T00:00:00.000102Z: 30]}]");
+    CHECK(result[3]->view().value() ==
+          "[{cleared: true, removed: [1970-01-01T00:00:00.000101Z: 20, "
+          "1970-01-01T00:00:00.000102Z: 30], added: []}]|"
+          "[{cleared: true, removed: [1970-01-01T00:00:00.000101Z: 20, "
+          "1970-01-01T00:00:00.000102Z: 30], added: []}]");
 }
 
 TEST_CASE("live and retained fixed-list ticks format the same changed items",

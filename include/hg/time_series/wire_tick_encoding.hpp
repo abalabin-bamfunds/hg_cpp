@@ -439,7 +439,9 @@ struct WireTickEncoding {
     using WriteContext = WireTickWriteContext;
     using ReadContext = WireTickReadContext;
 
-    static void write_integer(WireTickWriteContext &writer, std::uint32_t value) {
+    template <std::integral Integer>
+        requires(!std::same_as<Integer, bool>)
+    static void write_integer(WireTickWriteContext &writer, Integer value) {
         writer.write_integer(value);
     }
 
@@ -452,9 +454,11 @@ struct WireTickEncoding {
         return TickHeader::read(context.reader());
     }
 
-    static item_id_t read_integer(WireTickReadContext &reader) {
+    template <std::integral Integer>
+        requires(!std::same_as<Integer, bool>)
+    static Integer read_integer(WireTickReadContext &reader) {
         reader.next_field();
-        return reader.read_integer<item_id_t>();
+        return reader.template read_integer<Integer>();
     }
 
     template <typename T>

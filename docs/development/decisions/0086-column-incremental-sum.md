@@ -22,5 +22,5 @@ Count NaN and each infinity sign separately from the finite subtotal. This is
 required to recover when a non-finite contribution is removed. If finite
 arithmetic overflows, rescan cached contributions after the next row change.
 
-See [Column reductions](../../extensions/frame/README.md#column-reductions)
+See [Column reductions](../../../extensions/frame/README.md#column-reductions)
 for result semantics.

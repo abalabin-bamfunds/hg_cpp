@@ -60,6 +60,10 @@ bool valid_resolver_mapping(const Variable &variable, const TypeMapValue &mappin
     if (dynamic_cast<const SizeVariable *>(&variable) != nullptr) {
         return std::holds_alternative<Size>(mapping);
     }
+    if (dynamic_cast<const WindowPeriodVariable *>(&variable) != nullptr) {
+        const auto *period = std::get_if<WindowPeriod>(&mapping);
+        return period != nullptr && period->is_resolved();
+    }
 
     return false;
 }

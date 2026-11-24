@@ -25,5 +25,5 @@ Independent cell storage lets downstream nodes retain the last published value
 while the source continues changing. This is required for HG's sampling and
 tick-selection operators.
 
-The [integration proposal](../../projection_library_proposal.md#copying-and-retained-ticks)
+The [integration proposal](../design/projection-and-library.md#copying-and-retained-ticks)
 defines the provider operations and verification requirements.

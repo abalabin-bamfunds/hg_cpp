@@ -365,6 +365,7 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "debounce", operators::debounce);
     export_operator(operators_module, "timeout", operators::timeout);
     export_operator(operators_module, "resample", operators::resample);
+    export_operator(operators_module, "to_window", operators::to_window);
     export_operator(operators_module, "sums", operators::sums);
     export_operator(operators_module, "mins", operators::mins);
     export_operator(operators_module, "maxs", operators::maxs);

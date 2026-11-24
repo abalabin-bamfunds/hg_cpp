@@ -11,6 +11,7 @@
 #include <hg/time_series/tsd/tsd_output.hpp>
 #include <hg/time_series/tsl/tsl_output.hpp>
 #include <hg/time_series/tss/tss_output.hpp>
+#include <hg/time_series/tsw/tsw_output.hpp>
 #include <hg/time_series/time_series_output.hpp>
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
@@ -18,6 +19,7 @@
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_window_type.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <nanobind/stl/string.h>
@@ -171,6 +173,33 @@ void apply_reference_delta(Out<REF<TS_T>> &output, nanobind::handle delta) {
     output.set_value(nanobind::cast<ReferenceValue>(delta).value());
 }
 
+template <typename ITEM, WindowPeriodArgument PERIOD, WindowPeriodArgument MINIMUM, auto... PROPERTIES>
+void apply_window_delta(Out<TSW<ITEM, PERIOD, MINIMUM, PROPERTIES...>> &output,
+                        const TimeSeriesRuntimeType &runtime_type, nanobind::handle delta, allocator &memory) {
+    if constexpr (PERIOD.is_duration()) {
+        throw std::invalid_argument{"Python node outputs cannot mutate duration TSW values"};
+    } else {
+        const auto &window_type = static_cast<const TimeSeriesWindowRuntimeType &>(runtime_type).window_type();
+        const auto period = window_type.period().value();
+        if (!period || !period->is_count()) {
+            throw std::invalid_argument{"Python node outputs require a count TSW period"};
+        }
+
+        if (details::is_clear(delta)) {
+            output.clear();
+            if (details::clear_has_value(delta)) {
+                auto value = scalar_conversions().from_python(window_type.item_type(), details::clear_value(delta),
+                                                              memory);
+                output.push(std::move(value));
+            }
+            return;
+        }
+
+        auto value = scalar_conversions().from_python(window_type.item_type(), delta, memory);
+        output.push(std::move(value));
+    }
+}
+
 void apply_time_series_delta(Out<TS_T> output, nanobind::handle delta, allocator &memory) {
     if (delta.is_none()) {
         return;
@@ -183,6 +212,9 @@ void apply_time_series_delta(Out<TS_T> output, nanobind::handle delta, allocator
         [&](Out<TSL<TS_T, SIZE>> *value) { apply_list_delta(*value, delta, memory); },
         [&](Out<TSB<SCHEMA>> *value) { apply_bundle_delta(*value, runtime_type, delta, memory); },
         [&](Out<TSD<SCALAR, TS_T>> *value) { apply_dictionary_delta(*value, runtime_type, delta, memory); },
+        [&](Out<TSW<SCALAR, PERIOD, MIN_PERIOD>> *value) {
+            apply_window_delta(*value, runtime_type, delta, memory);
+        },
         [&](Out<REF<TS_T>> *value) { apply_reference_delta(*value, delta); },
         [](Out<TS_T> *) {
             throw std::invalid_argument{"Python node outputs do not support this time-series provider"};

@@ -6,6 +6,7 @@
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_window_type.hpp>
 
 #include "delta.hpp"
 
@@ -133,6 +134,48 @@ nb::object GraphRunOutputs::delta(const TimeSeriesType &type, bool valid, util::
                     result[key] = nb::borrow<nb::object>(remove_sentinel());
                 } else {
                     result[key] = delta(dictionary_type->value_type(), header.valid, reader);
+                }
+            }
+            return nb::object{std::move(result)};
+        },
+        [&](const TimeSeriesWindowType *window_type) {
+            const auto cleared = reader.read_raw<std::uint8_t>();
+            if (cleared > 1) {
+                throw std::invalid_argument{"invalid TSW clear flag"};
+            }
+            const auto removed_count = reader.read_raw<std::uint32_t>();
+            const auto observations = [&](std::uint32_t count) {
+                auto values = nb::list{};
+                for (auto index = std::uint32_t{}; index < count; ++index) {
+                    (void)reader.read_raw<EvaluationTime::duration::rep>();
+                    values.append(scalar(reader, window_type->item_type()));
+                }
+                return nb::tuple{values};
+            };
+            const auto removed = observations(removed_count);
+            const auto added_count = reader.read_raw<std::uint32_t>();
+            const auto added = observations(added_count);
+
+            auto result = nb::dict{};
+            if (cleared != 0) {
+                result[nb::str{"cleared"}] = nb::bool_{true};
+            }
+            if (added_count != 0) {
+                result[nb::str{"added"}] = added;
+            }
+            if (removed_count != 0) {
+                result[nb::str{"removed"}] = removed;
+            }
+
+            const auto period = window_type->period().value();
+            if (!period) {
+                throw std::invalid_argument{"run_graph encountered an unresolved TSW period"};
+            }
+            if (period->is_duration()) {
+                (void)reader.read_raw<EvaluationTime::duration::rep>();
+                const auto warmup_complete = reader.read_raw<std::uint8_t>();
+                if (warmup_complete > 1) {
+                    throw std::invalid_argument{"invalid TSW warmup completion flag"};
                 }
             }
             return nb::object{std::move(result)};

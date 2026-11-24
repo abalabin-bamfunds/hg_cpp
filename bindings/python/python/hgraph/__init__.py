@@ -77,6 +77,7 @@ from ._hg import (
     _variadic_time_series_list_type,
     _time_series_set_type,
     _time_series_type,
+    _time_series_window_type,
     _time_series_variable_type,
     _switch,
     _specialize_graph,
@@ -190,6 +191,26 @@ class _Invalid:
 INVALID = _Invalid()
 
 
+_NO_CLEAR_VALUE = object()
+
+
+class _Clear:
+    __slots__ = ("value", "has_value")
+
+    def __init__(self, value: Any = _NO_CLEAR_VALUE):
+        self.has_value = value is not _NO_CLEAR_VALUE
+        self.value = None if not self.has_value else value
+
+    def __call__(self, value: Any) -> _Clear:
+        return _Clear(value)
+
+    def __repr__(self) -> str:
+        return "CLEAR" if not self.has_value else f"CLEAR({self.value!r})"
+
+
+CLEAR = _Clear()
+
+
 class _Remove:
     def __repr__(self) -> str:
         return "REMOVE"
@@ -235,7 +256,7 @@ class Removed:
         return f"Removed({self.item!r})"
 
 
-_register_delta_types(SetDelta, Removed, REMOVE, INVALID)
+_register_delta_types(SetDelta, Removed, REMOVE, INVALID, _Clear, CLEAR)
 
 
 ordinary = _TimeSeriesGuarantee.ordinary
@@ -370,6 +391,38 @@ class TSS(TimeSeries, Generic[_SCALAR_T]):
     def __class_getitem__(cls, arguments: Any) -> Any:
         item_type, guarantee = _annotation_arguments(arguments, 1, "TSS")
         return _with_guarantee(_time_series_set_type(_native_type(item_type)), guarantee)
+
+
+class WindowSize:
+    """A count or duration used to declare a TSW window period."""
+
+    def __class_getitem__(cls, size: Any) -> Any:
+        if isinstance(size, timedelta):
+            if size < timedelta(0):
+                raise ValueError("a TSW duration cannot be negative")
+            return size
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise TypeError("WindowSize[...] requires an integer count or datetime.timedelta")
+        if size < 0:
+            raise ValueError("a TSW count cannot be negative")
+        return int(size)
+
+
+class TSW(TimeSeries, Generic[_SCALAR_T, _SIZE_T]):
+    """A time-series window with a count or duration period."""
+
+    def __class_getitem__(cls, arguments: Any) -> Any:
+        if not isinstance(arguments, tuple) or len(arguments) not in (2, 3, 4):
+            raise TypeError("TSW[...] requires an item type, period, and optional minimum and guarantee")
+        item_type, period, *options = arguments
+        guarantee = options[-1] if options and isinstance(options[-1], _TimeSeriesGuarantee) else None
+        if guarantee is not None:
+            options.pop()
+        if len(options) > 1:
+            raise TypeError("TSW[...] accepts one minimum period and an optional guarantee")
+        minimum = options[0] if options else period
+        time_series_type = _time_series_window_type(_native_type(item_type), period, minimum)
+        return _with_guarantee(time_series_type, guarantee)
 
 
 class TSL(TimeSeries, Generic[_TIME_SERIES_T, _SIZE_T]):
@@ -1964,6 +2017,7 @@ __all__ = [
     "GraphDefinition",
     "GraphRunResult",
     "DEFAULT",
+    "CLEAR",
     "INVALID",
     "NodeDefinition",
     "MultiserviceRegistration",
@@ -1986,7 +2040,9 @@ __all__ = [
     "TSD",
     "TSL",
     "TSS",
+    "TSW",
     "TimeSeries",
+    "WindowSize",
     "compute_node",
     "generator",
     "graph",

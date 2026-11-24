@@ -156,6 +156,9 @@ std::string type_map_value_name(const TypeMapValue &value) {
             auto result = std::string{};
             append_guarantee_name(result, mapped);
             return result;
+        } else if constexpr (std::same_as<T, WindowPeriod>) {
+            return std::string{mapped.mode == WindowPeriodMode::count ? "count:" : "duration:"} +
+                   std::to_string(mapped.value);
         } else {
             return std::to_string(mapped.value);
         }
@@ -175,6 +178,9 @@ bool type_map_value_less(const TypeMapValue &left, const TypeMapValue &right) no
             return std::less<const Type *>{}(left_value, right_value);
         } else if constexpr (std::same_as<Left, TimeSeriesGuarantee>) {
             return left_value < right_value;
+        } else if constexpr (std::same_as<Left, WindowPeriod>) {
+            return left_value.mode == right_value.mode ? left_value.value < right_value.value
+                                                       : left_value.mode < right_value.mode;
         } else {
             return left_value.value < right_value.value;
         }
@@ -484,6 +490,10 @@ struct SchemaKeyHash {
                     return std::hash<const Type *>{}(mapped);
                 } else if constexpr (std::same_as<T, TimeSeriesGuarantee>) {
                     return std::hash<TimeSeriesGuarantee>{}(mapped);
+                } else if constexpr (std::same_as<T, WindowPeriod>) {
+                    auto hash = std::hash<std::int64_t>{}(mapped.value);
+                    combine_hash(hash, std::hash<WindowPeriodMode>{}(mapped.mode));
+                    return hash;
                 } else {
                     return std::hash<std::size_t>{}(mapped.value);
                 }

@@ -82,3 +82,24 @@ requires no update and `INVALID` requires invalidation. Wrap a plain function in
 selects the typed comparison API. Typed scalar `.equals<T>(...)` comparisons use
 optional scalar values instead. See [testing](testing.md) for typed input sequences and
 comparison behavior.
+
+For `TSW` output, compare the complete delta using `cleared`, `added`, and `removed`:
+
+```cpp
+CHECK(actual.equals({
+    {{"added", {10}}},
+    {{"added", {20}}, {"removed", {10}}},
+    {{"cleared", true}, {"removed", {20}}},
+}));
+```
+
+The added and removed lists contain scalar values in observation order. Omitted
+`cleared` means false; omitted lists mean empty. `{}` expects a published empty
+delta, including a readiness-only notification. Use tick inspection to check
+observation timestamps and warmup metadata.
+
+Count-window input literals describe commands: a scalar appends one observation,
+`CLEAR` clears, and `CLEAR(value)` clears and appends. An empty scalar collection
+is an observation. `INVALID` invalidates a count-window root and discards its
+history; the next append or clear starts new history. Duration histories are produced
+by `to_window()`.

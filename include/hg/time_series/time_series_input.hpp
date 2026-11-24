@@ -97,6 +97,7 @@ decltype(auto) visit_time_series_input(const TimeSeriesInputData &data, Function
 
 #include <hg/time_series/ref/ref_input.hpp>
 #include <hg/time_series/ts/ts_input.hpp>
+#include <hg/time_series/tsw/tsw_input.hpp>
 #include <hg/time_series/tsb/tsb_input.hpp>
 #include <hg/time_series/tsd/tsd_input.hpp>
 #include <hg/time_series/tsl/tsl_input.hpp>
@@ -124,7 +125,8 @@ inline constexpr bool input_requires_runtime_type<In<TimeSeries, Properties...>>
 namespace hg {
 
 using TimeSeriesInputTypes = ddv::mux<In<TS<SCALAR>>, In<TSL<TS_T, SIZE>>, In<TSB<SCHEMA>>, In<TSS<SCALAR>>,
-                                      In<TSD<SCALAR, TS_T>>, In<REF<TS_T>>, In<TS_T>>;
+                                      In<TSD<SCALAR, TS_T>>, In<TSW<SCALAR, PERIOD, MIN_PERIOD>>, In<REF<TS_T>>,
+                                      In<TS_T>>;
 
 template <details::time_series_variable Variable, auto... Properties>
 template <typename Visitor, typename... Arguments>
@@ -152,6 +154,9 @@ auto In<Variable, Properties...>::visit(Visitor &&visitor, Arguments &&...argume
         },
         [&](const TimeSeriesDictionaryType *) {
             visit_input.template operator()<In<TSD<SCALAR, TS_T>>>();
+        },
+        [&](const TimeSeriesWindowType *) {
+            visit_input.template operator()<In<TSW<SCALAR, PERIOD, MIN_PERIOD>>>();
         },
         [&](const TimeSeriesReferenceType *) {
             visit_input.template operator()<In<REF<TS_T>>>();

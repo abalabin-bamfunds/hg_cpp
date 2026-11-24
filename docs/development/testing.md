@@ -27,7 +27,7 @@ Use `[dimension:value]` for each applicable dimension:
   `item-id-remapping`, `service`, `getitem`, `getattr`, `nested-graph`, `mesh`,
   `multiservice`, `reduce`, `late-bound-wiring`, `http`, `websocket`,
   `variadic-wiring`, or `wiring-materialisation`
-- `series`: `value`, `fixed-tsl`, `sparse-tsl`, `tss`, `tsd`, `tsb`, `reference`, or `generic`
+- `series`: `value`, `fixed-tsl`, `sparse-tsl`, `tss`, `tsd`, `tsb`, `tsw`, `reference`, or `generic`
 - `schema`: `named`, `unnamed`, `generic`, or `local`
 - `representation`: `native`, `free`, or `covariant`
 - `scalar`: `byte`, `bytes`, `buffer`, `i64`, `integer`, `floating-point`, `boolean`, `string`, `symbol`, `evaluation-time`, `timedelta`,
@@ -189,7 +189,7 @@ contiguous range of descriptors for more inputs. Construct
 span-backed sequences with `GraphRunLiteralInput(ticks)`. Descriptor lifetime and
 copy behavior are specified in [graph execution](../user/reference/execution.md#arguments).
 
-Result capture supports `TS`, `TSL`, `TSS`, `TSD`, and `TSB`, including nested
+Result capture supports `TS`, `TSL`, `TSS`, `TSD`, `TSB`, and `TSW`, including nested
 collections. Capture dereferences a returned reference. Collections containing
 references require `GraphRunOptions::capture_output = false`.
 A result owns the serialized deltas in a shared buffer chain.
@@ -630,6 +630,19 @@ graph compilation or evaluation.
 
 ### Collection time series
 
+- TSW count and duration declarations, normalized chrono periods, generic scalar
+  and period binding, minimum validation, and count-versus-duration matching
+- count-window history, timestamps, wraparound, duplicate observations, minimum
+  readiness, clear/reset literals, and retained removals through the outer cycle
+- duration-window timer expiry at the exact lower boundary, silent and invalid
+  sources, multiple evictions, simultaneous arrival/expiry, and readiness-only ticks
+- elapsed duration warmup, retained readiness across empty intervals, immediate
+  readiness after an empty interval, explicit reset, and independent graph instances
+- structured scalar observation ownership, borrowed views, snapshots, reference
+  sampling, nested window references, and dynamic graph timer cleanup
+- TSW native/wire tick recording, discard, formatting, result comparison, supported
+  count-window replay/queues, and rejection of ordinary duration-history mutation
+- TSW captured removed values, full delta assertions, and empty readiness deltas
 - set additions and removals
 - TSS and TSD root invalidation, valid-empty invalidation, repeated invalidation,
   member removals and their outer-cycle lifetime, filtered valid-item removals,

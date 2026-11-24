@@ -12,6 +12,9 @@
 #include <hg/time_series/queue_operations.hpp>
 #include <hg/time_series/tick_operations.hpp>
 #include <hg/time_series/tick_record.hpp>
+#include <hg/time_series/tsw/tsw_input.hpp>
+#include <hg/time_series/tsw/tsw_output.hpp>
+#include <hg/time_series/tsw/tsw_runtime_type.hpp>
 #include <hg/time_series/wire_tick_encoding.hpp>
 #include <hg/time_series/time_series_input.hpp>
 #include <hg/time_series/time_series_output.hpp>
@@ -36,6 +39,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace hg {
 
@@ -123,6 +127,38 @@ template <typename Encoding> class TimeSeriesTickWrite {
             write_scalar(key, type);
         });
         Encoding::write_header(*context_, TickHeader{TickOperation::end});
+    }
+
+    template <typename ITEM, WindowPeriodArgument PERIOD, WindowPeriodArgument MINIMUM, auto... PROPERTIES>
+    void operator()(In<TSW<ITEM, PERIOD, MINIMUM, PROPERTIES...>> *input, EvaluationTime) {
+        const auto clear = input->cleared();
+        const auto removed_count = input->runtime_type().removed_count(input->input_data().data());
+        auto added_count = std::size_t{};
+        input->for_each_added_time_value([&](EvaluationTime, const Scalar<ITEM> &) { ++added_count; });
+        if (!std::in_range<std::uint32_t>(removed_count) || !std::in_range<std::uint32_t>(added_count)) {
+            throw std::length_error{"TSW tick exceeds the supported delta size"};
+        }
+
+        Encoding::write_integer(*context_, static_cast<std::uint8_t>(clear));
+        Encoding::write_integer(*context_, static_cast<std::uint32_t>(removed_count));
+        input->for_each_removed_time_value([&](EvaluationTime time, const Scalar<ITEM> &value) {
+            Encoding::write_integer(*context_, time.time_since_epoch().count());
+            write_scalar(value);
+        });
+        Encoding::write_integer(*context_, static_cast<std::uint32_t>(added_count));
+        input->for_each_added_time_value([&](EvaluationTime time, const Scalar<ITEM> &value) {
+            Encoding::write_integer(*context_, time.time_since_epoch().count());
+            write_scalar(value);
+        });
+
+        const auto period = input->runtime_type().window_type().period().value();
+        if (!period) {
+            throw std::logic_error{"cannot serialize a TSW with an unresolved period"};
+        }
+        if (period->is_duration()) {
+            Encoding::write_integer(*context_, input->warmup_start().time_since_epoch().count());
+            Encoding::write_integer(*context_, static_cast<std::uint8_t>(input->warmup_complete()));
+        }
     }
 
     void operator()(In<TSD<SCALAR, TS_T>> *input, EvaluationTime now) {
@@ -408,6 +444,91 @@ template <typename Encoding> class TimeSeriesTickReplay {
         }
     }
 
+    template <typename ITEM, WindowPeriodArgument PERIOD, WindowPeriodArgument MINIMUM, auto... PROPERTIES>
+    void apply_concrete(const TimeSeriesType &,
+                        const Out<TSW<ITEM, PERIOD, MINIMUM, PROPERTIES...>> &output, TickHeader header) {
+        const auto &window_runtime = static_cast<const TimeSeriesWindowRuntimeType &>(output.runtime_type());
+        const auto period = window_runtime.window_type().period().value();
+        if (!period || !period->is_count()) {
+            throw std::invalid_argument{"duration TSW ticks cannot be replayed into ordinary outputs"};
+        }
+        if (!header.valid) {
+            mutate([&] { output.invalidate(); });
+            return;
+        }
+
+        const auto clear_flag = Encoding::template read_integer<std::uint8_t>(*context_);
+        if (clear_flag > 1) {
+            throw std::logic_error{"invalid count TSW clear flag"};
+        }
+        const auto clear = clear_flag != 0;
+        const auto queued = queue_dispatch_ != nullptr;
+        const auto removed_count = queued ? std::uint32_t{}
+                                          : Encoding::template read_integer<std::uint32_t>(*context_);
+        if (removed_count > static_cast<std::uint64_t>(period->value) ||
+            (!clear && removed_count > window_runtime.observation_count(output.output_state().data()))) {
+            throw std::logic_error{"invalid count TSW removals"};
+        }
+        if (!queued) {
+            for (auto index = std::uint32_t{}; index < removed_count; ++index) {
+                (void)Encoding::template read_integer<EvaluationTime::duration::rep>(*context_);
+                if (!visit_scalar(window_runtime.window_type().item_type(), [](auto &&...) {})) {
+                    throw std::logic_error{"count TSW removal contains an unreadable scalar"};
+                }
+            }
+        }
+        const auto addition_count = Encoding::template read_integer<std::uint32_t>(*context_);
+        if (addition_count > static_cast<std::uint64_t>(period->value) ||
+            (queued && addition_count > 1)) {
+            throw std::logic_error{"invalid count TSW delta"};
+        }
+
+        auto single = std::optional<TimeSeriesWindowObservation>{};
+        auto multiple = std::vector<TimeSeriesWindowObservation>{};
+        if (addition_count > 1) {
+            multiple.reserve(addition_count);
+        }
+        const auto &window_type = window_runtime.window_type();
+        for (auto index = std::uint32_t{}; index < addition_count; ++index) {
+            const auto time = queued
+                                  ? output.output_state().evaluation_time()
+                                  : EvaluationTime{EvaluationTime::duration{
+                                        Encoding::template read_integer<EvaluationTime::duration::rep>(*context_)}};
+            const auto read = visit_scalar(window_type.item_type(), [&](auto value, auto *owned) {
+                auto owner = owned == nullptr
+                                 ? ScalarValue<>{Scalar<>::from(value), output.output_state().allocator()}
+                                 : ScalarValue<>{std::move(*owned)};
+                auto observation = TimeSeriesWindowObservation{std::move(owner), time};
+                if (addition_count == 1) {
+                    single.emplace(std::move(observation));
+                } else {
+                    multiple.emplace_back(std::move(observation));
+                }
+            });
+            if (!read) {
+                throw std::logic_error{"count TSW delta contains an unreadable scalar"};
+            }
+        }
+
+        auto added = single ? std::span<TimeSeriesWindowObservation>{std::addressof(*single), 1}
+                            : std::span<TimeSeriesWindowObservation>{multiple};
+        if (queued) {
+            mutate([&] {
+                if (clear) {
+                    window_runtime.clear(output.output_state());
+                }
+                if (single) {
+                    window_runtime.push(output.output_state(), std::move(single->value));
+                }
+            });
+            return;
+        }
+
+        mutate([&] {
+            window_runtime.apply_delta(output.output_state(), clear, removed_count, added, std::nullopt, true);
+        });
+    }
+
     void apply_concrete(const TimeSeriesType &type, const Out<TSD<SCALAR, TS_T>> &output, TickHeader header) {
         const auto &dictionary_type = type_cast<TimeSeriesDictionaryType>(type);
         if (!header.valid) {
@@ -553,7 +674,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
         Encoding::discard_scalar(Encoding::reader(*context_), *dispatch_, mode_, queue_dispatch_, type);
     }
 
-    item_id_t read_item_id() { return Encoding::read_integer(*context_); }
+    item_id_t read_item_id() { return Encoding::template read_integer<item_id_t>(*context_); }
 
     typename Encoding::ReadContext *context_;
     const TimeSeriesDispatch<TimeSeriesTickOperations> *dispatch_;

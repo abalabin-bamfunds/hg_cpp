@@ -1,10 +1,8 @@
 # Expression computation nodes and input bindings
 
-Status: implemented and reviewed.
-
 ## Purpose
 
-Implement the accepted [block-operation contract](block_operation_proposal.md)
+Implement the [block-operation contract](block-operations.md)
 with ordinary HG nodes and generic bundles. Wiring fixes the schemas, cell
 types, and adapters. Evaluation binds current values and executes block calls.
 
@@ -178,7 +176,7 @@ Removal changes output membership through the existing output binder. It does
 not require evaluating removed cells. Row selection, null behaviour, and
 concrete intermediate reuse retain the accepted block-operation contract.
 
-## Code review scope
+## Validation
 
 Production arithmetic and conversion use the shared expression compiler,
 callback provider, generic bundles, shared materialisation, and heterogeneous
@@ -187,5 +185,5 @@ conversion bounds, null handling, incremental changes, and captured scalar
 parameters. Comparison, Boolean storage, and filtering use the same expression
 path.
 
-This proposal uses existing HG extension APIs. Any missing capability requires
-discussion before implementation.
+Expression nodes use HG's extension APIs for wiring, materialisation, and
+runtime input/output access.

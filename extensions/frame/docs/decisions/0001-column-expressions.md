@@ -10,8 +10,8 @@ compilation stops. A shared computation node evaluates the selected operations
 over aligned blocks. Captured scalar time series use an ordinary HG node to
 publish a typed parameter bundle.
 
-See the [block-operation contract](../../block_operation_proposal.md) and
-[node bindings](../../expression_node_proposal.md) for the implemented APIs.
+See the [block-operation contract](../design/block-operations.md) and
+[node bindings](../design/expression-nodes.md) for the implemented APIs.
 
 ## Reason
 

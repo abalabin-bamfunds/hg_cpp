@@ -59,6 +59,7 @@ extern HG_EXPORT const Sentinel SKIP;
 extern HG_EXPORT const Sentinel INVALID;
 extern HG_EXPORT const Sentinel REMOVE;
 extern HG_EXPORT const Sentinel REMOVED;
+extern HG_EXPORT const Sentinel CLEAR;
 
 } // namespace literal
 

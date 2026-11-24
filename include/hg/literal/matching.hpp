@@ -20,6 +20,7 @@
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_window_type.hpp>
 #include <hg/type/type_variable.hpp>
 
 #include <algorithm>
@@ -184,6 +185,20 @@ inline bool literal_matches_time_series(const literal::TimeSeriesLiteral &value,
     }
     if (const auto *scalar = type_cast<TimeSeriesValueType>(&type)) {
         return literal_matches_scalar(value, scalar->value_type());
+    }
+    if (const auto *window = type_cast<TimeSeriesWindowType>(&type)) {
+        const auto period = window->period().value();
+        if (!period || !period->is_count()) {
+            return false;
+        }
+        if (const auto *sentinel = literal::Sentinel::from(value); sentinel && *sentinel == literal::CLEAR) {
+            return true;
+        }
+        if (const auto tagged = literal::TaggedLiteral::from(value);
+            tagged && tagged->sentinel == literal::CLEAR) {
+            return literal_matches_scalar(tagged->argument, window->item_type());
+        }
+        return literal_matches_scalar(value, window->item_type());
     }
     const auto elements = literal_sequence(value);
     if (!elements) {

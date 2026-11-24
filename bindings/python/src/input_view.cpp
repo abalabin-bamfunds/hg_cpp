@@ -6,6 +6,7 @@
 #include <hg/time_series/tsd/tsd_input.hpp>
 #include <hg/time_series/tsl/tsl_input.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
+#include <hg/time_series/tsw/tsw_input.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
@@ -1060,6 +1061,9 @@ nb::object make_value(In<TS_T> input, const PythonScalarConversions &conversions
 
     const auto result = input.visit(
         [&](const In<TS<SCALAR>> *value) { return scalar_value(*value, conversions); },
+        [&](const In<TSW<SCALAR, PERIOD, MIN_PERIOD>> *) {
+            return nb::cast(TSWInput{input, conversions, lifetime, generation});
+        },
         [&](const In<TSS<SCALAR>> *) {
             return nb::cast(SetValueView<LiveSetSelection>{input, conversions, lifetime, generation});
         },
@@ -1101,6 +1105,9 @@ nb::object make_delta_value(In<TS_T> input, const PythonScalarConversions &conve
         [&](const In<TSD<SCALAR, TS_T>> *) {
             return nb::cast(DictionaryDeltaView{input, conversions, lifetime, generation});
         },
+        [&](const In<TSW<SCALAR, PERIOD, MIN_PERIOD>> *) {
+            return TSWInput{input, conversions, lifetime, generation}.delta_value();
+        },
         [&](const In<REF<TS_T>> *value) {
             return value->valid() ? nb::cast(ReferenceValue{value->value(), lifetime, generation}) : nb::none();
         },
@@ -1117,6 +1124,9 @@ nb::object make_input_view(In<TS_T> input, const PythonScalarConversions &conver
                            const std::shared_ptr<CallbackLifetime> &lifetime, std::uint64_t generation) {
     const auto result = input.visit(
         [&](const In<TS<SCALAR>> *) { return nb::cast(TSInput{input, conversions, lifetime, generation}); },
+        [&](const In<TSW<SCALAR, PERIOD, MIN_PERIOD>> *) {
+            return nb::cast(TSWInput{input, conversions, lifetime, generation});
+        },
         [&](const In<TSS<SCALAR>> *) { return nb::cast(TSSInput{input, conversions, lifetime, generation}); },
         [&](const In<TSL<TS_T, SIZE>> *) { return nb::cast(TSLInput{input, conversions, lifetime, generation}); },
         [&](const In<TSB<SCHEMA>> *) { return nb::cast(TSBInput{input, conversions, lifetime, generation}); },
@@ -1160,6 +1170,76 @@ nb::object TSInput::value() const {
 nb::object TSInput::delta_value() const {
     check_lifetime();
     return valid() && modified() ? value() : nb::none();
+}
+
+nb::object TSWInput::value() const {
+    check_lifetime();
+    if (!valid()) {
+        throw std::runtime_error{"an invalid Python TSW input has no value"};
+    }
+
+    auto values = nb::list{};
+    as<In<TSW<SCALAR, PERIOD, MIN_PERIOD>>>().for_each_value([&](auto value) {
+        values.append(conversions().to_python(Scalar<>::from(value)));
+    });
+    return nb::tuple{values};
+}
+
+nb::object TSWInput::value_times() const {
+    check_lifetime();
+    if (!valid()) {
+        throw std::runtime_error{"an invalid Python TSW input has no value times"};
+    }
+
+    auto times = nb::list{};
+    as<In<TSW<SCALAR, PERIOD, MIN_PERIOD>>>().for_each_time_value(
+        [&](EvaluationTime time, auto) { times.append(nb::cast(time)); });
+    return nb::tuple{times};
+}
+
+nb::object TSWInput::added() const {
+    check_lifetime();
+    auto values = nb::list{};
+    as<In<TSW<SCALAR, PERIOD, MIN_PERIOD>>>().for_each_added_value([&](auto value) {
+        values.append(conversions().to_python(Scalar<>::from(value)));
+    });
+    return nb::tuple{values};
+}
+
+nb::object TSWInput::removed() const {
+    check_lifetime();
+    auto values = nb::list{};
+    as<In<TSW<SCALAR, PERIOD, MIN_PERIOD>>>().for_each_removed_value([&](auto value) {
+        values.append(conversions().to_python(Scalar<>::from(value)));
+    });
+    return nb::tuple{values};
+}
+
+bool TSWInput::cleared() const {
+    check_lifetime();
+    return as<In<TSW<SCALAR, PERIOD, MIN_PERIOD>>>().cleared();
+}
+
+nb::object TSWInput::delta_value() const {
+    check_lifetime();
+    const auto window = as<In<TSW<SCALAR, PERIOD, MIN_PERIOD>>>();
+    if (!window.valid() || !window.modified()) {
+        return nb::none();
+    }
+
+    auto result = nb::dict{};
+    if (window.cleared()) {
+        result[nb::str{"cleared"}] = nb::bool_{true};
+    }
+    const auto additions = added();
+    if (nb::len(additions) != 0) {
+        result[nb::str{"added"}] = additions;
+    }
+    const auto removals = removed();
+    if (nb::len(removals) != 0) {
+        result[nb::str{"removed"}] = removals;
+    }
+    return result;
 }
 
 nb::object REFInput::value() const {

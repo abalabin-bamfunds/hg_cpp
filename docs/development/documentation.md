@@ -9,7 +9,7 @@ Publication requires importing this repository into Read the Docs.
 
 ## Structure
 
-The [documentation plan](planning/user-documentation-plan.md) defines chapter boundaries.
+The table below defines chapter boundaries.
 `docs/user/index.md` owns navigation. Sphinx reads only `docs/user/`; development
 documents and the shared [terminology dictionary](../terminology.md) remain outside
 the site. Paths in the following table are relative to `docs/user/`.
@@ -117,3 +117,15 @@ CMake cache must resolve `hg_DIR` to the requested installation.
 Review the rendered desktop and mobile layouts, both languages, nested build tabs,
 search, diagrams, and downloadable source projects. The native extension example has
 a separate CMake project and must also be built when its source or setup changes.
+
+## Development records
+
+Keep current engine contracts in `docs/development/design/` and working designs
+with open decisions in `docs/development/proposals/`. Move implemented contracts
+into maintained design documentation when a proposal is complete. Record durable
+reasons for selected designs in decision records.
+
+Keep probe programs, generated inventories, review checklists, local handoffs,
+test logs, and completed investigation output under ignored `build/` directories
+or in CI artifacts. Preserve useful assertions in regression tests and unresolved
+findings in a maintained follow-up list before removing a completed record.

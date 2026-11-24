@@ -6,6 +6,7 @@
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tss/tss_type.hpp>
+#include <hg/time_series/tsw/tsw_input.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
@@ -25,6 +26,19 @@ namespace {
 template <typename... Arguments>
 void write(fmt::format_context &context, fmt::format_string<Arguments...> pattern, Arguments &&...arguments) {
     context.advance_to(fmt::format_to(context.out(), pattern, std::forward<Arguments>(arguments)...));
+}
+
+void format_timestamp(EvaluationTime time, fmt::format_context &context) {
+    const auto timestamp = Scalar<date_time_t>::from(time);
+    format_scalar(Scalar<>::from(timestamp), context);
+}
+
+void format_warmup_start(EvaluationTime time, fmt::format_context &context) {
+    if (time == MIN_DT) {
+        write(context, "unset");
+        return;
+    }
+    format_timestamp(time, context);
 }
 
 void format_live_payload(const In<TS_T> &input, EvaluationTime now, fmt::format_context &context);
@@ -121,6 +135,40 @@ class LiveTickFormatter {
             write(*context_, ": ");
             format_live_child((*input)[key], now_, *context_);
         });
+        write(*context_, "}}");
+    }
+
+    template <typename ITEM, WindowPeriodArgument PERIOD, WindowPeriodArgument MINIMUM, auto... PROPERTIES>
+    void operator()(const In<TSW<ITEM, PERIOD, MINIMUM, PROPERTIES...>> *input) const {
+        write(*context_, "{{cleared: {}, removed: [", input->cleared());
+        auto first = true;
+        input->for_each_removed_time_value([&](EvaluationTime time, const Scalar<ITEM> &value) {
+            append_separator(first);
+            format_timestamp(time, *context_);
+            write(*context_, ": ");
+            format_scalar(Scalar<>::from(value), *context_);
+        });
+
+        write(*context_, "], added: [");
+        first = true;
+        input->for_each_added_time_value([&](EvaluationTime time, const Scalar<ITEM> &value) {
+            append_separator(first);
+            format_timestamp(time, *context_);
+            write(*context_, ": ");
+            format_scalar(Scalar<>::from(value), *context_);
+        });
+
+        const auto period = input->runtime_type().window_type().period().value();
+        if (!period) {
+            throw fmt::format_error{"cannot format a TSW with an unresolved period"};
+        }
+        if (period->is_duration()) {
+            write(*context_, "], warmup_start: ");
+            format_warmup_start(input->warmup_start(), *context_);
+            write(*context_, ", ready: {}", input->warmup_complete());
+        } else {
+            write(*context_, "]");
+        }
         write(*context_, "}}");
     }
 
@@ -270,6 +318,46 @@ class SerializedTickFormatter {
             } else {
                 format_serialized_child(type->value_type(), header, *reader_, *context_);
             }
+        }
+        write(*context_, "}}");
+    }
+
+    void operator()(const TimeSeriesWindowType *type) const {
+        const auto cleared = reader_->read_raw<std::uint8_t>() != 0;
+        const auto removed_count = reader_->read_raw<std::uint32_t>();
+        write(*context_, "{{cleared: {}, removed: [", cleared);
+        for (auto index = std::uint32_t{}; index < removed_count; ++index) {
+            if (index != 0) {
+                write(*context_, ", ");
+            }
+            const auto time = EvaluationTime{EvaluationTime::duration{
+                reader_->read_raw<EvaluationTime::duration::rep>()}};
+            format_timestamp(time, *context_);
+            write(*context_, ": ");
+            format_scalar_value(type->item_type(), *reader_, *context_);
+        }
+
+        const auto addition_count = reader_->read_raw<std::uint32_t>();
+        write(*context_, "], added: [");
+        for (auto index = std::uint32_t{}; index < addition_count; ++index) {
+            if (index != 0) {
+                write(*context_, ", ");
+            }
+            const auto time = EvaluationTime{EvaluationTime::duration{
+                reader_->read_raw<EvaluationTime::duration::rep>()}};
+            format_timestamp(time, *context_);
+            write(*context_, ": ");
+            format_scalar_value(type->item_type(), *reader_, *context_);
+        }
+        if (type->period().value()->is_duration()) {
+            const auto warmup_start = EvaluationTime{EvaluationTime::duration{
+                reader_->read_raw<EvaluationTime::duration::rep>()}};
+            const auto ready = reader_->read_raw<std::uint8_t>() != 0;
+            write(*context_, "], warmup_start: ");
+            format_warmup_start(warmup_start, *context_);
+            write(*context_, ", ready: {}", ready);
+        } else {
+            write(*context_, "]");
         }
         write(*context_, "}}");
     }

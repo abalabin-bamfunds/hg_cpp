@@ -26,6 +26,11 @@ const SizeVariable &size_variable_instance() {
     return size_variable_instance<std::remove_cv_t<decltype(Declaration)>>();
 }
 
+template <util::compile_time_string Name>
+const SizeVariable &window_period_size_variable_instance() {
+    return size_variable_instance<SizeVariableDeclaration<Name>>();
+}
+
 template <auto Size> [[nodiscard]] SizeParameter size_parameter() {
     if constexpr (size_variable_declaration<decltype(Size)>) {
         return SizeParameter{size_variable_instance<Size>()};

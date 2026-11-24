@@ -10,5 +10,5 @@ belong to one row domain, so literals do not expose them. Native storage
 retains removed key values through the removal cycle so row-removal deltas can
 be identified by the same user key.
 
-See [TSF row updates](../../extensions/frame/README.md#tsf-row-updates) for the
+See [TSF row updates](../../../extensions/frame/README.md#tsf-row-updates) for the
 literal syntax and update behavior.

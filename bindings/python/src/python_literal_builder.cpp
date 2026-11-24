@@ -8,6 +8,7 @@
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_window_type.hpp>
 
 #include "delta.hpp"
 
@@ -72,7 +73,7 @@ literal::TimeSeriesLiteral PythonLiteralBuilder::scalar(const ScalarType &type, 
     return literal::TimeSeriesLiteral(result);
 }
 
-literal::ScalarLiteral &PythonLiteralBuilder::removed_value(const ScalarType &type, nb::handle value) {
+literal::ScalarLiteral &PythonLiteralBuilder::owned_scalar_literal(const ScalarType &type, nb::handle value) {
     auto stored = std::make_unique<ScalarValue<>>(scalar_conversions().from_python(type, value, memory_));
     auto literal_value = std::make_unique<literal::ScalarLiteral>(*stored);
     auto &result = *literal_value;
@@ -112,6 +113,22 @@ literal::TimeSeriesLiteral PythonLiteralBuilder::delta(const TimeSeriesType &typ
         return scalar(time_series->value_type(), value);
     }
 
+    if (const auto *window = type_cast<TimeSeriesWindowType>(&type)) {
+        if (mode == QueueMode::batch) {
+            throw std::invalid_argument{"batch queues do not support TSW values"};
+        }
+        if (!is_clear(value)) {
+            return scalar(window->item_type(), value);
+        }
+        if (!clear_has_value(value)) {
+            return literal::TimeSeriesLiteral(literal::CLEAR);
+        }
+
+        auto &addition = owned_scalar_literal(window->item_type(), clear_value(value));
+        tagged_markers_.push_back(std::make_unique<literal::TaggedLiteral>(literal::CLEAR(addition)));
+        return literal::TimeSeriesLiteral(*tagged_markers_.back());
+    }
+
     if (const auto *set = type_cast<TimeSeriesSetType>(&type)) {
         auto values = std::vector<literal::TimeSeriesLiteral>{};
         auto append = [&](nb::handle item, bool remove) {
@@ -120,9 +137,9 @@ literal::TimeSeriesLiteral PythonLiteralBuilder::delta(const TimeSeriesType &typ
                 remove = true;
             }
             if (remove) {
-                removed_markers_.push_back(
-                    std::make_unique<literal::TaggedLiteral>(literal::REMOVED(removed_value(set->item_type(), item))));
-                values.emplace_back(*removed_markers_.back());
+                tagged_markers_.push_back(std::make_unique<literal::TaggedLiteral>(
+                    literal::REMOVED(owned_scalar_literal(set->item_type(), item))));
+                values.emplace_back(*tagged_markers_.back());
             } else {
                 values.push_back(scalar(set->item_type(), item));
             }

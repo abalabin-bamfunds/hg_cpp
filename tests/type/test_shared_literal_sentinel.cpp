@@ -17,6 +17,7 @@ const literal::Sentinel *skip() noexcept { return &literal::SKIP; }
 const literal::Sentinel *invalid() noexcept { return &literal::INVALID; }
 const literal::Sentinel *remove() noexcept { return &literal::REMOVE; }
 const literal::Sentinel *removed() noexcept { return &literal::REMOVED; }
+const literal::Sentinel *clear() noexcept { return &literal::CLEAR; }
 const literal::Sentinel *extension() noexcept { return &extension_sentinel; }
 const literal::TaggedLiteral *extension_call() noexcept { return &extension_tagged_literal; }
 const literal::ScalarLiteral *extension_argument() noexcept { return &extension_argument_literal; }

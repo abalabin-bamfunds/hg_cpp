@@ -28,6 +28,7 @@ class TimeSeriesReferenceType;
 class TimeSeriesSetType;
 class TimeSeriesType;
 class TimeSeriesValueType;
+class TimeSeriesWindowType;
 class Type;
 class TypeMap;
 enum class TimeSeriesGuarantee;
@@ -35,7 +36,7 @@ enum class TimeSeriesGuarantee;
 using TypeVisitor = ddv::mux<Type, ScalarType, BuiltinScalarType, ListScalarType, SetScalarType, DictScalarType,
                              StructScalarType, TupleScalarType, HierarchicalScalarType, GraphArgumentType,
                              TimeSeriesType, TimeSeriesValueType, TimeSeriesReferenceType, TimeSeriesListType,
-                             TimeSeriesBundleType, TimeSeriesSetType, TimeSeriesDictionaryType>;
+                             TimeSeriesBundleType, TimeSeriesSetType, TimeSeriesDictionaryType, TimeSeriesWindowType>;
 
 template <typename Target, typename Visitor> struct is_type_cast_target;
 

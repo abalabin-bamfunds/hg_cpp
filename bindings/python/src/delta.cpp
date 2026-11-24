@@ -14,6 +14,8 @@ struct DeltaTypes {
     Object removed_type;
     Object remove_sentinel;
     Object invalid_sentinel;
+    Object clear_type;
+    Object clear_sentinel;
 };
 
 DeltaTypes &delta_types() {
@@ -24,15 +26,12 @@ DeltaTypes &delta_types() {
 } // namespace
 
 void register_delta_types(nb::handle set_delta_type, nb::handle removed_type, nb::handle remove_sentinel,
-                          nb::handle invalid_sentinel) {
-    if (!PyType_Check(set_delta_type.ptr()) || !PyType_Check(removed_type.ptr())) {
+                          nb::handle invalid_sentinel, nb::handle clear_type, nb::handle clear_sentinel) {
+    if (!PyType_Check(set_delta_type.ptr()) || !PyType_Check(removed_type.ptr()) || !PyType_Check(clear_type.ptr())) {
         throw std::invalid_argument{"delta registration requires Python types"};
     }
-    if (remove_sentinel.is_none()) {
-        throw std::invalid_argument{"REMOVE registration requires a Python object"};
-    }
-    if (invalid_sentinel.is_none()) {
-        throw std::invalid_argument{"INVALID registration requires a Python object"};
+    if (remove_sentinel.is_none() || invalid_sentinel.is_none() || clear_sentinel.is_none()) {
+        throw std::invalid_argument{"delta registration requires marker objects"};
     }
 
     auto &types = delta_types();
@@ -40,6 +39,8 @@ void register_delta_types(nb::handle set_delta_type, nb::handle removed_type, nb
     types.removed_type = Object{removed_type};
     types.remove_sentinel = Object{remove_sentinel};
     types.invalid_sentinel = Object{invalid_sentinel};
+    types.clear_type = Object{clear_type};
+    types.clear_sentinel = Object{clear_sentinel};
 }
 
 bool is_remove(nb::handle value) {
@@ -50,6 +51,30 @@ bool is_remove(nb::handle value) {
 bool is_invalid(nb::handle value) {
     const auto &sentinel = delta_types().invalid_sentinel;
     return sentinel && value.ptr() == sentinel.get().ptr();
+}
+
+bool is_clear(nb::handle value) {
+    const auto &types = delta_types();
+    if (!types.clear_type || !types.clear_sentinel) {
+        return false;
+    }
+    return value.ptr() == types.clear_sentinel.get().ptr() ||
+           PyObject_IsInstance(value.ptr(), types.clear_type.get().ptr()) == 1;
+}
+
+bool clear_has_value(nb::handle value) {
+    if (!is_clear(value)) {
+        throw std::invalid_argument{"expected CLEAR or CLEAR(value)"};
+    }
+    const auto &sentinel = delta_types().clear_sentinel;
+    return value.ptr() != sentinel.get().ptr() && nb::cast<bool>(nb::getattr(value, "has_value"));
+}
+
+nb::object clear_value(nb::handle value) {
+    if (!is_clear(value) || !clear_has_value(value)) {
+        throw std::invalid_argument{"CLEAR does not contain an appended value"};
+    }
+    return nb::borrow<nb::object>(nb::getattr(value, "value"));
 }
 
 bool is_set_delta(nb::handle value) {

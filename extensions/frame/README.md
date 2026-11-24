@@ -25,7 +25,7 @@ conversion; comparisons return nullable `TSC<bool>` and propagate nulls.
 String and symbol operands support equality and inequality with matching cell
 types. Text conversion and string-producing expression kernels are not implemented.
 Algorithms retain previous contributions in node state; see
-[removal lifetime](compaction_proposal.md#removal-lifetime).
+[removal lifetime](docs/design/compaction.md#removal-lifetime).
 
 `frame::view` is an output option owned by this extension. Use it with
 `Out<TSC<T>, frame::view>` and `Out<TSF<Schema>, frame::view>`. HG does not
@@ -1020,7 +1020,6 @@ output.set(id, hg::frame::RowPatch<GenericQuote>{.bid = std::nullopt});
 ```
 
 Borrowed argument values must remain valid until the mutation call returns.
-[HANDOFF.md](HANDOFF.md) records verification and remaining work.
 
 ## Arrow values
 
@@ -1150,9 +1149,7 @@ finds its `ddvisitor` dependency. Set `HG_INSTALL_PREFIX` to the directory
 containing the installed `lib64/cmake/hg/hgConfig.cmake`.
 HG and the extension must use matching Debug or Release build configurations.
 Tests require Catch2 3.
-The current lane uses Arrow 24.0.0.
-[HANDOFF.md](HANDOFF.md) lists the exact package prefix, verified checkpoints,
-and remaining foundation work.
+The retained Arrow benchmark baselines use Arrow 24.0.0.
 
 ```sh
 HG_INSTALL_PREFIX=/path/to/hg-release-install
@@ -1195,23 +1192,14 @@ ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
   ctest --test-dir extensions/frame/build-sanitizers --output-on-failure
 ```
 
-[HANDOFF.md](HANDOFF.md#verification) records the verified configurations and
-results. These sanitizer flags instrument the frame extension and test targets;
+These sanitizer flags instrument the frame extension and test targets;
 the linked HG package uses the matching Debug configuration and is not
 instrumented by this build. Run LeakSanitizer outside the sandbox because it
 cannot operate under sandbox ptrace restrictions. Allocation-failure tests
 also verify allocator cleanup.
 
-## Performance samples
+## Development and benchmarks
 
-Current Release consumer results are in
-[the 2026-10-22 benchmark notes](benchmarks/results/2026-10-22/README.md), with
-the [expression report](benchmarks/results/2026-10-22/expression-release-arrow-off.md)
-and [Arrow report](benchmarks/results/2026-10-22/arrow-release-arrow-on.md).
-The notes record configurations, commands, workload scope, and measurement
-limits.
-
-The older [Arrow report](benchmarks/arrow_benchmark_results.md) and
-[CSV](benchmarks/arrow_benchmark_results.csv) remain preserved. They used a
-Release extension with a Debug HG library and are historical results; do not
-compare their timings directly with the matching Release measurements.
+The [design index](docs/design/index.md) defines schema, expression, projection,
+and storage contracts. The [benchmark catalog](../../docs/development/benchmarks.md)
+links maintained harnesses, reproduction instructions, and publication baselines.

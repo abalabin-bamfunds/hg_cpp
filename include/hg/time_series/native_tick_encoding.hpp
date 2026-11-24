@@ -438,13 +438,19 @@ struct NativeTickEncoding {
         writer.write_scalar(Scalar<>::from(value), value.type());
     }
 
-    static void write_integer(WriteContext &writer, std::uint32_t value) {
+    template <std::integral Integer>
+        requires(!std::same_as<Integer, bool>)
+    static void write_integer(WriteContext &writer, Integer value) {
         writer.write_integer(value);
     }
 
     static void write_header(WriteContext &writer, const TickHeader &header) { header.write(writer.writer()); }
 
-    static item_id_t read_integer(ReadContext &context) { return context.read_integer<item_id_t>(); }
+    template <std::integral Integer>
+        requires(!std::same_as<Integer, bool>)
+    static Integer read_integer(ReadContext &context) {
+        return context.template read_integer<Integer>();
+    }
 
     template <typename Input>
     static void write_time_series(const Input &input, NativeTickWriteContext &context, allocator &memory,

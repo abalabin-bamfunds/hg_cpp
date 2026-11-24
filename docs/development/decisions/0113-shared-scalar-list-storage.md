@@ -32,5 +32,5 @@ constructs a replacement; uniquely owned storage can be mutated directly.
 Standalone Lists require no private allocation pool, and graph Lists retain
 shared pool storage independently of the graph's lifetime.
 
-See the [scalar API](../design/scalar-api.md#lists) and
-[validation report](../reports/shared-scalar-list-2026-11-10.md).
+See the [scalar API](../design/scalar-api.md#lists) and the maintained
+[List benchmark](../../../benchmarks/scalar_list_benchmark.cpp).

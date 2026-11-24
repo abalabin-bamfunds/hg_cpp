@@ -4,8 +4,8 @@ Status: accepted
 
 ## Context
 
-[Traversal profiles](../../benchmarks/results/2026-10-22/profiling.md) showed
-that consumers reconstructed contiguous batches through one physical-slot
+Traversal profiles showed that consumers reconstructed contiguous batches
+through one physical-slot
 lookup per selected row. Filter membership changes also discarded and rebuilt
 the complete selected-ID storage.
 

@@ -23,4 +23,4 @@ ordinary TSBs allows mixed operations to use existing graph wiring and validity
 rules.
 
 See [expression construction and binding](../../README.md#expression-construction-and-binding)
-and the [block-operation contract](../../block_operation_proposal.md).
+and the [block-operation contract](../design/block-operations.md).

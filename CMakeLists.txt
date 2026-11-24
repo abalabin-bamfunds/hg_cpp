@@ -177,6 +177,9 @@ add_library(
     src/time_series/tsd/tsd_reference_representation.cpp
     src/time_series/tsd/tsd_reference_sample.cpp
     src/time_series/tsd/operators.cpp
+    src/time_series/tsw/tsw_type.cpp
+    src/time_series/tsw/tsw_runtime_type.cpp
+    src/time_series/tsw/tsw_reference_sample.cpp
     src/time_series/tss/tss_type.cpp
     src/time_series/tss/tss_runtime_type.cpp
     src/time_series/tss/tss_reference_sample.cpp
@@ -256,6 +259,7 @@ add_library(
     src/library/merge.cpp
     src/library/analytical.cpp
     src/library/timed.cpp
+    src/library/window.cpp
     src/library/running.cpp
     src/library/collection_reduction.cpp
     src/library/log.cpp

@@ -1,16 +1,13 @@
 # Frame projection and standard library integration
 
-Status: projection, row-count queries, copying, retained-tick replay, formatting,
-reference sampling, and native queue literals are implemented.
-
 ## Purpose
 
 Provide ordinary graph-code operations for selecting, renaming, and dropping
 frame columns, including schemas defined during wiring. Integrate TSF and TSC
 with HG's existing operators through their provider interfaces.
 
-The [frame API](README.md) defines current storage, row identity, lifetime,
-expression, and mutation contracts. This proposal retains those contracts.
+The [frame API](../../README.md) defines current storage, row identity, lifetime,
+expression, and mutation contracts. The integration below uses those contracts.
 
 ## Projection API
 
@@ -70,7 +67,7 @@ uses the existing expression and materialisation implementation.
 Preserve the complete ordered key tuple when all its fields remain borrowed;
 rewrite its names for renames. If any key field is omitted, produce an unkeyed
 output. This selects the output schema according to the existing
-[keyed view contract](README.md#tsf-inputoutput-surface), without a value scan.
+[keyed view contract](../../README.md#tsf-inputoutput-surface), without a value scan.
 When a key field has several borrowed aliases, use its first selected alias.
 The output key tuple retains the source key order.
 
@@ -97,7 +94,7 @@ preserving its explicit target-field mapping.
 `with_columns<TargetSchema>` uses the same schema calculation and assembly node
 and validates exact field names and cell types. The target declaration controls
 output order and metadata, following the
-[approved explicit-schema rules](with_columns_proposal.md#graph-api).
+[explicit-schema rules](with-columns.md#graph-api).
 
 ## Standard operator ownership
 
@@ -117,7 +114,7 @@ dispatch provides normal overload selection and wiring diagnostics.
 HG owns the other existing operator declarations. The frame extension registers
 its overloads and implements its provider operations.
 
-| Existing operator | Proposed TSF/TSC support |
+| Existing operator | TSF/TSC support |
 | --- | --- |
 | `getitem`, `getattr` | Resolve a scalar column name during wiring and select the existing child TSC; reuse the column-selection implementation. |
 | Arithmetic, comparisons, Boolean operations, `convert` | Retain existing column overloads and block expressions. |
@@ -125,21 +122,21 @@ its overloads and implements its provider operations.
 | `len_`, `is_empty` | Count visible live rows or test for no rows in TSF and TSC. Null cells count as rows. |
 | `valid`, `all_valid`, `count` | Use generic implementations. Null cells do not invalidate a column. `count` counts root ticks. |
 | `sample`, Boolean `filter_`, `take`, `drop`, `step`, `throttle`, `resample` | Supply provider `copy` and `copy_tick`; reuse standard nodes where their contracts permit. |
-| `if_then_else` and reference routing through nested graphs | Verify target switching, current values, row changes, and child notifications. Resolve the reference-sampling gap before claiming support. |
-| `delay` | Add retained-tick replay using HG's existing tick-operation registration. |
+| `if_then_else` and reference routing through nested graphs | Use provider reference sampling to publish current values, row changes, and child notifications on target changes. |
+| `delay` | Replay retained ticks through HG's tick-operation registration. |
 | `dedup` | Separate design step: frame types currently accept only ordinary guarantees. |
-| `merge`, `collect`, `emit` | Separate operation-specific designs; no row or column combination semantics are implied by this proposal. |
+| `merge`, `collect`, `emit` | Separate operation-specific designs; row and column combination semantics need their own contracts. |
 
 Standard `filter_(TS<bool>, q)` selects ticks and preserves its last published
 value while closed. Existing frame `filter_(TSC<bool>, q)` selects rows.
 Standard `take`, `drop`, and `step` count ticks. `frame::drop(q, names...)`
 removes columns. The namespace and argument types distinguish the two `drop`
 operations. These meanings follow HG's
-[standard library contracts](../../docs/development/design/library.md).
+[standard library contracts](../../../../docs/development/design/library.md).
 
 ## Copying and retained ticks
 
-The existing [provider contract](../../docs/development/design/time-series-providers.md#runtime-types)
+The existing [provider contract](../../../../docs/development/design/time-series-providers.md#runtime-types)
 provides the two required runtime operations:
 
 - `copy_tick(input, output)` applies current-cycle additions, removals, and
@@ -180,13 +177,12 @@ inputs uses `copy()` before resuming delta copies. Runtime descriptors do not
 own this per-output state.
 
 Callers follow the destination mutation contract in
-[Copying time series](README.md#copying-time-series).
+[Copying time series](../../README.md#copying-time-series).
 
-Retained ticks already have frame write and discard handlers for test capture.
-Add replay through `TimeSeriesTickOperations`, sharing their encoding and
-ownership. Replay needs a mapping from recorded row lifetimes to destination
-rows; it must handle numeric ID reuse in event order. Capture support alone
-does not establish `delay` support.
+Retained ticks use frame write, discard, and replay handlers through
+`TimeSeriesTickOperations`, sharing their encoding and ownership. Replay maps
+recorded row lifetimes to destination rows and handles numeric ID reuse in
+event order.
 
 Retained ticks record the source row-domain identity. Replay and live
 `copy_tick()` use the same destination mapping, including when a buffering node
@@ -194,7 +190,7 @@ switches between the two operations. The identity is an opaque token for
 graph-local retention; readers do not dereference it. Replayed invalidation
 clears the mapping before a later source lifetime can reuse an address.
 
-## HG extension points to review
+## HG extension points
 
 The scalar and time series integration audit covers these operation sets:
 
@@ -217,38 +213,16 @@ The scalar and time series integration audit covers these operation sets:
 | Queue literal serialization | Native TSC and TSF register `TimeSeriesQueueOperations`. Borrowed/computed runtimes and batch queues are unsupported. |
 
 Frame runtimes supply `TimeSeriesRuntimeType::reference_sample_factory()`.
-[Reference sampling](README.md#reference-sampling) defines the resulting row
+[Reference sampling](../../README.md#reference-sampling) defines the resulting row
 changes and child notifications.
 
 The existing runtime copy hooks and tick replay registrations already provide
 the entry points for copying and delay. Additional core facilities require a
 concrete missing operation.
 
-`TimeSeriesTickOperations::typed_replay<Out<TS_T>>` passes its existing erased
-output directly to the callback. HG commit `ce14d7c0`, merged into main as
-`3cc9691b`, provides this behavior. Provider replay tests
-and the full frame suite pass against the matching HG build.
-
-## Implementation order
-
-1. Implemented: single-column standard selection, schema-driven
-   select/rename/drop, and explicit `with_columns` output validation. Borrowed
-   columns use one projection node; computed selections use expression assembly.
-2. Implemented: standard row-count queries and generic validity/tick-count
-   verification through public graph APIs, including anonymous schemas.
-3. Implemented: native copying with output-owned row mappings and Base-schema
-   copying; public sampling and tick-selection verification.
-4. Implemented: retained-tick replay and scalar/tick formatting through the
-   existing operation registries; public feedback and buffering verification.
-5. Implemented: provider reference sampling, reference selection, and nested
-   graph verification.
-6. Implemented: native queue literals through HG's provider queue operations;
-   keyed admission, append accumulation, and built-in collection nesting.
-7. Review deduplicated guarantees separately, then extend the reduction and
-   operator library according to application needs.
-
-Each implementation stage includes review before the next stage starts.
-Any HG change remains separate from frame implementation work.
+`TimeSeriesTickOperations::typed_replay<Out<TS_T>>` passes the existing erased
+output directly to the callback. Provider implementations use that output
+without reconstructing its storage.
 
 ## Verification
 

@@ -11,6 +11,7 @@ if(NOT Catch2_FOUND)
     target_compile_features(Catch2 PUBLIC cxx_std_23)
     list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
 endif()
+include(Catch)
 
 add_library(test_shared_schema_provider SHARED type/test_shared_schema_provider.cpp)
 target_link_libraries(test_shared_schema_provider PRIVATE hg::hg)
@@ -31,6 +32,21 @@ add_executable(hg_declaration_identity_tests type/declaration_identity_test.cpp)
 target_link_libraries(hg_declaration_identity_tests PRIVATE hg::library Catch2::Catch2WithMain
                                                           test_shared_declarations_provider)
 add_test(NAME hg_declaration_identity_tests COMMAND hg_declaration_identity_tests)
+
+# Keep the global allocation override isolated while testing scalar literal construction and cleanup.
+add_executable(hg_scalar_literal_tests value/scalar/scalar_literal_test.cpp value/scalar/test_scalar_provider.cpp)
+target_include_directories(hg_scalar_literal_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(hg_scalar_literal_tests PRIVATE hg::hg Catch2::Catch2WithMain)
+catch_discover_tests(hg_scalar_literal_tests DISCOVERY_MODE PRE_TEST TEST_PREFIX "scalar_literal::")
+
+# Exercise scalar, collection, and bundle updates through Out::apply.
+add_executable(
+    hg_time_series_literal_tests
+    node/scalar/time_series_literal_test.cpp
+    value/scalar/test_scalar_provider.cpp)
+target_include_directories(hg_time_series_literal_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/value/scalar")
+target_link_libraries(hg_time_series_literal_tests PRIVATE hg::hg Catch2::Catch2WithMain)
+catch_discover_tests(hg_time_series_literal_tests DISCOVERY_MODE PRE_TEST TEST_PREFIX "time_series_literal::")
 
 add_library(test_shared_literal_sentinel SHARED type/test_shared_literal_sentinel.cpp)
 target_link_libraries(test_shared_literal_sentinel PRIVATE hg::hg)
@@ -86,6 +102,7 @@ add_executable(
     evaluation/time_series/time_series_set_test.cpp
     evaluation/time_series/time_series_value_test.cpp
     evaluation/time_series/time_series_copy_test.cpp
+    evaluation/time_series/window_output_test.cpp
     evaluation/time_series/queue_message_reader_test.cpp
     evaluation/time_series/queue_node_test.cpp
     evaluation/time_series/queue_test.cpp
@@ -127,6 +144,7 @@ add_executable(
     type/time_series_list_type_test.cpp
     type/time_series_set_type_test.cpp
     type/time_series_reference_type_test.cpp
+    type/window_period_test.cpp
     type/time_series_provider_test.cpp
     type/operator_specificity_test.cpp
     utils/adaptive_set_test.cpp
@@ -220,9 +238,6 @@ add_executable(
 )
 target_link_libraries(hg_tests PRIVATE hg::hg Catch2::Catch2WithMain test_shared_schema_provider
                                       test_shared_literal_sentinel)
-target_compile_options(hg_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
-include(Catch)
-
 # Keep Catch2 discovery files in the build tree because XDG_RUNTIME_DIR may be unavailable to sandboxed builds.
 set(catch2_environment "${CMAKE_CURRENT_BINARY_DIR}/catch2_environment.cmake")
 file(GENERATE OUTPUT "${catch2_environment}"
@@ -274,6 +289,8 @@ add_executable(
     library/tick_selection_test.cpp
     library/tick_serialization_test.cpp
     library/timed_test.cpp
+    library/window_test.cpp
+    library/window_reference_test.cpp
     library/temporal_test.cpp
     library/timed_lifecycle_patterns_test.cpp
     library/mapped_timed_sources_test.cpp
@@ -291,7 +308,7 @@ add_executable(
     library/range_test.cpp
     library/operator_parity_test.cpp)
 target_link_libraries(hg_library_tests PRIVATE hg::library Catch2::Catch2WithMain)
-target_compile_options(hg_library_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj> $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+target_compile_options(hg_library_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 catch_discover_tests(hg_library_tests DISCOVERY_MODE PRE_TEST)
 
 # Each test case runs in a separate process because HG logging initialization is process-wide.
@@ -303,8 +320,10 @@ add_executable(hg_logging_initialization_tests
 target_link_libraries(hg_logging_initialization_tests PRIVATE hg::library Catch2::Catch2WithMain)
 catch_discover_tests(hg_logging_initialization_tests DISCOVERY_MODE PRE_TEST)
 
-foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_logging_initialization_tests)
+foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_scalar_literal_tests
+                    hg_time_series_literal_tests hg_logging_initialization_tests)
     if(MSVC)
+        target_compile_options(${test_target} PRIVATE /bigobj)
         target_compile_definitions(${test_target} PRIVATE CATCH_CONFIG_NO_CPP17_STRING_VIEW)
         target_compile_options(${test_target} PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/utils/msvc_catch_unique_name.hpp")
         get_target_property(test_sources ${test_target} SOURCES)
@@ -314,6 +333,10 @@ foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_l
                          "HG_TEST_SOURCE_ID=${test_source_id}")
         endforeach()
     endif()
+endforeach()
+
+foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_scalar_literal_tests
+                    hg_time_series_literal_tests hg_logging_initialization_tests)
     if(WIN32)
         # Ninja needs DLL dependencies to refresh staged copies when import libraries are unchanged.
         set_property(TARGET ${test_target} APPEND PROPERTY LINK_DEPENDS "$<TARGET_RUNTIME_DLLS:${test_target}>")
@@ -348,7 +371,20 @@ if(Python3_Interpreter_FOUND)
             --dimensions "${PROJECT_SOURCE_DIR}/docs/development/testing.md"
             --output "${PROJECT_BINARY_DIR}/declaration-test-coverage.md"
             --check
-        DEPENDS hg_tests hg_library_tests hg_declaration_identity_tests
+        COMMAND
+            "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/test_coverage.py"
+            "$<TARGET_FILE:hg_scalar_literal_tests>"
+            --dimensions "${PROJECT_SOURCE_DIR}/docs/development/testing.md"
+            --output "${PROJECT_BINARY_DIR}/scalar-literal-test-coverage.md"
+            --check
+        COMMAND
+            "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/test_coverage.py"
+            "$<TARGET_FILE:hg_time_series_literal_tests>"
+            --dimensions "${PROJECT_SOURCE_DIR}/docs/development/testing.md"
+            --output "${PROJECT_BINARY_DIR}/time-series-literal-test-coverage.md"
+            --check
+        DEPENDS hg_tests hg_library_tests hg_declaration_identity_tests hg_scalar_literal_tests
+                hg_time_series_literal_tests
         VERBATIM
     )
 endif()

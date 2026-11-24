@@ -132,6 +132,7 @@ specify imports and headers.
 | `take` | [Reference](library-selection.md#take-drop-step) |
 | `throttle` | [Reference](library-time.md#throttle) |
 | `timeout` | [Reference](library-time.md#timeout) |
+| `to_window` | [Reference](library-stateful.md#to_window) |
 | `type_` (C++) | {ref}`Reference <concrete-scalar-type>` |
 | `uncollapse_keys` | [Reference](library-collections.md#dictionary-transforms) |
 | `union` (C++ `union_`) | [Reference](library-collections.md#time-series-set-operations) |

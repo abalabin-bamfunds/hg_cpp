@@ -9,11 +9,13 @@
 #include <hg/time_series/tsl/tsl_runtime_type.hpp>
 #include <hg/time_series/tsd/tsd_runtime_type.hpp>
 #include <hg/time_series/tss/tss_runtime_type.hpp>
+#include <hg/time_series/tsw/tsw_runtime_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_window_type.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
@@ -63,7 +65,7 @@ void TickHeader::write(ScalarBufferWriteContext &writer) const {
 
 namespace {
 
-enum class LiteralMarker { value, skip, invalid, remove, removed };
+enum class LiteralMarker { value, skip, invalid, remove, removed, clear };
 
 LiteralMarker marker(const literal::TimeSeriesLiteral &literal) {
     const auto sentinel = literal::Sentinel::from(literal);
@@ -76,10 +78,16 @@ LiteralMarker marker(const literal::TimeSeriesLiteral &literal) {
     if (sentinel != nullptr && *sentinel == literal::REMOVE) {
         return LiteralMarker::remove;
     }
+    if (sentinel != nullptr && *sentinel == literal::CLEAR) {
+        return LiteralMarker::clear;
+    }
 
     if (const auto tagged = literal::TaggedLiteral::from(literal)) {
         if (tagged->sentinel == literal::REMOVED) {
             return LiteralMarker::removed;
+        }
+        if (tagged->sentinel == literal::CLEAR) {
+            return LiteralMarker::clear;
         }
     }
     return LiteralMarker::value;
@@ -95,6 +103,7 @@ class QueueMessageCodec {
 
     bool write_root(const literal::TimeSeriesLiteral &literal) {
         const auto value_marker = marker(literal);
+        const auto window = type_cast<TimeSeriesWindowType>(&runtime_type_->type());
         if (value_marker == LiteralMarker::skip) {
             return false;
         }
@@ -105,7 +114,8 @@ class QueueMessageCodec {
             write_header({TickOperation::tick, false});
             return true;
         }
-        if (value_marker != LiteralMarker::value) {
+        if (value_marker != LiteralMarker::value &&
+            !(value_marker == LiteralMarker::clear && window != nullptr)) {
             throw std::invalid_argument{"a root time-series literal cannot use REMOVE or REMOVED"};
         }
 
@@ -134,6 +144,10 @@ class QueueMessageCodec {
             type_cast<TimeSeriesBundleType>(&type) != nullptr || type_cast<TimeSeriesSetType>(&type) != nullptr ||
             type_cast<TimeSeriesDictionaryType>(&type) != nullptr) {
             return true;
+        }
+        if (const auto *window = type_cast<TimeSeriesWindowType>(&type)) {
+            const auto period = window->period().value();
+            return period && period->is_count();
         }
         if (type_cast<TimeSeriesReferenceType>(&type) != nullptr) {
             return false;
@@ -291,7 +305,9 @@ class QueueMessageCodec {
             write_raw(index);
             return;
         }
-        if (value_marker != LiteralMarker::value) {
+        if (value_marker != LiteralMarker::value &&
+            !(value_marker == LiteralMarker::clear &&
+              type_cast<TimeSeriesWindowType>(&runtime_type.type()) != nullptr)) {
             throw std::invalid_argument{"a nested time-series literal cannot use REMOVE or REMOVED"};
         }
 
@@ -441,13 +457,34 @@ class QueueMessageCodec {
                         !supports_literal_invalidation(dictionary_runtime.item_runtime_type())) {
                         throw std::invalid_argument{"this time-series item does not support literal invalidation"};
                     }
+                    if (value_marker == LiteralMarker::clear &&
+                        type_cast<TimeSeriesWindowType>(&dictionary_runtime.item_runtime_type().type()) == nullptr) {
+                        throw std::invalid_argument{"CLEAR requires a TSW item"};
+                    }
                     write_header({TickOperation::tick, value_marker != LiteralMarker::invalid});
                     write_scalar(dictionary_runtime.key_runtime_type(), *entry.first);
-                    if (value_marker == LiteralMarker::value) {
+                    if (value_marker == LiteralMarker::value || value_marker == LiteralMarker::clear) {
                         write_payload(dictionary_runtime.item_runtime_type(), *entry.second);
                     }
                 }
                 write_header({TickOperation::end});
+            },
+            [&](const TimeSeriesWindowType *) {
+                const auto clear = marker(literal) == LiteralMarker::clear;
+                const auto tagged = literal::TaggedLiteral::from(literal);
+                const auto addition = clear && tagged && tagged->sentinel == literal::CLEAR
+                                          ? std::addressof(tagged->argument)
+                                          : (clear ? nullptr : std::addressof(literal));
+                if (addition != nullptr && marker(*addition) != LiteralMarker::value) {
+                    throw std::invalid_argument{"a TSW addition must be a scalar value"};
+                }
+
+                write_raw(static_cast<std::uint8_t>(clear));
+                write_raw(static_cast<std::uint32_t>(addition == nullptr ? 0 : 1));
+                if (addition != nullptr) {
+                    const auto &window_runtime = static_cast<const TimeSeriesWindowRuntimeType &>(runtime_type);
+                    write_scalar(window_runtime.item_runtime_type(), *addition);
+                }
             },
             [&](const TimeSeriesReferenceType *) {
                 throw std::invalid_argument{"retained reference time series ticks are not supported"};
@@ -506,6 +543,15 @@ void validate_queue_output_type(const TimeSeriesType &type, QueueMode mode) {
                     throw std::invalid_argument{"batch queues do not support TSS outputs"};
                 }
             },
+            [&](const TimeSeriesWindowType *window) {
+                if (mode == QueueMode::batch) {
+                    throw std::invalid_argument{"batch queues do not support TSW outputs"};
+                }
+                const auto period = window->period().value();
+                if (!period || !period->is_count()) {
+                    throw std::invalid_argument{"queue messages cannot construct duration TSW history"};
+                }
+            },
             [&](const TimeSeriesReferenceType *reference) {
                 if (mode == QueueMode::batch) {
                     throw std::invalid_argument{"batch queues do not support reference outputs"};
@@ -547,6 +593,7 @@ void validate_queue_output_type(const TimeSeriesRuntimeType &runtime_type, Queue
                 self(self, static_cast<const TimeSeriesDictionaryRuntimeType &>(current).item_runtime_type());
             },
             [&](const TimeSeriesSetType *) {},
+            [&](const TimeSeriesWindowType *) {},
             [&](const TimeSeriesReferenceType *) {},
             [&] {
                 if (mode == QueueMode::batch) {
@@ -664,6 +711,39 @@ void TimeSeriesTickDiscard::apply_payload(const TimeSeriesType &type) {
                 }
             }
         },
+        [&](const TimeSeriesWindowType *window_type) {
+            const auto clear = reader_->read_raw<std::uint8_t>();
+            if (clear > 1) {
+                throw std::logic_error{"invalid TSW clear flag"};
+            }
+
+            const auto removed_count = queue_dispatch_ == nullptr ? reader_->read_raw<std::uint32_t>() : 0;
+            if (const auto period = window_type->period().value(); period && period->is_count() &&
+                removed_count > static_cast<std::uint64_t>(period->value)) {
+                throw std::logic_error{"invalid count TSW removal count"};
+            }
+            for (auto index = std::uint32_t{}; index < removed_count; ++index) {
+                (void)reader_->read_raw<EvaluationTime::duration::rep>();
+                discard_scalar(window_type->item_type());
+            }
+
+            const auto addition_count = reader_->read_raw<std::uint32_t>();
+
+            for (auto index = std::uint32_t{}; index < addition_count; ++index) {
+                if (queue_dispatch_ == nullptr) {
+                    (void)reader_->read_raw<EvaluationTime::duration::rep>();
+                }
+                discard_scalar(window_type->item_type());
+            }
+
+            if (queue_dispatch_ == nullptr && window_type->period().value()->is_duration()) {
+                (void)reader_->read_raw<EvaluationTime::duration::rep>();
+                const auto warmup_complete = reader_->read_raw<std::uint8_t>();
+                if (warmup_complete > 1) {
+                    throw std::logic_error{"invalid TSW warmup completion flag"};
+                }
+            }
+        },
         [&](const TimeSeriesReferenceType *) {
             throw std::invalid_argument{"retained reference time series ticks are not supported"};
         },
@@ -756,6 +836,9 @@ class QueueTickInspect {
         if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&type)) {
             return inspect_dictionary(*dictionary, runtime_type, last_updated, value, header);
         }
+        if (const auto *window = type_cast<TimeSeriesWindowType>(&type)) {
+            return inspect_window(*window, last_updated, header);
+        }
         const auto *operations = queue_dispatch_.find_exact(runtime_type);
         if (operations == nullptr || !operations->has_conflicts()) {
             throw std::invalid_argument{"no queue conflict operation is registered for this time series runtime"};
@@ -798,6 +881,27 @@ class QueueTickInspect {
                                             }
                                         });
         return changes_value && last_updated.time() == evaluation_time_;
+    }
+
+    bool inspect_window(const TimeSeriesWindowType &type, const TimeSeriesState &last_updated, TickHeader header) {
+        const auto already_modified = last_updated.time() == evaluation_time_;
+        if (!header.valid) {
+            return last_updated.valid() && already_modified;
+        }
+
+        const auto clear = reader_.read_raw<std::uint8_t>();
+        const auto additions = reader_.read_raw<std::uint32_t>();
+        if (clear > 1 || additions > 1 || (clear == 0 && additions == 0)) {
+            throw std::logic_error{"invalid count TSW queue command"};
+        }
+        if (additions != 0) {
+            TimeSeriesTickScalarRead::visit(reader_, type.item_type(), [](const Scalar<> &) {});
+        }
+        const auto period = type.period().value();
+        if (!period || !period->is_count()) {
+            throw std::invalid_argument{"queue messages cannot construct duration TSW history"};
+        }
+        return already_modified;
     }
 
     bool inspect_items(const TimeSeriesRuntimeType &runtime_type, const TimeSeriesState &last_updated,

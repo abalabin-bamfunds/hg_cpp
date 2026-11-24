@@ -4,6 +4,29 @@ Use these operators for a history over updates to one value. Each runtime node r
 its own state. Repeated calls that HG reuses during graph construction share that node;
 separate runtime graph instances have separate state.
 
+## to_window
+
+To retain recent observations, use `to_window(value, period, minimum)`.
+An integer period keeps the latest observations. A duration period keeps observations
+in `(now - period, now]` and expires them on timers. The optional minimum defaults
+to the period. It controls readiness, measured as an observation count or initial
+elapsed time. See [observation histories](types.md#observation-histories).
+
+The optional named `reset` signal clears history before processing a simultaneous
+source tick. Source invalidation supplies no observation and preserves history.
+Use [collection reductions](library-collections.md#collection-reductions) to calculate
+over the retained observations.
+
+```python
+recent = to_window(value, 10)
+timed = to_window(value, timedelta(seconds=10), timedelta(seconds=2), reset=reset)
+```
+
+```cpp
+auto recent = to_window(value, 10);
+auto timed = to_window(value, 10s, 2s, "reset"_n = reset);
+```
+
 ## count
 
 To track the number of updates received, use `count(value)`. It publishes `1` on the first valid

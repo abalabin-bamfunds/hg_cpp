@@ -21,7 +21,7 @@ Relocate numeric valid subruns, packed Boolean bits, and validity without
 allocation. Then update both mapping directions and live occupancy without
 throwing. Mapping entries remain constructed throughout movement.
 
-See the [compaction proposal](../../extensions/frame/compaction_proposal.md)
+See the [compaction contract](../../../extensions/frame/docs/design/compaction.md)
 for the full operation and failure contract.
 
 ## Consequences

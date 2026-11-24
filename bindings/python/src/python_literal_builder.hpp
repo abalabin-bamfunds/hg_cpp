@@ -28,13 +28,13 @@ class PythonLiteralBuilder {
 
   private:
     literal::TimeSeriesLiteral scalar(const ScalarType &type, nanobind::handle value);
-    literal::ScalarLiteral &removed_value(const ScalarType &type, nanobind::handle value);
+    literal::ScalarLiteral &owned_scalar_literal(const ScalarType &type, nanobind::handle value);
 
     std::pmr::unsynchronized_pool_resource pool_;
     allocator memory_;
     std::vector<std::unique_ptr<ScalarValue<>>> scalars_;
     std::vector<std::unique_ptr<literal::ScalarLiteral>> removed_values_;
-    std::vector<std::unique_ptr<literal::TaggedLiteral>> removed_markers_;
+    std::vector<std::unique_ptr<literal::TaggedLiteral>> tagged_markers_;
     std::vector<std::unique_ptr<std::vector<literal::TimeSeriesLiteral>>> sequences_;
 };
 
