@@ -19,6 +19,7 @@ add_library(
     hg_python SHARED
     src/object.cpp
     src/scalar_conversion.cpp
+    src/timestamp.cpp
     src/node_definition.cpp
     src/graph_definition.cpp
     src/delta.cpp

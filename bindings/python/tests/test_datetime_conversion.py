@@ -58,6 +58,218 @@ def test_generator_absolute_times_use_utc_microseconds():
     assert result.events == ((start, 1), (start + timedelta(microseconds=1), 2))
 
 
+def test_generator_timedelta_overflow_is_reported():
+    @hg.generator
+    def source() -> hg.TS[int]:
+        yield timedelta(days=999_999_999), 1
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source()
+
+    with pytest.raises(OverflowError, match="outside the hgraph.timedelta_t range"):
+        hg.run_graph(graph)
+
+
+def test_generator_reads_mutable_timedelta_subclass_fields_each_yield():
+    class MutableTimedelta(timedelta):
+        def __new__(cls):
+            value = super().__new__(cls)
+            value.fields = (0, 0, 1)
+            return value
+
+        @property
+        def days(self):
+            return self.fields[0]
+
+        @property
+        def seconds(self):
+            return self.fields[1]
+
+        @property
+        def microseconds(self):
+            return self.fields[2]
+
+    @hg.generator
+    def source() -> hg.TS[int]:
+        delay = MutableTimedelta()
+        yield delay, 1
+        delay.fields = (0, 0, 2)
+        yield delay, 2
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source()
+
+    result = hg.run_graph(graph)
+    assert [value for _, value in result.events] == [1, 2]
+    assert result.events[1][0] - result.events[0][0] == timedelta(microseconds=2)
+
+
+def test_generator_timedelta_cache_retains_replaces_and_releases_exact_values():
+    first = timedelta(microseconds=1)
+    second = timedelta(microseconds=2)
+    start = EPOCH + timedelta(microseconds=1)
+    observed = []
+
+    @hg.generator
+    def source() -> hg.TS[int]:
+        first_delay = first
+        yield first_delay, 1
+        yield first_delay, 2
+        first_delay = None
+        observed.append(("first", sys.getrefcount(first)))
+        yield start + timedelta(microseconds=3), 3
+        second_delay = second
+        yield second_delay, 4
+        second_delay = None
+        observed.append(("replacement", sys.getrefcount(first), sys.getrefcount(second)))
+        yield start + timedelta(microseconds=6), 5
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source()
+
+    first_references = sys.getrefcount(first)
+    second_references = sys.getrefcount(second)
+    result = hg.run_graph(graph, start_time=start, stop_time=start + timedelta(microseconds=7))
+
+    assert [value for _, value in result.events] == [1, 2, 3, 4, 5]
+    assert observed == [("first", first_references + 1),
+                        ("replacement", first_references, second_references + 1)]
+    assert sys.getrefcount(first) == first_references
+    assert sys.getrefcount(second) == second_references
+
+
+def test_generator_timedelta_cache_releases_on_early_stop():
+    delay = timedelta(seconds=10)
+    start = EPOCH + timedelta(microseconds=1)
+    references = sys.getrefcount(delay)
+
+    @hg.generator
+    def source() -> hg.TS[int]:
+        local_delay = delay
+        yield local_delay, 1
+        local_delay = None
+        yield start + timedelta(seconds=20), 2
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source()
+
+    hg.run_graph(graph, start_time=start, run_time=timedelta(microseconds=1))
+
+    assert sys.getrefcount(delay) == references
+
+
+def test_generator_timedelta_cache_releases_after_failure():
+    delay = timedelta(microseconds=1)
+    start = EPOCH + timedelta(microseconds=1)
+    references = sys.getrefcount(delay)
+
+    @hg.generator
+    def source() -> hg.TS[int]:
+        yield delay, 1
+        yield object(), 2
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source()
+
+    with pytest.raises(ValueError, match="must be datetime or timedelta"):
+        hg.run_graph(graph, start_time=start)
+
+    assert sys.getrefcount(delay) == references
+
+
+def test_generator_preserves_timedelta_field_property_exception():
+    failure = RuntimeError("days property failed")
+
+    class BrokenTimedelta(timedelta):
+        @property
+        def days(self):
+            raise failure
+
+    @hg.generator
+    def source() -> hg.TS[int]:
+        yield BrokenTimedelta(seconds=1), 1
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source()
+
+    with pytest.raises(RuntimeError) as error:
+        hg.run_graph(graph)
+    assert error.value is failure
+
+
+def test_generator_preserves_datetime_utcoffset_exception():
+    failure = RuntimeError("utcoffset failed")
+
+    class BrokenDatetime(datetime):
+        def utcoffset(self):
+            raise failure
+
+    @hg.generator
+    def source() -> hg.TS[int]:
+        yield BrokenDatetime(2024, 1, 1), 1
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source()
+
+    with pytest.raises(RuntimeError) as error:
+        hg.run_graph(graph)
+    assert error.value is failure
+
+
+def test_timedelta_scalar_rejects_unnormalized_subclass_fields():
+    class UnnormalizedTimedelta(timedelta):
+        @property
+        def seconds(self):
+            return 86_400
+
+    @hg.graph
+    def identity(value: hg.TS[timedelta]) -> hg.TS[timedelta]:
+        return value
+
+    with pytest.raises(TypeError, match="normalized datetime.timedelta fields"):
+        hg.run_graph(identity, [UnnormalizedTimedelta(seconds=1)])
+
+
+def test_timedelta_scalar_preserves_field_property_exception():
+    failure = RuntimeError("days property failed")
+
+    class BrokenTimedelta(timedelta):
+        @property
+        def days(self):
+            raise failure
+
+    @hg.graph
+    def identity(value: hg.TS[timedelta]) -> hg.TS[timedelta]:
+        return value
+
+    with pytest.raises(RuntimeError) as error:
+        hg.run_graph(identity, [BrokenTimedelta(seconds=1)])
+    assert error.value is failure
+
+
+def test_datetime_scalar_preserves_utcoffset_exception():
+    failure = RuntimeError("utcoffset failed")
+
+    class BrokenDatetime(datetime):
+        def utcoffset(self):
+            raise failure
+
+    @hg.graph
+    def identity(value: hg.TS[datetime]) -> hg.TS[datetime]:
+        return value
+
+    with pytest.raises(RuntimeError) as error:
+        hg.run_graph(identity, [BrokenDatetime(2024, 1, 1)])
+    assert error.value is failure
+
+
 @pytest.mark.parametrize("zone", ["EST5", "JST-9"])
 def test_datetime_conversion_and_clock_scheduling_ignore_process_timezone(zone):
     pytest.importorskip("hgraph._hg_test_extension")

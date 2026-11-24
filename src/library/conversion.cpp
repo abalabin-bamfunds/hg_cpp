@@ -31,7 +31,6 @@
 #include <optional>
 #include <ranges>
 #include <stdexcept>
-#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -469,22 +468,8 @@ struct conversion_overloads {
     // Copy same-named scalar-valued TSB fields into a scalar Bundle.
     struct convert_tsb_to_bundle_impl {
         In<TSB<SERIES_SCHEMA, G>, InputValidity::all_valid> value;
+        Scalar<List<i64>> field_mapping;
         Out<TS<Bundle<SCALAR_SCHEMA>, G>> output;
-
-        static const SchemaType *resolve(schema_type<SCALAR_SCHEMA>, const WiringArguments &arguments) {
-            const auto *requested = requested_result(arguments);
-            if (requested == nullptr) {
-                return nullptr;
-            }
-
-            return requested->target_type()
-                .visit([](const TimeSeriesValueType *value) -> const SchemaType * {
-                    const auto *schema = type_cast<HierarchicalScalarType>(&value->value_type());
-                    return schema == nullptr ? nullptr : &schema->schema_type();
-                },
-                      ddv::noop)
-                .value_or(nullptr);
-        }
 
         static RequirementResult require(const WiringArguments &arguments) {
             const auto result = require_convert_result(arguments);
@@ -503,33 +488,67 @@ struct conversion_overloads {
         }
 
         void evaluate() const {
-            auto names = std::vector<std::string_view>{};
-            auto fields = std::vector<Scalar<>>{};
-            names.reserve(value.size());
-            fields.reserve(value.size());
-            for (auto index = std::size_t{}; index < value.size(); ++index) {
-                names.emplace_back(value.item_name(index).text());
-                const auto field = value[index].as<TS<SCALAR>>();
-                const auto scalar = field.value_view();
-                fields.push_back(Scalar<>::from(scalar));
-            }
+            const auto &scalar_runtime =
+                static_cast<const TimeSeriesValueRuntimeType &>(output.runtime_type()).scalar_runtime_type();
+            const auto &scalar_type = static_cast<const ResolvedHierarchicalScalarType &>(scalar_runtime.type());
+            const auto &schema = static_cast<const Schema &>(scalar_type.schema_type());
 
-            auto pairs = std::vector<std::array<literal::ScalarLiteral, 2>>{};
-            pairs.reserve(value.size());
-            for (auto index = std::size_t{}; index < value.size(); ++index) {
-                pairs.push_back({literal::ScalarLiteral(names[index]), literal::ScalarLiteral(fields[index])});
-            }
+            struct Construction {
+                const In<TSB<SERIES_SCHEMA, G>, InputValidity::all_valid> *value;
+                Scalar<List<i64>> field_mapping;
+            } construction{&value, field_mapping};
+            const auto construct_field = [](void *context, std::size_t index, const ScalarRuntimeType &runtime_type,
+                                            void *destination, allocator &memory) {
+                const auto &input = *static_cast<const Construction *>(context);
+                const auto source_index = static_cast<std::size_t>(input.field_mapping[index].value());
+                const auto field = In<TS<SCALAR>>{(*input.value)[source_index].input_data()};
+                runtime_type.construct_from_input(destination, hg::details::scalar_data(field.value_view()), memory);
+                return true;
+            };
 
-            auto updates = std::vector<literal::ScalarLiteral>{};
-            updates.reserve(pairs.size());
-            for (const auto &pair : pairs) {
-                updates.emplace_back(std::span<const literal::ScalarLiteral>{pair});
-            }
-            output.apply(literal::TimeSeriesLiteral(std::span<const literal::TimeSeriesLiteral>{updates}));
+            auto bundle = hg::details::HierarchicalScalarValueFactory::make(
+                schema, ScalarFieldConstruction{&construction, +construct_field});
+            output.set_value(std::move(bundle));
         }
     };
 
-    overload<convert, convert_tsb_to_bundle_impl> convert_tsb_to_bundle;
+    static const SchemaType *tsb_to_bundle_schema(const WiringArguments &arguments) {
+        const auto *requested = requested_result(arguments);
+        if (requested == nullptr) {
+            return nullptr;
+        }
+
+        return requested->target_type()
+            .visit([](const TimeSeriesValueType *value) -> const SchemaType * {
+                const auto *schema = type_cast<HierarchicalScalarType>(&value->value_type());
+                return schema == nullptr ? nullptr : &schema->schema_type();
+            },
+                  ddv::noop)
+            .value_or(nullptr);
+    }
+
+    overload<convert> convert_tsb_to_bundle{graph<CONVERT_RESULT>(
+        resolve<schema_type<SCALAR_SCHEMA>> = tsb_to_bundle_schema,
+        require = convert_tsb_to_bundle_impl::require,
+        [](const WiringArguments &arguments, wp<TSB<SERIES_SCHEMA, G>, "value"_n> value)
+            -> wp<TS<Bundle<SCALAR_SCHEMA>, G>> {
+            static const auto convert = node<convert_tsb_to_bundle_impl>();
+
+            const auto &source_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
+            const auto &source_schema = type_cast<TimeSeriesBundleType>(source_type.target_type());
+            const auto &result_value =
+                type_cast<TimeSeriesValueType>(arguments.resolved_output_type()->target_type());
+            const auto &result_type = type_cast<HierarchicalScalarType>(result_value.value_type());
+            const auto &result_schema = static_cast<const Schema &>(result_type.schema_type());
+
+            auto field_indices = std::vector<i64>{};
+            field_indices.reserve(result_schema.field_count());
+            for (const auto &field : result_schema.fields()) {
+                field_indices.push_back(static_cast<i64>(*source_schema.find_item_index(field.name)));
+            }
+
+            return convert(arguments.type_map(), value, ScalarValue<List<i64>>{field_indices});
+        })};
 
     overload<combine> combine_tsl{graph<OUT>(
         require = require_combine_tsl,

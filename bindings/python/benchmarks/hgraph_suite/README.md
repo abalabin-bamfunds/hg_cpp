@@ -6,15 +6,23 @@ implementations are timed and measured with the same workloads.
 | File | Content |
 | --- | --- |
 | `hg_scenarios.py` | HG port of `hgraph/benchmarks/scenarios.py`; same identifiers, sizes, and cycle counts |
-| `hgraph_variants.py` | hgraph graphs for scenarios where HG performs a reduced workload |
+| `hgraph_variants.py` | hgraph side of workloads changed on both implementations |
 | `runner.py` | One scenario, one implementation, one process; timing or memory |
 | `compare.py` | Interleaved samples for both implementations; JSON and Markdown reports |
 
 Each HG scenario has a fidelity. `same` uses the same nodes and operator semantics.
 `adapted` performs equivalent work with different HG operators and names the change.
-`matched` performs a reduced workload; hgraph then runs the matching graph from
-`hgraph_variants.py`. `UNSUPPORTED` in `hg_scenarios.py` lists scenarios HG cannot
-express, with the reason.
+`matched` changes the workload on both sides; hgraph runs the matching graph from
+`hgraph_variants.py`. The change can reduce an unsupported workload or align
+behavior that differs between the implementations. `UNSUPPORTED` in
+`hg_scenarios.py` lists scenarios the HG port does not express, with the reason.
+
+The matched `mesh_std` workload makes each cell compute
+`(source[key] if valid else 0) + dependency`. The source fallback gives a removed
+key the same explicit value in both engines, so its dependency branch remains
+valid and downstream cells do not depend on each engine's required-input
+invalidation policy. The workload keeps the sliding key window and predecessor
+dependencies.
 
 ## Running
 

@@ -67,6 +67,15 @@ class HierarchicalScalarValueFactory {
         });
     }
 
+    static ScalarValue<Bundle<SCHEMA>> make(const Schema &schema, ScalarFieldConstruction fields,
+                                           allocator *upstream = nullptr) {
+        const auto &type = hierarchical_scalar_type(schema);
+
+        return with_owner<ScalarValue<Bundle<SCHEMA>>>(upstream, [&](ScalarAllocationPool &owner) {
+            return ScalarValue<Bundle<SCHEMA>>{construct_composed_hierarchical_scalar_value(type, fields, owner)};
+        });
+    }
+
   private:
     template <typename Value, typename Construct>
     static Value with_owner(allocator *upstream, Construct &&construct) {

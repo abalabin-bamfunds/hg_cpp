@@ -177,9 +177,32 @@ TEST_CASE("convert maps Bundle and TSB fields by name",
         return operators::convert[type<TS<Bundle<ConversionScalarRecord>>>](source);
     };
 
-    CHECK(hg::run_graph(tsb_to_bundle,
-                              hg::input<TSB<ConversionSeriesRecord>>({{{"ratio", 2.5}, {"count", 7}}}))
-              .equals({{{"count", 7}, {"ratio", 2.5}}}));
+    const auto actual = hg::run_graph(tsb_to_bundle,
+                                      hg::input<TSB<ConversionSeriesRecord>>({{{"count", 7}},
+                                                                              {{"ratio", 2.5}},
+                                                                              {{"count", 9}},
+                                                                              {{"ratio", 3.5}}}));
+    CHECK(actual.equals({literal::SKIP, {{"count", 7}, {"ratio", 2.5}},
+                         {{"count", 9}, {"ratio", 2.5}}, {{"count", 9}, {"ratio", 3.5}}}));
+}
+
+TEST_CASE("convert preserves all_valid gating for optional TSB fields",
+          "[feature:operator][feature:validity][series:tsb][scalar:hierarchical][schema:named]"
+          "[transition:first-tick][transition:update][transition:invalidation][transition:revalidation]") {
+    const auto tsb_to_bundle = [](wp<TSB<ConversionOptionalSeriesRecord>> source) {
+        return operators::convert[type<TS<Bundle<ConversionOptionalScalarRecord>>>](source);
+    };
+
+    const auto actual = hg::run_graph(tsb_to_bundle,
+                                      hg::input<TSB<ConversionOptionalSeriesRecord>>({{{"count", 1}},
+                                                                                     {{"ratio", 2.5}},
+                                                                                     {{"count", 2}},
+                                                                                     {{"ratio", literal::INVALID}},
+                                                                                     {{"count", 3}},
+                                                                                     {{"ratio", 4.5}}}));
+    CHECK(actual.equals({literal::SKIP, {{"count", 1}, {"ratio", 2.5}},
+                         {{"count", 2}, {"ratio", 2.5}}, literal::INVALID, literal::SKIP,
+                         {{"count", 3}, {"ratio", 4.5}}}));
 }
 
 TEST_CASE("convert maps fields from a derived Bundle through its declared base schema",

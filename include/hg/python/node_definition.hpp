@@ -13,6 +13,7 @@
 
 #include <nanobind/nanobind.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -40,12 +41,25 @@ class HG_PYTHON_API PythonNodeDefinition {
     struct CompiledData;
     using compiled_data_type = CompiledData;
     struct RuntimeState {
+        RuntimeState() = default;
+        RuntimeState(const RuntimeState &) = delete;
+        RuntimeState &operator=(const RuntimeState &) = delete;
+        ~RuntimeState() noexcept;
+
+        // Resolve a generator timestamp and retain the last exact timedelta with its checked duration.
+        TimestampReadResult read_generator_time(nanobind::handle source, EvaluationTime current_time,
+                                                EvaluationTime &when);
+
         PyObject *user_state{};
         PyObject *generator{};
         PyObject *pending_value{};
         std::shared_ptr<GeneratorClockLease> generator_clock{std::make_shared<GeneratorClockLease>()};
         EvaluationTime last_generator_time{MIN_DT};
         bool has_generator_time{};
+
+      private:
+        PyObject *cached_timedelta_{};
+        std::chrono::microseconds cached_delay_{};
     };
     using state_type = void *;
 

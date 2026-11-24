@@ -1,3 +1,5 @@
+import gc
+import weakref
 from typing import Generic, Optional, TypeVar
 
 import pytest
@@ -450,6 +452,78 @@ def test_python_schema_conversion_does_not_call_custom_constructor():
         return read(source())
 
     assert hg.run_graph(graph) == [30]
+
+
+def test_python_schema_conversion_does_not_call_custom_new():
+    @hg.schema
+    class Entry:
+        value: int
+
+    entry = Entry(3)
+    calls = 0
+
+    def fail_new(cls):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("schema read-back called the custom __new__")
+
+    Entry.__new__ = staticmethod(fail_new)
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Entry]]:
+        return entry
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[int]:
+        observed = value.value
+        assert type(observed) is Entry
+        return observed.value
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return read(source())
+
+    assert hg.run_graph(graph) == [3]
+    assert calls == 0
+
+
+def test_python_schema_conversion_cleans_up_after_field_conversion_failure():
+    class Payload:
+        pass
+
+    @hg.schema
+    class Entry:
+        payload: Payload
+        count: int
+
+    def graph_for(entry):
+        @hg.source_node
+        def source() -> hg.TS[hg.Bundle[Entry]]:
+            return entry
+
+        @hg.compute_node
+        def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[int]:
+            return value.value.count
+
+        @hg.graph
+        def graph() -> hg.TS[int]:
+            return read(source())
+
+        return graph
+
+    payload = Payload()
+    payload_reference = weakref.ref(payload)
+    invalid_entry = Entry(payload=payload, count="invalid")
+    del payload
+    invalid_graph = graph_for(invalid_entry)
+    with pytest.raises(TypeError):
+        hg.run_graph(invalid_graph)
+    del invalid_graph, invalid_entry
+    gc.collect()
+    assert payload_reference() is None
+
+    valid_graph = graph_for(Entry(payload=Payload(), count=5))
+    assert hg.run_graph(valid_graph) == [5]
 
 
 def test_const_schema_with_nested_list_strings_and_bytes_survives_repeated_wiring():

@@ -1,11 +1,27 @@
 #pragma once
 
 #include <hg/evaluation_time.hpp>
+#include <hg/python/export.hpp>
 
 #include <nanobind/stl/chrono.h>
+#include <nanobind/nanobind.h>
 
 #include <chrono>
 #include <cstdint>
+
+namespace hg::python {
+
+enum class TimestampReadResult { converted, rejected, error };
+
+// The caller must hold the GIL and pass a non-null source. Rejection leaves PyErr clear unless strict is true;
+// strict rejection sets TypeError. Property and integer-conversion errors preserve PyErr, and duration overflow
+// sets OverflowError in either mode.
+HG_PYTHON_API TimestampReadResult read_evaluation_time(
+    nanobind::handle source, EvaluationTime &value, bool strict);
+HG_PYTHON_API TimestampReadResult read_timedelta(
+    nanobind::handle source, std::chrono::microseconds &value, bool strict);
+
+} // namespace hg::python
 
 namespace nanobind::detail {
 
@@ -14,44 +30,21 @@ template <> class type_caster<hg::EvaluationTime> {
   public:
     NB_TYPE_CASTER(hg::EvaluationTime, const_name("datetime.datetime"))
 
-    bool from_python(handle source, std::uint32_t, cleanup_list *cleanup) noexcept {
+    bool from_python(handle source, std::uint32_t, cleanup_list *) noexcept {
         if (!source) {
             return false;
         }
-
-        std::int32_t parts[8];
-        const auto kind = NB_CALL(datetime_unpack)(
-            NB_CTX_C(cleanup), source.ptr(), static_cast<std::uint32_t>(datetime_kind::datetime), parts);
-        if (kind <= 0) {
+        auto result = hg::python::TimestampReadResult::error;
+        try {
+            result = hg::python::read_evaluation_time(source, value, false);
+        } catch (...) {
             PyErr_Clear();
             return false;
         }
-
-        auto *offset = PyObject_CallMethod(source.ptr(), "utcoffset", nullptr);
-        if (offset == nullptr) {
+        if (result != hg::python::TimestampReadResult::converted) {
             PyErr_Clear();
             return false;
         }
-        const auto naive = offset == Py_None;
-        Py_DECREF(offset);
-        if (!naive) {
-            return false;
-        }
-
-        using namespace std::chrono;
-        if (parts[0] < 1 || parts[0] > 9999 || parts[1] < 1 || parts[1] > 12 ||
-            parts[2] < 1 || parts[2] > 31) {
-            return false;
-        }
-        const auto date = year{parts[0]} / month{static_cast<unsigned int>(parts[1])} /
-                          day{static_cast<unsigned int>(parts[2])};
-        if (!date.ok() || parts[3] < 0 || parts[3] >= 24 || parts[4] < 0 || parts[4] >= 60 ||
-            parts[5] < 0 || parts[5] >= 60 || parts[6] < 0 || parts[6] >= 1'000'000) {
-            return false;
-        }
-
-        value = hg::EvaluationTime{sys_days{date}} + hours{parts[3]} + minutes{parts[4]} + seconds{parts[5]} +
-                microseconds{parts[6]};
         return true;
     }
 

@@ -10,8 +10,8 @@ to the hgraph graph:
 ``adapted``
     Equivalent work spelled with different HG operators; the note names the change.
 ``matched``
-    HG cannot express the hgraph graph. The scenario performs a reduced workload,
-    and ``hgraph_variants.py`` supplies the same reduced workload for hgraph.
+    The original graphs need a workload change to provide comparable behavior.
+    This scenario and ``hgraph_variants.py`` implement the same changed workload.
 
 Scenarios that HG cannot express are listed in ``UNSUPPORTED`` with the reason.
 
@@ -959,7 +959,7 @@ def _mesh_predecessor(k: TS[int]) -> TS[int]:
 @hg.graph
 def _mesh_cell(key: TS[int], v: TS[int]) -> TS[int]:
     dep = hg.switch_(key % 8 == 0, {True: _mesh_root, False: _mesh_predecessor}, k=key)
-    return v + dep
+    return op.default_(v, 0) + dep
 
 
 def mesh_std(cycle_scale: float, size_scale: float):
@@ -1343,7 +1343,10 @@ SCENARIOS = {
         fidelity="adapted", note="adds an empty DEFAULT case for the invalid key at graph start"),
     "mesh_std": _scenario(
         "Nested graphs", "Mesh with predecessor dependencies and key churn", mesh_std, independent_size=True,
-        fidelity="adapted", note="switch_ cases are @graph definitions instead of lambdas"),
+        fidelity="matched",
+        note=(
+            "missing source items explicitly contribute zero to avoid invalidation-policy differences"
+        )),
 
     "service_reference_std": _scenario(
         "Services", "Reference service - native implementation",

@@ -26,13 +26,11 @@
 #include <hg/type/type_registry.hpp>
 #include <hg/util/scope_exit.hpp>
 
-#include <datetime.h>
 #include <hg/python/chrono.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <limits>
 #include <mutex>
 #include <span>
 #include <stdexcept>
@@ -513,68 +511,19 @@ ScalarValue<> from_python_double(nanobind::handle value, allocator &memory, cons
 }
 
 ScalarValue<> from_python_date_time(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
-    const auto datetime = nanobind::module_::import_("datetime");
-    const auto is_datetime = PyObject_IsInstance(value.ptr(), datetime.attr("datetime").ptr());
-    if (is_datetime < 0) {
+    auto converted = EvaluationTime{};
+    if (read_evaluation_time(value, converted, true) != TimestampReadResult::converted) {
         nanobind::raise_python_error();
     }
-    if (is_datetime == 0) {
-        PyErr_SetString(PyExc_TypeError, "expected datetime.datetime for hgraph.date_time_t");
-        nanobind::raise_python_error();
-    }
-
-    if (!value.attr("utcoffset")().is_none()) {
-        PyErr_SetString(PyExc_TypeError, "expected a timezone-naive datetime for hgraph.date_time_t");
-        nanobind::raise_python_error();
-    }
-
-    return make_scalar<date_time_t>(nanobind::cast<date_time_t>(value), memory);
+    return make_scalar<date_time_t>(converted, memory);
 }
 
 ScalarValue<> from_python_timedelta(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
-    const auto datetime = nanobind::module_::import_("datetime");
-    const auto is_timedelta = PyObject_IsInstance(value.ptr(), datetime.attr("timedelta").ptr());
-    if (is_timedelta < 0) {
+    auto converted = std::chrono::microseconds{};
+    if (read_timedelta(value, converted, true) != TimestampReadResult::converted) {
         nanobind::raise_python_error();
     }
-    if (is_timedelta == 0) {
-        PyErr_SetString(PyExc_TypeError, "expected datetime.timedelta for hgraph.timedelta_t");
-        nanobind::raise_python_error();
-    }
-
-    constexpr auto microseconds_per_day = std::uint64_t{86'400'000'000};
-    const auto days = nanobind::cast<std::int64_t>(value.attr("days"));
-    const auto seconds = nanobind::cast<std::uint64_t>(value.attr("seconds"));
-    const auto microseconds = nanobind::cast<std::uint64_t>(value.attr("microseconds"));
-    const auto remainder = seconds * 1'000'000 + microseconds;
-
-    const auto count = [&] {
-        if (days >= 0) {
-            const auto positive_days = static_cast<std::uint64_t>(days);
-            const auto maximum = static_cast<std::uint64_t>(std::numeric_limits<i64>::max());
-            if (positive_days > (maximum - remainder) / microseconds_per_day) {
-                throw std::overflow_error{"datetime.timedelta is outside the hgraph.timedelta_t range"};
-            }
-            return static_cast<i64>(positive_days * microseconds_per_day + remainder);
-        }
-
-        const auto negative_days = static_cast<std::uint64_t>(-days);
-        const auto maximum_magnitude = std::uint64_t{1} << 63;
-        const auto whole_days = negative_days - 1;
-        if (whole_days > maximum_magnitude / microseconds_per_day) {
-            throw std::overflow_error{"datetime.timedelta is outside the hgraph.timedelta_t range"};
-        }
-        const auto magnitude = whole_days * microseconds_per_day + (microseconds_per_day - remainder);
-        if (magnitude > maximum_magnitude) {
-            throw std::overflow_error{"datetime.timedelta is outside the hgraph.timedelta_t range"};
-        }
-        if (magnitude == maximum_magnitude) {
-            return std::numeric_limits<i64>::min();
-        }
-        return -static_cast<i64>(magnitude);
-    }();
-
-    return make_scalar<timedelta_t>(timedelta_t{count}, memory);
+    return make_scalar<timedelta_t>(timedelta_t{converted.count()}, memory);
 }
 
 ScalarValue<> from_python_string(nanobind::handle value, allocator &, const PythonScalarConversions &conversions) {
@@ -830,7 +779,21 @@ nanobind::object to_python_struct(const Scalar<STRUCT> &value, const PythonScala
 
 nanobind::object to_python_hierarchical(const Scalar<HIERARCHICAL> &value,
                                        const PythonScalarConversions &conversions) {
-    auto result = nanobind::dict{};
+    auto python_type = conversions.python_schema_class(value.type().schema());
+    auto result = nanobind::object{};
+    if (python_type) {
+        const auto object_new = reinterpret_cast<newfunc>(PyType_GetSlot(&PyBaseObject_Type, Py_tp_new));
+
+        const auto arguments = nanobind::tuple{};
+        result = nanobind::steal<nanobind::object>(object_new(
+            reinterpret_cast<PyTypeObject *>(python_type.ptr()), arguments.ptr(), nullptr));
+        if (!result) {
+            nanobind::raise_python_error();
+        }
+    } else {
+        result = nanobind::dict{};
+    }
+
     for (auto index = std::size_t{}; index < value.field_count(); ++index) {
         const auto name = value.field_name(index);
         const auto key = nanobind::str{name.data(), name.size()};
@@ -839,29 +802,18 @@ nanobind::object to_python_hierarchical(const Scalar<HIERARCHICAL> &value,
             const auto item = value[index];
             field = conversions.to_python(Scalar<>::from(item));
         }
-        if (PyDict_SetItem(result.ptr(), key.ptr(), field.ptr()) < 0) {
-            nanobind::raise_python_error();
-        }
-    }
-
-    auto python_type = conversions.python_schema_class(value.type().schema());
-    if (python_type) {
-        auto object_type = nanobind::module_::import_("builtins").attr("object");
-        auto instance = object_type.attr("__new__")(python_type);
-        for (auto index = std::size_t{}; index < value.field_count(); ++index) {
-            const auto name = value.field_name(index);
-            const auto key = nanobind::str{name.data(), name.size()};
-            auto *field = PyDict_GetItem(result.ptr(), key.ptr());
-            if (field == nullptr || PyObject_SetAttr(instance.ptr(), key.ptr(), field) < 0) {
+        if (python_type) {
+            if (PyObject_SetAttr(result.ptr(), key.ptr(), field.ptr()) < 0) {
                 nanobind::raise_python_error();
             }
+        } else if (PyDict_SetItem(result.ptr(), key.ptr(), field.ptr()) < 0) {
+            nanobind::raise_python_error();
         }
-        return instance;
     }
     return result;
 }
 
-ScalarValue<> from_python_hierarchical(const ScalarType &expected, nanobind::handle value, allocator &memory,
+ScalarValue<> from_python_hierarchical(const ScalarType &expected, nanobind::handle value,
                                       const PythonScalarConversions &conversions) {
     const auto &actual = conversions.type_from_python(value.type());
     if (!expected.accepts(actual)) {
@@ -875,34 +827,40 @@ ScalarValue<> from_python_hierarchical(const ScalarType &expected, nanobind::han
     }
     const auto &actual_schema = static_cast<const Schema &>(actual_type->schema_type());
 
-    auto field_values = std::vector<ScalarValue<>>{};
-    field_values.reserve(actual_schema.field_count());
-    auto fields = std::vector<std::optional<Scalar<>>>(actual_schema.field_count());
-    for (auto index = std::size_t{}; index < actual_schema.field_count(); ++index) {
-        const auto &field = actual_schema.field(index);
-        auto field_value = nanobind::getattr(value, field.name.text().data());
+    struct Construction {
+        nanobind::handle value;
+        const Schema *schema;
+        const PythonScalarConversions *conversions;
+    } construction{value, &actual_schema, &conversions};
+    const auto construct_field = [](void *context, std::size_t index, const ScalarRuntimeType &runtime_type,
+                                    void *destination, allocator &memory) {
+        const auto &input = *static_cast<const Construction *>(context);
+        const auto &field = input.schema->field(index);
+        auto field_value = nanobind::getattr(input.value, field.name.text().data());
         if (field_value.is_none()) {
             if (!field.optional) {
                 PyErr_Format(PyExc_TypeError, "required schema field '%s' cannot be None", field.name.text().data());
                 nanobind::raise_python_error();
             }
-            continue;
+            return false;
         }
 
         const auto *field_type = type_cast<ScalarType>(field.type);
         if (field_type == nullptr) {
             throw std::invalid_argument{"Python bundle schemas require scalar fields"};
         }
-        field_values.push_back(conversions.from_python(*field_type, field_value, memory));
-        fields[index] = Scalar<>::from(field_values.back());
-    }
+        auto converted = input.conversions->from_python(*field_type, field_value, memory);
+        runtime_type.construct_from_input(destination, details::scalar_data(converted), memory);
+        return true;
+    };
+    const auto fields = ScalarFieldConstruction{&construction, +construct_field};
 
     if (details::current_scalar_allocation_pool() != nullptr) {
-        return ScalarValue<>{bundle(actual_schema, fields)};
+        return ScalarValue<>{details::HierarchicalScalarValueFactory::make(actual_schema, fields)};
     }
 
     auto shared_memory = details::scalar_value_allocator(nullptr);
-    return ScalarValue<>{bundle(shared_memory, actual_schema, fields)};
+    return ScalarValue<>{details::HierarchicalScalarValueFactory::make(actual_schema, fields, &shared_memory)};
 }
 
 nanobind::object to_python_byte(Scalar<> value, const PythonScalarConversions &) {
@@ -1357,15 +1315,15 @@ const ScalarType &PythonScalarConversions::type_from_python(nanobind::handle pyt
         throw std::invalid_argument{"Python scalar type inference requires a Python type"};
     }
 
-    auto method_resolution_order =
-        nanobind::steal<nanobind::object>(PyObject_GetAttrString(python_type.ptr(), "__mro__"));
-    if (!method_resolution_order) {
-        nanobind::raise_python_error();
-    }
-
     auto *python_type_key = python_type.ptr();
     if (const auto found = impl_->python_types.find(python_type_key); found != impl_->python_types.end()) {
         return *found->second.scalar_type;
+    }
+
+    auto method_resolution_order =
+        nanobind::steal<nanobind::object>(PyObject_GetAttrString(python_type_key, "__mro__"));
+    if (!method_resolution_order) {
+        nanobind::raise_python_error();
     }
 
     const auto class_dict = nanobind::getattr(python_type, "__dict__");
@@ -1400,7 +1358,7 @@ ScalarValue<> PythonScalarConversions::from_python(nanobind::handle value, alloc
 ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanobind::handle value,
                                                    allocator &memory) const {
     if (impl_->is_python_schema(type)) {
-        return from_python_hierarchical(type, value, memory, *this);
+        return from_python_hierarchical(type, value, *this);
     }
 
     if (const auto found = impl_->python_object_types.find(&type); found != impl_->python_object_types.end()) {

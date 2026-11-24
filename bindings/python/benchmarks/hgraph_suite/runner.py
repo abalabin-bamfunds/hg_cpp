@@ -117,7 +117,7 @@ def hgraph_adapter(scenario_id: str, benchmarks: Path):
 
     def build(cycle_scale: float, size_scale: float):
         if variant is not None:
-            return variant(cycle_scale)
+            return variant(cycle_scale, size_scale)
         return scenario.build(cycle_scale, size_scale)
 
     def run(workload) -> int:

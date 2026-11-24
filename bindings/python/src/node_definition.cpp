@@ -495,15 +495,15 @@ void PythonNodeDefinition::CompiledData::advance_generator(Invocation invocation
 
     auto when = EvaluationTime{};
     const auto time = pair[0];
-    if (!nanobind::try_cast(time, when)) {
-        auto delay = std::chrono::microseconds{};
-        if (!nanobind::try_cast(time, delay)) {
-            throw std::invalid_argument{"a Python generator time must be datetime or timedelta"};
-        }
-        when = invocation.context().evaluation_time() + delay;
+    const auto current_time = invocation.context().evaluation_time();
+    const auto timestamp = state.read_generator_time(time, current_time, when);
+    if (timestamp == TimestampReadResult::error) {
+        nanobind::raise_python_error();
+    }
+    if (timestamp == TimestampReadResult::rejected) {
+        throw std::invalid_argument{"a Python generator time must be datetime or timedelta"};
     }
 
-    const auto current_time = invocation.context().evaluation_time();
     if (state.has_generator_time && when <= state.last_generator_time) {
         throw std::invalid_argument{"Python generator output times must be strictly increasing"};
     }
