@@ -234,12 +234,14 @@ namespace hg::frame {
 template <util::compile_time_string... Names> struct ColumnNames {};
 template <util::compile_time_string... Names> constexpr auto columns() noexcept { return ColumnNames<Names...>{}; }
 
-class FrameType final : public ScalarType {
+class FrameType final : public ScalarType, public SchemaTypeOwner {
   public:
     explicit FrameType(const SchemaType &schema) noexcept : schema_{std::addressof(schema)} {}
 
     void append_name(std::string &result) const override;
-    const SchemaType &schema_type() const noexcept { return *schema_; }
+    const SchemaType &schema_type() const noexcept override { return *schema_; }
+    SchemaTypeRole schema_type_role() const noexcept override { return SchemaTypeRole::scalar; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, schema_type()); }
     bool is_resolved() const noexcept override { return schema_->is_resolved(); }
     bool supports_equality() const noexcept override { return true; }
     const Type &resolve(const TypeMap &type_map) const override;
@@ -251,12 +253,14 @@ class FrameType final : public ScalarType {
     const SchemaType *schema_;
 };
 
-class FrameSeriesType final : public FixedItemTimeSeriesType {
+class FrameSeriesType final : public FixedItemTimeSeriesType, public SchemaTypeOwner {
   public:
     FrameSeriesType(const SchemaType &schema, GuaranteeParameter guarantee);
 
     void append_name(std::string &result) const override;
-    const SchemaType &schema_type() const noexcept { return *schema_; }
+    const SchemaType &schema_type() const noexcept override { return *schema_; }
+    SchemaTypeRole schema_type_role() const noexcept override { return SchemaTypeRole::scalar; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, schema_type()); }
     bool is_resolved() const noexcept override { return schema_->is_resolved() && guarantee().is_resolved(); }
     std::size_t item_count() const noexcept override { return schema_->field_count(); }
     const TimeSeriesType &item_type(std::size_t index) const override;

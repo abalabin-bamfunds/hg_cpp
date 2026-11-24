@@ -124,12 +124,14 @@ class Signature {
     Signature(util::symbol name, std::vector<Parameter> parameters, std::vector<VariableResolver> resolvers = {})
         : name_(name), parameters_(std::move(parameters)), output_(nullptr), resolvers_(std::move(resolvers)) {
         validate_variadic_parameters();
+        validate_schema_roles();
     }
 
     Signature(util::symbol name, std::vector<Parameter> parameters, const TimeSeriesType &output,
               std::vector<VariableResolver> resolvers = {})
         : name_(name), parameters_(std::move(parameters)), output_(&output), resolvers_(std::move(resolvers)) {
         validate_variadic_parameters();
+        validate_schema_roles();
     }
 
     [[nodiscard]] ResolvedSignature resolve(std::span<const Type *const> arguments) const;
@@ -184,6 +186,7 @@ class Signature {
     Signature with_output(const TimeSeriesType &output) const {
         auto result = *this;
         result.output_ = &output;
+        result.validate_schema_roles();
         return result;
     }
     [[nodiscard]] Signature select_parameters(std::span<const std::size_t> indices) const;
@@ -233,6 +236,7 @@ class Signature {
 
   private:
     void validate_variadic_parameters() const;
+    void validate_schema_roles() const;
     void validate_graph_constraints(std::span<const WiringArgument> arguments) const;
     [[nodiscard]] SignatureResolution resolve_seeded(std::span<const Type *const> arguments, TypeMap type_map) const;
     [[nodiscard]] ResolvedSignature complete_resolution_impl(

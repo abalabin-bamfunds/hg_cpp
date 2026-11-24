@@ -24,6 +24,7 @@ class TypeScalarType : public ScalarType {
     bool supports_equality() const noexcept override { return true; }
     bool supports_hash() const noexcept override { return true; }
     const Type &type() const noexcept { return *type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, type()); }
 
   protected:
     explicit TypeScalarType(const Type &type);

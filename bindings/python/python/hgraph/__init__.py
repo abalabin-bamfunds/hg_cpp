@@ -47,6 +47,7 @@ from ._hg import (
     _bundle_scalar_type,
     _specialize_python_schema,
     _register_python_schema,
+    _register_python_time_series_schema,
     _register_python_dataclass_schema,
     _python_dataclass_schema,
     _register_python_schema_template,
@@ -96,7 +97,6 @@ from ._hg import (
     _time_series_dict_type,
     _time_series_bundle_type,
     _time_series_list_type,
-    _variadic_time_series_bundle_type,
     _variadic_time_series_list_type,
     _time_series_set_type,
     _time_series_type,
@@ -112,6 +112,8 @@ from ._hg import (
     _with_time_series_guarantee,
     _clear_python_type_annotations,
     _type_scalar_type,
+    _signature_type_variables,
+    _resolve_types,
     _type_variable_type,
     _type_accepts,
     _specialize_graph_parameters,
@@ -311,7 +313,7 @@ _STATE_T = TypeVar("_STATE_T")
 _type_variables: WeakKeyDictionary[TypeVar, _Type] = WeakKeyDictionary()
 _schema_type_variables: WeakKeyDictionary[TypeVar, dict[str, _Type]] = WeakKeyDictionary()
 _schema_marker: _Type | None = None
-_type_variable_annotations: dict[_Type, TypeVar] = {}
+_type_variable_annotations: dict[_Type, Any] = {}
 _callable_output_ids = count()
 
 
@@ -626,7 +628,7 @@ def _schema_class_getitem(cls: type, arguments: Any) -> type:
 
     native_arguments = tuple(
         _schema_type(argument)
-        if _schema_typevar_alternatives(parameter) is not None and not isinstance(argument, TypeVar)
+        if _schema_typevar_alternatives(parameter) is not None
         else _native_type(argument)
         for parameter, argument in zip(parameters, arguments)
     )
@@ -683,6 +685,7 @@ def _make_schema_specialization(origin: type, scalar_schema: _Type | None, time_
             if scalar_schema.is_resolved
             else _bundle_scalar_type(scalar_schema)
         )
+    _register_python_time_series_schema(specialization, time_series_schema)
     cache[cache_key] = specialization
     return specialization
 
@@ -782,6 +785,7 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
 
     if "__init__" not in cls.__dict__:
         cls.__init__ = _schema_constructor(cls._schema_field_names, optional_fields)
+    _register_python_time_series_schema(cls, cls._native_time_series_schema)
     return cls
 
 
@@ -807,7 +811,9 @@ atexit.register(_release_node_error_schema)
 class Bundle(Generic[_SCHEMA_T]):
     """A hierarchical scalar type declared by ``@schema``."""
 
-    def __class_getitem__(cls, schema_type: type) -> Any:
+    def __class_getitem__(cls, schema_type: Any) -> Any:
+        if schema_type is TS_SCHEMA or isinstance(schema_type, TypeVar):
+            return _bundle_scalar_type(_schema_projection(schema_type, "scalar"))
         schema_type = _validate_schema_annotation(schema_type, "Bundle")
         if "_native_schema" not in schema_type.__dict__:
             raise TypeError("Bundle[...] requires a schema class")
@@ -826,9 +832,9 @@ class TSB(TimeSeries, Generic[_SCHEMA_T]):
         if schema is TS_SCHEMA:
             if guarantee is not None:
                 raise ValueError("a time-series guarantee requires a concrete time-series type")
-            return _with_guarantee(_variadic_time_series_bundle_type(), guarantee)
+            return _with_guarantee(_time_series_bundle_type(_schema_projection(schema, "time_series")), guarantee)
         if isinstance(schema, TypeVar):
-            native_schema = _native_type(schema)
+            native_schema = _schema_projection(schema, "time_series")
             result = _time_series_bundle_type(native_schema)
             return _with_guarantee(result, guarantee)
         schema = _validate_schema_annotation(schema, "TSB")
@@ -1052,6 +1058,7 @@ class NodeDefinition:
         type_parameters: tuple[TypeVar, ...] = (),
         type_arguments: tuple[Any, ...] = (),
         requires: Any = None,
+        native_type_parameters: tuple[_Type, ...] | None = None,
     ):
         self.function = function
         self._callback = callback
@@ -1061,6 +1068,11 @@ class NodeDefinition:
         self._injected_parameters = injected_parameters
         self._type_parameters = type_parameters
         self._type_arguments = type_arguments
+        self._native_type_parameters = (
+            tuple(_native_type(parameter) for parameter in type_parameters)
+            if native_type_parameters is None
+            else native_type_parameters
+        )
         self._requires = requires
         self._lifecycle_registrar = lifecycle_registrar
         self._callback_references = callback_references
@@ -1085,7 +1097,7 @@ class NodeDefinition:
             fixed,
             positional,
             named,
-            tuple(_native_type(parameter) for parameter in self._type_parameters),
+            self._native_type_parameters,
             self._type_arguments,
         )
 
@@ -1097,7 +1109,7 @@ class NodeDefinition:
             raise TypeError(
                 f"{self.__name__} requires {len(self._type_parameters)} type arguments, received {len(arguments)}"
             )
-        native_type_parameters = tuple(_native_type(parameter) for parameter in self._type_parameters)
+        native_type_parameters = self._native_type_parameters
         native_arguments = tuple(
             _native_type_argument(value, parameter)
             for value, parameter in zip(arguments, native_type_parameters)
@@ -1114,6 +1126,7 @@ class NodeDefinition:
             self._type_parameters,
             native_arguments,
             self._requires,
+            native_type_parameters,
         )
 
     def start(self, function: Any) -> Any:
@@ -1142,6 +1155,7 @@ class GraphDefinition:
         type_parameters: tuple[TypeVar, ...] = (),
         requires: Any = None,
         service_interfaces: tuple[Any, ...] | None = None,
+        native_type_parameters: tuple[_Type, ...] | None = None,
     ):
         self.function = function
         self._callback = callback
@@ -1151,6 +1165,11 @@ class GraphDefinition:
         self._type_parameters = type_parameters
         self._requires = requires
         self._service_interfaces = None if service_interfaces is None else tuple(service_interfaces)
+        self._native_type_parameters = (
+            tuple(_native_type(parameter) for parameter in type_parameters)
+            if native_type_parameters is None
+            else native_type_parameters
+        )
         update_wrapper(self, function)
         self.signature = _contextual_signature(inspect.signature(function), context_parameters)
         self.__signature__ = self.signature
@@ -1170,6 +1189,7 @@ class GraphDefinition:
             self._type_parameters,
             self._requires,
             interfaces,
+            self._native_type_parameters,
         )
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -1187,7 +1207,7 @@ class GraphDefinition:
                     f"{self.__name__} requires {len(self._type_parameters)} type arguments, "
                     f"received {len(input_types)}"
                 )
-            native_type_parameters = tuple(_native_type(parameter) for parameter in self._type_parameters)
+            native_type_parameters = self._native_type_parameters
             native_arguments = tuple(
                 _native_type_argument(value, parameter)
                 for value, parameter in zip(input_types, native_type_parameters)
@@ -1199,7 +1219,7 @@ class GraphDefinition:
             )
             return GraphDefinition(
                 self.function, native, self._fixed_parameters, self._callback, self._context_parameters,
-                self._type_parameters, self._requires, self._service_interfaces,
+                self._type_parameters, self._requires, self._service_interfaces, native_type_parameters,
             )
         native = _specialize_graph(
             self._native_definition,
@@ -1207,7 +1227,7 @@ class GraphDefinition:
         )
         return GraphDefinition(
             self.function, native, self._fixed_parameters, self._callback, self._context_parameters,
-            self._type_parameters, self._requires, self._service_interfaces,
+            self._type_parameters, self._requires, self._service_interfaces, self._native_type_parameters,
         )
 
 
@@ -1496,10 +1516,16 @@ class _ServiceDefinition:
         native_definition: Any,
         scalar_parameters: tuple[str, ...],
         type_parameters: tuple[TypeVar, ...] = (),
+        native_type_parameters: tuple[_Type, ...] | None = None,
     ):
         self.function = function
         self._native_definition = native_definition
         self._type_parameters = type_parameters
+        self._native_type_parameters = (
+            tuple(_native_type(parameter) for parameter in type_parameters)
+            if native_type_parameters is None
+            else native_type_parameters
+        )
         update_wrapper(self, function)
         self.signature = inspect.signature(function)
         self.scalar_signature = inspect.Signature(
@@ -1541,7 +1567,7 @@ class _ServiceDefinition:
             raise TypeError(
                 f"{self.__name__} requires {len(self._type_parameters)} type arguments, received {len(arguments)}"
             )
-        native_parameters = tuple(_native_type(parameter) for parameter in self._type_parameters)
+        native_parameters = self._native_type_parameters
         native_arguments = tuple(
             _native_type_argument(argument, parameter)
             for argument, parameter in zip(arguments, native_parameters)
@@ -1550,7 +1576,11 @@ class _ServiceDefinition:
             self._native_definition, native_parameters, native_arguments
         )
         return _ServiceDefinition(
-            self.function, native_definition, tuple(self.scalar_signature.parameters), self._type_parameters
+            self.function,
+            native_definition,
+            tuple(self.scalar_signature.parameters),
+            self._type_parameters,
+            self._native_type_parameters,
         )
 
 
@@ -1718,7 +1748,16 @@ def _definition_signature(
     promote_plain_graph_inputs: bool = False,
     allow_injectables: bool = False,
     allow_queue: bool = False,
-) -> tuple[list[tuple[str, Any, str]], tuple[str, ...], Any, tuple[str, ...], Any, tuple[str, ...]]:
+) -> tuple[
+    list[tuple[str, Any, str]],
+    tuple[str, ...],
+    Any,
+    tuple[str, ...],
+    Any,
+    tuple[str, ...],
+    dict[str, Any],
+    dict[Any, _Type],
+]:
     signature = inspect.signature(function)
     annotations = get_type_hints(function, include_extras=True)
     fixed = []
@@ -1726,6 +1765,20 @@ def _definition_signature(
     injected_parameters = []
     context_parameters = []
     state_factory = None
+
+    native_annotations = {}
+    for parameter in signature.parameters.values():
+        annotation = annotations.get(parameter.name, parameter.annotation)
+        if annotation is not inspect.Parameter.empty and not _is_injectable_annotation(annotation):
+            native_annotations[parameter.name] = _native_type(annotation)
+    output_annotation = annotations.get("return", signature.return_annotation)
+    if (
+        output_annotation is not inspect.Signature.empty
+        and output_annotation is not None
+        and output_annotation is not type(None)
+    ):
+        native_annotations["return"] = _native_type(output_annotation)
+    native_annotations, schema_bindings = _normalize_signature_type_variables(native_annotations)
 
     for parameter in signature.parameters.values():
         annotation = annotations.get(parameter.name, parameter.annotation)
@@ -1768,7 +1821,7 @@ def _definition_signature(
             parameter.POSITIONAL_OR_KEYWORD,
             parameter.KEYWORD_ONLY,
         ):
-            native_type = _native_type(annotation)
+            native_type = native_annotations[parameter.name]
             scalar_only = isinstance(native_type, _ScalarAnnotation)
             if scalar_only:
                 native_type = native_type.type
@@ -1803,14 +1856,14 @@ def _definition_signature(
         elif parameter.kind is parameter.VAR_POSITIONAL:
             if scalar_or_time_series_inputs:
                 raise TypeError("@node does not currently support variadic parameters")
-            native_type = _native_type(annotation)
+            native_type = native_annotations[parameter.name]
             if native_type.context:
                 raise TypeError("Python context inputs cannot be variadic")
             variadic.append((parameter.name, native_type, "positional"))
         elif parameter.kind is parameter.VAR_KEYWORD:
             if scalar_or_time_series_inputs:
                 raise TypeError("@node does not currently support variadic parameters")
-            native_type = _native_type(annotation)
+            native_type = native_annotations[parameter.name]
             if native_type.context:
                 raise TypeError("Python context inputs cannot be variadic")
             variadic.append((parameter.name, native_type, "named"))
@@ -1830,6 +1883,8 @@ def _definition_signature(
         tuple(injected_parameters),
         state_factory,
         tuple(context_parameters),
+        native_annotations,
+        schema_bindings,
     )
 
 
@@ -1964,6 +2019,8 @@ def _define_node(
         injected_parameters,
         state_factory,
         context_parameters,
+        native_annotations,
+        schema_bindings,
     ) = _definition_signature(
         function, scalar_or_time_series_inputs=scalar_or_time_series_inputs, allow_injectables=True,
         allow_queue=queue_mode is not None,
@@ -1984,7 +2041,7 @@ def _define_node(
         overlap = sorted(set(valid) & set(all_valid or ()))
         raise TypeError(f"Python node inputs cannot be both valid and all_valid: {', '.join(overlap)}")
 
-    output = annotations.get("return", signature.return_annotation)
+    output = native_annotations.get("return")
     output_constraints = [
         annotation.type
         for annotation in annotations.values()
@@ -1996,7 +2053,7 @@ def _define_node(
     if output is inspect.Signature.empty or output is None or output is type(None):
         output = None
     else:
-        output_type = _native_type(output)
+        output_type = output
         if output_type.context:
             raise TypeError("hgraph.CONTEXT can only annotate an input")
         if isinstance(output_type, _ScalarAnnotation):
@@ -2095,6 +2152,10 @@ def _define_node(
         function, native_definition, fixed_parameters, callback, injected_parameters, register_lifecycle,
         callback_references, context_parameters, tuple(getattr(function, "__type_params__", ())),
         requires=requires,
+        native_type_parameters=tuple(
+            _native_type_parameter(parameter, schema_bindings)
+            for parameter in getattr(function, "__type_params__", ())
+        ),
     )
     return definition
 
@@ -2134,15 +2195,28 @@ def _node_property_indices(
 def _define_service(function: Any, kind: str) -> _ServiceDefinition:
     signature = inspect.signature(function)
     annotations = get_type_hints(function, include_extras=True)
-    parameters = []
-    scalar_parameters = []
+    native_annotations = {}
     for parameter in signature.parameters.values():
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
             raise TypeError("Python services do not support variadic parameters")
         annotation = annotations.get(parameter.name, parameter.annotation)
         if annotation is inspect.Parameter.empty:
             raise TypeError(f"Python service parameter {parameter.name!r} requires a type annotation")
-        native_type = _native_type(annotation)
+        native_annotations[parameter.name] = _native_type(annotation)
+
+    output_annotation = annotations.get("return", signature.return_annotation)
+    if (
+        output_annotation is not inspect.Signature.empty
+        and output_annotation is not None
+        and output_annotation is not type(None)
+    ):
+        native_annotations["return"] = _native_type(output_annotation)
+    native_annotations, schema_bindings = _normalize_signature_type_variables(native_annotations)
+
+    parameters = []
+    scalar_parameters = []
+    for parameter in signature.parameters.values():
+        native_type = native_annotations[parameter.name]
         if native_type.context:
             raise TypeError("Python services do not support context inputs")
         if isinstance(native_type, _ScalarAnnotation):
@@ -2151,19 +2225,21 @@ def _define_service(function: Any, kind: str) -> _ServiceDefinition:
             scalar_parameters.append(parameter.name)
         parameters.append((parameter.name, native_type, ""))
 
-    output = annotations.get("return", signature.return_annotation)
-    if output is inspect.Signature.empty or output is None or output is type(None):
-        output = None
-    else:
-        output = _native_type(output)
+    output = native_annotations.get("return")
+    if output is not None:
         if output.context:
             raise TypeError("hgraph.CONTEXT can only annotate an input")
         if isinstance(output, _ScalarAnnotation) or not output.is_time_series:
             raise TypeError("Python service outputs must use an explicit TS[...] annotation")
 
     type_parameters = tuple(getattr(function, "__type_params__", ()))
+    native_type_parameters = tuple(
+        _native_type_parameter(parameter, schema_bindings) for parameter in type_parameters
+    )
     native_definition = _make_service(function.__name__, kind, parameters, output)
-    return _ServiceDefinition(function, native_definition, tuple(scalar_parameters), type_parameters)
+    return _ServiceDefinition(
+        function, native_definition, tuple(scalar_parameters), type_parameters, native_type_parameters
+    )
 
 
 def _is_time_series_type_variable(annotation: TypeVar) -> bool:
@@ -2192,6 +2268,7 @@ def _schema_projection(annotation: Any, projection: str) -> _Type:
     if annotation is TS_SCHEMA:
         if _schema_marker is None:
             _schema_marker = _schema_variable_type("SCHEMA", [])
+            _type_variable_annotations[_schema_marker] = TS_SCHEMA
         return _schema_marker
 
     if isinstance(annotation, _Type):
@@ -2201,13 +2278,20 @@ def _schema_projection(annotation: Any, projection: str) -> _Type:
 
     if isinstance(annotation, TypeVar):
         alternatives = _schema_typevar_alternatives(annotation)
-        if alternatives is None:
+        if alternatives is None and (annotation.__bound__ is not None or annotation.__constraints__):
             raise TypeError(f"TypeVar {annotation.__name__!r} must be bounded by schema declarations")
+        if alternatives is None:
+            alternatives = ()
         projections = _schema_type_variables.setdefault(annotation, {})
         descriptor = projections.get(projection)
         if descriptor is None:
+            role_identity = next(iter(projections.values()), None)
+            if role_identity is None and not annotation.__constraints__ and annotation.__bound__ is None:
+                role_identity = _native_type(annotation)
             descriptor = _schema_variable_type(
-                annotation.__name__, [_schema_projection(candidate, projection) for candidate in alternatives]
+                annotation.__name__,
+                [_schema_projection(candidate, projection) for candidate in alternatives],
+                role_identity,
             )
             projections[projection] = descriptor
             _type_variable_annotations[descriptor] = annotation
@@ -2225,6 +2309,82 @@ def _schema_projection(annotation: Any, projection: str) -> _Type:
 
 def _schema_type(annotation: Any) -> _Type:
     return _schema_projection(annotation, "time_series")
+
+
+def _schema_type_variable_bindings(types: Iterable[_Type]) -> dict[Any, _Type]:
+    candidates: dict[Any, dict[str, set[_Type]]] = {}
+    descriptors: dict[Any, set[_Type]] = {}
+    for native_type in types:
+        if isinstance(native_type, _ScalarAnnotation):
+            native_type = native_type.type
+        if not isinstance(native_type, _Type):
+            continue
+        schema_variables, _, schema_variable_targets = _signature_type_variables(native_type)
+        for schema_variable in schema_variable_targets:
+            variable = _type_variable_annotations.get(schema_variable)
+            if variable is not None:
+                descriptors.setdefault(variable, set()).add(schema_variable)
+        for schema_variable, is_scalar in schema_variables:
+            variable = _type_variable_annotations.get(schema_variable)
+            if variable is not None:
+                role = "scalar" if is_scalar else "time_series"
+                candidates.setdefault(variable, {}).setdefault(role, set()).add(schema_variable)
+
+    bindings = {}
+    for variable, schema_variables in descriptors.items():
+        roles = candidates.get(variable, {})
+        if len(roles) > 1:
+            continue
+        if not roles:
+            if len(schema_variables) > 1:
+                variable_name = getattr(variable, "__name__", getattr(variable, "name", "TS_SCHEMA"))
+                raise TypeError(
+                    f"schema variable {variable_name!r} has multiple descriptors without a schema owner role"
+                )
+            bindings[variable] = next(iter(schema_variables))
+            continue
+
+        role = next(iter(roles))
+        if isinstance(variable, TypeVar):
+            bindings[variable] = _schema_projection(variable, role)
+        elif variable is TS_SCHEMA:
+            bindings[variable] = _schema_projection(TS_SCHEMA, role)
+        elif len(schema_variables) == 1:
+            bindings[variable] = next(iter(schema_variables))
+    return bindings
+
+
+def _normalize_schema_type_variables(
+    native_type: Any, bindings: dict[Any, _Type]
+) -> Any:
+    if isinstance(native_type, _ScalarAnnotation):
+        return _ScalarAnnotation(_normalize_schema_type_variables(native_type.type, bindings))
+
+    if not isinstance(native_type, _Type):
+        return native_type
+
+    _, type_scalar_targets, schema_variable_targets = _signature_type_variables(native_type)
+    substitutions = {}
+    for target in set(type_scalar_targets) | set(schema_variable_targets):
+        variable = _type_variable_annotations.get(target)
+        schema_type = bindings.get(variable)
+        if schema_type is not None and target != schema_type:
+            substitutions[target] = schema_type
+
+    if not substitutions:
+        return native_type
+    return _resolve_types([native_type], list(substitutions.items()))[0]
+
+
+def _normalize_signature_type_variables(
+    native_annotations: dict[str, Any]
+) -> tuple[dict[str, Any], dict[Any, _Type]]:
+    bindings = _schema_type_variable_bindings(native_annotations.values())
+    normalized = {
+        name: _normalize_schema_type_variables(native_type, bindings)
+        for name, native_type in native_annotations.items()
+    }
+    return normalized, bindings
 
 
 def _schema_typevar_alternatives(annotation: TypeVar) -> tuple[Any, ...] | None:
@@ -2246,6 +2406,8 @@ def _time_series_typevar_alternatives(annotation: TypeVar) -> tuple[Any, ...] | 
 def _native_type(annotation: Any) -> Any:
     if isinstance(annotation, _Type):
         return annotation
+    if annotation is TS_SCHEMA:
+        return _schema_projection(TS_SCHEMA, "time_series")
     if annotation is _PythonEnum:
         return _enum_scalar_type()
     if annotation is TimeSeries:
@@ -2386,7 +2548,8 @@ def _native_type_argument(value: Any, expected: _Type | None) -> _Type:
     if _has_type_argument_annotation_modifiers(value):
         raise TypeError("type arguments cannot include annotation modifiers")
     if expected is not None and expected.is_schema:
-        native_type = value if isinstance(value, _Type) and value.is_schema else _schema_type(value)
+        projection = _schema_projection_role(expected)
+        native_type = value if isinstance(value, _Type) and value.is_schema else _schema_projection(value, projection)
     else:
         native_type = _native_type(value)
     if _has_type_argument_modifiers(native_type):
@@ -2394,6 +2557,33 @@ def _native_type_argument(value: Any, expected: _Type | None) -> _Type:
     if not native_type.is_resolved:
         raise TypeError("type arguments must be fully resolved")
     return native_type
+
+
+def _schema_projection_role(expected: _Type) -> str:
+    for projections in _schema_type_variables.values():
+        for role, projection in projections.items():
+            if projection == expected:
+                return role
+    return "time_series"
+
+
+def _native_type_parameter(parameter: TypeVar, schema_bindings: dict[Any, _Type]) -> _Type:
+    schema_binding = schema_bindings.get(parameter)
+    return schema_binding if schema_binding is not None else _native_type(parameter)
+
+
+def _native_type_variables(parameter: Any) -> tuple[_Type, ...]:
+    if parameter is TS_SCHEMA:
+        return () if _schema_marker is None else (_schema_marker,)
+    if not isinstance(parameter, TypeVar):
+        raise TypeError("a wiring requirement key must be a TypeVar")
+
+    descriptors = []
+    scalar = _type_variables.get(parameter)
+    if scalar is not None:
+        descriptors.append(scalar)
+    descriptors.extend(_schema_type_variables.get(parameter, {}).values())
+    return tuple(descriptors)
 
 
 def _python_type_variable(value: _Type) -> TypeVar | None:
@@ -2627,17 +2817,22 @@ def graph(
 
     def decorate(callback: Any) -> GraphDefinition:
         signature = inspect.signature(callback)
-        annotations = get_type_hints(callback, include_extras=True)
-        parameters, fixed_parameters, graph_callback, _, _, context_parameters = _definition_signature(
-            callback, promote_plain_graph_inputs=True
-        )
+        (
+            parameters,
+            fixed_parameters,
+            graph_callback,
+            _,
+            _,
+            context_parameters,
+            native_annotations,
+            schema_bindings,
+        ) = _definition_signature(callback, promote_plain_graph_inputs=True)
 
-        output = annotations.get("return", signature.return_annotation)
+        output = native_annotations.get("return")
         lift_scalar_output = False
         if output is inspect.Signature.empty or output is None or output is type(None):
             output = None
         else:
-            output = _native_type(output)
             if isinstance(output, _ScalarAnnotation):
                 raise TypeError("Scalar[...] can only annotate a Python node or graph input")
             if not output.is_time_series:
@@ -2656,6 +2851,10 @@ def graph(
             context_parameters,
             tuple(getattr(callback, "__type_params__", ())),
             requires,
+            native_type_parameters=tuple(
+                _native_type_parameter(parameter, schema_bindings)
+                for parameter in getattr(callback, "__type_params__", ())
+            ),
         )
         if overloads is not None:
             _register_operator_overload(overloads, definition)
@@ -2675,7 +2874,14 @@ def dispatch(signature: Any,
 def _make_operator_definition(function: Any, type_params: tuple[TypeVar, ...]) -> OperatorDefinition:
     prototype = graph(function)
     declared_type_params = type_params or tuple(getattr(function, "__type_params__", ()))
-    native_type_parameters = tuple(_native_type(parameter) for parameter in declared_type_params)
+    signature_inputs, signature_output = _parsed_signature(prototype._native_definition)
+    signature_types = list(signature_inputs.values())
+    if signature_output is not None:
+        signature_types.append(signature_output)
+    schema_bindings = _schema_type_variable_bindings(signature_types)
+    native_type_parameters = tuple(
+        _native_type_parameter(parameter, schema_bindings) for parameter in declared_type_params
+    )
     native = _make_operator(prototype._native_definition, native_type_parameters)
     return OperatorDefinition(function, native)
 

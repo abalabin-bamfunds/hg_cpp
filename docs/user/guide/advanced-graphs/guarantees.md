@@ -207,6 +207,18 @@ Arithmetic still requires a matching registered operator overload.
 Whole-time-series variables can preserve collection shape and guarantees as well
 as scalar value type.
 
+Use an unbounded `TypeVar` in a schema position such as `Bundle[SCHEMA]`,
+`TSB[SCHEMA]`, `Frame[SCHEMA]`, or `TSF[SCHEMA]`. The same variable remains a
+scalar type variable in `TS[SCHEMA]` and plain scalar parameters. A signature
+cannot use one variable as both a scalar type and a schema type, or as both a
+scalar schema and a time-series schema. `Frame` and `TSF` both use the scalar
+schema role. Use separate `TypeVar` objects for independent schema variables;
+two variables with the same name remain independent.
+
+`TS_SCHEMA` is one shared schema variable. Repeated `TSB[TS_SCHEMA]` inputs and
+outputs require the same schema. Use separate unbounded `TypeVar` objects for
+independent positional and named variadic captures.
+
 ## Variadic parameters
 
 When callers need to supply different numbers of inputs, use variadic parameters

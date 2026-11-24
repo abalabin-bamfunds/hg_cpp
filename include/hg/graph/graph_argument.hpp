@@ -37,6 +37,14 @@ class GraphArgumentType final : public Type {
     bool has_signature() const noexcept { return signature_; }
     std::span<const Type *const> parameters() const noexcept { return parameters_; }
     const TimeSeriesType *output() const noexcept { return output_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        for (const auto *parameter : parameters_) {
+            visitor(context, *parameter);
+        }
+        if (output_ != nullptr) {
+            visitor(context, *output_);
+        }
+    }
 
   protected:
     bool do_match(const Type &supplied, TypeMap &) const final;

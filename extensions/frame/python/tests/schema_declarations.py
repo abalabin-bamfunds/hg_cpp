@@ -1,4 +1,4 @@
-from typing import Annotated, TypeVar
+from typing import Annotated, Generic, TypeVar
 
 import hgraph as hg
 from hg_frame import Frame, TSF
@@ -30,6 +30,12 @@ assert TSF[Quote._native_schema] == TSF[Quote]
 
 assert not Frame[hg.TS_SCHEMA].is_resolved
 assert not TSF[hg.TS_SCHEMA].is_resolved
+schema_marker = hg._schema_projection(hg.TS_SCHEMA, "scalar")
+assert schema_marker == hg._schema_projection(hg.TS_SCHEMA, "time_series")
+assert hg._type_accepts(Frame[hg.TS_SCHEMA], Frame[Quote])
+assert hg._type_accepts(TSF[hg.TS_SCHEMA], TSF[Quote])
+assert hg.TSB[hg.TS_SCHEMA].schema_type == schema_marker
+assert hg._type_accepts(hg.TSB[hg.TS_SCHEMA], hg.TSB[Quote])
 
 SCHEMA = TypeVar("SCHEMA", Quote, Trade)
 scalar_projection = hg._schema_projection(SCHEMA, "scalar")
@@ -69,6 +75,12 @@ assert not hg._type_accepts(Frame[BOUNDED], Frame[Trade])
 assert hg._type_accepts(TSF[BOUNDED], TSF[Quote])
 assert not hg._type_accepts(TSF[BOUNDED], TSF[Trade])
 
+UNBOUNDED = TypeVar("UNBOUNDED")
+assert hg._native_type(UNBOUNDED).is_type_variable
+assert not hg._native_type(UNBOUNDED).is_time_series
+assert hg._type_accepts(Frame[UNBOUNDED], Frame[Quote])
+assert hg._type_accepts(TSF[UNBOUNDED], TSF[Quote])
+
 INVALID = TypeVar("INVALID", bound=int)
 try:
     Frame[INVALID]
@@ -76,6 +88,97 @@ except TypeError:
     pass
 else:
     raise AssertionError("Frame accepted a TypeVar that is not bounded by schemas")
+
+
+def expect_schema_role_conflict(function):
+    try:
+        hg.graph(function)
+    except ValueError as error:
+        assert "both a scalar schema and a time-series schema" in str(error)
+    else:
+        raise AssertionError(f"{function.__name__} accepted conflicting schema roles")
+
+
+ROLE_SCHEMA = TypeVar("ROLE_SCHEMA", Quote, Trade)
+
+
+def tsb_then_frame(series: hg.TSB[ROLE_SCHEMA], frame: Frame[ROLE_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+def frame_then_tsb(frame: Frame[ROLE_SCHEMA], series: hg.TSB[ROLE_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+def tsb_then_tsf(series: hg.TSB[ROLE_SCHEMA], frame_series: TSF[ROLE_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+def tsf_then_tsb(frame_series: TSF[ROLE_SCHEMA], series: hg.TSB[ROLE_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+expect_schema_role_conflict(tsb_then_frame)
+expect_schema_role_conflict(frame_then_tsb)
+expect_schema_role_conflict(tsb_then_tsf)
+expect_schema_role_conflict(tsf_then_tsb)
+
+
+def tsb_frame_output_conflict(series: hg.TSB[ROLE_SCHEMA]) -> hg.TS[Frame[ROLE_SCHEMA]]:
+    return 0
+
+
+def frame_tsb_output_conflict(frame: Frame[ROLE_SCHEMA]) -> hg.TSB[ROLE_SCHEMA]:
+    return 0
+
+
+expect_schema_role_conflict(tsb_frame_output_conflict)
+expect_schema_role_conflict(frame_tsb_output_conflict)
+
+
+ITEM = TypeVar("ITEM")
+
+
+class Box(Generic[ITEM]):
+    pass
+
+
+def nested_frame_then_tsb(value: hg.TS[Box[Frame[ROLE_SCHEMA]]], series: hg.TSB[ROLE_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+expect_schema_role_conflict(nested_frame_then_tsb)
+
+
+def same_scalar_schema_roles(frame: Frame[ROLE_SCHEMA], frame_series: TSF[ROLE_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+hg.graph(same_scalar_schema_roles)
+
+
+def scalar_schema_signature(frame: Frame[ROLE_SCHEMA]) -> hg.TS[Frame[ROLE_SCHEMA]]:
+    return 0
+
+
+def time_series_schema_signature(series: hg.TSB[ROLE_SCHEMA]) -> hg.TSB[ROLE_SCHEMA]:
+    return series
+
+
+hg.graph(scalar_schema_signature)
+hg.graph(time_series_schema_signature)
+
+
+def ts_schema_frame_series(frame_series: TSF[hg.TS_SCHEMA]) -> TSF[hg.TS_SCHEMA]:
+    return frame_series
+
+
+def ts_schema_bundle(series: hg.TSB[hg.TS_SCHEMA]) -> hg.TSB[hg.TS_SCHEMA]:
+    return series
+
+
+hg.graph(ts_schema_frame_series)
+hg.graph(ts_schema_bundle)
 
 
 @hg.graph

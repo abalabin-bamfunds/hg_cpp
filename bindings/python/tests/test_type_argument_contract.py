@@ -830,3 +830,138 @@ def test_whole_time_series_specialization_rejects_a_weaker_source_guarantee():
 
     with pytest.raises(ValueError, match="generic type"):
         hg.run_graph(source, [4, 7])
+
+
+def test_schema_type_argument_resolves_from_a_time_series_schema_input():
+    @hg.schema
+    class Quote:
+        price: int
+
+    @hg.schema
+    class Trade:
+        size: int
+
+    SCHEMA = TypeVar("SCHEMA", Quote, Trade)
+
+    @hg.graph
+    def identity(value: hg.TSB[SCHEMA], tp: type[SCHEMA] = hg.AUTO_RESOLVE) -> hg.TSB[SCHEMA]:
+        assert tp is Quote
+        return value
+
+    @hg.graph
+    def automatic(value: hg.TSB[Quote]) -> hg.TSB[Quote]:
+        return identity(value)
+
+    @hg.graph
+    def explicit(value: hg.TSB[Quote]) -> hg.TSB[Quote]:
+        return identity(value, Quote)
+
+    @hg.graph
+    def conflicting(value: hg.TSB[Quote]) -> hg.TSB[Quote]:
+        return identity(value, Trade)
+
+    @hg.graph
+    def reversed(value_type: type[SCHEMA], value: hg.TSB[SCHEMA]) -> hg.TSB[SCHEMA]:
+        assert value_type is Quote
+        return value
+
+    @hg.graph
+    def reversed_input(value: hg.TSB[Quote]) -> hg.TSB[Quote]:
+        return reversed(Quote, value)
+
+    rows = [{"price": 3}, {"price": 8}]
+    assert hg.run_graph(automatic, rows) == rows
+    assert hg.run_graph(explicit, rows) == rows
+    assert hg.run_graph(reversed_input, rows) == rows
+    with pytest.raises((TypeError, ValueError), match="generic type"):
+        hg.run_graph(conflicting, rows)
+
+
+def test_schema_type_argument_reverse_conversion_uses_first_native_schema_class():
+    from hgraph._hg_test_extension import export_duplicate_native_tsb_schema
+
+    class FirstPythonClass:
+        pass
+
+    class SecondPythonClass:
+        pass
+
+    export_duplicate_native_tsb_schema(FirstPythonClass)
+    export_duplicate_native_tsb_schema(SecondPythonClass)
+    SCHEMA = TypeVar("SCHEMA", FirstPythonClass, SecondPythonClass)
+
+    @hg.compute_node
+    def schema_class_name(value: hg.TSB[SCHEMA], tp: type[SCHEMA]) -> hg.TS[str]:
+        return tp.__name__
+
+    @hg.graph
+    def graph(value: hg.TSB[SecondPythonClass]) -> hg.TS[str]:
+        return schema_class_name(value, SecondPythonClass)
+
+    assert hg.run_graph(graph, [{"value": 3}]) == ["FirstPythonClass"]
+
+
+def test_generic_schema_type_argument_resolves_from_a_time_series_schema_input():
+    ITEM = TypeVar("ITEM")
+
+    @hg.schema
+    class Box(Generic[ITEM]):
+        value: ITEM
+
+    SCHEMA = TypeVar("SCHEMA", bound=Box)
+
+    @hg.graph
+    def identity(value: hg.TSB[SCHEMA], tp: type[SCHEMA] = hg.AUTO_RESOLVE) -> hg.TSB[SCHEMA]:
+        assert tp is Box[int]
+        return value
+
+    @hg.graph
+    def concrete(value: hg.TSB[Box[int]]) -> hg.TSB[Box[int]]:
+        return identity(value)
+
+    rows = [{"value": 5}, {"value": 9}]
+    assert hg.run_graph(concrete, rows) == rows
+
+
+def test_bounded_schema_type_argument_auto_resolves_to_a_derived_schema():
+    @hg.schema
+    class Base:
+        value: int
+
+    @hg.schema
+    class Derived(Base):
+        extra: int
+
+    SCHEMA = TypeVar("SCHEMA", bound=Base)
+
+    @hg.graph
+    def identity(value: hg.TSB[SCHEMA], tp: type[SCHEMA] = hg.AUTO_RESOLVE) -> hg.TSB[SCHEMA]:
+        assert tp is Derived
+        return value
+
+    @hg.graph
+    def concrete(value: hg.TSB[Derived]) -> hg.TSB[Derived]:
+        return identity(value)
+
+    rows = [{"value": 5, "extra": 9}]
+    assert hg.run_graph(concrete, rows) == rows
+
+
+def test_time_series_schema_with_time_series_fields_has_a_python_type_annotation():
+    @hg.schema
+    class QuoteWithSeries:
+        price: hg.TS[int]
+
+    SCHEMA = TypeVar("SCHEMA", bound=QuoteWithSeries)
+
+    @hg.graph
+    def identity(value: hg.TSB[SCHEMA], tp: type[SCHEMA] = hg.AUTO_RESOLVE) -> hg.TSB[SCHEMA]:
+        assert tp is QuoteWithSeries
+        return value
+
+    @hg.graph
+    def concrete(value: hg.TSB[QuoteWithSeries]) -> hg.TSB[QuoteWithSeries]:
+        return identity(value)
+
+    rows = [{"price": 3}, {"price": 8}]
+    assert hg.run_graph(concrete, rows) == rows

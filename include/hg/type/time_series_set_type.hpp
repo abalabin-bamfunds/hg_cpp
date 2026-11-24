@@ -13,6 +13,7 @@ class TimeSeriesSetType : public TimeSeriesType {
     void append_name(std::string &result) const override;
     void append_qualified_name(std::string &result) const override;
     const ScalarType &item_type() const noexcept { return *item_type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, item_type()); }
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;
 

@@ -15,6 +15,7 @@
 #include <hg/graph/runtime_graph_evaluator.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/library.hpp>
+#include <hg/type/signature.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/time_series/tick_serializer.hpp>
 
@@ -292,6 +293,40 @@ class FailingResource final : public std::pmr::memory_resource {
 void require(bool condition, const char *message) {
     if (!condition)
         throw std::runtime_error{message};
+}
+
+void test_frame_schema_role_children() {
+    const auto &schema = frame_schema_type<hg::SCHEMA>();
+    const auto &frame = frame_type(schema);
+    const auto &bundle = generic_time_series_bundle_type(
+        schema, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    const auto rejects_mixed_roles = [&](const Type &nested_type) {
+        try {
+            static_cast<void>(Signature{util::symbol{"frame_schema_role_child"},
+                                        {{util::symbol{"nested"}, &nested_type},
+                                         {util::symbol{"series"}, &bundle}},
+                                        TS<i64>::type()});
+        } catch (const std::invalid_argument &) {
+            return true;
+        }
+        return false;
+    };
+
+    const auto &column = column_type(frame);
+    require(rejects_mixed_roles(column), "ColumnType did not expose its schema-owning cell type");
+
+    const auto &column_series = column_series_type(frame, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    require(rejects_mixed_roles(column_series), "ColumnSeriesType did not expose its schema-owning cell type");
+
+    const auto empty_operands = std::array<const ScalarType *, 0>{};
+    const auto &result_schema_function = column_block_function_type(frame, empty_operands);
+    require(rejects_mixed_roles(result_schema_function),
+            "ColumnBlockFunctionType did not expose its schema-owning result type");
+
+    const auto operands = std::array<const ScalarType *, 1>{&frame};
+    const auto &operand_schema_function = column_block_function_type(cpp_scalar_type<i64>(), operands);
+    require(rejects_mixed_roles(operand_schema_function),
+            "ColumnBlockFunctionType did not expose its schema-owning operand type");
 }
 
 void test_scalar_literals_and_content_equality() {
@@ -9635,6 +9670,7 @@ void test_computed_tsf_all_added_batch_does_not_reserve_modified_rows() {
 
 int main() {
     try {
+        test_frame_schema_role_children();
         test_scalar_literals_and_content_equality();
         test_runtime_schema_and_malformed_frame_literals();
         test_frame_literals_as_ordinary_time_series_inputs();

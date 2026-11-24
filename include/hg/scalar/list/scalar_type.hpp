@@ -19,6 +19,7 @@ class ListScalarType : public ScalarType {
     void append_name(std::string &result) const override;
     void append_qualified_name(std::string &result) const override;
     virtual const ScalarType &item_type() const noexcept = 0;
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, item_type()); }
 
     bool supports_equality() const noexcept final { return item_type().supports_equality(); }
     bool supports_hash() const noexcept final { return item_type().supports_hash(); }

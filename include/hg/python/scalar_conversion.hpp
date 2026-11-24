@@ -81,6 +81,7 @@ class HG_PYTHON_API PythonScalarConversions {
     const Schema *cached_python_dataclass_schema(const ScalarType &type) const;
     [[nodiscard]] bool add_python_type(nanobind::handle python_type, const ScalarType &type);
     [[nodiscard]] const ScalarType &add_python_schema(nanobind::handle python_type, const hg::Schema &schema);
+    void add_python_time_series_schema(nanobind::handle python_type, const hg::Schema &schema);
     [[nodiscard]] const EnumScalarType &add_python_enum(nanobind::handle python_type, const EnumScalarType &type);
     void add_python_schema_template(nanobind::handle python_type, const hg::Schema &scalar_schema,
                                     const hg::Schema &time_series_schema);

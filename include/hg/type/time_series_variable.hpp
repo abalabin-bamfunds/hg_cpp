@@ -22,6 +22,9 @@ class GenericTimeSeriesVariableType final : public TimeSeriesType {
     [[nodiscard]] const Type &resolve(const TypeMap &type_map) const override;
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
     const TypeVariableType<TimeSeriesType> &variable() const noexcept { return *variable_; }
+    void for_each_child_type(void *context, Type::ChildVisitor visitor) const override {
+        visitor(context, variable());
+    }
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map,
                                 std::optional<TimeSeriesGuarantee> reference_limit) const override;

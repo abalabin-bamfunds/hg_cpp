@@ -20,14 +20,15 @@ class TypeDescriptor {
                             std::optional<TimeSeriesGuarantee> minimum_guarantee = std::nullopt,
                             bool valid_items = false, bool context = false,
                             std::shared_ptr<const TypeMap> type_map = {})
-        : type_{&type}, accepts_absent_scalar_{accepts_absent_scalar}, minimum_guarantee_{minimum_guarantee},
-          valid_items_{valid_items}, context_{context} {
+        : type_{&type}, schema_{dynamic_cast<const Schema *>(&type)}, accepts_absent_scalar_{accepts_absent_scalar},
+          minimum_guarantee_{minimum_guarantee}, valid_items_{valid_items}, context_{context} {
         if (type_map == nullptr || type.is_resolved()) {
             return;
         }
 
         try {
             type_ = &type.resolve(*type_map);
+            schema_ = dynamic_cast<const Schema *>(type_);
         } catch (const TypeResolutionError &error) {
             if (error.code() != TypeResolutionErrorCode::unmapped_variable) {
                 throw;
@@ -50,6 +51,13 @@ class TypeDescriptor {
     bool context() const noexcept { return context_; }
     bool is_resolved() const noexcept { return type_->is_resolved(); }
     const TypeMap *type_map() const noexcept { return type_map_.get(); }
+
+    TypeDescriptor with_type(const Type &type) const {
+        auto result = *this;
+        result.type_ = &type;
+        result.schema_ = dynamic_cast<const Schema *>(&type);
+        return result;
+    }
 
     TypeDescriptor child(const Type &type, bool accepts_absent_scalar = false) const {
         return TypeDescriptor{type, accepts_absent_scalar, std::nullopt, false, false, type_map_};

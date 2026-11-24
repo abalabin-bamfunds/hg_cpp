@@ -21,6 +21,17 @@ class SchemaType : public Type {
     virtual std::size_t field_count() const noexcept { return std::dynamic_extent; }
 };
 
+enum class SchemaTypeRole { scalar, time_series };
+
+// A type that owns a schema parameter reports the role of that immediate parameter. A schema can be owned by
+// different roles at different points in one signature, so the role belongs to the owner rather than the schema.
+class SchemaTypeOwner {
+  public:
+    virtual ~SchemaTypeOwner() = default;
+    virtual const SchemaType &schema_type() const noexcept = 0;
+    virtual SchemaTypeRole schema_type_role() const noexcept = 0;
+};
+
 // Engine and extension descriptor. Runtime-defined schemas use HG-allocated identities.
 class RuntimeSchemaId {
   public:
@@ -102,6 +113,7 @@ class Schema final : public SchemaType {
     bool derives_from(const Schema &schema) const noexcept;
 
     bool is_resolved() const noexcept override;
+    void for_each_child_type(void *context, ChildVisitor visitor) const override;
     [[nodiscard]] const Schema &resolve(const TypeMap &type_map) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map,

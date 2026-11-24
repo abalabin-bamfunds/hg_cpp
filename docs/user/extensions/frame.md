@@ -3,7 +3,8 @@
 If your calculations work across rows of nullable data, use the frame extension for
 columns and tables. Scalar columns and frames suit complete snapshots, while their
 incremental forms let rows arrive, change, or disappear independently. The extension
-currently provides a C++ API; see the [build requirements](index.md#frame).
+provides C++ graph APIs and Python `hg_frame.Frame` and `hg_frame.TSF` type
+annotations; see the [build requirements](index.md#frame).
 
 | Type | Current value | Update |
 | --- | --- | --- |
@@ -11,6 +12,13 @@ currently provides a C++ API; see the [build requirements](index.md#frame).
 | `TS<Frame<Schema>>` | Named columns with equal lengths | Complete replacement |
 | `TSC<T>` | Nullable cells with row identities | Row additions, modifications, and removals |
 | `TSF<Schema>` | Columns and column groups sharing rows | Row additions, field patches, and group changes |
+
+In Python graph signatures, `hg_frame.Frame[S]` and `hg_frame.TSF[S]` use the
+scalar schema role and can share one `TypeVar`. An unbounded `TypeVar` is
+also a schema variable in these annotations; elsewhere it remains a scalar
+type variable. `hg.TSB[S]` uses the time-series schema role, so one signature
+cannot use that same `TypeVar` with either frame type or as a scalar value
+type. See the [schema-role rules](../guide/advanced-graphs/guarantees.md#generic-signatures).
 
 Cell types are `bool`, `i64`, `double`, `string`, and `symbol`. Every column permits
 null cells. Null means a present cell without a value; it differs from a removed row

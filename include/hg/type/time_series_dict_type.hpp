@@ -17,6 +17,11 @@ class TimeSeriesDictionaryType : public FixedItemTimeSeriesType {
     const ScalarType &key_type() const noexcept { return *key_type_; }
     const TimeSeriesType &value_type() const noexcept { return *value_type_; }
     const TimeSeriesType &key_set_type() const noexcept { return *key_set_type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        visitor(context, key_type());
+        visitor(context, value_type());
+        visitor(context, key_set_type());
+    }
     bool contains_reference() const override { return value_type().contains_reference(); }
     const TimeSeriesType &reference_free_type() const override;
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;

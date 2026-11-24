@@ -20,6 +20,10 @@ class DictScalarType : public ScalarType {
     void append_qualified_name(std::string &result) const override;
     virtual const ScalarType &key_type() const noexcept = 0;
     virtual const ScalarType &mapped_type() const noexcept = 0;
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        visitor(context, key_type());
+        visitor(context, mapped_type());
+    }
 
     bool supports_equality() const noexcept final {
         return key_type().supports_equality() && mapped_type().supports_equality();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/type/details/declaration_variables.hpp>
+#include <hg/type/schema.hpp>
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/time_series_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
@@ -26,6 +27,24 @@ namespace details {
 
 // Provides the Category behavior that a type variable derives from its alternatives and constraints.
 template <typename Category, typename Derived> class TypeVariableCategory : public Category {};
+
+template <typename Category> class SchemaRoleIdentity {
+  public:
+    const Variable &get(const Variable &variable) const noexcept { return variable; }
+};
+
+template <> class SchemaRoleIdentity<SchemaType> {
+  public:
+    SchemaRoleIdentity() = default;
+    explicit SchemaRoleIdentity(const Variable *identity) : identity_(identity) {}
+
+    const Variable &get(const Variable &variable) const noexcept {
+        return identity_ == nullptr ? variable : *identity_;
+    }
+
+  private:
+    const Variable *identity_{};
+};
 
 template <> class TypeVariableCategory<TimeSeriesType, TypeVariableType<TimeSeriesType>> : public TimeSeriesType {
   public:
@@ -67,10 +86,33 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
                               std::vector<Constraint> constraints = {})
         : Variable(name), alternatives_(std::move(alternatives)), constraints_(std::move(constraints)) {}
 
+    // Share declaration identity for signature checks. TypeMap binds each descriptor independently.
+    TypeVariableType(util::symbol name, std::vector<const Category *> alternatives,
+                     std::vector<Constraint> constraints,
+                     const TypeVariableType<SchemaType> &schema_role_identity)
+        requires std::same_as<Category, SchemaType>
+        : Variable(name), schema_role_identity_{&schema_role_identity.schema_role_identity()},
+          alternatives_(std::move(alternatives)), constraints_(std::move(constraints)) {}
+
+    TypeVariableType(util::symbol name, std::vector<const Category *> alternatives,
+                     std::vector<Constraint> constraints,
+                     const TypeVariableType<ScalarType> &schema_role_identity)
+        requires std::same_as<Category, SchemaType>
+        : Variable(name), schema_role_identity_{&schema_role_identity},
+          alternatives_(std::move(alternatives)), constraints_(std::move(constraints)) {}
+
     bool is_resolved() const noexcept override { return false; }
     void append_name(std::string &result) const override { result += name().text(); }
 
     void map_to_self(TypeMap &type_map) const override { type_map.set(*this, static_cast<const Type *>(this)); }
+    void for_each_child_type(void *context, Type::ChildVisitor visitor) const override {
+        for (const auto *alternative : alternatives_) {
+            visitor(context, *alternative);
+        }
+    }
+    const Variable &schema_role_identity() const noexcept requires std::same_as<Category, SchemaType> {
+        return schema_role_identity_.get(*this);
+    }
 
     // Alternatives may constrain the reference itself; constraints and mappings observe its limited target.
     [[nodiscard]] bool match(const Type &supplied, TypeMap &type_map,
@@ -225,6 +267,7 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
     std::span<const Constraint> constraints() const noexcept { return constraints_; }
 
   private:
+    [[no_unique_address]] details::SchemaRoleIdentity<Category> schema_role_identity_;
     std::vector<const Category *> alternatives_;
     std::vector<Constraint> constraints_;
 };

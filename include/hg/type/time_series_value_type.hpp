@@ -13,6 +13,7 @@ class TimeSeriesValueType : public TimeSeriesType {
     void append_name(std::string &result) const override;
     void append_qualified_name(std::string &result) const override;
     const ScalarType &value_type() const noexcept { return *value_type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, value_type()); }
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
 
   protected:

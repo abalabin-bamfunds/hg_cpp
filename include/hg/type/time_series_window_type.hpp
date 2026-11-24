@@ -14,6 +14,7 @@ class TimeSeriesWindowType : public TimeSeriesType {
     void append_name(std::string &result) const override;
     void append_qualified_name(std::string &result) const override;
     const ScalarType &item_type() const noexcept { return *item_type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, item_type()); }
     const WindowPeriodParameter &period() const noexcept { return period_; }
     const WindowPeriodParameter &minimum() const noexcept { return minimum_; }
     const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;

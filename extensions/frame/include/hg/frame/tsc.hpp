@@ -44,6 +44,7 @@ class ColumnSeriesType final : public TimeSeriesType {
         result += '>';
     }
     const ScalarType &cell_type() const noexcept { return cell_type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, cell_type_); }
     bool is_resolved() const noexcept override { return cell_type_.is_resolved() && guarantee().is_resolved(); }
     const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
     const Type &resolve(const TypeMap &type_map) const override;

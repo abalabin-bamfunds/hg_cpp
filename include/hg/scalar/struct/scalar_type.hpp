@@ -36,6 +36,11 @@ class StructScalarType : public ScalarType {
     std::span<const StructScalarField> fields() const noexcept { return fields_; }
     std::size_t field_count() const noexcept { return fields_.size(); }
     const StructScalarField &field(std::size_t index) const { return fields_[index]; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        for (const auto &field : fields_) {
+            visitor(context, *field.type);
+        }
+    }
 
     bool supports_equality() const noexcept final { return true; }
     bool supports_hash() const noexcept final { return true; }

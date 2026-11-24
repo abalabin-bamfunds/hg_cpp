@@ -260,6 +260,12 @@ class ColumnBlockFunctionType final : public ScalarType {
     void append_name(std::string &result) const override;
     const ScalarType &result_type() const noexcept { return result_type_; }
     std::span<const ScalarType *const> operand_types() const noexcept { return operand_types_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        visitor(context, result_type_);
+        for (const auto *operand_type : operand_types_) {
+            visitor(context, *operand_type);
+        }
+    }
     bool is_resolved() const noexcept override {
         return result_type_.is_resolved() &&
                std::ranges::all_of(operand_types_, [](const auto *type) { return type->is_resolved(); });

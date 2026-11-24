@@ -29,6 +29,11 @@ class TupleScalarType : public ScalarType {
     virtual std::span<const ScalarType *const> item_types() const noexcept = 0;
     std::size_t size() const noexcept { return item_types().size(); }
     const ScalarType &item_type(std::size_t index) const { return *item_types()[index]; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        for (const auto *item : item_types()) {
+            visitor(context, *item);
+        }
+    }
 
     bool supports_equality() const noexcept final;
     bool supports_hash() const noexcept final;

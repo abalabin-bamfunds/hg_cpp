@@ -50,6 +50,35 @@ def test_node_requirement_reads_native_type_variable_mapping():
         hg.run_graph(floats, [1.5, 2.5])
 
 
+def test_node_requirement_reads_schema_typevar_mapping():
+    @hg.schema
+    class Record:
+        value: int
+
+    SCHEMA = TypeVar("SCHEMA")
+    expected_schema = hg.TSB[Record].schema_type
+
+    def require_schema(arguments):
+        if SCHEMA not in arguments:
+            return False
+        schema_type = arguments[SCHEMA]
+        return (
+            schema_type == expected_schema
+            and schema_type.fields == expected_schema.fields
+            and schema_type.qualified_name == expected_schema.qualified_name
+        )
+
+    @hg.compute_node(requires=require_schema)
+    def identity(value: hg.TSB[SCHEMA]) -> hg.TS[int]:
+        return 0
+
+    @hg.graph
+    def records(value: hg.TSB[Record]) -> hg.TS[int]:
+        return identity(value)
+
+    assert hg.run_graph(records, [{"value": 3}, {"value": 8}]) == [0, 0]
+
+
 def test_graph_requirement_rejects_an_incompatible_type():
     VALUE = TypeVar("VALUE")
 

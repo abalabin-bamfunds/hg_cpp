@@ -36,31 +36,12 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace hg {
 
 namespace {
-
-void collect_declared_variables(const Type &type, std::vector<const Variable *> &variables);
-
-void collect_declared_variables(const Schema &schema, std::vector<const Variable *> &variables) {
-    if (schema.is_resolved()) {
-        return;
-    }
-
-    if (schema.base() != nullptr) {
-        collect_declared_variables(*schema.base(), variables);
-    }
-    for (const auto &field : schema.direct_fields()) {
-        collect_declared_variables(*field.type, variables);
-    }
-    if (const auto *identity = std::get_if<TemplateSchemaIdentity>(&schema.identity())) {
-        for (const auto *argument : identity->arguments) {
-            collect_declared_variables(*argument, variables);
-        }
-    }
-}
 
 void append_declared_variable(std::vector<const Variable *> &variables, const Variable &variable) {
     if (!std::ranges::contains(variables, &variable)) {
@@ -68,72 +49,42 @@ void append_declared_variable(std::vector<const Variable *> &variables, const Va
     }
 }
 
-void collect_declared_variables(const Type &type, std::vector<const Variable *> &variables) {
-    if (type.is_resolved()) {
-        return;
-    }
+class DeclaredVariableCollector {
+  public:
+    explicit DeclaredVariableCollector(std::vector<const Variable *> &variables) : variables_{variables} {}
 
-    if (const auto *variable = dynamic_cast<const Variable *>(&type)) {
-        append_declared_variable(variables, *variable);
-        return;
-    }
-    if (const auto *schema = dynamic_cast<const Schema *>(&type)) {
-        collect_declared_variables(*schema, variables);
-        return;
-    }
-    if (const auto *time_series_variable = dynamic_cast<const GenericTimeSeriesVariableType *>(&type)) {
-        append_declared_variable(variables, time_series_variable->variable());
-        if (const auto *guarantee = time_series_variable->guarantee().variable()) {
-            append_declared_variable(variables, *guarantee);
+    void visit(const Type &type) {
+        if (type.is_resolved() || !visited_.insert(&type).second) {
+            return;
         }
-        return;
-    }
+        if (const auto *variable = dynamic_cast<const Variable *>(&type)) {
+            append_declared_variable(variables_, *variable);
+            return;
+        }
 
-    if (const auto *scalar = type_cast<ScalarType>(&type)) {
-        if (const auto *hierarchical = type_cast<HierarchicalScalarType>(scalar)) {
-            collect_declared_variables(hierarchical->schema_type(), variables);
-        } else if (const auto *type_of = type_cast<TypeScalarType>(scalar)) {
-            collect_declared_variables(type_of->type(), variables);
-        } else if (const auto *list = type_cast<ListScalarType>(scalar)) {
-            collect_declared_variables(list->item_type(), variables);
-        } else if (const auto *set = type_cast<SetScalarType>(scalar)) {
-            collect_declared_variables(set->item_type(), variables);
-        } else if (const auto *dictionary = type_cast<DictScalarType>(scalar)) {
-            collect_declared_variables(dictionary->key_type(), variables);
-            collect_declared_variables(dictionary->mapped_type(), variables);
-        } else if (const auto *tuple = type_cast<TupleScalarType>(scalar)) {
-            for (const auto *item : tuple->item_types()) {
-                collect_declared_variables(*item, variables);
+        if (const auto *time_series = type_cast<TimeSeriesType>(&type)) {
+            if (const auto *guarantee = time_series->guarantee().variable()) {
+                append_declared_variable(variables_, *guarantee);
+            }
+            if (const auto *list = type_cast<TimeSeriesListType>(time_series)) {
+                if (const auto *size = list->size().variable()) {
+                    append_declared_variable(variables_, *size);
+                }
             }
         }
-        return;
+
+        type.for_each_child_type(this, [](void *context, const Type &child) {
+            static_cast<DeclaredVariableCollector *>(context)->visit(child);
+        });
     }
 
-    const auto *time_series = type_cast<TimeSeriesType>(&type);
-    if (time_series == nullptr) {
-        return;
-    }
+  private:
+    std::vector<const Variable *> &variables_;
+    std::unordered_set<const Type *> visited_;
+};
 
-    if (const auto *guarantee = time_series->guarantee().variable()) {
-        append_declared_variable(variables, *guarantee);
-    }
-    if (const auto *reference = type_cast<TimeSeriesReferenceType>(time_series)) {
-        collect_declared_variables(reference->target_type(), variables);
-    } else if (const auto *value = type_cast<TimeSeriesValueType>(time_series)) {
-        collect_declared_variables(value->value_type(), variables);
-    } else if (const auto *bundle = type_cast<TimeSeriesBundleType>(time_series)) {
-        collect_declared_variables(bundle->schema_type(), variables);
-    } else if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(time_series)) {
-        collect_declared_variables(dictionary->key_type(), variables);
-        collect_declared_variables(dictionary->value_type(), variables);
-    } else if (const auto *list = type_cast<TimeSeriesListType>(time_series)) {
-        collect_declared_variables(list->item_type(), variables);
-        if (const auto *size = list->size().variable()) {
-            append_declared_variable(variables, *size);
-        }
-    } else if (const auto *set = type_cast<TimeSeriesSetType>(time_series)) {
-        collect_declared_variables(set->item_type(), variables);
-    }
+void collect_declared_variables(const Type &type, std::vector<const Variable *> &variables) {
+    DeclaredVariableCollector{variables}.visit(type);
 }
 
 void append_guarantee_name(std::string &result, TimeSeriesGuarantee guarantee) {
@@ -692,6 +643,20 @@ bool Schema::is_resolved() const noexcept {
            }, identity_);
 }
 
+void Schema::for_each_child_type(void *context, ChildVisitor visitor) const {
+    if (base_ != nullptr) {
+        visitor(context, *base_);
+    }
+    for (const auto &field : direct_fields_) {
+        visitor(context, *field.type);
+    }
+    if (const auto *identity = std::get_if<TemplateSchemaIdentity>(&identity_)) {
+        for (const auto *argument : identity->arguments) {
+            visitor(context, *argument);
+        }
+    }
+}
+
 const Schema &Schema::resolve(const TypeMap &type_map) const {
     if (!finalized_) {
         throw std::logic_error{"a reserved schema must be finalized before type resolution"};
@@ -784,6 +749,19 @@ bool Schema::do_match(const Type &supplied, TypeMap &type_map,
     const auto *schema = dynamic_cast<const Schema *>(&supplied);
     if (schema == nullptr) {
         return false;
+    }
+
+    if (schema->derives_from(*this)) {
+        auto trial = type_map.overlay();
+        for (const auto &parameter : fields()) {
+            const auto *argument = schema->find(parameter.name);
+            if (argument == nullptr || parameter.optional != argument->optional ||
+                !parameter.type->match(*argument->type, trial, reference_limit)) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(trial));
+        return true;
     }
 
     const auto *parameter_identity = std::get_if<TemplateSchemaIdentity>(&identity_);

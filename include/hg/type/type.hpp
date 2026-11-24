@@ -56,6 +56,8 @@ concept type_cast_target = is_type_cast_target<Target, TypeVisitor>::value;
 
 class Type : public ddv::visitable<Type, TypeVisitor> {
   public:
+    using ChildVisitor = void (*)(void *, const Type &);
+
     Type() noexcept : registry_entry_{*this} {}
     Type(const Type &) = delete;
     Type &operator=(const Type &) = delete;
@@ -71,6 +73,9 @@ class Type : public ddv::visitable<Type, TypeVisitor> {
     virtual bool is_time_series() const noexcept { return false; }
     // True when a type-specific value inspection can recover an accepted more-specific semantic type.
     virtual bool supports_value_covariance() const noexcept { return false; }
+    // Visit immediate child type descriptors. Composite extension types override this to expose their type arguments
+    // and contained types; the visitor performs recursive traversal.
+    virtual void for_each_child_type(void *, ChildVisitor) const {}
     // The returned view refers to an interned string and remains valid for the process lifetime.
     std::string_view format_name() const;
     // Qualified names default to the diagnostic name; types with stable declaration names may override this.

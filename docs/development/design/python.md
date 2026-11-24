@@ -68,9 +68,10 @@ assert hgraph.run_graph(example) == [3]
 ```
 
 Use standard `typing.TypeVar` declarations for generic graph signatures. An
-unbounded or scalar-constrained TypeVar represents a scalar type; use it inside
-`TS[...]` or as a plain scalar graph parameter. Bind a TypeVar to
-`hgraph.TimeSeries` when it represents an entire time-series type:
+unbounded TypeVar in a scalar position or a scalar-constrained TypeVar represents
+a scalar type; use it inside `TS[...]` or as a plain scalar graph parameter.
+Bind a TypeVar to `hgraph.TimeSeries` when it represents an entire time-series
+type:
 
 ```python
 VALUE = TypeVar("VALUE")
@@ -92,14 +93,19 @@ types. For example, `TypeVar("BUNDLE", bound=TSB[TS_SCHEMA])` accepts bundles
 with different schemas and rejects `TS[int]`.
 
 A TypeVar bounded or constrained by `@schema` declarations represents a schema.
-Use it inside `TSB[S]` or as a generic schema argument. Matching uses schema
-identity and inheritance, with the same native type map as scalar and
-whole-time-series variables.
+An unbounded TypeVar also represents a schema in schema positions such as
+`Bundle[S]`, `TSB[S]`, `Frame[S]`, and `TSF[S]`; elsewhere it remains a
+scalar type variable. A signature cannot use one TypeVar as both a scalar value
+type and a schema type, or as both a scalar schema and a time-series schema.
+`type[S]` uses the schema binding selected by the other occurrences of `S` in
+the signature. Matching uses the same native type map as scalar and
+whole-time-series variables. Each descriptor retains its own TypeMap binding
+when descriptors share declaration identity for signature checks.
 
 TypeVar identity determines which occurrences share a type mapping. Names are
 descriptive only, so separate TypeVar objects with the same name remain
-independent. `hgraph.TimeSeries` is a typing marker for the TypeVar bound; it is not
-a value annotation.
+independent. `hgraph.TimeSeries` is a typing marker for the TypeVar bound; it is
+not a value annotation.
 
 For a Python generic function, explicit specialization follows its
 `__type_params__` declaration order, including variables used only in the
@@ -290,6 +296,10 @@ use integer indices and named TSB fields use their argument names. A graph
 receives a wiring-time collection. A node receives a materialized input view.
 A prebuilt TSL or TSB supplied with the variadic parameter's name binds as the
 complete collection.
+
+`TS_SCHEMA` is one shared schema variable. Repeated `TSB[TS_SCHEMA]` inputs and
+outputs use one schema binding. Use separate unbounded TypeVars for independent
+schemas, including positional and named variadic captures.
 
 `run_graph` accepts normal positional and named graph arguments. Top-level
 parameter types must be concrete; specialize a generic graph before running it.

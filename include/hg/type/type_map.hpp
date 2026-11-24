@@ -46,6 +46,15 @@ class TypeMap {
         return result;
     }
 
+    [[nodiscard]] TypeMap with_identity_defaults() const {
+        auto result = copy();
+        result.missing_mapping_handler(nullptr, [](void *, TypeMap &map, const Variable &variable) {
+            variable.map_to_self(map);
+            return map.find(variable);
+        });
+        return result;
+    }
+
     void set(const Variable &variable, TypeMapValue value) { values_.insert_or_assign(&variable, std::move(value)); }
 
     void apply(TypeMap &&overlay) {

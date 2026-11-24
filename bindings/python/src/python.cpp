@@ -48,6 +48,7 @@
 #include <hg/type/type_of.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/schema.hpp>
+#include <hg/type/signature.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/type/variable_registry.hpp>
 #include <hg/type/window_period.hpp>
@@ -95,6 +96,7 @@
 #include <string_view>
 #include <typeinfo>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -131,14 +133,29 @@ RequirementResult python_requirement(nb::handle function, const WiringArguments 
 
 namespace {
 
-const Variable &python_type_variable(nb::handle key) {
+std::vector<TypeDescriptor> python_type_variables(nb::handle key) {
     const auto hgraph = nb::module_::import_("hgraph");
-    const auto descriptor = nb::cast<TypeDescriptor>(hgraph.attr("_native_type")(key));
-    const auto *variable = dynamic_cast<const Variable *>(&descriptor.type());
-    if (variable == nullptr) {
-        throw nb::type_error("a wiring requirement key must be a TypeVar");
+    return nb::cast<std::vector<TypeDescriptor>>(hgraph.attr("_native_type_variables")(key));
+}
+
+const TypeMapValue *python_type_variable_value(const PythonWiringArgumentsView &view, nb::handle key) {
+    const auto &arguments = view.arguments();
+    const TypeMapValue *value = nullptr;
+    for (const auto &descriptor : python_type_variables(key)) {
+        const auto *variable = dynamic_cast<const Variable *>(&descriptor.type());
+        if (variable == nullptr) {
+            throw nb::type_error("a wiring requirement key must be a TypeVar");
+        }
+        const auto *candidate = arguments.type_map().find(*variable);
+        if (candidate == nullptr) {
+            continue;
+        }
+        if (value != nullptr) {
+            throw nb::type_error("a wiring requirement TypeVar has multiple type mappings");
+        }
+        value = candidate;
     }
-    return *variable;
+    return value;
 }
 
 nb::object python_type_map_value(const PythonWiringArgumentsView &view, const TypeMapValue &value) {
@@ -193,7 +210,7 @@ nb::object python_requirement_item(const PythonWiringArgumentsView &view, nb::ha
         return nb::cast(TypeDescriptor{arguments.resolved_type(index)});
     }
 
-    const auto *value = arguments.type_map().find(python_type_variable(key));
+    const auto *value = python_type_variable_value(view, key);
     if (value == nullptr) {
         PyErr_SetObject(PyExc_KeyError, key.ptr());
         nb::raise_python_error();
@@ -346,6 +363,81 @@ nb::bytes python_buffer_bytes(const util::buffer &value) {
 
 using PythonParameter = std::tuple<std::string, TypeDescriptor, std::string>;
 
+class SignatureTypeSubstitutionCollector {
+  public:
+    auto collect(const Type &type) {
+        visit(type);
+        return std::tuple{std::move(schema_variables_), std::move(type_scalar_targets_),
+                          std::move(schema_variable_targets_)};
+    }
+
+  private:
+    void visit(const Type &type) {
+        if (const auto *type_scalar = type_cast<TypeScalarType>(&type)) {
+            const auto &target = type_scalar->type();
+            add_type_scalar_target(target);
+            add_schema_variable_target(target);
+            if (dynamic_cast<const TypeVariableType<ScalarType> *>(&target) != nullptr ||
+                dynamic_cast<const TypeVariableType<SchemaType> *>(&target) != nullptr) {
+                return;
+            }
+            visit(target);
+            return;
+        }
+        if (!visited_.insert(&type).second) {
+            return;
+        }
+        add_schema_variable_target(type);
+
+        if (const auto *owner = dynamic_cast<const SchemaTypeOwner *>(&type)) {
+            visit_owned_schema(owner->schema_type(), owner->schema_type_role());
+        }
+        type.for_each_child_type(this, [](void *context, const Type &child) {
+            static_cast<SignatureTypeSubstitutionCollector *>(context)->visit(child);
+        });
+    }
+
+    void visit_owned_schema(const SchemaType &schema, SchemaTypeRole role) {
+        if (const auto *variable = dynamic_cast<const TypeVariableType<SchemaType> *>(&schema)) {
+            schema_variables_.emplace_back(TypeDescriptor{*variable}, role == SchemaTypeRole::scalar);
+            add_schema_variable_target(schema);
+            return;
+        }
+
+        const auto *concrete_schema = dynamic_cast<const Schema *>(&schema);
+        if (concrete_schema == nullptr) {
+            return;
+        }
+        const auto *identity = std::get_if<TemplateSchemaIdentity>(&concrete_schema->identity());
+        if (identity == nullptr) {
+            return;
+        }
+        for (const auto *argument : identity->arguments) {
+            visit(*argument);
+        }
+    }
+
+    void add_type_scalar_target(const Type &target) {
+        if (type_scalar_targets_seen_.insert(&target).second) {
+            type_scalar_targets_.emplace_back(target);
+        }
+    }
+
+    void add_schema_variable_target(const Type &type) {
+        if (dynamic_cast<const TypeVariableType<SchemaType> *>(&type) != nullptr &&
+            schema_variable_targets_seen_.insert(&type).second) {
+            schema_variable_targets_.emplace_back(type);
+        }
+    }
+
+    std::unordered_set<const Type *> visited_;
+    std::unordered_set<const Type *> type_scalar_targets_seen_;
+    std::unordered_set<const Type *> schema_variable_targets_seen_;
+    std::vector<std::pair<TypeDescriptor, bool>> schema_variables_;
+    std::vector<TypeDescriptor> type_scalar_targets_;
+    std::vector<TypeDescriptor> schema_variable_targets_;
+};
+
 bool has_annotation_modifiers(const TypeDescriptor &argument) noexcept {
     return argument.accepts_absent_scalar() || argument.accepts_time_series_value() || argument.minimum_guarantee() ||
            argument.valid_items() || argument.context();
@@ -385,8 +477,9 @@ resolve_python_schema_template(const Schema *scalar_template, const Schema &time
         }
     }
 
-    return {scalar_template == nullptr ? nullptr : &scalar_template->resolve(type_map),
-            time_series_template.resolve(type_map)};
+    const auto resolved_type_map = type_map.with_identity_defaults();
+    return {scalar_template == nullptr ? nullptr : &scalar_template->resolve(resolved_type_map),
+            time_series_template.resolve(resolved_type_map)};
 }
 
 class PythonServiceDefinition {
@@ -1305,6 +1398,7 @@ void export_schema(nb::handle python_type, const Schema &time_series_schema, con
     if (effective_scalar_schema == nullptr && time_series_identity != nullptr && !time_series_schema.is_resolved()) {
         hgraph_package.attr("_register_native_schema_template")(python_type, time_series_identity->arguments.size());
     }
+    scalar_conversions().add_python_time_series_schema(python_type, time_series_schema);
 }
 
 void export_enum(nb::handle python_type, const EnumScalarType &type) {
@@ -1388,6 +1482,28 @@ void bind_core(nb::module_ &module) {
     module.def("_type_scalar_type", [](const TypeDescriptor &value) {
         return TypeDescriptor{type_of(value.type())};
     });
+    module.def("_signature_type_variables", [](const TypeDescriptor &value) {
+        return SignatureTypeSubstitutionCollector{}.collect(value.type());
+    });
+    module.def("_resolve_types", [](const std::vector<TypeDescriptor> &values,
+                                    const std::vector<std::pair<TypeDescriptor, TypeDescriptor>> &substitutions) {
+        auto type_map = TypeMap{};
+        for (const auto &[source, target] : substitutions) {
+            const auto *variable = dynamic_cast<const Variable *>(&source.type());
+            if (variable == nullptr) {
+                throw std::invalid_argument{"a type substitution source must be a type variable"};
+            }
+            type_map.set(*variable, &target.type());
+        }
+
+        auto mappings = type_map.with_identity_defaults();
+        auto result = std::vector<TypeDescriptor>{};
+        result.reserve(values.size());
+        for (const auto &value : values) {
+            result.emplace_back(value.with_type(value.type().resolve(mappings)));
+        }
+        return result;
+    });
     module.def("_scalar_variable_type", [](std::string name, const std::vector<TypeDescriptor> &alternatives) {
         auto scalar_alternatives = std::vector<const ScalarType *>{};
         scalar_alternatives.reserve(alternatives.size());
@@ -1425,7 +1541,8 @@ void bind_core(nb::module_ &module) {
             std::make_unique<TypeVariableType<TimeSeriesType>>(util::symbol{name}, std::move(time_series_alternatives)));
         return TypeDescriptor{variable};
     });
-    module.def("_schema_variable_type", [](std::string name, const std::vector<TypeDescriptor> &alternatives) {
+    module.def("_schema_variable_type", [](std::string name, const std::vector<TypeDescriptor> &alternatives,
+                                           std::optional<TypeDescriptor> role_identity) {
         auto schema_alternatives = std::vector<const SchemaType *>{};
         schema_alternatives.reserve(alternatives.size());
         for (const auto &alternative : alternatives) {
@@ -1435,10 +1552,26 @@ void bind_core(nb::module_ &module) {
             }
             schema_alternatives.push_back(schema);
         }
-        const auto &variable = TypeRegistry::instance().register_owned(
-            std::make_unique<TypeVariableType<SchemaType>>(util::symbol{name}, std::move(schema_alternatives)));
-        return TypeDescriptor{variable};
-    });
+        auto variable = std::unique_ptr<TypeVariableType<SchemaType>>{};
+        if (role_identity) {
+            const auto &identity_type = role_identity->type();
+            if (const auto *identity = dynamic_cast<const TypeVariableType<SchemaType> *>(&identity_type)) {
+                variable = std::make_unique<TypeVariableType<SchemaType>>(
+                    util::symbol{name}, std::move(schema_alternatives),
+                    std::vector<TypeVariableType<SchemaType>::Constraint>{}, *identity);
+            } else if (const auto *identity = dynamic_cast<const TypeVariableType<ScalarType> *>(&identity_type)) {
+                variable = std::make_unique<TypeVariableType<SchemaType>>(
+                    util::symbol{name}, std::move(schema_alternatives),
+                    std::vector<TypeVariableType<SchemaType>::Constraint>{}, *identity);
+            } else {
+                throw std::invalid_argument{"a schema role identity requires a scalar or schema TypeVar"};
+            }
+        } else {
+            variable = std::make_unique<TypeVariableType<SchemaType>>(util::symbol{name}, std::move(schema_alternatives));
+        }
+        const auto &registered = TypeRegistry::instance().register_owned(std::move(variable));
+        return TypeDescriptor{registered};
+    }, nb::arg("name"), nb::arg("alternatives"), nb::arg("role_identity") = nb::none());
     module.def("_dict_scalar_type", [](const TypeDescriptor &key_value, const TypeDescriptor &mapped_value) {
         const auto *key = type_cast<ScalarType>(&key_value.type());
         const auto *mapped = type_cast<ScalarType>(&mapped_value.type());
@@ -1680,6 +1813,13 @@ void bind_core(nb::module_ &module) {
             throw std::invalid_argument{"Bundle[...] requires a schema declaration"};
         }
         return TypeDescriptor{scalar_conversions().add_python_schema(python_type, *schema)};
+    });
+    module.def("_register_python_time_series_schema", [](nb::handle python_type, const TypeDescriptor &schema_type) {
+        const auto *schema = schema_type.schema();
+        if (schema == nullptr) {
+            throw std::invalid_argument{"a Python time-series schema requires a schema declaration"};
+        }
+        scalar_conversions().add_python_time_series_schema(python_type, *schema);
     });
     module.def("_register_python_dataclass_schema", [](const TypeDescriptor &python_type,
                                                         const TypeDescriptor &schema_type) {
@@ -2363,7 +2503,7 @@ void bind_core(nb::module_ &module) {
                     return false;
                 }
             }
-            return arguments.type_map().find(python_type_variable(key)) != nullptr;
+            return python_type_variable_value(view, key) != nullptr;
         });
     module.def("_wiring_point_type", [](const PythonWiringPoint &point) { return TypeDescriptor{point.type()}; });
     nb::class_<PythonWiringPoint>(module, "WiringPoint")

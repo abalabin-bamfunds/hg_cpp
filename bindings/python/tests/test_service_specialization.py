@@ -295,6 +295,35 @@ def test_service_specialization_checks_arity_bounds_and_legacy_typevars():
         legacy[int]
 
 
+def test_service_specialization_shares_unbounded_schema_type_arguments_with_tsb_inputs():
+    @hg.schema
+    class Quote:
+        value: int
+
+    @hg.schema
+    class Trade:
+        value: int
+
+    @hg.service
+    def lookup[SCHEMA](schema_type: type[SCHEMA], value: hg.TSB[SCHEMA]) -> hg.TS[int]:
+        pass
+
+    @hg.graph
+    def matching(value: hg.TSB[Quote]) -> hg.TS[int]:
+        return lookup[Quote](Quote, value)
+
+    @hg.graph
+    def conflicting(value: hg.TSB[Quote]) -> hg.TS[int]:
+        return lookup[Quote](Trade, value)
+
+    catalogue = hg.ServiceCatalogue()
+    with pytest.raises(RuntimeError, match="no matching implementation"):
+        hg.run_graph(matching, [{"value": 1}], catalogue=catalogue)
+
+    with pytest.raises(RuntimeError, match="generic type.*parameter 'schema_type'"):
+        hg.run_graph(conflicting, [{"value": 1}], catalogue=catalogue)
+
+
 def test_native_service_can_be_specialized_after_export():
     from hgraph._hg_test_extension import export_native_generic_service
 

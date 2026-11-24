@@ -5,13 +5,16 @@
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/graph/wiring_parameter.hpp>
+#include <hg/graph/graph_argument.hpp>
 #include <hg/node.hpp>
+#include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/schema.hpp>
 #include <hg/type/signature.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
+#include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/type_resolution_error.hpp>
@@ -43,6 +46,26 @@
 using namespace hg;
 
 namespace {
+
+template <template <typename, auto...> typename Field>
+using SIGNATURE_SCHEMA = BundleSchemaVariableDeclaration<"SIGNATURE_SCHEMA", Field>;
+
+class ChildTypeExtension final : public ScalarType {
+  public:
+    VISITOR_SUPPORT()
+
+    bool is_resolved() const noexcept override { return true; }
+    const Type &resolve(const TypeMap &) const override { return *this; }
+    void add_child(const Type &type) { children_.push_back(&type); }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        for (const auto *child : children_) {
+            visitor(context, *child);
+        }
+    }
+
+  private:
+    std::vector<const Type *> children_;
+};
 
 static_assert(std::derived_from<GenericTimeSeriesValueType, TimeSeriesValueType>);
 static_assert(
@@ -1093,4 +1116,195 @@ TEST_CASE("set items and dictionary keys require hashing", "[type_system][scalar
 
     CHECK_THROWS_AS(set_scalar_type(opaque), std::invalid_argument);
     CHECK_THROWS_AS(dict_scalar_type(opaque, int64_type()), std::invalid_argument);
+}
+
+TEST_CASE("a signature cannot use one schema variable in scalar and time-series schema roles",
+          "[type_system][feature:type-system][schema]") {
+    const auto &schema_variable = schema_type<SIGNATURE_SCHEMA>::type();
+    const auto &scalar_bundle = hierarchical_scalar_type(schema_variable);
+    const auto &time_series_bundle = generic_time_series_bundle_type(
+        schema_variable, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+
+    CHECK_THROWS_AS((Signature{util::symbol{"mixed_schema_roles"},
+                               {{util::symbol{"scalar"}, &scalar_bundle}}, time_series_bundle}),
+                    std::invalid_argument);
+
+    const auto &scalar_list = list_scalar_type(scalar_bundle);
+    CHECK_THROWS_AS((Signature{util::symbol{"nested_mixed_schema_roles"},
+                               {{util::symbol{"scalar"}, &scalar_list}}, time_series_bundle}),
+                    std::invalid_argument);
+
+    const auto scalar_signature = Signature{util::symbol{"scalar_schema_only"},
+                                            {{util::symbol{"scalar"}, &scalar_bundle}}, TS<i64>::type()};
+    const auto time_series_signature = Signature{util::symbol{"time_series_schema_only"},
+                                                 {{util::symbol{"series"}, &time_series_bundle}}, TS<i64>::type()};
+    CHECK(scalar_signature.parameter_count() == 1);
+    CHECK(time_series_signature.parameter_count() == 1);
+}
+
+TEST_CASE("schema role validation follows extension children and nested graph signatures",
+          "[type_system][feature:type-system][schema]") {
+    const auto &schema_variable = schema_type<SIGNATURE_SCHEMA>::type();
+    const auto &scalar_bundle = hierarchical_scalar_type(schema_variable);
+    const auto &time_series_bundle = generic_time_series_bundle_type(
+        schema_variable, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+
+    auto extension = ChildTypeExtension{};
+    extension.add_child(scalar_bundle);
+    extension.add_child(extension);
+    CHECK_THROWS_AS((Signature{util::symbol{"extension_child_schema_role"},
+                               {{util::symbol{"extension"}, &extension}}, time_series_bundle}),
+                    std::invalid_argument);
+
+    const std::array<const Type *, 1> nested_parameters{&time_series_bundle};
+    const auto &nested_graph = graph_argument_type(nested_parameters, &TS<i64>::type());
+    CHECK_THROWS_AS((Signature{util::symbol{"nested_graph_schema_role"},
+                               {{util::symbol{"graph"}, &nested_graph},
+                                {util::symbol{"scalar"}, &scalar_bundle}},
+                               TS<i64>::type()}),
+                    std::invalid_argument);
+
+    const auto &graph_with_nested_output =
+        graph_argument_type(std::span<const Type *const>{}, &time_series_bundle);
+    CHECK_THROWS_AS((Signature{util::symbol{"nested_graph_output_schema_role"},
+                               {{util::symbol{"graph"}, &graph_with_nested_output},
+                                {util::symbol{"scalar"}, &scalar_bundle}},
+                               TS<i64>::type()}),
+                    std::invalid_argument);
+
+    const auto &bounded_series = TypeRegistry::instance().register_owned(
+        std::make_unique<TypeVariableType<TimeSeriesType>>(
+            util::symbol{"SERIES"}, std::vector<const TimeSeriesType *>{&time_series_bundle}));
+    CHECK_THROWS_AS((Signature{util::symbol{"type_variable_bound_schema_role"},
+                               {{util::symbol{"scalar"}, &scalar_bundle},
+                                {util::symbol{"series"}, &bounded_series}},
+                               TS<i64>::type()}),
+                    std::invalid_argument);
+}
+
+TEST_CASE("schema arguments do not inherit their containing bundle's role",
+          "[type_system][feature:type-system][schema]") {
+    const auto &schema_variable = schema_type<SIGNATURE_SCHEMA>::type();
+    const auto &scalar_bundle = hierarchical_scalar_type(schema_variable);
+    const auto &time_series_bundle = generic_time_series_bundle_type(
+        schema_variable, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+
+    const auto template_identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&schema_variable}};
+    const auto no_fields = std::array<SchemaField, 0>{};
+    const auto &generic_schema = schema(util::symbol{"SchemaTypeArgument"}, template_identity, nullptr, no_fields);
+    const auto &bundle_of_generic_schema =
+        generic_time_series_bundle_type(generic_schema, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    const auto schema_argument_only = Signature{util::symbol{"schema_argument_has_no_role"},
+                                                {{util::symbol{"scalar"}, &scalar_bundle}},
+                                                bundle_of_generic_schema};
+    CHECK(schema_argument_only.parameter_count() == 1);
+
+    const auto &nested_scalar_value = generic_time_series_value_type(
+        scalar_bundle, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    const auto nested_fields = std::array{SchemaField{util::symbol{"value"}, &nested_scalar_value}};
+    const auto &outer_schema = schema(util::symbol{"OuterTimeSeriesSchema"}, new_runtime_schema_id(), nullptr,
+                                      nested_fields);
+    const auto &outer_time_series_bundle = generic_time_series_bundle_type(
+        outer_schema, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    CHECK_THROWS_AS((Signature{util::symbol{"nested_owner_roles"},
+                               {{util::symbol{"outer"}, &outer_time_series_bundle}}, time_series_bundle}),
+                    std::invalid_argument);
+}
+
+TEST_CASE("schema role identity is independent of variable names and can be shared by projections",
+          "[type_system][feature:type-system][schema]") {
+    const auto make_schema_variable = [](util::symbol name,
+                                        const TypeVariableType<SchemaType> *schema_role_identity = nullptr)
+        -> const TypeVariableType<SchemaType> & {
+        if (schema_role_identity == nullptr) {
+            return TypeRegistry::instance().register_owned(std::make_unique<TypeVariableType<SchemaType>>(name));
+        }
+        return TypeRegistry::instance().register_owned(std::make_unique<TypeVariableType<SchemaType>>(
+            name, std::vector<const SchemaType *>{}, std::vector<TypeVariableType<SchemaType>::Constraint>{},
+            *schema_role_identity));
+    };
+
+    const auto &role_root = make_schema_variable(util::symbol{"shared_identity"});
+    const auto &scalar_projection = make_schema_variable(util::symbol{"scalar_projection"}, &role_root);
+    const auto &time_series_projection = make_schema_variable(util::symbol{"time_series_projection"}, &role_root);
+    CHECK(&scalar_projection.schema_role_identity() == &time_series_projection.schema_role_identity());
+
+    auto type_map = TypeMap{};
+    scalar_projection.map_to_self(type_map);
+    CHECK(type_map.find(scalar_projection) != nullptr);
+    CHECK(type_map.find(time_series_projection) == nullptr);
+
+    const auto &scalar_bundle = hierarchical_scalar_type(scalar_projection);
+    const auto &time_series_bundle = generic_time_series_bundle_type(
+        time_series_projection, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    CHECK_THROWS_AS((Signature{util::symbol{"shared_schema_identity"},
+                               {{util::symbol{"scalar"}, &scalar_bundle}}, time_series_bundle}),
+                    std::invalid_argument);
+
+    const auto &same_named_variable = make_schema_variable(util::symbol{"SCHEMA"});
+    const auto &other_named_variable = make_schema_variable(util::symbol{"SCHEMA"});
+    const auto &other_scalar_bundle = hierarchical_scalar_type(same_named_variable);
+    const auto &other_time_series_bundle = generic_time_series_bundle_type(
+        other_named_variable, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    const auto separate_identities = Signature{util::symbol{"same_name_different_identity"},
+                                               {{util::symbol{"scalar"}, &other_scalar_bundle}},
+                                               other_time_series_bundle};
+    CHECK(separate_identities.parameter_count() == 1);
+}
+
+TEST_CASE("schema projection chains preserve the ordinary scalar variable identity",
+          "[type_system][feature:type-system][schema]") {
+    const auto &scalar_variable = TypeRegistry::instance().register_owned(
+        std::make_unique<TypeVariableType<ScalarType>>(util::symbol{"VALUE"}));
+    const auto &first_projection = TypeRegistry::instance().register_owned(
+        std::make_unique<TypeVariableType<SchemaType>>(
+            util::symbol{"VALUE_SCALAR_SCHEMA"}, std::vector<const SchemaType *>{},
+            std::vector<TypeVariableType<SchemaType>::Constraint>{}, scalar_variable));
+    const auto &second_projection = TypeRegistry::instance().register_owned(
+        std::make_unique<TypeVariableType<SchemaType>>(
+            util::symbol{"VALUE_TIME_SERIES_SCHEMA"}, std::vector<const SchemaType *>{},
+            std::vector<TypeVariableType<SchemaType>::Constraint>{}, first_projection));
+
+    CHECK(&first_projection.schema_role_identity() == &scalar_variable);
+    CHECK(&second_projection.schema_role_identity() == &scalar_variable);
+
+    auto type_map = TypeMap{};
+    scalar_variable.map_to_self(type_map);
+    first_projection.map_to_self(type_map);
+    CHECK(type_map.find(scalar_variable) != nullptr);
+    CHECK(type_map.find(first_projection) != nullptr);
+
+    const auto &scalar_value = generic_time_series_value_type(
+        scalar_variable, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    const auto &time_series_bundle = generic_time_series_bundle_type(
+        second_projection, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    CHECK_THROWS_AS((Signature{util::symbol{"ordinary_scalar_first"},
+                               {{util::symbol{"value"}, &scalar_value},
+                                {util::symbol{"series"}, &time_series_bundle}},
+                               TS<i64>::type()}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS((Signature{util::symbol{"schema_first"},
+                               {{util::symbol{"series"}, &time_series_bundle},
+                                {util::symbol{"value"}, &scalar_value}},
+                               TS<i64>::type()}),
+                    std::invalid_argument);
+}
+
+TEST_CASE("inferred and added signature outputs participate in schema role validation",
+          "[type_system][feature:type-system][schema]") {
+    using OUTPUT = TimeSeriesVariable<"SCHEMA_ROLE_OUTPUT">;
+    const auto &schema_variable = schema_type<SIGNATURE_SCHEMA>::type();
+    const auto &scalar_bundle = hierarchical_scalar_type(schema_variable);
+    const auto &time_series_bundle = generic_time_series_bundle_type(
+        schema_variable, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+
+    const auto &inferred_output = details::time_series_variable_instance<OUTPUT>();
+    const auto inferred_signature = Signature{util::symbol{"inferred_schema_role"},
+                                              {{util::symbol{"scalar"}, &scalar_bundle}}, inferred_output};
+    auto type_map = TypeMap{};
+    CHECK_THROWS_AS(inferred_signature.complete_inferred_output(type_map, time_series_bundle), TypeResolutionError);
+
+    const auto scalar_signature = Signature{util::symbol{"added_schema_role"},
+                                            {{util::symbol{"scalar"}, &scalar_bundle}}, TS<i64>::type()};
+    CHECK_THROWS_AS(scalar_signature.with_output(time_series_bundle), std::invalid_argument);
 }

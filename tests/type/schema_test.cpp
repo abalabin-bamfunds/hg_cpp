@@ -19,6 +19,7 @@
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/type/type_resolution_error.hpp>
+#include <hg/type/type_variable.hpp>
 #include <hg/time_series/tsb/schema_field.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/type_registry.hpp>
@@ -205,6 +206,45 @@ TEST_CASE("runtime schema identities and field metadata key canonical descriptor
         SchemaField{util::symbol{"ask"}, &double_type()},
     };
     CHECK(&hg::schema(util::symbol{"Quote"}, identity, nullptr, different_type_fields) != &canonical);
+}
+
+TEST_CASE("schema bounds match derived schemas by compatible fields",
+          "[feature:type-system][schema:named][inheritance]") {
+    const auto base_identity = new_runtime_schema_id();
+    const auto base_fields = std::array{SchemaField{util::symbol{"value"}, &TS<i64>::type()}};
+    const auto &base = hg::schema(util::symbol{"Base"}, base_identity, nullptr, base_fields);
+    const auto derived_fields = std::array{SchemaField{util::symbol{"extra"}, &int64_type()}};
+    const auto &derived = hg::schema(util::symbol{"Derived"}, new_runtime_schema_id(), &base, derived_fields);
+    const auto variable = TypeVariableType<SchemaType>{util::symbol{"SCHEMA"}, {&base}};
+
+    auto type_map = TypeMap{};
+    REQUIRE(variable.match(derived, type_map));
+    CHECK(std::get<const Type *>(*type_map.find(variable)) == &derived);
+
+    const auto projection_identity = new_runtime_schema_id();
+    const auto scalar_fields = std::array{SchemaField{util::symbol{"value"}, &int64_type()}};
+    const auto &scalar_base = hg::schema(util::symbol{"Projection"}, projection_identity, nullptr, scalar_fields);
+    const auto series_fields = std::array{SchemaField{util::symbol{"value"}, &TS<i64>::type()}};
+    const auto &series_base = hg::schema(util::symbol{"Projection"}, projection_identity, nullptr, series_fields);
+    const auto &series_derived = hg::schema(util::symbol{"SeriesDerived"}, new_runtime_schema_id(), &series_base,
+                                            derived_fields);
+    const auto scalar_variable = TypeVariableType<SchemaType>{util::symbol{"SCHEMA"}, {&scalar_base}};
+
+    auto projection_type_map = TypeMap{};
+    CHECK_FALSE(scalar_variable.match(series_derived, projection_type_map));
+
+    const auto guarantee_identity = new_runtime_schema_id();
+    const auto final_fields = std::array{
+        SchemaField{util::symbol{"value"}, &TS<i64, TimeSeriesGuarantee::final>::type()}};
+    const auto &final_base = hg::schema(util::symbol{"Guaranteed"}, guarantee_identity, nullptr, final_fields);
+    const auto ordinary_fields = std::array{SchemaField{util::symbol{"value"}, &TS<i64>::type()}};
+    const auto &ordinary_base = hg::schema(util::symbol{"Guaranteed"}, guarantee_identity, nullptr, ordinary_fields);
+    const auto &ordinary_derived = hg::schema(util::symbol{"OrdinaryDerived"}, new_runtime_schema_id(),
+                                              &ordinary_base, derived_fields);
+    const auto final_variable = TypeVariableType<SchemaType>{util::symbol{"SCHEMA"}, {&final_base}};
+
+    auto guarantee_type_map = TypeMap{};
+    CHECK_FALSE(final_variable.match(ordinary_derived, guarantee_type_map));
 }
 
 TEST_CASE("schema canonicalization binds one qualified declaration name",

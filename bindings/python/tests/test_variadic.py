@@ -1,4 +1,5 @@
 import inspect
+from typing import TypeVar
 
 import pytest
 
@@ -169,10 +170,13 @@ def test_node_receives_materialized_variadic_collections():
 
 
 def test_positional_and_named_tsb_packs_resolve_independently():
+    POSITIONAL_SCHEMA = TypeVar("POSITIONAL_SCHEMA")
+    NAMED_SCHEMA = TypeVar("NAMED_SCHEMA")
+
     @hg.compute_node
     def total(
-        *positional: hg.TSB[hg.TS_SCHEMA],
-        **named: hg.TSB[hg.TS_SCHEMA],
+        *positional: hg.TSB[POSITIONAL_SCHEMA],
+        **named: hg.TSB[NAMED_SCHEMA],
     ) -> hg.TS[int]:
         return sum(positional.value.values()) + sum(named.value.values())
 
@@ -216,17 +220,20 @@ def test_variadic_tsb_can_be_forwarded_through_a_nested_graph():
 
 
 def test_positional_and_named_tsb_packs_can_be_forwarded_together():
+    POSITIONAL_SCHEMA = TypeVar("POSITIONAL_SCHEMA")
+    NAMED_SCHEMA = TypeVar("NAMED_SCHEMA")
+
     @hg.compute_node
     def total(
-        *inputs: hg.TSB[hg.TS_SCHEMA],
-        **options: hg.TSB[hg.TS_SCHEMA],
+        *inputs: hg.TSB[POSITIONAL_SCHEMA],
+        **options: hg.TSB[NAMED_SCHEMA],
     ) -> hg.TS[int]:
         return sum(inputs.value.values()) + sum(options.value.values())
 
     @hg.graph
     def forward(
-        *inputs: hg.TSB[hg.TS_SCHEMA],
-        **options: hg.TSB[hg.TS_SCHEMA],
+        *inputs: hg.TSB[POSITIONAL_SCHEMA],
+        **options: hg.TSB[NAMED_SCHEMA],
     ) -> hg.TS[int]:
         return total(inputs=inputs, options=options)
 
@@ -235,6 +242,30 @@ def test_positional_and_named_tsb_packs_can_be_forwarded_together():
         return forward(value, 2, bonus=3)
 
     assert hg.run_graph(graph, [1, 4]) == [6, 9]
+
+
+def test_repeated_ts_schema_in_distinct_variadic_packs_requires_the_same_schema():
+    @hg.schema
+    class Left:
+        value: int
+
+    @hg.schema
+    class Right:
+        label: str
+
+    @hg.compute_node
+    def total(
+        *positional: hg.TSB[hg.TS_SCHEMA],
+        **named: hg.TSB[hg.TS_SCHEMA],
+    ) -> hg.TS[int]:
+        return 0
+
+    @hg.graph
+    def graph(left: hg.TSB[Left], right: hg.TSB[Right]) -> hg.TS[int]:
+        return total(left, right=right)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(graph, [{"value": 1}], [{"label": "x"}])
 
 
 def test_exact_pack_name_accepts_a_prebuilt_tsb():

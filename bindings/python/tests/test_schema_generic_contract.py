@@ -386,6 +386,38 @@ def test_constrained_schema_type_variable_resolves_inside_generic_schema():
     ) == ["A"]
 
 
+def test_bounded_schema_type_variable_fills_a_schema_bounded_schema_parameter():
+    @hg.schema
+    class Quote:
+        value: hg.TS[int]
+
+    SCHEMA = TypeVar("SCHEMA", bound=Quote)
+
+    @hg.schema
+    class Wrapper(Generic[SCHEMA]):
+        item: hg.TSB[SCHEMA]
+
+    UNBOUNDED = TypeVar("UNBOUNDED")
+
+    @hg.graph
+    def identity(value: hg.TSB[Wrapper[SCHEMA]]) -> hg.TSB[Wrapper[SCHEMA]]:
+        return value
+
+    @hg.graph
+    def concrete(value: hg.TSB[Wrapper[Quote]]) -> hg.TSB[Wrapper[Quote]]:
+        return identity(value)
+
+    with pytest.raises((TypeError, ValueError)):
+        @hg.graph
+        def unbounded(value: hg.TSB[Wrapper[UNBOUNDED]]) -> hg.TSB[Wrapper[UNBOUNDED]]:
+            return value
+
+    assert hg.run_graph(concrete, [{"item": {"value": 3}}, {"item": {"value": 8}}]) == [
+        {"item": {"value": 3}},
+        {"item": {"value": 8}},
+    ]
+
+
 def test_type_variable_bound_to_bundle_does_not_accept_a_scalar_time_series():
     BUNDLE = TypeVar("BUNDLE", bound=hg.TSB[hg.TS_SCHEMA])
 

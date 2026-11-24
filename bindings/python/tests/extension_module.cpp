@@ -275,6 +275,10 @@ template <template <typename, auto...> typename Field> struct NativePairSchema {
     Field<hg::i64> value;
 };
 
+template <template <typename, auto...> typename Field> struct NativeDuplicateTsbSchema {
+    Field<hg::i64> value;
+};
+
 template <template <typename, auto...> typename Field, typename PAYLOAD> struct NativeGenericTsbSchema {
     Field<hg::TS<PAYLOAD>> payload;
     Field<hg::TS<hg::i64>> value;
@@ -294,6 +298,10 @@ const hg::Schema &native_pair_scalar_schema() {
 
 const hg::Schema &native_pair_time_series_schema() {
     return static_cast<const hg::TimeSeriesBundleType &>(hg::TSB<NativePairSchema>::type()).schema();
+}
+
+const hg::Schema &native_duplicate_tsb_time_series_schema() {
+    return static_cast<const hg::TimeSeriesBundleType &>(hg::TSB<NativeDuplicateTsbSchema>::type()).schema();
 }
 
 const hg::Schema &native_generic_tsb_time_series_schema() {
@@ -800,6 +808,9 @@ NB_MODULE(_hg_test_extension, module) {
     });
     module.def("export_native_tsb_schema", [](nanobind::handle python_type) {
         hg::python::export_schema(python_type, native_pair_time_series_schema());
+    });
+    module.def("export_duplicate_native_tsb_schema", [](nanobind::handle python_type) {
+        hg::python::export_schema(python_type, native_duplicate_tsb_time_series_schema());
     });
     module.def("export_native_generic_tsb_schema", [](nanobind::handle python_type) {
         hg::python::export_schema(python_type, native_generic_tsb_time_series_schema());

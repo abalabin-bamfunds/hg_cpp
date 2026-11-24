@@ -118,6 +118,11 @@ class PythonObjectScalarType final : public ScalarType {
     bool supports_value_covariance() const noexcept override { return true; }
     bool supports_equality() const noexcept override { return true; }
     bool supports_hash() const noexcept override { return hashable_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        for (const auto *argument : template_arguments_) {
+            visitor(context, *argument);
+        }
+    }
 
     bool accepts_type(const ScalarType &supplied) const noexcept {
         if (&supplied == this) {
@@ -1504,6 +1509,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
     std::unordered_map<const ScalarType *, Object> python_generic_type_annotations;
     std::unordered_map<const Type *, Object> python_type_annotations;
     std::unordered_map<const ScalarType *, PythonSchemaClass> python_schemas;
+    std::unordered_map<const Schema *, Object> python_time_series_schemas;
     std::unordered_map<const Schema *, PythonSchemaMetadata> python_schema_fields;
     std::unordered_map<std::uint64_t, PythonSchemaTemplate> python_schema_templates;
     Object symbol_python_type;
@@ -1524,6 +1530,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
         auto python_type_by_scalar_type = std::exchange(this->python_type_by_scalar_type, {});
         auto python_generic_type_annotations = std::exchange(this->python_generic_type_annotations, {});
         auto python_schemas = std::exchange(this->python_schemas, {});
+        auto python_time_series_schemas = std::exchange(this->python_time_series_schemas, {});
         auto python_schema_fields = std::exchange(this->python_schema_fields, {});
         auto python_schema_templates = std::exchange(this->python_schema_templates, {});
         auto symbol_python_type = std::exchange(this->symbol_python_type, {});
@@ -1838,6 +1845,18 @@ const ScalarType &PythonScalarConversions::add_python_schema(nanobind::handle py
     impl_->python_types.emplace(type_key, Impl::PythonType{Object{python_type}, &scalar_type, true});
     impl_->python_schemas.emplace(&scalar_type, Impl::PythonSchemaClass{Object{python_type}, frozen_dataclass});
     return scalar_type;
+}
+
+void PythonScalarConversions::add_python_time_series_schema(nanobind::handle python_type,
+                                                            const hg::Schema &schema) {
+    if (!PyType_Check(python_type.ptr())) {
+        throw std::invalid_argument{"a Python time-series schema registration requires a Python type"};
+    }
+    if (!schema.is_resolved()) {
+        return;
+    }
+
+    impl_->python_time_series_schemas.try_emplace(&schema, Object{python_type});
 }
 
 const ScalarType &PythonScalarConversions::add_python_enum(nanobind::handle python_type) {
@@ -2164,43 +2183,62 @@ void PythonScalarConversions::add_python_schema_template(nanobind::handle python
 }
 
 nanobind::object PythonScalarConversions::python_schema_class(const hg::Schema &schema) const {
-    if (!schema.is_resolved() || std::ranges::any_of(schema.fields(), [](const auto &field) {
-            return type_cast<ScalarType>(field.type) == nullptr;
-        })) {
+    if (!schema.is_resolved()) {
         return {};
     }
 
-    const auto &scalar_type = hierarchical_scalar_type(schema);
-    if (const auto found = impl_->python_schemas.find(&scalar_type); found != impl_->python_schemas.end()) {
-        return nanobind::borrow<nanobind::object>(found->second.python_type.get());
+    if (const auto found = impl_->python_time_series_schemas.find(&schema);
+        found != impl_->python_time_series_schemas.end()) {
+        return nanobind::borrow<nanobind::object>(found->second.get());
     }
 
     const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&schema.identity());
     const auto *declaration_id = template_identity == nullptr
                                      ? nullptr
                                      : std::get_if<RuntimeSchemaId>(&template_identity->primary);
-    if (declaration_id == nullptr) {
-        return {};
-    }
-    const auto family = impl_->python_schema_templates.find(declaration_id->value());
-    if (family == impl_->python_schema_templates.end()) {
-        return {};
+    const auto family = declaration_id == nullptr
+                            ? impl_->python_schema_templates.end()
+                            : impl_->python_schema_templates.find(declaration_id->value());
+    if (family != impl_->python_schema_templates.end()) {
+        auto scalar_type_map = TypeMap{};
+        const auto scalar_match = family->second.scalar_schema->match(schema, scalar_type_map);
+        auto time_series_type_map = TypeMap{};
+        const auto time_series_match = family->second.time_series_schema->match(schema, time_series_type_map);
+        if (!scalar_match && !time_series_match) {
+            return {};
+        }
+
+        auto matching_type_map = std::optional<TypeMap>{};
+        if (time_series_match && &family->second.time_series_schema->resolve(time_series_type_map) == &schema) {
+            matching_type_map.emplace(std::move(time_series_type_map));
+        } else if (scalar_match && &family->second.scalar_schema->resolve(scalar_type_map) == &schema) {
+            matching_type_map.emplace(std::move(scalar_type_map));
+        } else {
+            return {};
+        }
+
+        const auto &resolved_scalar_schema = family->second.scalar_schema->resolve(*matching_type_map);
+        const auto &time_series_schema = family->second.time_series_schema->resolve(*matching_type_map);
+        if (!resolved_scalar_schema.is_resolved() || !time_series_schema.is_resolved()) {
+            return {};
+        }
+
+        const auto hgraph = nanobind::module_::import_("hgraph");
+        return hgraph.attr("_make_schema_specialization")(
+            nanobind::borrow<nanobind::object>(family->second.python_type.get()),
+            TypeDescriptor{resolved_scalar_schema}, TypeDescriptor{time_series_schema});
     }
 
-    auto type_map = TypeMap{};
-    if (!family->second.scalar_schema->match(schema, type_map)) {
-        throw std::logic_error{"a resolved Python schema does not match its generic declaration"};
+    if (std::ranges::any_of(schema.fields(), [](const auto &field) {
+            return type_cast<ScalarType>(field.type) == nullptr;
+        })) {
+        return {};
     }
-    const auto &time_series_schema = family->second.time_series_schema->resolve(type_map);
-    if (!time_series_schema.is_resolved()) {
-        throw std::logic_error{"a resolved Python schema has an unresolved time-series projection"};
+    const auto &scalar_type = hierarchical_scalar_type(schema);
+    if (const auto found = impl_->python_schemas.find(&scalar_type); found != impl_->python_schemas.end()) {
+        return nanobind::borrow<nanobind::object>(found->second.python_type.get());
     }
-
-    const auto hgraph = nanobind::module_::import_("hgraph");
-    auto specialized = hgraph.attr("_make_schema_specialization")(
-        nanobind::borrow<nanobind::object>(family->second.python_type.get()), TypeDescriptor{schema},
-        TypeDescriptor{time_series_schema});
-    return specialized;
+    return {};
 }
 
 nanobind::object PythonScalarConversions::python_object_class(const ScalarType &type) const {
@@ -2338,7 +2376,11 @@ nanobind::object PythonScalarConversions::python_type_annotation(const Type &typ
         if (const auto *hierarchical = type_cast<HierarchicalScalarType>(scalar_type)) {
             const auto *schema = dynamic_cast<const Schema *>(&hierarchical->schema_type());
             if (schema != nullptr) {
-                return remember(python_schema_class(*schema));
+                auto annotation = python_schema_class(*schema);
+                if (!annotation) {
+                    throw std::invalid_argument{"a native schema has no registered Python class"};
+                }
+                return remember(std::move(annotation));
             }
         }
 
@@ -2391,7 +2433,11 @@ nanobind::object PythonScalarConversions::python_type_annotation(const Type &typ
         return remember(std::move(annotation));
     }
     if (const auto *schema = dynamic_cast<const Schema *>(&resolved_type)) {
-        return remember(python_schema_class(*schema));
+        auto annotation = python_schema_class(*schema);
+        if (!annotation) {
+            throw std::invalid_argument{"a native schema has no registered Python class"};
+        }
+        return remember(std::move(annotation));
     }
     throw std::invalid_argument{"a native type has no Python annotation representation"};
 }

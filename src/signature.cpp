@@ -115,6 +115,122 @@ const TypeMapValue *resolve_missing_mapping(void *context, TypeMap &type_map, co
     }
 }
 
+struct SchemaRoleUse {
+    bool ordinary_scalar{};
+    bool schema_type{};
+    bool scalar_schema{};
+    bool time_series_schema{};
+};
+
+enum class SchemaRoleConflictKind { scalar_type_and_schema, scalar_schema_and_time_series_schema };
+
+struct SchemaRoleConflict {
+    const Variable *variable;
+    SchemaRoleConflictKind kind;
+};
+
+class SchemaRoleChecker {
+  public:
+    void visit(const Type &type) {
+        if (const auto *type_scalar = type_cast<TypeScalarType>(&type)) {
+            const auto &target = type_scalar->type();
+            if (dynamic_cast<const TypeVariableType<ScalarType> *>(&target) != nullptr ||
+                dynamic_cast<const TypeVariableType<SchemaType> *>(&target) != nullptr) {
+                return;
+            }
+            visit(target);
+            return;
+        }
+
+        if (const auto *variable = dynamic_cast<const TypeVariableType<ScalarType> *>(&type)) {
+            auto &use = uses_[variable];
+            use.ordinary_scalar = true;
+            if (use.schema_type || use.scalar_schema || use.time_series_schema) {
+                conflict_ = SchemaRoleConflict{variable, SchemaRoleConflictKind::scalar_type_and_schema};
+                return;
+            }
+        }
+        if (const auto *variable = dynamic_cast<const TypeVariableType<SchemaType> *>(&type)) {
+            const auto &identity = variable->schema_role_identity();
+            auto &use = uses_[&identity];
+            use.schema_type = true;
+            if (use.ordinary_scalar) {
+                conflict_ = SchemaRoleConflict{&identity, SchemaRoleConflictKind::scalar_type_and_schema};
+                return;
+            }
+        }
+        if (const auto *owner = dynamic_cast<const SchemaTypeOwner *>(&type)) {
+            visit_owned_schema(owner->schema_type(), owner->schema_type_role());
+        }
+        if (conflict_ || !visited_.insert(&type).second) {
+            return;
+        }
+
+        type.for_each_child_type(this, [](void *context, const Type &child) {
+            static_cast<SchemaRoleChecker *>(context)->visit(child);
+        });
+    }
+
+    std::optional<SchemaRoleConflict> conflict() const noexcept { return conflict_; }
+
+  private:
+    void visit_owned_schema(const SchemaType &schema, SchemaTypeRole role) {
+        if (const auto *variable = dynamic_cast<const TypeVariableType<SchemaType> *>(&schema)) {
+            const auto &identity = variable->schema_role_identity();
+            auto &use = uses_[&identity];
+            if (use.ordinary_scalar) {
+                conflict_ = SchemaRoleConflict{&identity, SchemaRoleConflictKind::scalar_type_and_schema};
+                return;
+            }
+            if ((role == SchemaTypeRole::scalar && use.time_series_schema) ||
+                (role == SchemaTypeRole::time_series && use.scalar_schema)) {
+                conflict_ = SchemaRoleConflict{&identity,
+                                              SchemaRoleConflictKind::scalar_schema_and_time_series_schema};
+                return;
+            }
+            if (role == SchemaTypeRole::scalar) {
+                use.scalar_schema = true;
+            } else {
+                use.time_series_schema = true;
+            }
+        }
+    }
+
+    std::unordered_set<const Type *> visited_;
+    std::unordered_map<const Variable *, SchemaRoleUse> uses_;
+    std::optional<SchemaRoleConflict> conflict_;
+};
+
+std::optional<SchemaRoleConflict> schema_role_conflict(std::span<const Parameter> parameters,
+                                                       const TimeSeriesType *output,
+                                                       const TimeSeriesType *inferred_output = nullptr) {
+    auto checker = SchemaRoleChecker{};
+    for (const auto &parameter : parameters) {
+        checker.visit(*parameter.type);
+        if (const auto conflict = checker.conflict()) {
+            return conflict;
+        }
+    }
+    if (output != nullptr) {
+        checker.visit(*output);
+    }
+    if (!checker.conflict() && inferred_output != nullptr) {
+        checker.visit(*inferred_output);
+    }
+    return checker.conflict();
+}
+
+std::string schema_role_conflict_message(util::symbol signature_name, const SchemaRoleConflict &conflict) {
+    if (conflict.kind == SchemaRoleConflictKind::scalar_type_and_schema) {
+        return "type variable '" + std::string{conflict.variable->name().text()} +
+               "' is used as both a scalar type and a schema type in signature '" +
+               std::string{signature_name.text()} + "'";
+    }
+    return "schema variable '" + std::string{conflict.variable->name().text()} +
+           "' is used as both a scalar schema and a time-series schema in signature '" +
+           std::string{signature_name.text()} + "'";
+}
+
 } // namespace
 
 bool same_resolved_signature(const ResolvedSignature &left, const ResolvedSignature &right) noexcept {
@@ -132,6 +248,12 @@ bool same_resolved_signature(const ResolvedSignature &left, const ResolvedSignat
 bool Signature::is_union_parameter(std::size_t index) const noexcept {
     const auto *variable = dynamic_cast<const TypeVariableType<Type> *>(parameters_[index].type);
     return variable != nullptr && !variable->alternatives().empty();
+}
+
+void Signature::validate_schema_roles() const {
+    if (const auto conflict = schema_role_conflict(parameters_, output_)) {
+        throw std::invalid_argument{schema_role_conflict_message(name_, *conflict)};
+    }
 }
 
 Signature Signature::select_parameters(std::span<const std::size_t> indices) const {
@@ -216,6 +338,7 @@ Signature Signature::with_parameters(std::span<const WiringParameter> declaratio
     }
 
     result.defaults_ = std::move(defaults);
+    result.validate_schema_roles();
     return result;
 }
 
@@ -255,6 +378,7 @@ Signature Signature::with_defaults(std::span<const WiringParameter> declarations
     }
 
     result.defaults_ = std::move(defaults);
+    result.validate_schema_roles();
     return result;
 }
 
@@ -310,12 +434,7 @@ ResolvedSignature Signature::resolve(std::span<const Type *const> arguments) con
 }
 
 Signature Signature::resolve(const TypeMap &type_map) const {
-    auto mappings = type_map.copy();
-    mappings.missing_mapping_handler(nullptr, [](void *, TypeMap &map, const Variable &variable) {
-        variable.map_to_self(map);
-        return map.find(variable);
-    });
-
+    auto mappings = type_map.with_identity_defaults();
     auto result = *this;
     for (auto &parameter : result.parameters_) {
         parameter.type = &parameter.type->resolve(mappings);
@@ -327,6 +446,7 @@ Signature Signature::resolve(const TypeMap &type_map) const {
                                       "signature output did not resolve to a time series type"};
         }
     }
+    result.validate_schema_roles();
     return result;
 }
 
@@ -745,6 +865,11 @@ ResolvedSignature Signature::complete_inferred_output(TypeMap &type_map, const T
     if (output_ == nullptr) {
         throw TypeResolutionError{TypeResolutionErrorCode::mismatch, name_,
                                   "an outputless signature cannot infer an output"};
+    }
+
+    if (const auto conflict = schema_role_conflict(parameters_, output_, &actual_output)) {
+        throw TypeResolutionError{TypeResolutionErrorCode::mismatch, name_,
+                                  schema_role_conflict_message(name_, *conflict), output_, &actual_output};
     }
 
     auto resolver_context = ResolverContext{resolvers_, arguments, std::vector<ResolverState>(resolvers_.size())};

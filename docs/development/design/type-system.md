@@ -22,6 +22,12 @@ and the default `ScalarType` name is `scalar`.
 `type_cast<T>()` casts between the structural categories in `TypeVisitor`.
 Pointer casts return null on mismatch. Reference casts throw `std::bad_cast`.
 
+Composite types expose their immediate type descriptors through
+`Type::for_each_child_type()`. An extension composite reports every contained
+type argument and child; the caller owns recursive traversal and cycle handling.
+This is required for signature checks to inspect extension types nested inside
+built-in composites.
+
 Generic and resolved instances of one type form share its semantic interface.
 For example, both `TS<float, G>` and `TS<float, final>` are time series value
 types. `TSD<K, V>` remains a time series dictionary type before its components
@@ -186,6 +192,18 @@ bundles, and extension types. `SchemaType` is the category used by schema
 variables. Each field records its name, semantic `Type`, and optional presence.
 The owning type validates its field category and defines compatibility. Runtime
 types provide storage and field access.
+
+`SchemaTypeOwner` reports the schema parameter owned directly by a type and its
+role: scalar schema or time-series schema. The role does not propagate through
+schema fields or generic arguments; each nested owner determines its own role.
+A signature rejects one variable used as both a scalar value type and a schema
+type, and rejects one schema variable used as both a scalar schema and a
+time-series schema. Output inference applies the same checks when the inferred
+output becomes known. Schema declaration identity groups related projection
+descriptors for these checks; `TypeMap` bindings remain keyed by the variable
+descriptor. Variables with distinct identities remain independent, even when
+their names match. `TS_SCHEMA` is one shared schema variable, so repeated uses
+in a signature require a consistent mapping.
 
 A schema records its name, declaration identity, base schema, ordered direct
 fields, and flattened fields. A redefinition keeps the inherited field position,

@@ -21,6 +21,7 @@ class TimeSeriesListType : public FixedItemTimeSeriesType {
         TimeSeriesGuarantee guarantee = TimeSeriesGuarantee::ordinary);
 
     const TimeSeriesType &item_type() const noexcept { return *item_type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, item_type()); }
     bool contains_reference() const override { return item_type().contains_reference(); }
     const TimeSeriesType &reference_free_type() const override;
     const SizeParameter &size() const noexcept { return size_; }

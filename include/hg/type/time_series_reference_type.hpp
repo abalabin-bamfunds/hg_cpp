@@ -13,6 +13,7 @@ class TimeSeriesReferenceType : public TimeSeriesType {
     void append_qualified_name(std::string &result) const override;
     bool contains_reference() const final { return true; }
     const TimeSeriesType &target_type() const noexcept override { return *target_type_; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override { visitor(context, target_type()); }
     const TimeSeriesType &dereferenced_type() const override;
     const TimeSeriesType &reference_free_type() const override;
     TimeSeriesGuarantee reference_limit() const;

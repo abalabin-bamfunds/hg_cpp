@@ -51,7 +51,7 @@ void initialize_hierarchical_scalar_type(ResolvedHierarchicalScalarType &type);
 
 } // namespace details
 
-class HierarchicalScalarType : public ScalarType {
+class HierarchicalScalarType : public ScalarType, public SchemaTypeOwner {
   public:
     using generic_scalar_view = Scalar<HIERARCHICAL>;
 
@@ -60,7 +60,11 @@ class HierarchicalScalarType : public ScalarType {
     RuntimeTypeFactory default_runtime_type_factory() const noexcept override;
     void append_name(std::string &result) const override;
     void append_qualified_name(std::string &result) const override;
-    virtual const SchemaType &schema_type() const noexcept = 0;
+    const SchemaType &schema_type() const noexcept override = 0;
+    SchemaTypeRole schema_type_role() const noexcept final { return SchemaTypeRole::scalar; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        visitor(context, schema_type());
+    }
 
   protected:
     bool do_match(const Type &supplied, TypeMap &type_map) const override = 0;

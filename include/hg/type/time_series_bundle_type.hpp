@@ -11,7 +11,7 @@
 
 namespace hg {
 
-class TimeSeriesBundleType : public FixedItemTimeSeriesType {
+class TimeSeriesBundleType : public FixedItemTimeSeriesType, public SchemaTypeOwner {
   public:
     VISITOR_SUPPORT()
 
@@ -21,7 +21,11 @@ class TimeSeriesBundleType : public FixedItemTimeSeriesType {
         std::span<const SchemaField> fields,
         TimeSeriesGuarantee guarantee = TimeSeriesGuarantee::ordinary);
 
-    const SchemaType &schema_type() const noexcept { return *schema_; }
+    const SchemaType &schema_type() const noexcept override { return *schema_; }
+    SchemaTypeRole schema_type_role() const noexcept final { return SchemaTypeRole::time_series; }
+    void for_each_child_type(void *context, ChildVisitor visitor) const override {
+        visitor(context, schema_type());
+    }
     const Schema &schema() const;
     bool contains_reference() const override;
     const TimeSeriesType &reference_free_type() const override;
