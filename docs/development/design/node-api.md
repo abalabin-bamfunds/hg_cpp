@@ -568,6 +568,17 @@ and publishes no tick. Equal replacements are suppressed only while a
 deduplicated output is valid, so an equal replacement after invalidation
 revalidates it.
 
+For Set and Dict sources that enumerate through callbacks, `set(producer)`
+constructs the replacement directly. The producer receives an `emit` callback
+and calls `emit(item)` for Set items, or `emit(key, value)` for Dict entries:
+
+```cpp
+output.set([&](auto emit) { input.for_each(emit); });
+```
+
+The producer and emitted values are borrowed only during `set()`. Construction,
+rollback, and equality suppression follow the range-assignment rules above.
+
 `Out<TS<T>>::set_value()` accepts a compatible scalar view or an owning
 `ScalarValue` rvalue. The rvalue overload transfers compatible storage and
 copies when the runtime representation or allocator requires conversion.

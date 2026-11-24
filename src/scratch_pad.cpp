@@ -24,6 +24,18 @@ void ScratchPad::release_last(void *address, std::size_t size) noexcept {
     evaluation_scratch_->release_last(frame, address, size);
 }
 
+void *ScratchPad::MemoryResource::do_allocate(std::size_t size, std::size_t alignment) {
+    return scratch_->allocate(size, alignment);
+}
+
+void ScratchPad::MemoryResource::do_deallocate(void *address, std::size_t size, std::size_t) {
+    scratch_->release_last(address, size);
+}
+
+bool ScratchPad::MemoryResource::do_is_equal(const std::pmr::memory_resource &other) const noexcept {
+    return this == &other;
+}
+
 void ScratchPad::ensure_frame() {
     if (frame_ == nullptr) {
         frame_ = &evaluation_scratch_->push_frame();

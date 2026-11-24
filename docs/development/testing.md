@@ -761,6 +761,13 @@ For each reusable node and graph, test:
   schemas; test field-name mapping, free TSL/TSB construction, partial validity,
   item invalidation and revalidation, opt-in all-valid consumption, and absence
   of extra copying nodes
+- scalar List/Set conversion, TSS-to-List snapshots, and singleton collection
+  conversion, including exact item types, nested collections, duplicate removal,
+  and invalidation
+- combine scalar List, TSS, and scalar Bundle results from scalar and time series
+  arguments; test required-input gating, omission of invalid optional inputs,
+  retained values across invalidation, duplicate set members, schema field order,
+  optional fields, output guarantees, and typed empty packs
 - emit FIFO order and one-item-per-tick scheduling for scalar collections,
   TSS additions, fixed TSL updates, TSD additions and modifications; test
   invalidation and removal filtering, value ownership, reference rebinding,

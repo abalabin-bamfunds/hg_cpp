@@ -5,9 +5,12 @@
 #include <hg/time_series/output_binding.hpp>
 #include <hg/scalar/cpp_runtime_type.hpp>
 #include <hg/scalar/details/allocation_context.hpp>
+#include <hg/scalar/dict/runtime_type.hpp>
+#include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/literal.hpp>
 #include <hg/scalar/details/value_storage.hpp>
 #include <hg/scalar/scalar.hpp>
+#include <hg/scalar/set/runtime_type.hpp>
 #include <hg/time_series/cpp_runtime_type.hpp>
 #include <hg/time_series/details/output_state.hpp>
 #include <hg/time_series/time_series_output.hpp>
@@ -15,9 +18,12 @@
 #include <hg/util/scope_exit.hpp>
 
 #include <concepts>
+#include <functional>
+#include <memory>
 #include <ranges>
 #include <stdexcept>
 #include <type_traits>
+#include <tuple>
 #include <utility>
 
 namespace hg {
@@ -271,6 +277,49 @@ class Out<TS<T, Properties...>> {
         const auto &runtime_type =
             static_cast<const TimeSeriesValueRuntimeType &>(state_->runtime_type()).scalar_runtime_type();
         if (runtime_type.assign_with(state_->mutable_data(), {&range, construct},
+                                     valid() && state_->suppresses_equal_updates())) {
+            state_->publish();
+        }
+    }
+
+    template <typename Producer>
+        requires((is_set_v<T> || is_dict_v<T>) &&
+                 !std::same_as<std::remove_cvref_t<Producer>, std::remove_cvref_t<value_type>> &&
+                 !std::ranges::input_range<std::remove_cvref_t<Producer>> &&
+                 std::invocable<std::remove_reference_t<Producer> &, decltype([](auto &&...) {})>)
+    void set(Producer &&producer) const {
+        auto *producer_pointer = std::addressof(producer);
+        using ProducerPointer = decltype(producer_pointer);
+        const auto construct = [](void *context, const ScalarRuntimeType &runtime_type, void *destination,
+                                  allocator &memory) {
+            auto &producer = **static_cast<ProducerPointer *>(context);
+            runtime_type.construct_initial_value(destination);
+            auto rollback = util::scope_exit{[&]() noexcept { runtime_type.destroy(destination, memory); }};
+            auto emit = [&](auto &&...items) {
+                if constexpr (is_set_v<T>) {
+                    static_assert(sizeof...(items) == 1);
+                    const auto &set = static_cast<const ScalarSetRuntimeType &>(runtime_type);
+                    auto source = literal::ScalarLiteralItem{std::forward<decltype(items)>(items)...};
+                    (void)set.insert_with(destination, memory, {&source, construct_scalar_item});
+                } else {
+                    static_assert(sizeof...(items) == 2);
+                    auto entry = std::forward_as_tuple(std::forward<decltype(items)>(items)...);
+                    auto key = literal::ScalarLiteralItem{std::get<0>(entry)};
+                    auto value = literal::ScalarLiteralItem{std::get<1>(entry)};
+                    const auto &dict = static_cast<const ScalarDictRuntimeType &>(runtime_type);
+                    if (!dict.try_emplace_with(destination, memory, {&key, construct_scalar_item},
+                                               {&value, construct_scalar_item})) {
+                        throw std::invalid_argument{"scalar dictionary producer contains a duplicate key"};
+                    }
+                }
+            };
+            std::invoke(producer, emit);
+            rollback.release();
+        };
+
+        const auto &runtime_type =
+            static_cast<const TimeSeriesValueRuntimeType &>(state_->runtime_type()).scalar_runtime_type();
+        if (runtime_type.assign_with(state_->mutable_data(), {&producer_pointer, construct},
                                      valid() && state_->suppresses_equal_updates())) {
             state_->publish();
         }

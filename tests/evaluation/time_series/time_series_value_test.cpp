@@ -5,7 +5,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <memory_resource>
+#include <numeric>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 using namespace hg;
@@ -21,6 +24,114 @@ TEST_CASE("symbol time series can store default and interned values",
     const auto actual = hg::run_graph(graph, input);
 
     CHECK(actual.equals({symbol{}, symbol{"price"}, symbol{""}}));
+}
+
+TEST_CASE("a collection producer retains emitted values after its input changes",
+          "[evaluation][feature:node-api][series:value][scalar:dict][scalar:string][transition:update]") {
+    const auto to_dictionary = node([](In<TS<List<string>>> input, Out<TS<Dict<i64, string>>> output) {
+        const auto values = input.value_view();
+        const auto producer = [&](auto emit) {
+            for (auto index = std::size_t{}; index < values.size(); ++index) {
+                emit(static_cast<i64>(index), values[index]);
+            }
+        };
+        output.set(producer);
+    });
+
+    const auto actual = hg::run_graph(
+        to_dictionary,
+        std::array{std::vector<std::string_view>{"first", "second"}, std::vector<std::string_view>{"third"}});
+
+    CHECK(actual.equals({{{0, "first"}, {1, "second"}}, {{0, "third"}}}));
+}
+
+TEST_CASE("a collection producer supports empty values equality suppression and revalidation",
+          "[evaluation][feature:node-api][series:value][scalar:set][guarantee:deduplicated]"
+          "[transition:update][transition:invalidation][transition:revalidation]") {
+    struct Observation {
+        bool valid;
+        bool became_valid;
+        bool became_invalid;
+        bool modified;
+
+        bool operator==(const Observation &) const = default;
+    };
+
+    const auto produce = node([](In<TS<i64>> action,
+                                 Out<TS<Set<i64>, TimeSeriesGuarantee::deduplicated>> output) {
+        if (*action == 0) {
+            output.set([](auto) {});
+        } else if (*action == 3) {
+            output.invalidate();
+        } else {
+            output.set([](auto emit) { emit(i64{1}); });
+        }
+    });
+    const auto observe = node([](In<TS<i64>>, In<TS<Set<i64>, TimeSeriesGuarantee::deduplicated>, optional> input) {
+        return Observation{input.valid(), input.became_valid(), input.became_invalid(), input.modified()};
+    });
+    const auto graph = [&](wp<TS<i64>> action) {
+        const auto values = produce(action);
+        return observe(action, values);
+    };
+
+    CHECK(hg::run_graph(graph, std::array<i64, 5>{0, 1, 2, 3, 4}).equals<Observation>({
+        Observation{true, true, false, true},
+        Observation{true, false, false, true},
+        Observation{true, false, false, false},
+        Observation{false, false, true, true},
+        Observation{true, true, false, true},
+    }));
+}
+
+TEST_CASE("a duplicate dictionary producer preserves the previous output",
+          "[evaluation][feature:node-api][series:value][scalar:dict][scalar:string][transition:update]") {
+    const auto produce = node([](In<TS<i64>> trigger, Out<TS<Dict<i64, string>>> output) {
+        if (*trigger == 0) {
+            output.set([](auto emit) { emit(i64{1}, std::string_view{"previous"}); });
+            return;
+        }
+
+        const auto duplicate = [](auto emit) {
+            emit(i64{2}, std::string_view{"first"});
+            emit(i64{2}, std::string_view{"duplicate"});
+        };
+        try {
+            output.set(duplicate);
+        } catch (const std::invalid_argument &) {
+        }
+    });
+    const auto observe = node([](In<TS<i64>>, In<TS<Dict<i64, string>>> input) {
+        const auto value = input.value_view();
+        return value.size() == 1 && value.contains(1) && value.at(1).value() == "previous";
+    });
+    const auto graph = [&](wp<TS<i64>> trigger) {
+        const auto value = produce(trigger);
+        return observe(trigger, value);
+    };
+
+    CHECK(hg::run_graph(graph, std::array<i64, 2>{0, 1}).equals<bool>({true, true}));
+}
+
+TEST_CASE("an evaluation context exposes invocation scratch as PMR storage",
+          "[evaluation][feature:node-api][series:value][scalar:list]") {
+    struct sum_using_scratch {
+        In<TS<List<i64>>> input;
+        Out<TS<i64>> output;
+
+        void evaluate(EvaluationContext *context) const {
+            auto memory = context->scratch().memory_resource();
+            auto values = std::pmr::vector<i64>{&memory};
+            const auto source = input.value_view();
+            for (auto index = std::size_t{}; index < source.size(); ++index) {
+                values.push_back(source[index].value());
+            }
+            output.set(std::accumulate(values.begin(), values.end(), i64{}));
+        }
+    };
+    const auto sum = node<sum_using_scratch>();
+
+    CHECK(hg::run_graph(sum, std::array{std::vector<i64>{1, 2}, std::vector<i64>{3}}).equals<i64>({3, 3}));
 }
 
 namespace {

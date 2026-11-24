@@ -524,6 +524,39 @@ TEST_CASE("a runtime schema constructs a bundle with optional and nested fields"
     CHECK(scalar_cast<i64>(stored_values[0]).value() == 17);
 }
 
+TEST_CASE("a runtime schema constructs a bundle from a field provider",
+          "[feature:scalar-api][scalar:hierarchical][schema:named][declaration:runtime]"
+          "[validity:optional]") {
+    const auto fields = std::array{
+        SchemaField{util::symbol{"value"}, &cpp_scalar_type<i64>(), false},
+        SchemaField{util::symbol{"comment"}, &cpp_scalar_type<symbol>(), true},
+    };
+    const auto &schema = hg::schema(util::symbol{"RuntimeProviderValues"}, new_runtime_schema_id(), nullptr, fields);
+    const auto value = ScalarValue<i64>{17};
+    const auto comment = ScalarValue<symbol>{symbol{"provider"}};
+    const auto value_view = value.view();
+    const auto comment_view = comment.view();
+    const auto provider = [&](std::size_t index) -> std::optional<Scalar<>> {
+        if (index == 0) {
+            return Scalar<>::from(value_view);
+        }
+        if (index == 1) {
+            return Scalar<>::from(comment_view);
+        }
+        return std::nullopt;
+    };
+
+    CHECK_THROWS_AS(bundle(schema, provider), std::logic_error);
+    const auto explicit_allocator = bundle(bundle_allocator, schema, provider);
+
+    const auto check = [](const auto &constructed) {
+        CHECK(scalar_cast<i64>(constructed[0]).value() == 17);
+        CHECK(constructed.present(1));
+        CHECK(scalar_cast<symbol>(constructed[1]).value() == symbol{"provider"});
+    };
+    check(explicit_allocator.view());
+}
+
 TEST_CASE("runtime bundle construction rejects invalid field counts values and schemas",
           "[feature:scalar-api][scalar:hierarchical][schema:named][declaration:runtime]"
           "[validity:required]") {

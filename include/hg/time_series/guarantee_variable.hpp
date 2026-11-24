@@ -9,12 +9,25 @@
 
 namespace hg {
 
+namespace details {
+
+template <typename Declaration> struct guarantee_mapping {
+    TimeSeriesGuarantee value;
+};
+
+} // namespace details
+
 template <util::compile_time_string Name, auto Minimum = std::nullopt>
     requires(std::same_as<std::remove_cv_t<decltype(Minimum)>, std::nullopt_t> ||
              std::same_as<std::remove_cv_t<decltype(Minimum)>, TimeSeriesGuarantee>)
 struct GuaranteeVariableDeclaration {
     static constexpr auto name = Name;
     static constexpr std::optional<TimeSeriesGuarantee> minimum{Minimum};
+
+    auto operator=(TimeSeriesGuarantee value) const noexcept
+        -> details::guarantee_mapping<GuaranteeVariableDeclaration> {
+        return {value};
+    }
 };
 
 template <util::compile_time_string Name, auto Minimum = std::nullopt>

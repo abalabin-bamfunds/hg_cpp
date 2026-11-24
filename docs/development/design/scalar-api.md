@@ -512,6 +512,12 @@ entry is allowed only for an optional field. Each present value must have a
 compatible runtime type. `bundle(allocator, schema, fields)` selects an explicit
 allocator. Both forms use the same composed construction as C++ bundles.
 
+`bundle(schema, provider)` constructs fields directly from a callback. For each
+field index, `provider(index)` returns `std::optional<Scalar<>>`; an empty result
+omits an optional field. The provider and returned views are borrowed only
+during construction. `bundle(allocator, schema, provider)` selects an explicit
+allocator.
+
 `In<TS<Bundle<Schema>>>::value()` and `operator*` return the borrowed
 `Scalar<Bundle<Schema>>` view. `Out<TS<Bundle<Schema>>>` accepts a compatible
 scalar view or owning scalar value through `set()`.

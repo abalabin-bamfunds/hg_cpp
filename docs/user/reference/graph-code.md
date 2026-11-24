@@ -109,6 +109,12 @@ mappings use `type<VARIABLE> = type<ConcreteType>` on parameterized APIs. Repeat
 occurrences share one mapping. Resolution fails when no compatible mapping or operator
 overload exists.
 
+When an extension supplies a resolved runtime type descriptor, C++ also accepts
+`type<VARIABLE> = descriptor`. To select a guarantee explicitly, use
+`G = TimeSeriesGuarantee::ordinary`, where `G` is a `guarantee_variable`
+declaration. Type and guarantee mappings can share the same `[]`. Explicit
+guarantees must satisfy their declared minimum; conflicting bindings fail wiring.
+
 ## Variadic parameters
 
 If a graph accepts a variable number of arguments, use a variadic declaration to

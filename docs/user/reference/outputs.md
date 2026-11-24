@@ -29,6 +29,18 @@ item; `output.erase(key)` removes the key. Bundle and fixed-list outputs expose 
 declared children. Copy operations distinguish copying a current complete value from
 copying the current tick; choose the operation matching the node's contract.
 
+To construct a scalar Set or Dict from a source that enumerates through
+callbacks, pass a producer to `set()`:
+
+```cpp
+output.set([&](auto emit) { values.for_each(emit); });
+```
+
+Call `emit(item)` for Set items, or `emit(key, value)` for Dict entries.
+Construction finishes before `set()` returns. If construction throws, the
+previous output remains unchanged. Duplicate Dict keys raise
+`std::invalid_argument`.
+
 A deduplicated output suppresses a mutation equal to its current value. Final and const
 outputs reject publications that violate their guarantees. These constraints also apply
 to contained time series. See [guarantees](types.md#guarantees).

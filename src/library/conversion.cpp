@@ -7,6 +7,8 @@
 #include <hg/scalar/bundle/scalar.hpp>
 #include <hg/scalar/bundle/value.hpp>
 #include <hg/scalar/list/scalar.hpp>
+#include <hg/scalar/list/scalar_type.hpp>
+#include <hg/scalar/opaque.hpp>
 #include <hg/scalar/set/scalar.hpp>
 #include <hg/scalar/dict/scalar.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
@@ -15,6 +17,8 @@
 #include <hg/time_series/tsb/tsb_input.hpp>
 #include <hg/time_series/tsb/tsb_output.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
+#include <hg/time_series/tss/tss_output.hpp>
+#include <hg/type/time_series_set_type.hpp>
 #include <hg/time_series/tsd/tsd_input.hpp>
 #include <hg/time_series/tsd/tsd_output.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
@@ -22,6 +26,7 @@
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_list_type.hpp>
 #include <hg/util/hash_set.hpp>
 #include <hg/util/scope_exit.hpp>
 
@@ -30,6 +35,7 @@
 #include <memory_resource>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -48,6 +54,8 @@ using KEY = ScalarVariable<"CONVERSION_KEY", Hashable>;
 using SIZE_DECLARATION = std::remove_cv_t<decltype(SIZE)>;
 template <template <typename, auto...> typename Field>
 using COMBINE_SCHEMA = BundleSchemaVariableDeclaration<"COMBINE_SCHEMA", Field>;
+template <template <typename, auto...> typename Field>
+using COMBINE_INPUT_SCHEMA = BundleSchemaVariableDeclaration<"COMBINE_INPUT_SCHEMA", Field>;
 enum class BundleConversionDirection { bundle_to_tsb, tsb_to_bundle };
 
 template <template <typename, auto...> typename Field>
@@ -60,6 +68,22 @@ inline constexpr auto combine_tsl_graph =
 
 inline constexpr auto combine_tsb_graph =
     [](wp<TSB<COMBINE_SCHEMA, G>, "values"_n, var_kwargs, optional> values) { return values.as<OUT>(); };
+
+inline constexpr auto combine_tsl_mixed_graph =
+    [](wp<TSB<COMBINE_SCHEMA>, "values"_n, var_args, optional> values) -> wp<OUT> {
+    auto items = std::vector<WiringPoint>{};
+    items.reserve(values.size());
+    for (auto index = std::size_t{}; index < values.size(); ++index) {
+        const auto argument = values[index];
+        if (argument.is_scalar()) {
+            items.push_back(static_cast<WiringPoint>(operators::const_(argument)));
+        } else {
+            items.push_back(argument.time_series());
+        }
+    }
+    const auto result = tsl(std::span<const WiringPoint>{items});
+    return result.as<OUT>();
+};
 
 struct DictToTsdNode {
     In<TS<Dict<KEY, SCALAR>, DICT_INPUT_G>> value;
@@ -112,6 +136,149 @@ struct conversion_overloads {
         const auto &captured = TSL<TS_T, SIZE, G>::type().resolve(arguments.type_map());
         if (!requested.accepts(captured)) {
             return reject("combine requires a compatible explicit TSL result type");
+        }
+        return accept;
+    }
+
+    static RequirementResult require_combine_tsl_mixed(const WiringArguments &arguments) {
+        const auto &captured =
+            type_cast<TimeSeriesBundleType>(TSB<COMBINE_SCHEMA>::type().resolve(arguments.type_map()));
+        const auto *requested = arguments.resolved_output_type();
+        const auto *requested_list =
+            requested == nullptr ? nullptr : type_cast<TimeSeriesListType>(&requested->target_type());
+        if (requested_list == nullptr || requested_list->item_count() == std::dynamic_extent ||
+            requested_list->item_count() != captured.item_count()) {
+            return reject("combine requires a compatible fixed TSL result type");
+        }
+        const auto *requested_value = type_cast<TimeSeriesValueType>(&requested_list->item_type());
+        if (requested_value == nullptr) {
+            return reject("combine requires scalar-valued TSL items");
+        }
+
+        auto item_types = std::vector<const TimeSeriesType *>{};
+        item_types.reserve(captured.item_count());
+        for (auto index = std::size_t{}; index < captured.item_count(); ++index) {
+            const auto &series = captured.item_type(index).dereferenced_type();
+            const auto *value = type_cast<TimeSeriesValueType>(&series);
+            if (value == nullptr || &value->value_type() != &requested_value->value_type()) {
+                return reject("combine requires arguments with the exact TSL item type");
+            }
+            item_types.push_back(&series);
+        }
+        auto has_scalar = false;
+        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+            has_scalar |= type_cast<ScalarType>(&arguments.original_type(index)) != nullptr;
+        }
+        if (!has_scalar) {
+            return reject("combine requires at least one scalar argument");
+        }
+        const auto &candidate = TimeSeriesListType::from_items(item_types, TimeSeriesGuarantee::ordinary);
+        if (!requested->accepts(candidate)) {
+            return reject("combine requires a compatible explicit TSL result type");
+        }
+        return accept;
+    }
+
+    static RequirementResult require_combine_list(const WiringArguments &arguments) {
+        const auto &captured =
+            type_cast<TimeSeriesBundleType>(TSB<COMBINE_SCHEMA>::type().resolve(arguments.type_map()));
+        const auto *requested = arguments.resolved_output_type();
+        const auto *requested_value =
+            requested == nullptr ? nullptr : type_cast<TimeSeriesValueType>(&requested->target_type());
+        const auto *requested_list = requested_value == nullptr
+                                         ? nullptr
+                                         : type_cast<ListScalarType>(&requested_value->value_type());
+        if (requested_list == nullptr) {
+            return reject("combine requires an explicit scalar List result type");
+        }
+        if (captured.item_count() != arguments.size()) {
+            return reject("combine requires scalar or scalar time-series arguments");
+        }
+        for (auto index = std::size_t{}; index < captured.item_count(); ++index) {
+            const auto *value = type_cast<TimeSeriesValueType>(&captured.item_type(index).dereferenced_type());
+            const auto *scalar_type = value == nullptr ? nullptr : &value->value_type();
+            if (scalar_type == nullptr || scalar_type != &requested_list->item_type()) {
+                return reject("combine requires arguments with the exact result item type");
+            }
+        }
+        return accept;
+    }
+
+    static RequirementResult require_combine_tss(const WiringArguments &arguments) {
+        const auto *requested = arguments.resolved_output_type();
+        const auto *requested_set =
+            requested == nullptr ? nullptr : type_cast<TimeSeriesSetType>(&requested->target_type());
+        if (requested_set == nullptr) {
+            return reject("combine requires an explicit TSS result type");
+        }
+
+        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+            const auto &type = arguments.original_type(index);
+            const auto *scalar = type_cast<ScalarType>(&type);
+            const auto *series = type_cast<TimeSeriesType>(&type);
+            const auto *value = series == nullptr
+                                    ? nullptr
+                                    : type_cast<TimeSeriesValueType>(&series->dereferenced_type());
+            const auto *item_type = scalar != nullptr ? scalar : value == nullptr ? nullptr : &value->value_type();
+            if (item_type == nullptr || item_type != &requested_set->item_type()) {
+                return reject("combine requires arguments with the exact TSS item type");
+            }
+        }
+
+        const auto &candidate = time_series_set_type(requested_set->item_type(), TimeSeriesGuarantee::ordinary);
+        if (!requested->accepts(candidate)) {
+            return reject("combine requires a TSS guarantee supported by its inputs");
+        }
+        return accept;
+    }
+
+    static const ResolvedHierarchicalScalarType *requested_combine_bundle_schema(const WiringArguments &arguments) {
+        const auto *requested = arguments.resolved_output_type();
+        const auto *value = requested == nullptr ? nullptr : type_cast<TimeSeriesValueType>(&requested->target_type());
+        const auto *schema = value == nullptr ? nullptr : type_cast<HierarchicalScalarType>(&value->value_type());
+        return schema == nullptr
+                   ? nullptr
+                   : &static_cast<const ResolvedHierarchicalScalarType &>(schema->resolve(arguments.type_map()));
+    }
+
+    static RequirementResult require_combine_bundle(const WiringArguments &arguments) {
+        const auto *requested = arguments.resolved_output_type();
+        const auto *schema = requested_combine_bundle_schema(arguments);
+        if (requested == nullptr || schema == nullptr) {
+            return reject("combine requires an explicit scalar Bundle result type");
+        }
+
+        if (!satisfies(TimeSeriesGuarantee::ordinary,
+                       requested->guarantee().value().value_or(TimeSeriesGuarantee::ordinary))) {
+            return reject("combine requires a Bundle guarantee supported by its inputs");
+        }
+
+        auto supplied = std::vector<bool>(schema->fields().size());
+        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+            const auto name = arguments.argument_name(index);
+            const auto field = std::ranges::find(schema->fields(), name, &SchemaField::name);
+            if (field == schema->fields().end()) {
+                return reject("combine received a field that is absent from the scalar Bundle schema");
+            }
+            const auto field_index = static_cast<std::size_t>(std::distance(schema->fields().begin(), field));
+            supplied[field_index] = true;
+
+            const auto &type = arguments.original_type(index);
+            const auto *scalar = type_cast<ScalarType>(&type);
+            const auto *series = type_cast<TimeSeriesType>(&type);
+            const auto *value = series == nullptr
+                                    ? nullptr
+                                    : type_cast<TimeSeriesValueType>(&series->dereferenced_type());
+            const auto *item_type = scalar != nullptr ? scalar : value == nullptr ? nullptr : &value->value_type();
+            if (item_type == nullptr || !field->type->accepts(*item_type)) {
+                return reject("combine requires compatible scalar Bundle field types");
+            }
+        }
+
+        for (auto index = std::size_t{}; index < schema->fields().size(); ++index) {
+            if (!schema->fields()[index].optional && !supplied[index]) {
+                return reject("combine requires every required scalar Bundle field");
+            }
         }
         return accept;
     }
@@ -285,12 +452,8 @@ struct conversion_overloads {
             return require_convert_result(arguments);
         }
 
-        void evaluate(EvaluationContext *context) const {
-            auto memory = context->runtime_graph().allocation();
-            auto items = std::pmr::vector<Scalar<KEY>>{&memory.memory_resource()};
-            items.reserve(value.size());
-            value.for_each([&](const auto &item) { items.push_back(item); });
-            output.set(items);
+        void evaluate() const {
+            output.set([&](auto emit) { value.for_each(emit); });
         }
     };
 
@@ -305,14 +468,10 @@ struct conversion_overloads {
             return require_convert_result(arguments);
         }
 
-        void evaluate(EvaluationContext *context) const {
-            auto memory = context->runtime_graph().allocation();
-            auto entries = std::pmr::vector<std::pair<Scalar<KEY>, Scalar<SCALAR>>>{&memory.memory_resource()};
-            entries.reserve(value.size());
-            value.for_each_key_value([&](const auto &key, const auto &item) {
-                entries.emplace_back(key, item.value_view());
+        void evaluate() const {
+            output.set([&](auto emit) {
+                value.for_each_key_value([&](const auto &key, const auto &item) { emit(key, item.value_view()); });
             });
-            output.set(entries);
         }
     };
 
@@ -333,7 +492,7 @@ struct conversion_overloads {
                 output.clear();
             }
 
-            auto memory = context->runtime_graph().allocation();
+            auto memory = context->scratch().memory_resource();
             auto current = util::hash_set<Scalar<KEY>, ScalarHash, ScalarEqual>{};
             auto release = util::scope_exit{[&]() noexcept { current.release(memory); }};
             for (auto index = std::size_t{}; index < values.size(); ++index) {
@@ -345,8 +504,8 @@ struct conversion_overloads {
                     output.erase(existing);
                 }
             });
-            for (auto index = std::size_t{}; index < values.size(); ++index) {
-                output.insert(values[index]);
+            for (const auto &value : current) {
+                output.insert(value);
             }
         }
     };
@@ -400,8 +559,9 @@ struct conversion_overloads {
 
         void evaluate() const {
             const auto fields = value.value_view();
+            const auto mapping = field_mapping.value();
             for (auto series_index = std::size_t{}; series_index < output.size(); ++series_index) {
-                const auto scalar_index = static_cast<std::size_t>(field_mapping[series_index].value());
+                const auto scalar_index = static_cast<std::size_t>(mapping[series_index]);
                 auto field = output[series_index];
                 if (!fields.present(scalar_index)) {
                     field.invalidate();
@@ -469,6 +629,7 @@ struct conversion_overloads {
     struct convert_tsb_to_bundle_impl {
         In<TSB<SERIES_SCHEMA, G>, InputValidity::all_valid> value;
         Scalar<List<i64>> field_mapping;
+        Scalar<Opaque<const Schema *>> schema;
         Out<TS<Bundle<SCALAR_SCHEMA>, G>> output;
 
         static RequirementResult require(const WiringArguments &arguments) {
@@ -478,7 +639,7 @@ struct conversion_overloads {
             }
 
             const auto &source_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
-            const auto &source_schema = type_cast<TimeSeriesBundleType>(source_type.target_type());
+            const auto &source_schema = type_cast<TimeSeriesBundleType>(source_type.reference_free_type());
             const auto &result_value =
                 type_cast<TimeSeriesValueType>(arguments.resolved_output_type()->target_type());
             const auto &result_schema = static_cast<const ResolvedHierarchicalScalarType &>(
@@ -488,27 +649,14 @@ struct conversion_overloads {
         }
 
         void evaluate() const {
-            const auto &scalar_runtime =
-                static_cast<const TimeSeriesValueRuntimeType &>(output.runtime_type()).scalar_runtime_type();
-            const auto &scalar_type = static_cast<const ResolvedHierarchicalScalarType &>(scalar_runtime.type());
-            const auto &schema = static_cast<const Schema &>(scalar_type.schema_type());
-
-            struct Construction {
-                const In<TSB<SERIES_SCHEMA, G>, InputValidity::all_valid> *value;
-                Scalar<List<i64>> field_mapping;
-            } construction{&value, field_mapping};
-            const auto construct_field = [](void *context, std::size_t index, const ScalarRuntimeType &runtime_type,
-                                            void *destination, allocator &memory) {
-                const auto &input = *static_cast<const Construction *>(context);
-                const auto source_index = static_cast<std::size_t>(input.field_mapping[index].value());
-                const auto field = In<TS<SCALAR>>{(*input.value)[source_index].input_data()};
-                runtime_type.construct_from_input(destination, hg::details::scalar_data(field.value_view()), memory);
-                return true;
+            const auto mapping = field_mapping.value();
+            auto provider = [&](std::size_t index) -> std::optional<Scalar<>> {
+                const auto source_index = static_cast<std::size_t>(mapping[index]);
+                const auto field = In<TS<SCALAR>>{value[source_index].input_data()};
+                const auto view = field.value_view();
+                return Scalar<>::from(view);
             };
-
-            auto bundle = hg::details::HierarchicalScalarValueFactory::make(
-                schema, ScalarFieldConstruction{&construction, +construct_field});
-            output.set_value(std::move(bundle));
+            output.set_value(hg::bundle(*schema.value(), provider));
         }
     };
 
@@ -535,7 +683,7 @@ struct conversion_overloads {
             static const auto convert = node<convert_tsb_to_bundle_impl>();
 
             const auto &source_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
-            const auto &source_schema = type_cast<TimeSeriesBundleType>(source_type.target_type());
+            const auto &source_schema = type_cast<TimeSeriesBundleType>(source_type.reference_free_type());
             const auto &result_value =
                 type_cast<TimeSeriesValueType>(arguments.resolved_output_type()->target_type());
             const auto &result_type = type_cast<HierarchicalScalarType>(result_value.value_type());
@@ -547,12 +695,338 @@ struct conversion_overloads {
                 field_indices.push_back(static_cast<i64>(*source_schema.find_item_index(field.name)));
             }
 
-            return convert(arguments.type_map(), value, ScalarValue<List<i64>>{field_indices});
+            auto type_map = arguments.type_map().copy();
+            type_map.set(::hg::details::type_parameter<schema_type<SERIES_SCHEMA>>(),
+                         static_cast<const Type *>(&source_schema.schema_type()));
+            auto input = WiringArgument{"value"_n = value};
+            input.set_resolution_type(source_schema);
+            return convert(
+                type_map, input, ScalarValue<List<i64>>{field_indices},
+                ScalarValue<Opaque<const Schema *>>{&result_schema});
         })};
+
+    // Copy collection members into the other scalar collection shape.
+    struct convert_list_to_set_impl {
+        In<TS<List<KEY>, G>> value;
+        Out<TS<Set<KEY>, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            return require_convert_result(arguments);
+        }
+
+        void evaluate() const {
+            const auto values = value.value_view();
+            auto items = std::views::iota(std::size_t{}, values.size()) |
+                         std::views::transform([&](std::size_t index) { return values[index]; });
+            output.set(items);
+        }
+    };
+
+    overload<convert, convert_list_to_set_impl> convert_list_to_set;
+
+    struct convert_set_to_list_impl {
+        In<TS<Set<KEY>, G>> value;
+        Out<TS<List<KEY>, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            return require_convert_result(arguments);
+        }
+
+        void evaluate(EvaluationContext *context) const {
+            const auto values = value.value_view();
+            auto memory = context->scratch().memory_resource();
+            auto items = std::pmr::vector<Scalar<KEY>>{&memory};
+            items.reserve(values.size());
+            values.for_each([&](const auto &item) { items.push_back(item); });
+            output.set(items);
+        }
+    };
+
+    overload<convert, convert_set_to_list_impl> convert_set_to_list;
+
+    struct convert_tss_to_list_impl {
+        In<TSS<KEY, G>> value;
+        Out<TS<List<KEY>, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            return require_convert_result(arguments);
+        }
+
+        void evaluate(EvaluationContext *context) const {
+            auto memory = context->scratch().memory_resource();
+            auto items = std::pmr::vector<Scalar<KEY>>{&memory};
+            items.reserve(value.size());
+            value.for_each([&](const auto &item) { items.push_back(item); });
+            output.set(items);
+        }
+    };
+
+    overload<convert, convert_tss_to_list_impl> convert_tss_to_list;
+
+    // Wrap one input value as the only scalar collection item.
+    struct convert_value_to_list_impl {
+        In<TS<SCALAR, G>> value;
+        Out<TS<List<SCALAR>, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            return require_convert_result(arguments);
+        }
+
+        void evaluate() const {
+            const auto item = value.value_view();
+            output.set(std::array{item});
+        }
+    };
+
+    overload<convert, convert_value_to_list_impl> convert_value_to_list;
+
+    struct convert_value_to_set_impl {
+        In<TS<KEY, G>> value;
+        Out<TS<Set<KEY>, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            return require_convert_result(arguments);
+        }
+
+        void evaluate() const {
+            const auto item = value.value_view();
+            output.set(std::array{item});
+        }
+    };
+
+    overload<convert, convert_value_to_set_impl> convert_value_to_set;
+
+    struct convert_value_to_tss_impl {
+        In<TS<KEY, G>> value;
+        Out<TSS<KEY, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            return require_convert_result(arguments);
+        }
+
+        void evaluate() const {
+            const auto item = value.value_view();
+            if (output.valid() && output.size() == 1 && output.contains(item)) {
+                return;
+            }
+
+            output.clear();
+            output.insert(item);
+        }
+    };
+
+    overload<convert, convert_value_to_tss_impl> convert_value_to_tss;
 
     overload<combine> combine_tsl{graph<OUT>(
         require = require_combine_tsl,
         combine_tsl_graph)};
+
+    overload<combine> combine_tsl_mixed{graph<OUT>(
+        require = require_combine_tsl_mixed,
+        combine_tsl_mixed_graph)};
+
+    struct combine_list_optional_impl {
+        In<TSL<TS<SCALAR, G>, SIZE, G>, optional> values;
+        Scalar<List<byte>> required_inputs;
+        Out<TS<List<SCALAR>>> output;
+
+        void evaluate() const {
+            const auto required = required_inputs.value();
+            for (auto index = std::size_t{}; index < values.size(); ++index) {
+                if (!values[index].valid() && required[index] == byte{1}) {
+                    output.invalidate();
+                    return;
+                }
+            }
+
+            auto items = std::views::iota(std::size_t{}, values.size()) |
+                         std::views::filter([&](std::size_t index) { return values[index].valid(); }) |
+                         std::views::transform([&](std::size_t index) { return values[index].value_view(); });
+            output.set(items);
+        }
+    };
+
+    overload<combine> combine_list{graph<OUT>(
+        require = require_combine_list,
+        [](const WiringArguments &arguments,
+           wp<TSB<COMBINE_SCHEMA>, "values"_n, var_args, optional> values) -> wp<OUT> {
+            auto points = std::vector<WiringPoint>{};
+            auto required_inputs = std::vector<byte>{};
+            points.reserve(values.size());
+            required_inputs.reserve(values.size());
+            auto all_required = true;
+            for (auto index = std::size_t{}; index < values.size(); ++index) {
+                const auto argument = values[index];
+                if (argument.is_scalar()) {
+                    points.push_back(static_cast<WiringPoint>(operators::const_(argument)));
+                } else {
+                    points.push_back(argument.time_series());
+                }
+                const auto required = !argument.requires_optional();
+                required_inputs.push_back(required ? byte{1} : byte{0});
+                all_required &= required;
+            }
+
+            auto candidates = WiringPoint{};
+            if (points.empty()) {
+                const auto &result =
+                    type_cast<TimeSeriesValueType>(arguments.resolved_output_type()->target_type());
+                const auto &list = type_cast<ListScalarType>(result.value_type());
+                candidates = tsl(time_series_value_type(list.item_type(), TimeSeriesGuarantee::ordinary));
+            } else {
+                candidates = tsl(std::span<const WiringPoint>{points});
+            }
+
+            if (all_required) {
+                auto conversion_type_map = TypeMap{};
+                conversion_type_map.set(::hg::details::type_parameter<CONVERT_RESULT>(),
+                                        static_cast<const Type *>(arguments.resolved_output_type()));
+                return wp<OUT>{operators::convert(static_cast<const TypeMap &>(conversion_type_map), candidates)};
+            }
+
+            if (arguments.resolved_output_type()->guarantee().value().value_or(TimeSeriesGuarantee::ordinary) !=
+                TimeSeriesGuarantee::ordinary) {
+                throw WiringError{"combine optional arguments require an ordinary List result"};
+            }
+
+            static const auto implementation = node<combine_list_optional_impl>();
+            return wp<OUT>{implementation("values"_n = candidates,
+                                           "required_inputs"_n = ScalarValue<List<byte>>{required_inputs})};
+        })};
+
+    struct combine_tss_impl {
+        In<TSL<TS<KEY, G>, SIZE, G>, optional> values;
+        Scalar<List<byte>> required_inputs;
+        Out<TSS<KEY, G>> output;
+
+        void evaluate(EvaluationContext *context) const {
+            const auto required = required_inputs.value();
+            for (auto index = std::size_t{}; index < values.size(); ++index) {
+                if (!values[index].valid() && required[index] == byte{1}) {
+                    output.invalidate();
+                    return;
+                }
+            }
+
+            if (!output.valid()) {
+                output.clear();
+            }
+
+            auto memory = context->scratch().memory_resource();
+            auto current = util::hash_set<Scalar<KEY>, ScalarHash, ScalarEqual>{};
+            auto release = util::scope_exit{[&]() noexcept { current.release(memory); }};
+            for (auto index = std::size_t{}; index < values.size(); ++index) {
+                const auto value = values[index];
+                if (!value.valid()) {
+                    continue;
+                }
+                current.insert(value.value_view(), memory);
+            }
+
+            output.for_each([&](const auto &existing) {
+                if (!current.contains(existing)) {
+                    output.erase(existing);
+                }
+            });
+            for (const auto &value : current) {
+                output.insert(value);
+            }
+        }
+    };
+
+    overload<combine> combine_tss{graph<OUT>(
+        require = require_combine_tss,
+        [](const WiringArguments &arguments,
+           wp<TSB<COMBINE_SCHEMA>, "values"_n, var_args, optional> values) -> wp<OUT> {
+            const auto &requested = *arguments.resolved_output_type();
+            const auto &requested_set = type_cast<TimeSeriesSetType>(requested.target_type());
+            auto points = std::vector<WiringPoint>{};
+            auto required_inputs = std::vector<byte>{};
+            points.reserve(values.size());
+            required_inputs.reserve(values.size());
+            for (auto index = std::size_t{}; index < values.size(); ++index) {
+                const auto argument = values[index];
+                if (argument.is_scalar()) {
+                    points.push_back(static_cast<WiringPoint>(operators::const_(argument)));
+                } else {
+                    points.push_back(argument.time_series());
+                }
+                const auto required = !argument.requires_optional();
+                required_inputs.push_back(required ? byte{1} : byte{0});
+            }
+
+            const auto candidates = points.empty()
+                                        ? tsl(time_series_value_type(requested_set.item_type(),
+                                                                     TimeSeriesGuarantee::ordinary))
+                                        : tsl(std::span<const WiringPoint>{points});
+            static const auto implementation = node<combine_tss_impl>();
+            return wp<OUT>{implementation("values"_n = candidates,
+                                           "required_inputs"_n = ScalarValue<List<byte>>{required_inputs})};
+        })};
+
+    struct combine_bundle_impl {
+        In<TSB<COMBINE_INPUT_SCHEMA, G>, optional> values;
+        Scalar<List<i64>> field_mapping;
+        Scalar<List<byte>> required_inputs;
+        Scalar<Opaque<const Schema *>> schema;
+        Out<TS<Bundle<SCALAR_SCHEMA>, G>> output;
+
+        void evaluate() const {
+            const auto required = required_inputs.value();
+            for (auto index = std::size_t{}; index < values.size(); ++index) {
+                if (!values[index].valid() && required[index] == byte{1}) {
+                    output.invalidate();
+                    return;
+                }
+            }
+
+            const auto mapping = field_mapping.value();
+            auto provider = [&](std::size_t index) -> std::optional<Scalar<>> {
+                const auto input_index = mapping[index];
+                if (input_index < 0 || !values[static_cast<std::size_t>(input_index)].valid()) {
+                    return std::nullopt;
+                }
+                const auto input = In<TS<SCALAR>>{values[static_cast<std::size_t>(input_index)].input_data()};
+                const auto view = input.value_view();
+                return Scalar<>::from(view);
+            };
+            output.set_value(bundle(*schema.value(), provider));
+        }
+    };
+
+    overload<combine> combine_bundle{graph<OUT>(
+        require = require_combine_bundle,
+        [](const WiringArguments &arguments,
+           wp<TSB<COMBINE_SCHEMA>, "values"_n, var_kwargs, optional> values) -> wp<OUT> {
+            const auto *resolved_schema = requested_combine_bundle_schema(arguments);
+            const auto &schema = static_cast<const Schema &>(resolved_schema->schema_type());
+            auto field_mapping = std::vector<i64>(schema.fields().size(), -1);
+            auto required_inputs = std::vector<byte>{};
+            required_inputs.reserve(values.size());
+            for (auto input_index = std::size_t{}; input_index < values.size(); ++input_index) {
+                const auto argument = values[input_index];
+                const auto field = std::ranges::find(schema.fields(), arguments.argument_name(input_index),
+                                                     &SchemaField::name);
+                const auto field_index = static_cast<std::size_t>(std::distance(schema.fields().begin(), field));
+                if (argument.requires_optional() && !field->optional) {
+                    throw WiringError{"combine cannot mark a required scalar Bundle field optional"};
+                }
+                field_mapping[field_index] = static_cast<i64>(input_index);
+                required_inputs.push_back(argument.requires_optional() ? byte{0} : byte{1});
+            }
+
+            const auto &input_type = type_cast<TimeSeriesBundleType>(values.type().reference_free_type());
+            const auto output_guarantee = *arguments.resolved_output_type()->guarantee().value();
+            static const auto implementation = node<combine_bundle_impl>();
+            return wp<OUT>{implementation[
+                G = output_guarantee,
+                type<schema_type<COMBINE_INPUT_SCHEMA>> = input_type.schema_type(),
+                type<schema_type<SCALAR_SCHEMA>> = resolved_schema->schema_type()](
+                "values"_n = values,
+                "field_mapping"_n = ScalarValue<List<i64>>{field_mapping},
+                "required_inputs"_n = ScalarValue<List<byte>>{required_inputs},
+                "schema"_n = ScalarValue<Opaque<const Schema *>>{&schema})};
+        })};
 
     overload<combine> combine_tsb{graph<OUT>(
         require = require_combine_tsb,

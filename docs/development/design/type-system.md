@@ -634,6 +634,11 @@ factories reject unresolved children before creating a descriptor or runtime lay
 
 A wiring template call can seed the `TypeMap`. Argument matching must agree
 with each seeded map entry. This resolves variables that appear only in outputs.
+When the explicit seed fully resolves an input declaration, matching uses that
+concrete declaration and its normal compatibility rules. For example, an
+explicitly bound TSB schema can accept reference fields through ordinary
+reference-to-value matching. Variables inferred from supplied arguments retain
+their normal consistency requirements across the signature.
 
 An explicit type argument seeds this map before signature resolution. A wiring
 construct can declare the order of its positional type parameters. Named type
@@ -651,6 +656,21 @@ source[hg::type<RESULT> = hg::TS<hg::i64>::type()]();
 
 Named mappings also accept a runtime `const Type &` descriptor on the right
 side. Both forms use the same validation.
+
+Guarantee variables accept an explicit `TimeSeriesGuarantee` in the same brackets:
+
+```cpp
+inline constexpr auto G = hg::guarantee_variable<"G">;
+auto copy = hg::node([](hg::In<hg::TS<hg::i64, G>> value,
+                        hg::Out<hg::TS<hg::i64, G>> output) { output.copy(value); });
+
+copy[G = hg::TimeSeriesGuarantee::ordinary](input);
+```
+
+Type and guarantee mappings can share one bracket expression. An explicit
+guarantee must satisfy the variable's minimum and agree with any existing
+explicit mapping. Matching accepts stronger input guarantees while retaining
+the explicitly selected guarantee.
 
 Positional arguments follow only the declared order. Wiring rejects an
 unresolved explicit value, an incompatible value, or a value that conflicts

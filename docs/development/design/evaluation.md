@@ -196,6 +196,12 @@ The context provides:
 - registration of outer-cycle callbacks
 - registration of extension invocation-end callbacks
 
+For temporary PMR containers, obtain an adapter with
+`auto memory = context->scratch().memory_resource()` and pass `&memory` to the
+container. The adapter and its containers must remain within the node
+invocation, and the adapter must outlive its containers. Container destruction
+destroys elements; the invocation releases the scratch storage.
+
 An extension can register an invocation-end callback with an
 `extension::InvocationEndRegistration`. A registration has at most one pending
 callback. The runtime clears the registration before calling it, so the callback

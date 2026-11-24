@@ -637,14 +637,22 @@ required shape. Numeric conversion is specified in
 
 | Source | Result |
 | --- | --- |
+| Scalar value | Singleton scalar List, scalar Set, or TSS |
 | Scalar List | Fixed TSL or TSS |
-| Scalar Set | TSS |
-| TSS | Scalar Set |
+| Scalar List | Scalar Set |
+| Scalar Set | Scalar List or TSS |
+| TSS | Scalar List or scalar Set |
 | Fixed TSL | Scalar List |
 | Scalar Dict | TSD |
 | TSD | Scalar Dict |
 | Scalar Bundle | Matching named TSB |
 | Named TSB | Matching scalar Bundle |
+
+Scalar collection conversion retains exact item types. List-to-Set conversion
+removes duplicate items; Set-to-List and TSS-to-List do not define item order.
+The explicit result type also selects singleton wrapping. For example,
+`convert[TS[tuple[tuple[int, ...], ...]]](values)` wraps an integer List as one
+item in another List.
 
 Key and item scalar types must be compatible. Keys and set members require hashing.
 List-to-TSL conversion requires exactly the declared size. Bundle fields match by
@@ -661,6 +669,22 @@ It constructs a fixed TSL from positional time series or a TSB from named time s
 Items alias the supplied sources and retain their validity and change information.
 The result type is explicit; C++ uses `combine[type<OUT>]`.
 
+Use a scalar List result to publish a snapshot of positional values, a TSS
+result to maintain their distinct current values, or a scalar Bundle result to
+construct named fields. Scalar arguments are accepted alongside time series.
+For these forms, unmarked arguments require validity. Invalid `opt()` arguments
+are omitted; scalar List items retain argument order. Bundle omission is
+limited to optional schema fields. Missing required fields are wiring errors.
+An optional Bundle field supplied without `opt()` still requires a valid input.
+
+For example, `combine[TS[tuple[int, ...]]](x, opt(y), 7)` publishes `(x, 7)`
+while `y` is invalid and `(x, y, 7)` while it is valid. It remains invalid while
+the required `x` input is invalid. The C++ spelling is
+`combine[type<TS<List<i64>>>](x, opt(y), i64{7})`.
+
+For nested List items in Python, use inputs annotated with `TS[tuple[T, ...]]`.
+Raw tuple arguments do not currently infer homogeneous List types through
+generic operator calls.
 
 <!-- runnable-example -->
 ::::::{tab-set}

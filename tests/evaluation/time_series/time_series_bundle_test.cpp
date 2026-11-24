@@ -518,18 +518,14 @@ TEST_CASE("a generic bundle node constructs a runtime schema inside its allocati
     const auto rebuild = node(
         eval =
             [](Scalar<Bundle<SCHEMA>> input, Out<TS<Bundle<SCHEMA>>> output) {
-                auto fields = std::vector<std::optional<Scalar<>>>{};
-                fields.reserve(input.field_count());
-                for (auto index = std::size_t{}; index < input.field_count(); ++index) {
-                    if (input.present(index)) {
-                        const auto field = input[index];
-                        fields.emplace_back(Scalar<>::from(field));
-                    } else {
-                        fields.emplace_back(std::nullopt);
+                const auto provider = [&](std::size_t index) -> std::optional<Scalar<>> {
+                    if (!input.present(index)) {
+                        return std::nullopt;
                     }
-                }
-
-                const auto value = bundle(input.type().schema(), fields);
+                    const auto field = input[index];
+                    return Scalar<>::from(field);
+                };
+                const auto value = bundle(input.type().schema(), provider);
                 output.set_value(value.view());
             },
         schedule_on_start = true);

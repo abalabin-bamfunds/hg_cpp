@@ -35,6 +35,10 @@ template <template <typename, auto...> typename Field> struct ConversionOptional
     Field<double, optional> ratio;
 };
 
+template <template <typename, auto...> typename Field> struct ConversionAllOptionalScalarRecord {
+    Field<double, optional> ratio;
+};
+
 template <template <typename, auto...> typename Field> struct ConversionOptionalSeriesRecord {
     Field<TS<double>, optional> ratio;
     Field<TS<i64>> count;
@@ -85,6 +89,150 @@ TEST_CASE("convert copies scalar sets into TSS snapshots",
     };
 
     CHECK(hg::run_graph(set_to_tss_sum).equals<i64>({12}));
+}
+
+TEST_CASE("convert maps scalar List and Set snapshots",
+          "[feature:operator][scalar:list][scalar:set]") {
+    const auto sum_set = node([](In<TS<Set<i64>>> values) {
+        auto total = i64{};
+        values.value_view().for_each([&](const auto &item) { total += item.value(); });
+        return total;
+    });
+    const auto list_to_set = [&](wp<TS<List<i64>>> values) {
+        return sum_set(operators::convert[type<TS<Set<i64>>>](values));
+    };
+
+    CHECK(hg::run_graph(list_to_set, hg::input<TS<List<i64>>>({{1, 2, 2}, {4, 5}}))
+              .equals<i64>({3, 9}));
+
+    const auto sum_list = node([](In<TS<List<i64>>> values) {
+        auto total = i64{};
+        const auto items = values.value_view();
+        for (auto index = std::size_t{}; index < items.size(); ++index) {
+            total += items[index].value();
+        }
+        return total;
+    });
+    const auto set_to_list = [&](wp<TS<Set<i64>>> values) {
+        return sum_list(operators::convert[type<TS<List<i64>>>](values));
+    };
+
+    CHECK(hg::run_graph(set_to_list, hg::input<TS<Set<i64>>>({{1, 2}, {4, 5}}))
+              .equals<i64>({3, 9}));
+}
+
+TEST_CASE("convert copies TSS snapshots into scalar lists",
+          "[feature:operator][series:tss][scalar:list]") {
+    const auto sum_list = node([](In<TS<List<i64>>> values) {
+        auto total = i64{};
+        const auto items = values.value_view();
+        for (auto index = std::size_t{}; index < items.size(); ++index) {
+            total += items[index].value();
+        }
+        return total;
+    });
+    const auto tss_to_list = [&](wp<TSS<i64>> values) {
+        return sum_list(operators::convert[type<TS<List<i64>>>](values));
+    };
+
+    CHECK(hg::run_graph(tss_to_list,
+                        hg::input<TSS<i64>>({{1, 2}, {literal::REMOVED(1), 3}, literal::INVALID, {}, {4}}))
+              .equals<i64>({3, 5, std::nullopt, 0, 4}));
+}
+
+TEST_CASE("convert wraps one scalar value in List and Set snapshots",
+          "[feature:operator][scalar:list][scalar:set]") {
+    const auto sum_list = node([](In<TS<List<i64>>> values) {
+        return values.value_view()[0].value();
+    });
+    const auto sum_set = node([](In<TS<Set<i64>>> values) {
+        auto total = i64{};
+        values.value_view().for_each([&](const auto &item) { total += item.value(); });
+        return total;
+    });
+    const auto singleton_list = [&](wp<TS<i64>> value) {
+        return sum_list(operators::convert[type<TS<List<i64>>>](value));
+    };
+    const auto singleton_set = [&](wp<TS<i64>> value) {
+        return sum_set(operators::convert[type<TS<Set<i64>>>](value));
+    };
+
+    CHECK(hg::run_graph(singleton_list, {1, 2}).equals<i64>({1, 2}));
+    CHECK(hg::run_graph(singleton_set, {1, 2}).equals<i64>({1, 2}));
+}
+
+TEST_CASE("convert wraps a scalar collection value instead of unpacking it",
+          "[feature:operator][scalar:list][shape:nested]") {
+    const auto sum_nested = node([](In<TS<List<List<i64>>>> values) {
+        const auto outer = values.value_view().value();
+        auto total = i64{};
+        for (const auto &inner : outer) {
+            for (auto index = std::size_t{}; index < inner.size(); ++index) {
+                total += inner[index];
+            }
+        }
+        return total;
+    });
+    const auto singleton_list = [&](wp<TS<List<i64>>> value) {
+        return sum_nested(operators::convert[type<TS<List<List<i64>>>>](value));
+    };
+
+    CHECK(hg::run_graph(singleton_list, hg::input<TS<List<i64>>>({{1, 2}, {4}}))
+              .equals<i64>({3, 4}));
+}
+
+TEST_CASE("convert replaces the singleton TSS value on input ticks",
+          "[feature:operator][series:tss][scalar:integer][transition:update]") {
+    const auto observe_changes = node([](In<TSS<i64>> values) {
+        auto changes = i64{};
+        values.for_each_added([&](const auto &) { changes += 10; });
+        values.for_each_removed([&](const auto &) { ++changes; });
+        return changes;
+    });
+    const auto singleton_tss = [&](wp<TS<i64>> value) {
+        return observe_changes(operators::convert[type<TSS<i64>>](value));
+    };
+
+    CHECK(hg::run_graph(singleton_tss, {1, 2, 2, 3}).equals<i64>({10, 11, std::nullopt, 11}));
+}
+
+TEST_CASE("convert preserves singleton collection invalidation and input guarantees",
+          "[feature:operator][scalar:list][guarantee:const][guarantee:deduplicated]"
+          "[transition:invalidation][transition:revalidation]") {
+    const auto observes_singleton = node([](In<TS<List<i64>>, optional> values) {
+        return values.valid() && values.value_view().size() == 1;
+    });
+    const auto singleton = [&](wp<TS<i64>> value) {
+        return observes_singleton(operators::convert[type<TS<List<i64>>>](value));
+    };
+
+    CHECK(hg::run_graph(singleton, {1, literal::INVALID, 2}).equals<bool>({true, false, true}));
+
+    const auto deduplicated = [&](wp<TS<i64>> value) {
+        const auto source = operators::dedup(value);
+        const auto values = operators::convert[type<TS<List<i64>, TimeSeriesGuarantee::deduplicated>>](source);
+        return observes_singleton(values);
+    };
+    CHECK(hg::run_graph(deduplicated, {1, 1, 2}).equals<bool>({true, std::nullopt, true}));
+
+    const auto read_first = node([](In<TS<List<i64>, TimeSeriesGuarantee::const_>> values) {
+        return values.value_view()[0].value();
+    });
+    const auto const_collection = [&] {
+        const auto const_source = operators::const_(ScalarValue<i64>{7});
+        const auto const_values =
+            operators::convert[type<TS<List<i64>, TimeSeriesGuarantee::const_>>](const_source);
+        return read_first(const_values);
+    };
+    CHECK(hg::run_graph(const_collection).equals<i64>({7}));
+}
+
+TEST_CASE("convert rejects different scalar collection item types",
+          "[feature:operator][feature:type-system][scalar:list][scalar:set]") {
+    const auto list = node([](Out<TS<List<i64>>>) {});
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS(operators::convert[type<TS<Set<double>>>](list()), WiringError);
+    });
 }
 
 TEST_CASE("convert copies fixed TSL snapshots into scalar lists",
@@ -205,6 +353,26 @@ TEST_CASE("convert maps Bundle and TSB fields by name",
                                                                               {{"ratio", 3.5}}}));
     CHECK(actual.equals({literal::SKIP, {{"count", 7}, {"ratio", 2.5}},
                          {{"count", 9}, {"ratio", 2.5}}, {{"count", 9}, {"ratio", 3.5}}}));
+}
+
+TEST_CASE("convert follows a reference field in a free TSB through retargeting and target updates",
+          "[feature:operator][series:reference][series:tsb][scalar:hierarchical][schema:named]"
+          "[transition:update]") {
+    const auto convert_selected = [](wp<TS<bool>> select_first, wp<TS<i64>> first, wp<TS<i64>> second) {
+        const auto count = operators::if_then_else(select_first, first, second);
+        const auto values = bundle("count"_n = count, "ratio"_n = operators::const_(1.5));
+        return operators::convert[type<TS<Bundle<ConversionScalarRecord>>>](values);
+    };
+
+    const auto actual = hg::run_graph(
+        convert_selected,
+        {true, literal::SKIP, false, literal::SKIP, literal::SKIP},
+        {1, 2, literal::SKIP, literal::SKIP, literal::SKIP},
+        {10, 11, 12, 13, 14});
+
+    CHECK(actual.equals({{{"count", 1}, {"ratio", 1.5}}, {{"count", 2}, {"ratio", 1.5}},
+                         {{"count", 12}, {"ratio", 1.5}}, {{"count", 13}, {"ratio", 1.5}},
+                         {{"count", 14}, {"ratio", 1.5}}}));
 }
 
 TEST_CASE("convert preserves all_valid gating for optional TSB fields",
@@ -455,6 +623,201 @@ TEST_CASE("combine captures homogeneous time-series arguments into a TSL",
     CHECK(hg::run_graph(combine_and_sum, {1, 10}, {2, 20}).equals<i64>({3, 30}));
 }
 
+TEST_CASE("combine captures mixed scalar and time-series arguments into a TSL",
+          "[feature:operator][series:fixed-tsl][scalar:integer]") {
+    const auto combine_and_sum = [](wp<TS<i64>> first, wp<TS<i64>> last) {
+        const auto values = operators::combine[type<TSL<TS<i64>, 3>>](first, 5, last);
+        return operators::sum_(values);
+    };
+
+    CHECK(hg::run_graph(combine_and_sum, {1, literal::INVALID, 3}, {10, literal::SKIP, 20})
+              .equals<i64>({16, std::nullopt, 28}));
+}
+
+TEST_CASE("combine preserves named scalar fields in a TSB",
+          "[feature:operator][series:tsb][schema:named][scalar:integer]") {
+    const auto sum = node([](In<TSB<ConversionSeriesRecord>> values) { return *values->count + *values->ratio; });
+    const auto combine_named = [&](wp<TS<double>> ratio) {
+        return sum(operators::combine[type<TSB<ConversionSeriesRecord>>]("ratio"_n = ratio, "count"_n = 7));
+    };
+
+    CHECK(hg::run_graph(combine_named, {2.5, 3.5}).equals<double>({9.5, 10.5}));
+}
+
+TEST_CASE("combine reconciles distinct TSS values across invalidation and revalidation",
+          "[feature:operator][feature:validity][series:tss][scalar:integer]"
+          "[transition:update][transition:invalidation][transition:revalidation]") {
+    const auto sum = node([](In<TSS<i64>> values) {
+        auto total = i64{};
+        values.for_each([&](const auto &value) { total += value.value(); });
+        return total;
+    });
+    const auto combine_and_sum = [&](wp<TS<i64>> first, wp<TS<i64>> second) {
+        return sum(operators::combine[type<TSS<i64>>](first, second));
+    };
+
+    CHECK(hg::run_graph(combine_and_sum, {1, 1, 2, literal::INVALID, 5},
+                        {1, 2, 2, literal::SKIP, 5})
+              .equals<i64>({1, 3, 2, std::nullopt, 5}));
+
+    const auto combine_optional = [&](wp<TS<i64>> first, wp<TS<i64>> second) {
+        return sum(operators::combine[type<TSS<i64>>](first, opt(second)));
+    };
+    CHECK(hg::run_graph(combine_optional, {1, 1, 2, literal::INVALID, 5},
+                        {1, 2, literal::INVALID, 3, literal::SKIP})
+              .equals<i64>({1, 3, 2, std::nullopt, 8}));
+}
+
+TEST_CASE("combine builds an empty typed TSS",
+          "[feature:operator][series:tss][scalar:integer]") {
+    const auto sum = node([](In<TSS<i64>> values) {
+        auto total = i64{};
+        values.for_each([&](const auto &value) { total += value.value(); });
+        return total;
+    });
+    const auto combine_empty = [&] { return sum(operators::combine[type<TSS<i64>>]()); };
+
+    CHECK(hg::run_graph(combine_empty).equals<i64>({0}));
+}
+
+TEST_CASE("combine builds scalar Bundles with optional fields",
+          "[feature:operator][feature:validity][series:value][scalar:hierarchical][schema:named]"
+          "[transition:update][transition:invalidation][transition:revalidation]") {
+    const auto sum_fields = node([](In<TS<i64>> count, In<TS<double>, optional> ratio) {
+        return static_cast<double>(*count) + (ratio.valid() ? *ratio : 0.0);
+    });
+    const auto combine_optional = [&](wp<TS<i64>> count, wp<TS<double>> ratio) {
+        const auto value = operators::combine[type<TS<Bundle<ConversionOptionalScalarRecord>>>](
+            "count"_n = count, "ratio"_n = opt(ratio));
+        return sum_fields(operators::getattr(value, "count"_sym), operators::getattr(value, "ratio"_sym));
+    };
+
+    CHECK(hg::run_graph(combine_optional, {1, 2, 3, 4}, {2.5, literal::SKIP, literal::INVALID, 4.5})
+              .equals<double>({3.5, 4.5, 3.0, 8.5}));
+}
+
+TEST_CASE("combine follows a retargeted reference in a scalar Bundle field",
+          "[feature:operator][feature:reference][series:value][scalar:hierarchical][schema:named]"
+          "[binding:reference-to-value][transition:update]") {
+    const auto read_count = node([](In<TS<i64>> count) { return *count; });
+    const auto combine_selected = [&](wp<TS<bool>> condition, wp<TS<i64>> left, wp<TS<i64>> right) {
+        const auto selected = operators::if_then_else(condition, left, right);
+        const auto value = operators::combine[type<TS<Bundle<ConversionOptionalScalarRecord>>>](
+            "count"_n = selected);
+        return read_count(operators::getattr(value, "count"_sym));
+    };
+
+    CHECK(hg::run_graph(combine_selected, {true, true, false, false}, {1, 2, 3, 4}, {10, 20, 30, 40})
+              .equals<i64>({1, 2, 30, 40}));
+}
+
+TEST_CASE("combine builds an empty Bundle when every field is optional",
+          "[feature:operator][series:value][scalar:hierarchical][schema:named]") {
+    const auto has_ratio = node([](In<TS<Bundle<ConversionAllOptionalScalarRecord>>> value) {
+        return value.value_view().value().present(0);
+    });
+    const auto combine_empty = [&] {
+        return has_ratio(operators::combine[type<TS<Bundle<ConversionAllOptionalScalarRecord>>>]());
+    };
+
+    CHECK(hg::run_graph(combine_empty).equals<bool>({false}));
+}
+
+TEST_CASE("combine rejects missing, incompatible, and optional required Bundle fields",
+          "[feature:operator][feature:wiring][series:value][scalar:hierarchical][schema:named]") {
+    const auto integer_source = node([](Out<TS<i64>>) {});
+    const auto double_source = node([](Out<TS<double>>) {});
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS((operators::combine[type<TS<Bundle<ConversionScalarRecord>>>]("count"_n = integer_source())),
+                        WiringError);
+        CHECK_THROWS_AS((operators::combine[type<TS<Bundle<ConversionScalarRecord>>>](
+                            "count"_n = integer_source(), "ratio"_n = integer_source())),
+                        WiringError);
+        CHECK_THROWS_AS((operators::combine[type<TS<Bundle<ConversionScalarRecord>>>](
+                            "count"_n = opt(integer_source()), "ratio"_n = double_source())),
+                        WiringError);
+        CHECK_THROWS_AS((operators::combine[type<TS<Bundle<ConversionScalarRecord>>>](
+                            "count"_n = integer_source(), "unknown"_n = double_source())),
+                        WiringError);
+    });
+}
+
+TEST_CASE("combine builds scalar Lists from required and optional arguments",
+          "[feature:operator][feature:validity][scalar:list][scalar:integer][validity:optional]"
+          "[transition:update][transition:invalidation][transition:revalidation]") {
+    const auto encode = node([](In<TS<List<i64>>> values) {
+        const auto items = values.value_view();
+        auto result = i64{};
+        for (auto index = std::size_t{}; index < items.size(); ++index) {
+            result = result * 10 + items[index].value();
+        }
+        return result;
+    });
+    const auto combine_and_encode = [&](wp<TS<i64>> required, wp<TS<i64>> optional) {
+        return encode(operators::combine[type<TS<List<i64>>>](required, opt(optional), 7));
+    };
+
+    CHECK(hg::run_graph(combine_and_encode, {1, 2, literal::INVALID, 4}, {2, literal::INVALID, 5,
+                                                                           literal::SKIP})
+              .equals<i64>({127, 27, std::nullopt, 457}));
+}
+
+TEST_CASE("combine snapshots scalar-only required arguments into a List",
+          "[feature:operator][scalar:list][scalar:integer]") {
+    const auto sum = node([](In<TS<List<i64>>> values) {
+        return values.value_view()[0].value() + values.value_view()[1].value();
+    });
+    const auto combine_scalars = [&] {
+        return sum(operators::combine[type<TS<List<i64>>>](1, 2));
+    };
+
+    CHECK(hg::run_graph(combine_scalars).equals<i64>({3}));
+}
+
+TEST_CASE("combine preserves string and nested collection scalar types",
+          "[feature:operator][scalar:list][scalar:string]") {
+    const auto string_size = node([](In<TS<List<string>>> values) {
+        const auto items = values.value_view();
+        return static_cast<i64>(items[0].value().size() * 10 + items[1].value().size());
+    });
+    const auto combine_strings = [&](wp<TS<string>> value) {
+        return string_size(operators::combine[type<TS<List<string>>>](value, std::string{"xy"}));
+    };
+    CHECK(hg::run_graph(combine_strings, {std::string{"a"}, std::string{"hello"}}).equals<i64>({12, 52}));
+
+    const auto nested_size = node([](In<TS<List<List<i64>>>> values) {
+        return static_cast<i64>(values.value_view()[0].value().size() * 10 +
+                                values.value_view()[1].value().size());
+    });
+    const auto combine_nested = [&](wp<TS<List<i64>>> value) {
+        const auto item = ScalarValue<List<i64>>{std::array<i64, 2>{3, 4}};
+        return nested_size(operators::combine[type<TS<List<List<i64>>>>](value, item));
+    };
+    CHECK(hg::run_graph(combine_nested, hg::input<TS<List<i64>>>({{1}, {5, 6}})).equals<i64>({12, 22}));
+}
+
+TEST_CASE("combine requires exact scalar types and a matching fixed TSL size",
+          "[feature:operator][feature:wiring][series:fixed-tsl][scalar:list]") {
+    const auto integer_source = node([](Out<TS<i64>>) {});
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS((operators::combine[type<TSL<TS<double>, 2>>](integer_source(), 1)), WiringError);
+        CHECK_THROWS_AS(operators::combine[type<TS<List<double>>>](integer_source(), 1), WiringError);
+        CHECK_THROWS_AS((operators::combine[type<TSL<TS<i64>, 1>>](integer_source(), 1)), WiringError);
+    });
+}
+
+TEST_CASE("combine rejects unsupported output guarantees",
+          "[feature:operator][feature:wiring][scalar:list][guarantee:deduplicated]"
+          "[guarantee:final][guarantee:const]") {
+    const auto source = node([](Out<TS<i64>>) {});
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS((operators::combine[type<TS<List<i64>, TimeSeriesGuarantee::final>>](1, 2)), WiringError);
+        CHECK_THROWS_AS((operators::combine[type<TS<List<i64>, TimeSeriesGuarantee::const_>>](1, 2)), WiringError);
+        CHECK_THROWS_AS((operators::combine[type<TS<List<i64>, TimeSeriesGuarantee::deduplicated>>](opt(source()), 2)),
+                        WiringError);
+    });
+}
+
 TEST_CASE("combine keeps TSL item validity for unmarked inputs",
           "[feature:operator][feature:validity][series:fixed-tsl][scalar:integer][validity:all-valid]"
           "[transition:update][transition:invalidation][transition:revalidation]") {
@@ -527,6 +890,25 @@ TEST_CASE("combine forwards a free named TSB with a referenced field",
     };
 
     CHECK(hg::run_graph(combine_values, {7, 8}, {2.5, literal::SKIP}).equals<double>({9.5, 10.5}));
+}
+
+TEST_CASE("combine accepts a referenced free TSB against its resolved scalar Bundle schema",
+          "[feature:operator][feature:reference][series:tsb][scalar:hierarchical][schema:named]"
+          "[binding:reference-to-value][transition:update]") {
+    const auto combine_selected = [](wp<TS<bool>> condition, wp<TS<i64>> left, wp<TS<i64>> right) {
+        const auto selected = operators::if_then_else(condition, left, right);
+        const auto values = bundle("count"_n = selected.as<REF<TS<i64>>>(),
+                                   "ratio"_n = operators::const_(1.5));
+        const auto combined =
+            operators::combine[type<TS<Bundle<ConversionScalarRecord>>>](kwargs(values));
+        return operators::getattr(combined, "count"_sym);
+    };
+
+    CHECK(hg::run_graph(combine_selected,
+                        {true, true, false, false},
+                        {1, 2, 3, 4},
+                        {10, 20, 30, 40})
+              .equals<i64>({1, 2, 30, 40}));
 }
 
 TEST_CASE("combine rejects explicit result guarantees stronger than its free collection",

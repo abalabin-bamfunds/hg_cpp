@@ -129,9 +129,11 @@ The collection overloads support these conversions:
 
 | Source | Result |
 | --- | --- |
+| `TS<V>` | Singleton `TS<List<V>>`, `TS<Set<V>>`, or `TSS<V>` |
 | `TS<List<V>>` | Fixed `TSL<TS<V>, N>` or `TSS<V>` |
-| `TS<Set<K>>` | `TSS<K>` |
-| `TSS<K>` | `TS<Set<K>>` |
+| `TS<List<K>>` | `TS<Set<K>>` |
+| `TS<Set<K>>` | `TS<List<K>>` or `TSS<K>` |
+| `TSS<K>` | `TS<List<K>>` or `TS<Set<K>>` |
 | Fixed `TSL<TS<V>, N>` | `TS<List<V>>` |
 | `TS<Dict<K, V>>` | `TSD<K, TS<V>>` |
 | `TSD<K, TS<V>>` | `TS<Dict<K, V>>` |
@@ -141,6 +143,11 @@ The collection overloads support these conversions:
 Python uses `tuple[T, ...]` for scalar List annotations and `frozenset[T]` for
 scalar Set annotations. See the
 [Python type mappings](python.md).
+
+Scalar collection conversion retains exact item types. The result type
+distinguishes converting collection items from wrapping the complete collection
+as one item. Converting a List to a Set removes duplicate items. Converting a
+Set or TSS to a List does not define item order.
 
 Set items and dictionary keys must support hashing. List-to-TSL conversion
 requires exactly `N` items and reports a size mismatch during evaluation.
@@ -157,9 +164,18 @@ applies the requested guarantee during normal item mutation. Each requested
 result must accept the resolved output type. Publication and invalidation use
 the destination's normal mutation rules.
 
-`combine[OUT](...)` constructs a free fixed TSL from positional time series
-arguments or a free TSB from named time series arguments during wiring.
-It requires an explicit result type with compatible items:
+`combine[OUT](...)` requires an explicit result type with compatible items.
+Scalar arguments become const time series when needed.
+
+| Result | Arguments and behavior |
+| --- | --- |
+| Fixed TSL | Positional arguments; constructs a free collection during wiring |
+| Named TSB | Named arguments; constructs a free collection during wiring |
+| `TS<List<V>>` | Positional arguments; publishes their current values in argument order |
+| `TSS<K>` | Positional arguments; maintains their distinct current values |
+| `TS<Bundle<SCHEMA>>` | Named arguments; publishes fields in schema order |
+
+For example:
 
 ```cpp
 auto pair = operators::combine[type<TSL<TS<i64>, 2>>](x, y);
@@ -167,12 +183,19 @@ auto pair = operators::combine[type<TSL<TS<i64>, 2>>](x, y);
 
 For an empty TSL, pass a typed empty pack as `"values"_n = tsl<TS<i64>>()`.
 
-Items alias the supplied time series and retain their normal validity and
-change information. `combine` adds no copying node or owned item values.
+Free TSL and TSB items alias the supplied time series and retain their normal
+validity and change information. These forms add no copying node or owned item values.
 The requested guarantees must be compatible with the free collection.
 Validity requirements are opt-in: a consuming node declares `all_valid` when
 it needs every immediate item to be valid. Collection materialization follows
 the normal [free-collection wiring rules](graph-wiring.md).
+
+Scalar snapshot and TSS forms require every supplied unmarked argument to be
+valid. Invalid `opt()` arguments are omitted. A Bundle permits omission only
+for optional schema fields; a required field cannot receive an `opt()` argument.
+Missing required fields and incompatible item types are wiring errors.
+Input changes schedule evaluation; these forms do not schedule on start.
+Scalar snapshots with optional arguments have ordinary output guarantees.
 
 ## Collection accumulation and emission
 

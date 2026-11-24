@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <concepts>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -92,6 +95,27 @@ ScalarValue<Bundle<Schema>> make_hierarchical_bundle(allocator *memory, Argument
     return construction.finish(memory);
 }
 
+template <typename Provider>
+    requires std::invocable<Provider &, std::size_t> &&
+             std::same_as<std::invoke_result_t<Provider &, std::size_t>, std::optional<Scalar<>>>
+ScalarValue<Bundle<SCHEMA>> make_hierarchical_bundle(const Schema &schema, Provider &provider, allocator *memory) {
+    auto *provider_pointer = std::addressof(provider);
+    using ProviderPointer = decltype(provider_pointer);
+    const auto construct = [](void *context, std::size_t index, const ScalarRuntimeType &runtime_type,
+                              void *destination, allocator &memory) {
+        auto &provider = **static_cast<ProviderPointer *>(context);
+        auto field = std::invoke(provider, index);
+        if (!field) {
+            return false;
+        }
+
+        runtime_type.construct_from_input(destination, scalar_data(*field), memory);
+        return true;
+    };
+    return HierarchicalScalarValueFactory::make(schema, ScalarFieldConstruction{&provider_pointer, +construct},
+                                                memory);
+}
+
 } // namespace hg::details
 
 namespace hg {
@@ -120,6 +144,20 @@ template <template <template <typename, auto...> typename> typename Schema, type
 [[nodiscard]] inline ScalarValue<Bundle<SCHEMA>> bundle(
     allocator &memory, const Schema &schema, std::span<const std::optional<Scalar<>>> fields) {
     return details::HierarchicalScalarValueFactory::make(schema, fields, &memory);
+}
+
+template <typename Provider>
+    requires std::invocable<Provider &, std::size_t> &&
+             std::same_as<std::invoke_result_t<Provider &, std::size_t>, std::optional<Scalar<>>>
+[[nodiscard]] ScalarValue<Bundle<SCHEMA>> bundle(const Schema &schema, Provider &&provider) {
+    return details::make_hierarchical_bundle(schema, provider, nullptr);
+}
+
+template <typename Provider>
+    requires std::invocable<Provider &, std::size_t> &&
+             std::same_as<std::invoke_result_t<Provider &, std::size_t>, std::optional<Scalar<>>>
+[[nodiscard]] ScalarValue<Bundle<SCHEMA>> bundle(allocator &memory, const Schema &schema, Provider &&provider) {
+    return details::make_hierarchical_bundle(schema, provider, &memory);
 }
 
 } // namespace hg

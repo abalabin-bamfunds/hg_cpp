@@ -359,16 +359,6 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
 
     auto unresolved = std::vector<std::size_t>{};
     unresolved.reserve(arguments.size());
-    for (std::size_t i = 0; i < arguments.size(); ++i) {
-        const auto &parameter = parameters_[i];
-        if (!arguments[i]->is_resolved()) {
-            unresolved.push_back(i);
-            continue;
-        }
-        if (!parameter.type->match(*arguments[i], type_map)) {
-            mismatch(i, "argument does not satisfy its generic type");
-        }
-    }
 
     const auto resolve_if_constrained = [](const Type &type, const TypeMap &map) -> const Type * {
         try {
@@ -381,11 +371,34 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
         }
     };
 
+    for (std::size_t i = 0; i < arguments.size(); ++i) {
+        const auto &declared_parameter = *parameters_[i].type;
+        const auto *explicitly_resolved_parameter =
+            seed == nullptr ? nullptr : resolve_if_constrained(declared_parameter, *seed);
+        const auto &parameter = explicitly_resolved_parameter != nullptr &&
+                                        explicitly_resolved_parameter->is_resolved()
+                                    ? *explicitly_resolved_parameter
+                                    : declared_parameter;
+        if (!arguments[i]->is_resolved()) {
+            unresolved.push_back(i);
+            continue;
+        }
+        if (!parameter.match(*arguments[i], type_map)) {
+            mismatch(i, "argument does not satisfy its generic type");
+        }
+    }
+
     while (!unresolved.empty()) {
         auto progress = false;
         for (auto position = unresolved.begin(); position != unresolved.end();) {
             const auto index = *position;
-            const auto &parameter = *parameters_[index].type;
+            const auto &declared_parameter = *parameters_[index].type;
+            const auto *explicitly_resolved_parameter =
+                seed == nullptr ? nullptr : resolve_if_constrained(declared_parameter, *seed);
+            const auto &parameter = explicitly_resolved_parameter != nullptr &&
+                                            explicitly_resolved_parameter->is_resolved()
+                                        ? *explicitly_resolved_parameter
+                                        : declared_parameter;
             const auto &argument = *arguments[index];
             auto trial = type_map.overlay();
 
@@ -393,8 +406,8 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
                 if (!parameter.match(*resolved_argument, trial)) {
                     mismatch(index, "argument does not satisfy its generic type");
                 }
-            } else if (const auto *resolved_parameter = resolve_if_constrained(parameter, trial)) {
-                if (!argument.match(*resolved_parameter, trial)) {
+            } else if (const auto *inferred_parameter = resolve_if_constrained(parameter, trial)) {
+                if (!argument.match(*inferred_parameter, trial)) {
                     mismatch(index, "generic argument cannot satisfy the resolved parameter type");
                 }
             } else {
@@ -434,10 +447,10 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
                 }
             }
 
-            const auto *resolved_parameter = resolve_if_constrained(parameter, trial);
+            const auto *inferred_parameter = resolve_if_constrained(parameter, trial);
             const auto *resolved_argument = resolve_if_constrained(argument, trial);
-            if (resolved_parameter == nullptr || resolved_argument == nullptr ||
-                !resolved_parameter->match(*resolved_argument, trial)) {
+            if (inferred_parameter == nullptr || resolved_argument == nullptr ||
+                !inferred_parameter->match(*resolved_argument, trial)) {
                 mismatch(index, "generic argument does not resolve to the parameter type");
             }
 
@@ -449,6 +462,11 @@ TypeMap Signature::match_arguments(std::span<const Type *const> arguments, const
         if (!progress) {
             mismatch(unresolved.front(), "argument and parameter leave their type variables unconstrained");
         }
+    }
+
+    if (seed != nullptr && !type_map.includes(*seed)) {
+        throw TypeResolutionError{TypeResolutionErrorCode::mismatch, name_,
+                                  "matched arguments conflict with an explicit type mapping"};
     }
 
     return type_map;

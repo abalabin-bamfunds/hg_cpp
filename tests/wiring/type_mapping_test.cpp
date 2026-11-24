@@ -22,11 +22,26 @@ using namespace hg::literals;
 using RESULT = TimeSeriesVariable<"RESULT">;
 using KEY = ScalarVariable<"KEY", Hashable>;
 using VALUE = ScalarVariable<"VALUE">;
+inline constexpr auto MAPPED_GUARANTEE = guarantee_variable<"MAPPED_GUARANTEE">;
+inline constexpr auto MINIMUM_GUARANTEE = guarantee_variable<"MINIMUM_GUARANTEE", TimeSeriesGuarantee::deduplicated>;
 
 struct generic_source_definition {
     Out<RESULT> output;
 
     void evaluate() const {}
+};
+
+template <auto Guarantee> struct generic_guaranteed_source_definition {
+    Out<TS<VALUE, Guarantee>> output;
+
+    void evaluate() const {}
+};
+
+template <auto Guarantee> struct generic_guaranteed_identity_definition {
+    In<TS<VALUE, Guarantee>> input;
+    Out<TS<VALUE, Guarantee>> output;
+
+    void evaluate() const { output.copy(input); }
 };
 
 struct generic_dictionary_source_definition {
@@ -44,6 +59,14 @@ struct generic_source_graph_definition {
 
 template <template <typename, auto...> typename Field> struct concrete_bundle_schema {
     Field<TS<i64>> value;
+};
+
+template <template <typename, auto...> typename Field> struct reference_bundle_schema {
+    Field<REF<TS<i64>>> selected;
+};
+
+template <template <typename, auto...> typename Field> struct other_bundle_schema {
+    Field<TS<i64>> other;
 };
 
 struct generic_bundle_source_definition {
@@ -174,6 +197,94 @@ TEST_CASE("a runtime scalar type descriptor resolves a named scalar parameter",
     testing::test_wiring([&] {
         const auto output = source[type<KEY> = cpp_scalar_type<i64>(), type<VALUE> = cpp_scalar_type<float>()]();
         CHECK(&output.type() == &TSD<i64, TS<float>>::type());
+    });
+}
+
+TEST_CASE("a runtime guarantee and type descriptor resolve together",
+          "[feature:wiring][feature:type-system][definition:aggregate][declaration:generic][guarantee:ordinary]") {
+    const auto source = node<VALUE, generic_guaranteed_source_definition<MAPPED_GUARANTEE>>();
+    const auto *value_type = &cpp_scalar_type<i64>();
+
+    testing::test_wiring([&] {
+        const auto output = source[MAPPED_GUARANTEE = TimeSeriesGuarantee::ordinary,
+                                   type<VALUE> = *value_type]();
+        CHECK(&output.type() == &TS<i64>::type());
+    });
+}
+
+TEST_CASE("runtime guarantees validate minimum and duplicate mappings",
+          "[feature:wiring][feature:type-system][declaration:generic][guarantee:deduplicated]") {
+    const auto source = node<VALUE, generic_guaranteed_source_definition<MINIMUM_GUARANTEE>>();
+    const auto *value_type = &cpp_scalar_type<i64>();
+
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS((source[MINIMUM_GUARANTEE = TimeSeriesGuarantee::ordinary,
+                                type<VALUE> = *value_type]()), TypeResolutionError);
+        CHECK_NOTHROW((source[MINIMUM_GUARANTEE = TimeSeriesGuarantee::deduplicated,
+                             MINIMUM_GUARANTEE = TimeSeriesGuarantee::deduplicated,
+                             type<VALUE> = *value_type]()));
+        CHECK_THROWS_AS((source[MINIMUM_GUARANTEE = TimeSeriesGuarantee::deduplicated,
+                                MINIMUM_GUARANTEE = TimeSeriesGuarantee::final,
+                                type<VALUE> = *value_type]()), TypeResolutionError);
+
+        auto mapped_source = source[MINIMUM_GUARANTEE = TimeSeriesGuarantee::deduplicated];
+        CHECK_THROWS_AS((mapped_source[MINIMUM_GUARANTEE = TimeSeriesGuarantee::final,
+                                       type<VALUE> = *value_type]()), TypeResolutionError);
+    });
+}
+
+TEST_CASE("a partially explicit guarantee remains fixed while its type variable is inferred",
+          "[feature:wiring][feature:type-system][definition:aggregate][declaration:partially-generic]"
+          "[guarantee:ordinary][guarantee:final]") {
+    const auto identity = node<VALUE, generic_guaranteed_identity_definition<MAPPED_GUARANTEE>>();
+    const auto final_source = node([](Out<TS<i64, TimeSeriesGuarantee::final>>) {});
+    const auto ordinary_source = node([](Out<TS<i64>>) {});
+
+    testing::test_wiring([&] {
+        const auto output = identity[MAPPED_GUARANTEE = TimeSeriesGuarantee::ordinary](final_source());
+        CHECK(&output.type() == &TS<i64>::type());
+        CHECK_THROWS_AS((identity[MAPPED_GUARANTEE = TimeSeriesGuarantee::final](ordinary_source())),
+                        TypeResolutionError);
+    });
+}
+
+TEST_CASE("an explicit bundle schema retains reference fields",
+          "[feature:wiring][feature:type-system][definition:function][declaration:generic]"
+          "[series:tsb][schema:named][binding:reference-to-value][binding:reference-to-reference]") {
+    const auto identity = node<schema_type<SCHEMA>>(
+        [](In<TSB<SCHEMA, TimeSeriesGuarantee::ordinary>> input,
+           Out<TSB<SCHEMA, TimeSeriesGuarantee::ordinary>> output) { output.copy(input); });
+    const auto source = node([](Out<TSB<reference_bundle_schema>>) {});
+    const auto &reference_type = TSB<reference_bundle_schema>::type();
+    const auto &free_type = type_cast<TimeSeriesBundleType>(reference_type.reference_free_type());
+
+    testing::test_wiring([&] {
+        const auto value_output = identity[type<schema_type<SCHEMA>> = free_type.schema_type()](source());
+        CHECK(&value_output.type() == &free_type);
+        const auto &value_bundle_type = type_cast<TimeSeriesBundleType>(value_output.type());
+        CHECK(&value_bundle_type.item_type(0) == &TS<i64>::type());
+
+        const auto output = identity[type<schema_type<SCHEMA>> = reference_type.schema_type()](source());
+        CHECK(&output.type() == &TSB<reference_bundle_schema>::type());
+        const auto &bundle_type = type_cast<TimeSeriesBundleType>(output.type());
+        CHECK(&bundle_type.item_type(0) == &REF<TS<i64>>::type());
+    });
+}
+
+TEST_CASE("inferred repeated bundle schemas must match",
+          "[feature:wiring][feature:type-system][definition:function][declaration:generic]"
+          "[series:tsb][schema:generic]") {
+    const auto accept_same = node([](In<TSB<SCHEMA>>, In<TSB<SCHEMA>>) {});
+    const auto first = node([](Out<TSB<reference_bundle_schema>>) {});
+    const auto second = node([](Out<TSB<other_bundle_schema>>) {});
+    const auto generic_source = node<schema_type<SCHEMA>>([](Out<TSB<SCHEMA>>) {});
+    const auto &reference_type = TSB<reference_bundle_schema>::type();
+    const auto &free_type = type_cast<TimeSeriesBundleType>(reference_type.reference_free_type());
+
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS(accept_same(first(), second()), TypeResolutionError);
+        const auto free_source = generic_source[type<schema_type<SCHEMA>> = free_type.schema_type()]();
+        CHECK_THROWS_AS(accept_same(first(), free_source), TypeResolutionError);
     });
 }
 
