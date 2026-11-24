@@ -31,7 +31,7 @@ Use `[dimension:value]` for each applicable dimension:
 - `schema`: `named`, `unnamed`, `generic`, or `local`
 - `representation`: `native`, `free`, or `covariant`
 - `scalar`: `byte`, `bytes`, `buffer`, `i64`, `integer`, `floating-point`, `boolean`, `string`, `symbol`, `evaluation-time`, `timedelta`,
-  `opaque`, `compound`, `hierarchical`, `list`, `tuple`, `set`, `dict`, or `generic`
+  `enum`, `opaque`, `compound`, `hierarchical`, `list`, `tuple`, `set`, `dict`, or `generic`
 - `storage`: `inline`, `fixed`, or `variable`
 - `declaration`: `concrete`, `partially-generic`, `generic`, or `runtime`
 - `binding`: `direct`, `value-to-reference`, `reference-to-value`, `reference-to-reference`, `covariant`, or
@@ -286,7 +286,12 @@ graph compilation or evaluation.
 - typed and erased scalar access, casts, equality, and hashing
 - fixed, variable, inline, and graph-accounted storage
 - construction, assignment, copy, and destruction
+- callback-based inline scalar construction, allocation-free small values,
+  construction failure, and provider rejection preserving one callback invocation
 - opaque values and scalar collections, including generic and nested types
+- native enum storage, sparse and negative members, full unsigned underlying range,
+  symbolic and unnamed-value formatting, literal construction, ordering, hashing,
+  collection keys, schema fields, and native and wire buffer round trips
 - shared immutable List, Set, and Dict ownership, same-runtime copies, empty values,
   retained allocation pools, direct-resource lifetime, and construction-failure cleanup
 - unique mutable collection state, independent published snapshots, and nested
@@ -319,6 +324,8 @@ graph compilation or evaluation.
 ### Type system
 
 - resolved type identity and scalar or time series classification
+- nominal enum identity, generic enum constraints, typed and generic node signatures,
+  and rejection of implicit enum/integer compatibility
 - process-owned dynamic declarations and type-pointer validity after graph or wiring-template destruction
 - type registry lookup, schema metadata construction, and scalar string reads
   from process shutdown callbacks
@@ -854,6 +861,9 @@ For each reusable node and graph, test:
 
 ### Python integration
 
+- integer-valued Enum and IntEnum native conversion, aliases, class identity,
+  native enum export, scalar and collection round trips, invalid-value diagnostics,
+  and Python-object fallback for other enum classes
 - native wiring-point method registration, overlapping receiver constraints,
   conflicting operators, normal argument forwarding, graph-return discovery,
   existing-attribute precedence, missing attributes, and saved-callable lifetime

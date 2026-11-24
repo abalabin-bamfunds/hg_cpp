@@ -926,6 +926,10 @@ void export_schema(nb::handle python_type, const Schema &time_series_schema, con
     }
 }
 
+void export_enum(nb::handle python_type, const EnumScalarType &type) {
+    (void)scalar_conversions().add_python_enum(python_type, type);
+}
+
 const Type &details::python_type_argument(nb::handle value) {
     if (nb::isinstance<TypeDescriptor>(value)) {
         return nb::cast<const TypeDescriptor &>(value).type();
@@ -968,6 +972,14 @@ void bind_core(nb::module_ &module) {
     nb::class_<PythonMultiserviceRegistration>(module, "_MultiserviceRegistration");
     module.def("_scalar_type",
                [](nb::handle value) { return TypeDescriptor{scalar_conversions().type_from_python(value)}; });
+    module.def("_enum_scalar_type", [] { return TypeDescriptor{ENUM::type()}; });
+    module.def("_enum_scalar_variable_type", [](std::string name) {
+        auto constraints = std::vector<TypeVariableType<ScalarType>::Constraint>{&hg::details::is_enum_scalar};
+        const auto &variable = TypeRegistry::instance().register_owned(
+            std::make_unique<TypeVariableType<ScalarType>>(util::symbol{name}, std::vector<const ScalarType *>{},
+                                                          std::move(constraints)));
+        return TypeDescriptor{variable};
+    });
     module.def("_scalar_variable_type", [](std::string name, const std::vector<TypeDescriptor> &alternatives) {
         auto scalar_alternatives = std::vector<const ScalarType *>{};
         scalar_alternatives.reserve(alternatives.size());

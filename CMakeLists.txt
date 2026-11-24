@@ -124,6 +124,7 @@ add_library(
     src/service_catalogue.cpp
     src/scalar/allocation.cpp
     src/scalar/buffer_operations.cpp
+    src/scalar/enum/type.cpp
     src/scalar/format.cpp
     src/scalar/portable_buffer_codec.cpp
     src/scalar/literal_operations.cpp

@@ -53,8 +53,8 @@ template <typename T> class ScalarValue {
         requires(!details::generic_scalar<T>)
     {
         const auto &runtime_type = cpp_scalar_runtime_type<T>();
-        return ScalarValue{details::allocate_scalar_value(runtime_type, nullptr, [&](void *destination,
-                                                                                     allocator &memory) {
+        return ScalarValue{details::construct_owned_scalar_value(runtime_type, nullptr, [&](void *destination,
+                                                                                            allocator &memory) {
             construction.construct(construction.context, runtime_type, destination, memory);
         })};
     }
@@ -63,8 +63,8 @@ template <typename T> class ScalarValue {
         requires(!details::generic_scalar<T>)
     {
         const auto &runtime_type = cpp_scalar_runtime_type<T>();
-        return ScalarValue{details::allocate_scalar_value(runtime_type, &memory, [&](void *destination,
-                                                                                     allocator &resource) {
+        return ScalarValue{details::construct_owned_scalar_value(runtime_type, &memory, [&](void *destination,
+                                                                                            allocator &resource) {
             construction.construct(construction.context, runtime_type, destination, resource);
         })};
     }
@@ -191,16 +191,16 @@ template <> class ScalarValue<> {
 
     [[nodiscard]] static ScalarValue from_construction(const ScalarRuntimeType &runtime_type,
                                                        ScalarConstruction construction) {
-        return ScalarValue{details::allocate_scalar_value(runtime_type, nullptr, [&](void *destination,
-                                                                                     allocator &memory) {
+        return ScalarValue{details::construct_owned_scalar_value(runtime_type, nullptr, [&](void *destination,
+                                                                                            allocator &memory) {
             construction.construct(construction.context, runtime_type, destination, memory);
         })};
     }
 
     [[nodiscard]] static ScalarValue from_construction(const ScalarRuntimeType &runtime_type,
                                                        ScalarConstruction construction, allocator &memory) {
-        return ScalarValue{details::allocate_scalar_value(runtime_type, &memory, [&](void *destination,
-                                                                                     allocator &resource) {
+        return ScalarValue{details::construct_owned_scalar_value(runtime_type, &memory, [&](void *destination,
+                                                                                            allocator &resource) {
             construction.construct(construction.context, runtime_type, destination, resource);
         })};
     }
@@ -430,6 +430,7 @@ static_assert(sizeof(Scalar<>) == 2 * sizeof(void *));
 static_assert(sizeof(Scalar<SCALAR>) == 2 * sizeof(void *));
 static_assert(sizeof(Scalar<HIERARCHICAL>) == 2 * sizeof(void *));
 static_assert(sizeof(Scalar<STRUCT>) == 2 * sizeof(void *));
+static_assert(sizeof(Scalar<ENUM>) == 2 * sizeof(void *));
 static_assert(sizeof(Scalar<List<SCALAR>>) == 2 * sizeof(void *));
 static_assert(sizeof(Scalar<Set<SCALAR>>) == 2 * sizeof(void *));
 static_assert(sizeof(Scalar<Dict<SCALAR, SCALAR>>) == 2 * sizeof(void *));

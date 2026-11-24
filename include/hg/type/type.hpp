@@ -13,6 +13,7 @@
 namespace hg {
 
 class DictScalarType;
+class EnumScalarType;
 class BuiltinScalarType;
 class GraphArgumentType;
 class HierarchicalScalarType;
@@ -34,7 +35,7 @@ class TypeMap;
 enum class TimeSeriesGuarantee;
 
 using TypeVisitor = ddv::mux<Type, ScalarType, BuiltinScalarType, ListScalarType, SetScalarType, DictScalarType,
-                             StructScalarType, TupleScalarType, HierarchicalScalarType, GraphArgumentType,
+                             EnumScalarType, StructScalarType, TupleScalarType, HierarchicalScalarType, GraphArgumentType,
                              TimeSeriesType, TimeSeriesValueType, TimeSeriesReferenceType, TimeSeriesListType,
                              TimeSeriesBundleType, TimeSeriesSetType, TimeSeriesDictionaryType, TimeSeriesWindowType>;
 

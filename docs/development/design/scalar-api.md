@@ -34,8 +34,8 @@ and keyed lookup operate through both runtime types. Native and composed
 collection layouts therefore interoperate without converting a view to a C++
 collection object.
 
-The view visitor selects typed built-in atomic access, structural compound,
-tuple, list, set, or dictionary access, or erased extension access. A
+The view visitor selects typed built-in atomic access, enum access, structural
+compound, tuple, list, set, or dictionary access, or erased extension access. A
 `BuiltinScalarType` carries the built-in declaration index used to select a
 typed atomic view. Other leaf scalar types use the erased view. Generic node code
 can use this interface without inspecting the semantic type. The selected view
@@ -100,6 +100,27 @@ eight-bit integer types do not canonicalize to it. The supported `int` and
 `float` declarations remain outside the built-in visitor list and use the
 erased visitor fallback.
 
+## Enum declarations
+
+`enum_traits<E> : enum_members<E::A, E::B>` opts a C++ enum with a fixed
+underlying type into scalar declarations. The member list provides symbolic
+metadata; compiler-signature reflection supplies the names. Distinct enum
+declarations have distinct semantic types, independently of their member names
+and underlying values.
+`ENUM` constrains a scalar variable to enum types.
+
+`EnumScalarType` owns member metadata. `EnumScalarRuntimeType` provides value
+access and construction for runtime representations. `Scalar<ENUM>` exposes
+generic enum access and is the enum alternative selected by the scalar visitor.
+`value_bits()` returns the unsigned underlying bits within the declared width;
+for example, an eight-bit enum value of `-2` returns `254`.
+`construct_from_bits()` consumes the same representation.
+
+Native storage uses `E` directly and retains its underlying width and signedness.
+The member list does not constrain stored values. Equality and hashing compare
+values of the same semantic enum type. Integer conversion is explicit.
+Formatting and buffer operations use the scalar operation dispatch interfaces.
+
 ## Scalar formatting
 
 `<hg/scalar/format.hpp>` formats scalar views directly into fmt's format
@@ -131,6 +152,11 @@ its type, equality, and hashing operations when its scalar type supports them.
 
 `ScalarValue<T>::view()` returns a `Scalar<T>`. The returned view remains valid
 while the owner retains that value.
+
+Callback-based construction retains small values inline when their runtime
+accepts inline storage and requires no destruction. The callback runs once.
+`try_construct_inline()` leaves the callback uncalled when it declines inline
+construction. The owner then constructs directly in allocated storage.
 
 Engine consumers use `std::move(value).move_to(runtime_type, destination)` to
 consume an owning value into initialized scalar storage. The destination runtime type selects

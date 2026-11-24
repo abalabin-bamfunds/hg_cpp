@@ -2,9 +2,11 @@
 
 #include <hg/allocator.hpp>
 #include <hg/python/chrono.hpp>
+#include <hg/python/enum.hpp>
 #include <hg/python/export.hpp>
 #include <hg/type/schema.hpp>
 #include <hg/scalar/dispatch.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/scalar.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/type/scalar_type.hpp>
@@ -48,6 +50,7 @@ class HG_PYTHON_API PythonScalarConversions {
     [[nodiscard]] const ScalarType &add_python_type(nanobind::handle python_type);
     [[nodiscard]] bool add_python_type(nanobind::handle python_type, const ScalarType &type);
     [[nodiscard]] const ScalarType &add_python_schema(nanobind::handle python_type, const hg::Schema &schema);
+    [[nodiscard]] const EnumScalarType &add_python_enum(nanobind::handle python_type, const EnumScalarType &type);
     void add_python_schema_template(nanobind::handle python_type, const hg::Schema &scalar_schema,
                                     const hg::Schema &time_series_schema);
     // Releases registry-owned Python references while the GIL is held and all graphs are stopped.
@@ -71,6 +74,10 @@ class HG_PYTHON_API PythonScalarConversions {
     PythonToScalar from_python_handler(const ScalarType &type) const noexcept;
 
   private:
+    const ScalarType &add_python_enum(nanobind::handle python_type);
+    static const ScalarRuntimeType &python_enum_runtime_type_for_type(const ScalarType &type);
+    static nanobind::object to_python_enum(Scalar<> value, const PythonScalarConversions &conversions);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

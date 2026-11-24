@@ -15,6 +15,9 @@
 #include <hg/scalar/details/string_storage.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
+#include <hg/scalar/enum/runtime_type.hpp>
+#include <hg/scalar/enum/scalar.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/set/runtime_type.hpp>
@@ -33,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -51,6 +55,9 @@ using details::SharedStorageFinalReleaseHook;
 using details::SharedStorageView;
 using PythonDirectScalarConstructor = void (*)(nanobind::handle, const ScalarRuntimeType &, void *, allocator &,
                                                const PythonScalarConversions &);
+
+ScalarValue<> from_python_enum_value(nanobind::handle value, allocator &memory,
+                                     const PythonScalarConversions &conversions);
 
 struct BytesExporter {
     ScalarValue<bytes> value;
@@ -294,6 +301,110 @@ class PythonObjectScalarRuntimeType final : public ScalarRuntimeType {
     const PythonObjectScalarType &object_type_;
 };
 
+class PythonEnumScalarRuntimeType final : public EnumScalarRuntimeType {
+  public:
+    explicit PythonEnumScalarRuntimeType(const EnumScalarType &type)
+        : EnumScalarRuntimeType{type, sizeof(std::uint64_t), alignof(std::uint64_t), false, false, true} {}
+
+    std::uint64_t value_bits(const ScalarData &value) const override {
+        const auto bits = [&] {
+            if (value.mode() == ScalarDataMode::inline_value || value.mode() == ScalarDataMode::shared_value) {
+                return value.data_word();
+            }
+            if (value.mode() == ScalarDataMode::source_view) {
+                return *reinterpret_cast<const std::uint64_t *>(value.data_word());
+            }
+            return *static_cast<const std::uint64_t *>(value.data());
+        }();
+        return type().normalize_value_bits(bits);
+    }
+
+    void construct_from_bits(void *destination, std::uint64_t bits, allocator &) const override {
+        std::construct_at(static_cast<std::uint64_t *>(destination), type().normalize_value_bits(bits));
+    }
+
+    bool accepts_input(const ScalarRuntimeType &source) const noexcept override {
+        return &source.type() == &type();
+    }
+
+    bool copy_inline(ScalarDataMode mode, std::uintptr_t source, std::uintptr_t &destination) const noexcept override {
+        if (mode == ScalarDataMode::inline_value) {
+            destination = source;
+            return true;
+        }
+        const auto bits = value_bits(ScalarData{*this, source, mode});
+        std::memcpy(&destination, &bits, sizeof(bits));
+        return true;
+    }
+
+    bool try_construct_inline(ScalarConstruction construction, allocator &memory,
+                              std::uintptr_t &destination) const override {
+        alignas(std::uint64_t) std::byte staged[sizeof(std::uint64_t)];
+        construction.construct(construction.context, *this, staged, memory);
+        std::memcpy(&destination, staged, sizeof(std::uint64_t));
+        return true;
+    }
+
+    void read_value(ScalarDataMode mode, std::uintptr_t data, void *destination) const override {
+        std::construct_at(static_cast<std::uint64_t *>(destination),
+                          value_bits(ScalarData{*this, data, mode}));
+    }
+
+    void construct_initial_value(void *destination) const noexcept override {
+        std::construct_at(static_cast<std::uint64_t *>(destination), 0);
+    }
+
+    void construct_from_value(void *destination, const void *value, allocator &) const override {
+        std::construct_at(static_cast<std::uint64_t *>(destination),
+                          type().normalize_value_bits(*static_cast<const std::uint64_t *>(value)));
+    }
+
+    void copy_construct(void *destination, const void *source, allocator &) const override {
+        std::construct_at(static_cast<std::uint64_t *>(destination), *static_cast<const std::uint64_t *>(source));
+    }
+
+    void do_construct_from_input(void *destination, const ScalarData &source, allocator &) const override {
+        const auto &source_type = static_cast<const EnumScalarRuntimeType &>(source.runtime_type());
+        std::construct_at(static_cast<std::uint64_t *>(destination),
+                          type().normalize_value_bits(source_type.value_bits(source)));
+    }
+
+    void do_assign_from_input(void *destination, const ScalarData &source) const override {
+        const auto &source_type = static_cast<const EnumScalarRuntimeType &>(source.runtime_type());
+        *static_cast<std::uint64_t *>(destination) = type().normalize_value_bits(source_type.value_bits(source));
+    }
+
+    void assign_from_value(void *destination, const void *value) const override {
+        *static_cast<std::uint64_t *>(destination) =
+            type().normalize_value_bits(*static_cast<const std::uint64_t *>(value));
+    }
+
+    std::size_t hash(ScalarDataMode mode, std::uintptr_t data) const override {
+        return std::hash<std::uint64_t>{}(value_bits(ScalarData{*this, data, mode}));
+    }
+
+    bool equals(ScalarDataMode mode, std::uintptr_t data, const ScalarData &other) const override {
+        if (&other.type() != &type()) {
+            return false;
+        }
+        const auto &other_runtime_type = static_cast<const EnumScalarRuntimeType &>(other.runtime_type());
+        return value_bits(ScalarData{*this, data, mode}) == other_runtime_type.value_bits(other);
+    }
+
+    std::size_t hash(const void *value) const override {
+        return std::hash<std::uint64_t>{}(*static_cast<const std::uint64_t *>(value));
+    }
+
+    void destroy(void *, allocator &) const noexcept override {}
+
+  private:
+    bool equals_same_type(const void *value, const ScalarData &other) const override {
+        return &other.type() == &type() &&
+               *static_cast<const std::uint64_t *>(value) ==
+                   static_cast<const EnumScalarRuntimeType &>(other.runtime_type()).value_bits(other);
+    }
+};
+
 const ScalarRuntimeType &python_object_runtime_type_for_type(const ScalarType &type) {
     const auto &object_type = static_cast<const PythonObjectScalarType &>(type);
     return RuntimeTypeRegistry::instance()
@@ -301,6 +412,61 @@ const ScalarRuntimeType &python_object_runtime_type_for_type(const ScalarType &t
                        std::hash<const PythonObjectScalarType *>>(
             &object_type, [&] { return std::make_unique<PythonObjectScalarRuntimeType>(object_type); },
             [](PythonObjectScalarRuntimeType &runtime_type) { register_scalar_runtime_type(runtime_type); });
+}
+
+struct PythonEnumConstruction {
+    std::uint64_t bits;
+
+    static void construct(void *context, const ScalarRuntimeType &runtime_type, void *destination,
+                          allocator &memory) {
+        const auto bits = static_cast<const PythonEnumConstruction *>(context)->bits;
+        static_cast<const EnumScalarRuntimeType &>(runtime_type).construct_from_bits(destination, bits, memory);
+    }
+};
+
+ScalarValue<> from_python_enum_value(nanobind::handle value, allocator &memory,
+                                     const PythonScalarConversions &conversions) {
+    const auto &semantic_type = conversions.type_from_python(value.type());
+    const auto *enum_type = type_cast<EnumScalarType>(&semantic_type);
+    if (enum_type == nullptr) {
+        throw std::invalid_argument{"Python enum value has no registered enum scalar type"};
+    }
+
+    auto python_value = nanobind::steal<nanobind::object>(PyObject_GetAttrString(value.ptr(), "value"));
+    if (!python_value) {
+        nanobind::raise_python_error();
+    }
+    if (!PyLong_Check(python_value.ptr()) || PyBool_Check(python_value.ptr())) {
+        PyErr_SetString(PyExc_TypeError, "native enum values require an integer-valued Python enum member");
+        nanobind::raise_python_error();
+    }
+
+    auto bits = std::uint64_t{};
+    if (enum_type->underlying_is_signed()) {
+        const auto number = PyLong_AsLongLong(python_value.ptr());
+        if (number == -1 && PyErr_Occurred() != nullptr) {
+            nanobind::raise_python_error();
+        }
+        if (!enum_type->accepts_integer(number)) {
+            throw std::overflow_error{"Python enum value exceeds its native underlying range"};
+        }
+        bits = static_cast<std::uint64_t>(number);
+    } else {
+        const auto number = PyLong_AsUnsignedLongLong(python_value.ptr());
+        if (number == static_cast<unsigned long long>(-1) && PyErr_Occurred() != nullptr) {
+            nanobind::raise_python_error();
+        }
+        bits = static_cast<std::uint64_t>(number);
+        if (enum_type->normalize_value_bits(bits) != bits) {
+            throw std::overflow_error{"Python enum value exceeds its native underlying range"};
+        }
+    }
+    bits = enum_type->normalize_value_bits(bits);
+
+    const auto &runtime_type = static_cast<const EnumScalarRuntimeType &>(
+        resolve_default_scalar_runtime_type(*enum_type));
+    auto construction = PythonEnumConstruction{bits};
+    return ScalarValue<>::from_construction(runtime_type, {&construction, &PythonEnumConstruction::construct}, memory);
 }
 
 nanobind::object to_python_python_object(Scalar<> value, const PythonScalarConversions &) {
@@ -606,6 +772,13 @@ void construct_python_scalar(nanobind::handle value, const ScalarRuntimeType &ru
     runtime_type.construct_from_value(destination, &converted, memory);
 }
 
+void construct_python_schema_enum_field(nanobind::handle value, const ScalarRuntimeType &runtime_type,
+                                         void *destination, allocator &memory,
+                                         const PythonScalarConversions &conversions) {
+    auto converted = conversions.from_python(runtime_type.type(), value, memory);
+    runtime_type.construct_from_input(destination, details::scalar_data(converted), memory);
+}
+
 template <typename T, T (*read)(nanobind::handle, const PythonScalarConversions &)>
 ScalarValue<> from_python_primitive(nanobind::handle value, allocator &memory,
                                     const PythonScalarConversions &conversions) {
@@ -665,6 +838,13 @@ PythonDirectScalarConstructor direct_python_scalar_constructor(PythonToScalar co
         return &construct_python_scalar<symbol, &read_python_symbol>;
     }
     return nullptr;
+}
+
+PythonDirectScalarConstructor schema_field_constructor(PythonToScalar conversion, const ScalarType &type) noexcept {
+    if (type_cast<EnumScalarType>(&type) != nullptr) {
+        return &construct_python_schema_enum_field;
+    }
+    return direct_python_scalar_constructor(conversion);
 }
 
 ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle value, allocator &,
@@ -1138,6 +1318,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
     ScalarDispatch<ScalarToPython> to_python;
     ScalarDispatch<ScalarToPythonView> to_python_view;
     std::unordered_map<PyObject *, PythonType> python_types;
+    std::unordered_map<const EnumScalarType *, Object> python_enum_classes;
     std::unordered_map<const ScalarType *, const PythonObjectScalarRuntimeType *> python_object_types;
     std::unordered_map<const ScalarType *, Object> python_object_classes;
     std::unordered_map<const ScalarType *, PythonSchemaClass> python_schemas;
@@ -1151,6 +1332,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
 
     void release_python_references() noexcept {
         auto python_types = std::exchange(this->python_types, {});
+        auto python_enum_classes = std::exchange(this->python_enum_classes, {});
         auto python_object_classes = std::exchange(this->python_object_classes, {});
         auto python_schemas = std::exchange(this->python_schemas, {});
         auto python_schema_fields = std::exchange(this->python_schema_fields, {});
@@ -1303,7 +1485,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
             const auto name = field.name.text();
             auto python_name = nanobind::str{name.data(), name.size()};
             fields.push_back(PythonSchemaField{Object{python_name}, name, field_type, field.optional, conversion,
-                                               direct_python_scalar_constructor(conversion)});
+                                               schema_field_constructor(conversion, *field_type)});
         }
         return python_schema_fields.emplace(&schema, PythonSchemaMetadata{std::move(fields)}).first->second;
     }
@@ -1362,7 +1544,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
                                                   conversions.impl_->frozen_dataclass(schema), conversions);
                 });
             },
-            [](const Scalar<> *) -> nanobind::object {
+            [](const auto *) -> nanobind::object {
                 throw std::invalid_argument{"no Python conversion is registered for this scalar runtime type"};
             },
             ddv::noop);
@@ -1498,6 +1680,304 @@ const ScalarType &PythonScalarConversions::add_python_schema(nanobind::handle py
     return scalar_type;
 }
 
+const ScalarType &PythonScalarConversions::add_python_enum(nanobind::handle python_type) {
+    if (!PyType_Check(python_type.ptr())) {
+        throw std::invalid_argument{"a Python scalar type registration requires a Python type"};
+    }
+
+    const auto enum_module = nanobind::module_::import_("enum");
+    const auto enum_base = enum_module.attr("Enum");
+    const auto is_enum = PyObject_IsSubclass(python_type.ptr(), enum_base.ptr());
+    if (is_enum < 0) {
+        nanobind::raise_python_error();
+    }
+    if (is_enum == 0) {
+        return add_python_type(python_type);
+    }
+
+    const auto flag_base = enum_module.attr("Flag");
+    const auto is_flag = PyObject_IsSubclass(python_type.ptr(), flag_base.ptr());
+    if (is_flag < 0) {
+        nanobind::raise_python_error();
+    }
+    if (is_flag != 0) {
+        return add_python_type(python_type);
+    }
+
+    const auto python_members = nanobind::steal<nanobind::object>(
+        PyObject_GetAttrString(python_type.ptr(), "__members__"));
+    if (!python_members) {
+        nanobind::raise_python_error();
+    }
+    const auto member_count = PyMapping_Size(python_members.ptr());
+    if (member_count <= 0) {
+        if (member_count < 0) {
+            nanobind::raise_python_error();
+        }
+        return add_python_type(python_type);
+    }
+
+    struct PythonMember {
+        std::string name;
+        std::int64_t signed_value;
+        std::uint64_t unsigned_value;
+    };
+    auto members = std::vector<PythonMember>{};
+    members.reserve(static_cast<std::size_t>(member_count));
+    auto has_negative_value = false;
+    auto has_unsigned_only_value = false;
+    auto has_non_integer_value = false;
+    auto minimum_signed_value = std::int64_t{};
+    auto maximum_signed_value = std::int64_t{};
+    auto maximum_unsigned_value = std::uint64_t{};
+
+    const auto python_items = nanobind::steal<nanobind::object>(PyMapping_Items(python_members.ptr()));
+    if (!python_items) {
+        nanobind::raise_python_error();
+    }
+    for (auto index = Py_ssize_t{}; index < member_count; ++index) {
+        auto *entry = PyList_GetItem(python_items.ptr(), index);
+        if (entry == nullptr) {
+            nanobind::raise_python_error();
+        }
+        auto *name_object = PyTuple_GetItem(entry, 0);
+        auto *member_object = PyTuple_GetItem(entry, 1);
+        if (name_object == nullptr || member_object == nullptr) {
+            nanobind::raise_python_error();
+        }
+        Py_ssize_t name_length{};
+        const auto *name_text = PyUnicode_AsUTF8AndSize(name_object, &name_length);
+        if (name_text == nullptr) {
+            nanobind::raise_python_error();
+        }
+        auto python_value = nanobind::steal<nanobind::object>(PyObject_GetAttrString(member_object, "value"));
+        if (!python_value) {
+            nanobind::raise_python_error();
+        }
+        if (!PyLong_Check(python_value.ptr()) || PyBool_Check(python_value.ptr())) {
+            has_non_integer_value = true;
+            continue;
+        }
+
+        auto overflow = 0;
+        const auto signed_value = static_cast<std::int64_t>(PyLong_AsLongLongAndOverflow(python_value.ptr(), &overflow));
+        if (overflow == 0) {
+            if (PyErr_Occurred() != nullptr) {
+                nanobind::raise_python_error();
+            }
+            has_negative_value = has_negative_value || signed_value < 0;
+            if (members.empty()) {
+                minimum_signed_value = signed_value;
+                maximum_signed_value = signed_value;
+            } else {
+                minimum_signed_value = std::min(minimum_signed_value, signed_value);
+                maximum_signed_value = std::max(maximum_signed_value, signed_value);
+            }
+            maximum_unsigned_value = std::max(maximum_unsigned_value, static_cast<std::uint64_t>(signed_value));
+            members.push_back(PythonMember{std::string{name_text, static_cast<std::size_t>(name_length)},
+                                           signed_value, static_cast<std::uint64_t>(signed_value)});
+            continue;
+        }
+
+        PyErr_Clear();
+        if (overflow < 0) {
+            throw std::overflow_error{"Python enum integer values must fit a 64-bit underlying type"};
+        }
+        const auto unsigned_value = PyLong_AsUnsignedLongLong(python_value.ptr());
+        if (unsigned_value == static_cast<unsigned long long>(-1) && PyErr_Occurred() != nullptr) {
+            PyErr_Clear();
+            throw std::overflow_error{"Python enum integer values must fit a 64-bit underlying type"};
+        }
+        has_unsigned_only_value = true;
+        maximum_unsigned_value = std::max(maximum_unsigned_value, static_cast<std::uint64_t>(unsigned_value));
+        members.push_back(PythonMember{std::string{name_text, static_cast<std::size_t>(name_length)}, 0,
+                                       static_cast<std::uint64_t>(unsigned_value)});
+    }
+
+    if (has_non_integer_value) {
+        if (!members.empty()) {
+            throw std::invalid_argument{"Python enum members must all have integer values"};
+        }
+        return add_python_type(python_type);
+    }
+
+    if (has_negative_value && has_unsigned_only_value) {
+        throw std::overflow_error{"Python enum integer values must fit one signed or unsigned 64-bit type"};
+    }
+
+    const auto is_signed = has_negative_value;
+    auto underlying_size = std::size_t{8};
+    for (const auto size : {std::size_t{1}, std::size_t{2}, std::size_t{4}}) {
+        const auto fits = [&] {
+            if (!is_signed) {
+                const auto maximum = size == 8 ? std::numeric_limits<std::uint64_t>::max()
+                                               : (std::uint64_t{1} << (size * 8)) - 1;
+                return maximum_unsigned_value <= maximum;
+            }
+            const auto limit = std::int64_t{1} << (size * 8 - 1);
+            return minimum_signed_value >= -limit && maximum_signed_value < limit;
+        }();
+        if (fits) {
+            underlying_size = size;
+            break;
+        }
+    }
+    auto enum_members = std::vector<EnumScalarMember>{};
+    enum_members.reserve(members.size());
+    for (const auto &member : members) {
+        auto value = is_signed ? static_cast<std::uint64_t>(member.signed_value) : member.unsigned_value;
+        if (underlying_size != 8) {
+            value &= (std::uint64_t{1} << (underlying_size * 8)) - 1;
+        }
+        enum_members.push_back(EnumScalarMember{util::symbol{member.name}, value});
+    }
+
+    const auto name = nanobind::cast<std::string>(nanobind::getattr(python_type, "__name__"));
+    const auto module = nanobind::cast<std::string>(nanobind::getattr(python_type, "__module__"));
+    const auto qualified_name = nanobind::cast<std::string>(nanobind::getattr(python_type, "__qualname__"));
+    auto full_name = module;
+    if (!full_name.empty()) {
+        full_name.push_back('.');
+    }
+    full_name.append(qualified_name);
+    auto scalar_type = std::make_unique<EnumScalarType>(util::symbol{full_name}, util::symbol{name}, underlying_size,
+                                                        underlying_size * 8, is_signed, std::move(enum_members));
+    scalar_type->set_default_runtime_type_factory(&PythonScalarConversions::python_enum_runtime_type_for_type);
+    const auto &registered_type = static_cast<const EnumScalarType &>(
+        TypeRegistry::instance().register_owned(std::move(scalar_type)));
+    details::register_enum_scalar_buffer_operations(registered_type);
+    return add_python_enum(python_type, registered_type);
+}
+
+const EnumScalarType &PythonScalarConversions::add_python_enum(nanobind::handle python_type,
+                                                               const EnumScalarType &type) {
+    if (!PyType_Check(python_type.ptr())) {
+        throw std::invalid_argument{"a Python enum registration requires a Python type"};
+    }
+
+    const auto enum_base = nanobind::module_::import_("enum").attr("Enum");
+    const auto is_enum = PyObject_IsSubclass(python_type.ptr(), enum_base.ptr());
+    if (is_enum < 0) {
+        nanobind::raise_python_error();
+    }
+    if (is_enum == 0) {
+        throw std::invalid_argument{"a Python enum registration requires an enum.Enum subclass"};
+    }
+
+    const auto members = nanobind::steal<nanobind::object>(PyObject_GetAttrString(python_type.ptr(), "__members__"));
+    if (!members) {
+        nanobind::raise_python_error();
+    }
+    const auto member_count = PyMapping_Size(members.ptr());
+    if (member_count < 0) {
+        nanobind::raise_python_error();
+    }
+
+    const auto python_values = nanobind::steal<nanobind::object>(PyMapping_Items(members.ptr()));
+    if (!python_values) {
+        nanobind::raise_python_error();
+    }
+    for (auto index = Py_ssize_t{}; index < member_count; ++index) {
+        auto *entry = PyList_GetItem(python_values.ptr(), index);
+        if (entry == nullptr) {
+            nanobind::raise_python_error();
+        }
+        auto *python_member = PyTuple_GetItem(entry, 1);
+        if (python_member == nullptr) {
+            nanobind::raise_python_error();
+        }
+        auto value = nanobind::steal<nanobind::object>(PyObject_GetAttrString(python_member, "value"));
+        if (!value) {
+            nanobind::raise_python_error();
+        }
+        if (!PyLong_Check(value.ptr()) || PyBool_Check(value.ptr())) {
+            throw std::invalid_argument{"native enum mappings require integer-valued Python enum members"};
+        }
+
+        auto matches_native_value = false;
+        for (const auto &native_member : type.members()) {
+            auto expected_value = nanobind::steal<nanobind::object>(type.underlying_is_signed()
+                ? PyLong_FromLongLong(type.signed_value(native_member.value))
+                : PyLong_FromUnsignedLongLong(type.normalize_value_bits(native_member.value)));
+            if (!expected_value) {
+                nanobind::raise_python_error();
+            }
+            const auto equal = PyObject_RichCompareBool(value.ptr(), expected_value.ptr(), Py_EQ);
+            if (equal < 0) {
+                nanobind::raise_python_error();
+            }
+            if (equal != 0) {
+                matches_native_value = true;
+                break;
+            }
+        }
+        if (!matches_native_value) {
+            throw std::invalid_argument{"the Python enum members do not match the native enum members"};
+        }
+    }
+
+    for (const auto &member : type.members()) {
+        const auto name = member.name.text();
+        auto python_name = nanobind::steal<nanobind::object>(
+            PyUnicode_FromStringAndSize(name.data(), static_cast<Py_ssize_t>(name.size())));
+        if (!python_name) {
+            nanobind::raise_python_error();
+        }
+        auto python_member = nanobind::steal<nanobind::object>(PyObject_GetItem(members.ptr(), python_name.ptr()));
+        if (!python_member) {
+            PyErr_Clear();
+            throw std::invalid_argument{"the Python enum members do not match the native enum members"};
+        }
+        auto python_value = nanobind::steal<nanobind::object>(PyObject_GetAttrString(python_member.ptr(), "value"));
+        if (!python_value) {
+            PyErr_Clear();
+            throw std::invalid_argument{"the Python enum members do not match the native enum members"};
+        }
+        if (!PyLong_Check(python_value.ptr()) || PyBool_Check(python_value.ptr())) {
+            throw std::invalid_argument{"native enum mappings require integer-valued Python enum members"};
+        }
+
+        auto expected_value = nanobind::steal<nanobind::object>(type.underlying_is_signed()
+            ? PyLong_FromLongLong(type.signed_value(member.value))
+            : PyLong_FromUnsignedLongLong(type.normalize_value_bits(member.value)));
+        if (!expected_value) {
+            nanobind::raise_python_error();
+        }
+        const auto equal = PyObject_RichCompareBool(python_value.ptr(), expected_value.ptr(), Py_EQ);
+        if (equal < 0) {
+            nanobind::raise_python_error();
+        }
+        if (equal == 0) {
+            throw std::invalid_argument{"the Python enum members do not match the native enum members"};
+        }
+    }
+
+    auto *type_key = python_type.ptr();
+    const auto python_type_entry = impl_->python_types.find(type_key);
+    if (python_type_entry != impl_->python_types.end() && python_type_entry->second.scalar_type != &type) {
+        throw std::invalid_argument{"a Python enum class already has a different scalar type"};
+    }
+    const auto enum_class_entry = impl_->python_enum_classes.find(&type);
+    if (enum_class_entry != impl_->python_enum_classes.end() &&
+        enum_class_entry->second.get().ptr() != python_type.ptr()) {
+        throw std::invalid_argument{"a native enum type already has a different Python enum class"};
+    }
+
+    type.set_default_runtime_type_factory(&PythonScalarConversions::python_enum_runtime_type_for_type);
+    if (python_type_entry != impl_->python_types.end()) {
+        python_type_entry->second.explicit_mapping = true;
+    } else {
+        impl_->python_types.emplace(type_key, Impl::PythonType{Object{python_type}, &type, true});
+    }
+    if (enum_class_entry == impl_->python_enum_classes.end()) {
+        impl_->python_enum_classes.emplace(&type, Object{python_type});
+    }
+    if (impl_->to_python.find(type) == nullptr && !impl_->to_python.add(type, &to_python_enum)) {
+        throw std::logic_error{"a Python enum formatting conversion was registered twice"};
+    }
+    return type;
+}
+
 void PythonScalarConversions::add_python_schema_template(nanobind::handle python_type, const hg::Schema &scalar_schema,
                                                          const hg::Schema &time_series_schema) {
     if (!PyType_Check(python_type.ptr())) {
@@ -1577,6 +2057,34 @@ nanobind::object PythonScalarConversions::python_object_class(const ScalarType &
 
 const ScalarType &PythonScalarConversions::python_object_root_type() const {
     return type_from_python(nanobind::module_::import_("builtins").attr("object"));
+}
+
+const ScalarRuntimeType &PythonScalarConversions::python_enum_runtime_type_for_type(const ScalarType &type) {
+    const auto &enum_type = static_cast<const EnumScalarType &>(type);
+    return RuntimeTypeRegistry::instance()
+        .get_or_create<PythonEnumScalarRuntimeType, const EnumScalarType *, std::hash<const EnumScalarType *>>(
+            &enum_type, [&] { return std::make_unique<PythonEnumScalarRuntimeType>(enum_type); },
+            [](PythonEnumScalarRuntimeType &runtime_type) { register_scalar_runtime_type(runtime_type); });
+}
+
+nanobind::object PythonScalarConversions::to_python_enum(Scalar<> value,
+                                                         const PythonScalarConversions &conversions) {
+    const auto &enum_type = static_cast<const EnumScalarType &>(value.type());
+    const auto python_class = conversions.impl_->python_enum_classes.find(&enum_type);
+    if (python_class == conversions.impl_->python_enum_classes.end()) {
+        throw std::invalid_argument{"no Python enum class is registered for this native enum type"};
+    }
+
+    const auto bits = enum_type.normalize_value_bits(static_cast<const EnumScalarRuntimeType &>(value.runtime_type())
+                                                         .value_bits(details::scalar_data(value)));
+    auto number = nanobind::steal<nanobind::object>(enum_type.underlying_is_signed()
+        ? PyLong_FromLongLong(enum_type.signed_value(bits))
+        : PyLong_FromUnsignedLongLong(bits));
+    if (!number) {
+        nanobind::raise_python_error();
+    }
+    auto python_enum_class = nanobind::borrow<nanobind::object>(python_class->second.get());
+    return python_enum_class(number);
 }
 
 const ScalarType &PythonScalarConversions::add_python_type(nanobind::handle python_type) {
@@ -1681,6 +2189,15 @@ const ScalarType &PythonScalarConversions::type_from_python(nanobind::handle pyt
         nanobind::raise_python_error();
     }
 
+    const auto enum_base = nanobind::module_::import_("enum").attr("Enum");
+    const auto is_enum = PyObject_IsSubclass(python_type.ptr(), enum_base.ptr());
+    if (is_enum < 0) {
+        nanobind::raise_python_error();
+    }
+    if (is_enum != 0) {
+        return const_cast<PythonScalarConversions *>(this)->add_python_enum(python_type);
+    }
+
     const auto count = PyTuple_Size(method_resolution_order.ptr());
     for (auto index = Py_ssize_t{1}; index < count; ++index) {
         auto *type = PyTuple_GetItem(method_resolution_order.ptr(), index);
@@ -1732,6 +2249,16 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
         return converted;
     }
 
+    if (const auto *enum_type = type_cast<EnumScalarType>(&type); enum_type != nullptr || &type == &ENUM::type()) {
+        const auto &actual_type = type_from_python(value.type());
+        if (!type.accepts(actual_type)) {
+            PyErr_SetString(PyExc_TypeError, "Python enum value is not compatible with the annotated enum type");
+            nanobind::raise_python_error();
+        }
+        (void)enum_type;
+        return from_python_enum_value(value, memory, *this);
+    }
+
     if (const auto found = impl_->python_object_types.find(&type); found != impl_->python_object_types.end()) {
         const auto &actual_type = type_from_python(
             value.type());
@@ -1775,6 +2302,9 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
 }
 
 bool PythonScalarConversions::can_from_python(const ScalarType &type) const noexcept {
+    if (type_cast<EnumScalarType>(&type) != nullptr || &type == &ENUM::type()) {
+        return true;
+    }
     if (impl_->is_python_schema(type)) {
         return true;
     }

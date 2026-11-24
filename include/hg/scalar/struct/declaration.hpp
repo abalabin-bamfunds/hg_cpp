@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/scalar/builtins.hpp>
+#include <hg/scalar/enum/declaration.hpp>
 #include <hg/util/reflection.hpp>
 
 #include <concepts>
@@ -18,7 +19,8 @@ concept native_struct_atomic = std::same_as<std::remove_cv_t<T>, byte> ||
                                std::same_as<std::remove_cv_t<T>, double> ||
                                std::same_as<std::remove_cv_t<T>, date_time_t> ||
                                std::same_as<std::remove_cv_t<T>, timedelta_t> ||
-                               std::same_as<std::remove_cv_t<T>, symbol>;
+                               std::same_as<std::remove_cv_t<T>, symbol> ||
+                               native_enum<std::remove_cv_t<T>>;
 
 template <typename T> consteval bool valid_native_struct();
 

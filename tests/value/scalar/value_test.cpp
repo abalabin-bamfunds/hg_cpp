@@ -23,6 +23,14 @@ struct value_from_scalar {
     i64 number;
 };
 
+struct FallibleCopy {
+    explicit FallibleCopy(i64 value) : value{value} {}
+    FallibleCopy(const FallibleCopy &) { throw std::runtime_error{"copy was called"}; }
+    FallibleCopy(FallibleCopy &&) noexcept = default;
+
+    i64 value;
+};
+
 } // namespace
 
 TEST_CASE("a scalar value maps signed integers to int64", "[value][scalar][feature:scalar-api][scalar:integer]") {
@@ -65,6 +73,20 @@ TEST_CASE("a scalar value uses its provider's cross-declaration construction",
     const auto value = ScalarValue<Opaque<value_from_scalar>>{source.view()};
 
     CHECK(value.view()->number == 42);
+}
+
+TEST_CASE("generic scalar construction does not copy values that cannot use inline storage",
+          "[value][scalar][feature:scalar-api][scalar:opaque]") {
+    auto calls = 0;
+    const auto construct = [](void *context, const ScalarRuntimeType &, void *destination, allocator &) {
+        ++*static_cast<int *>(context);
+        std::construct_at(static_cast<FallibleCopy *>(destination), 42);
+    };
+    const auto value = ScalarValue<>::from_construction(
+        cpp_scalar_runtime_type<Opaque<FallibleCopy>>(), {&calls, construct});
+
+    CHECK(calls == 1);
+    CHECK(scalar_cast<Opaque<FallibleCopy>>(value.view())->value == 42);
 }
 
 TEST_CASE("pointer-sized scalar values compare and hash from inline storage",

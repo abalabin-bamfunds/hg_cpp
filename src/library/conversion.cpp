@@ -6,6 +6,7 @@
 #include <hg/overload.hpp>
 #include <hg/scalar/bundle/scalar.hpp>
 #include <hg/scalar/bundle/value.hpp>
+#include <hg/scalar/enum/runtime_type.hpp>
 #include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/opaque.hpp>
@@ -299,6 +300,101 @@ struct conversion_overloads {
         }
         return accept;
     }
+
+    struct convert_enum_to_i64_impl {
+        In<TS<ENUM, G>> value;
+        Out<TS<i64, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) { return require_convert_result(arguments); }
+
+        void evaluate() const {
+            if (!value.valid()) {
+                output.invalidate();
+                return;
+            }
+
+            const auto source = value.value_view();
+            const auto &type = source.type();
+            const auto bits = source.value_bits();
+            if (type.underlying_is_signed()) {
+                output.set(type.signed_value(bits));
+                return;
+            }
+            if (bits > static_cast<std::uint64_t>(std::numeric_limits<i64>::max())) {
+                throw std::overflow_error{"enum value does not fit i64"};
+            }
+            output.set(static_cast<i64>(bits));
+        }
+    };
+
+    overload<convert, convert_enum_to_i64_impl> convert_enum_to_i64;
+
+    struct convert_i64_to_enum_impl {
+        In<TS<i64, G>> value;
+        Out<TS<ENUM, G>> output;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            const auto result = require_convert_result(arguments);
+            if (!result.accepted()) {
+                return result;
+            }
+
+            const auto *output_type = arguments.resolved_output_type();
+            const auto *value_type = output_type == nullptr
+                                         ? nullptr
+                                         : type_cast<TimeSeriesValueType>(&output_type->dereferenced_type());
+            if (value_type == nullptr || !hg::details::is_enum_scalar(value_type->value_type())) {
+                return reject("convert requires an enum result type for i64-to-enum conversion");
+            }
+            return accept;
+        }
+
+        static const ScalarType *resolve(ENUM, const WiringArguments &arguments) {
+            const auto *requested = requested_result(arguments);
+            if (requested == nullptr) {
+                return nullptr;
+            }
+
+            const auto *value_type = type_cast<TimeSeriesValueType>(&requested->dereferenced_type());
+            if (value_type == nullptr || !hg::details::is_enum_scalar(value_type->value_type())) {
+                return nullptr;
+            }
+            return &value_type->value_type();
+        }
+
+        struct Construction {
+            std::uint64_t bits;
+
+            static void construct(void *context, const ScalarRuntimeType &runtime_type, void *destination,
+                                  allocator &memory) {
+                const auto bits = static_cast<const Construction *>(context)->bits;
+                static_cast<const EnumScalarRuntimeType &>(runtime_type).construct_from_bits(destination, bits, memory);
+            }
+        };
+
+        void evaluate() const {
+            if (!value.valid()) {
+                output.invalidate();
+                return;
+            }
+
+            const auto input = value.value();
+            const auto &time_series_runtime =
+                static_cast<const TimeSeriesValueRuntimeType &>(output.runtime_type());
+            const auto &runtime_type =
+                static_cast<const EnumScalarRuntimeType &>(time_series_runtime.scalar_runtime_type());
+            const auto &type = runtime_type.type();
+            if (!type.accepts_integer(input)) {
+                throw std::overflow_error{"i64 value does not fit the enum underlying type"};
+            }
+
+            auto construction = Construction{type.normalize_value_bits(static_cast<std::uint64_t>(input))};
+            output.set_value(ScalarValue<>::from_construction(
+                runtime_type, {&construction, &Construction::construct}));
+        }
+    };
+
+    overload<convert, convert_i64_to_enum_impl> convert_i64_to_enum;
 
     static TimeSeriesGuarantee dict_input_guarantee(const WiringArguments &arguments) {
         const auto &input = type_cast<TimeSeriesType>(arguments.resolved_type("value")).dereferenced_type();

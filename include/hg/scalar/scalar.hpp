@@ -30,7 +30,7 @@ namespace details {
 template <typename... Builtins>
 auto scalar_visit_types(tp::tpack<Builtins...>)
     -> ddv::mux<Scalar<List<SCALAR>>, Scalar<Set<SCALAR>>, Scalar<Dict<SCALAR, SCALAR>>, Scalar<HIERARCHICAL>,
-                Scalar<STRUCT>, Scalar<TUPLE>, Scalar<Builtins>..., Scalar<>>;
+                Scalar<STRUCT>, Scalar<TUPLE>, Scalar<ENUM>, Scalar<Builtins>..., Scalar<>>;
 
 } // namespace details
 
@@ -189,6 +189,7 @@ template <typename T> class Scalar {
 #include <hg/scalar/set/scalar.hpp>
 #include <hg/scalar/struct/scalar.hpp>
 #include <hg/scalar/tuple/scalar.hpp>
+#include <hg/scalar/enum/scalar.hpp>
 
 namespace hg {
 

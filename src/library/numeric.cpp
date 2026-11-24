@@ -4,6 +4,7 @@
 #include <hg/library/operators.hpp>
 #include <hg/node.hpp>
 #include <hg/overload.hpp>
+#include <hg/scalar/enum/scalar.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
 #include <hg/type/time_series_value_type.hpp>
 
@@ -487,6 +488,25 @@ struct transform_overloads {
 
 };
 
+i64 compare_enum_values(Scalar<ENUM> lhs, Scalar<ENUM> rhs) {
+    const auto &type = lhs.type();
+    const auto left = lhs.value_bits();
+    const auto right = rhs.value_bits();
+    if (!type.underlying_is_signed()) {
+        if (left == right) {
+            return CmpResult::EQ;
+        }
+        return left < right ? CmpResult::LT : CmpResult::GT;
+    }
+
+    const auto signed_left = type.signed_value(left);
+    const auto signed_right = type.signed_value(right);
+    if (signed_left == signed_right) {
+        return CmpResult::EQ;
+    }
+    return signed_left < signed_right ? CmpResult::LT : CmpResult::GT;
+}
+
 struct comparison_overloads {
     // Equality.
     overload<eq> eq_i64{[](i64 lhs, i64 rhs) { return lhs == rhs; }};
@@ -534,7 +554,30 @@ struct comparison_overloads {
     overload<cmp_> cmp_string{[](std::string_view lhs, std::string_view rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_date_time{[](date_time_t lhs, date_time_t rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return compare(lhs, rhs); }};
+};
 
+struct enum_comparison_overloads {
+    overload<eq> eq_enum{[](In<TS<ENUM>> lhs, In<TS<ENUM>> rhs) {
+        return lhs.value_view().equals(rhs.value_view());
+    }};
+    overload<ne> ne_enum{[](In<TS<ENUM>> lhs, In<TS<ENUM>> rhs) {
+        return !lhs.value_view().equals(rhs.value_view());
+    }};
+    overload<lt> lt_enum{[](In<TS<ENUM>> lhs, In<TS<ENUM>> rhs) {
+        return compare_enum_values(lhs.value_view(), rhs.value_view()) == CmpResult::LT;
+    }};
+    overload<le> le_enum{[](In<TS<ENUM>> lhs, In<TS<ENUM>> rhs) {
+        return compare_enum_values(lhs.value_view(), rhs.value_view()) != CmpResult::GT;
+    }};
+    overload<gt> gt_enum{[](In<TS<ENUM>> lhs, In<TS<ENUM>> rhs) {
+        return compare_enum_values(lhs.value_view(), rhs.value_view()) == CmpResult::GT;
+    }};
+    overload<ge> ge_enum{[](In<TS<ENUM>> lhs, In<TS<ENUM>> rhs) {
+        return compare_enum_values(lhs.value_view(), rhs.value_view()) != CmpResult::LT;
+    }};
+    overload<cmp_> cmp_enum{[](In<TS<ENUM>> lhs, In<TS<ENUM>> rhs) {
+        return compare_enum_values(lhs.value_view(), rhs.value_view());
+    }};
 };
 
 } // namespace
@@ -546,6 +589,7 @@ void register_numeric_operators() {
     register_overloads<quotient_remainder_overloads>();
     register_overloads<transform_overloads>();
     register_overloads<comparison_overloads>();
+    register_overloads<enum_comparison_overloads>();
 }
 
 } // namespace hg::operators::details

@@ -4,6 +4,7 @@
 #include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/details/data.hpp>
 #include <hg/scalar/details/value_access.hpp>
+#include <hg/scalar/enum/runtime_type.hpp>
 #include <hg/scalar/runtime_type.hpp>
 #include <hg/scalar/storage_traits.hpp>
 #include <hg/scalar/struct/runtime_type.hpp>
@@ -52,6 +53,21 @@ template <typename T, typename Base> class CppScalarRuntimeTypeBase : public Bas
             }
             return true;
         } else {
+            return false;
+        }
+    }
+
+    bool try_construct_inline(ScalarConstruction construction, allocator &memory,
+                              std::uintptr_t &destination) const override {
+        if constexpr (inline_scalar_value<T> && alignof(Stored) <= alignof(std::uintptr_t)) {
+            alignas(std::uintptr_t) std::byte staged[sizeof(std::uintptr_t)];
+            construction.construct(construction.context, *this, staged, memory);
+            std::memcpy(std::addressof(destination), staged, sizeof(Stored));
+            return true;
+        } else {
+            (void)construction;
+            (void)memory;
+            (void)destination;
             return false;
         }
     }
@@ -159,6 +175,35 @@ template <typename T> class CppScalarRuntimeType final : public CppScalarRuntime
 
   public:
     CppScalarRuntimeType() : Base{cpp_scalar_type<T>()} {}
+};
+
+template <native_enum T>
+class CppScalarRuntimeType<T> final : public CppScalarRuntimeTypeBase<T, EnumScalarRuntimeType> {
+    using Base = CppScalarRuntimeTypeBase<T, EnumScalarRuntimeType>;
+
+  public:
+    CppScalarRuntimeType() : Base{details::enum_scalar_type<T>()} {}
+
+    std::uint64_t value_bits(const ScalarData &value) const override {
+        const auto native_value = [&] {
+            if (value.mode() == ScalarDataMode::source_view) {
+                return *reinterpret_cast<const T *>(value.data_word());
+            }
+            if (value.mode() == ScalarDataMode::inline_value) {
+                return inline_value<T>(value.data_word());
+            }
+            return scalar_storage_traits<T>::read(*static_cast<const T *>(value.data()));
+        }();
+        return enum_value_bits(native_value);
+    }
+
+    void construct_from_bits(void *destination, std::uint64_t value, allocator &memory) const override {
+        Traits::construct(static_cast<typename Traits::stored_type *>(destination), enum_from_value_bits<T>(value),
+                          memory);
+    }
+
+  private:
+    using Traits = scalar_storage_traits<T>;
 };
 
 template <> class CppScalarRuntimeType<string> final : public CppScalarRuntimeTypeBase<string, ScalarRuntimeType> {

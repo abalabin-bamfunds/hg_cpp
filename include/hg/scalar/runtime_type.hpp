@@ -50,6 +50,11 @@ class ScalarRuntimeType : public RuntimeType {
     [[nodiscard]] virtual bool copy_inline(ScalarDataMode, std::uintptr_t, std::uintptr_t &) const noexcept {
         return false;
     }
+    // Returns true only after constructing an inline value. A false result must not invoke the callback.
+    virtual bool try_construct_inline(ScalarConstruction construction, allocator &, std::uintptr_t &) const {
+        (void)construction;
+        return false;
+    }
 
     virtual void read_value(ScalarDataMode, std::uintptr_t, void *) const { std::terminate(); }
     virtual std::size_t hash(ScalarDataMode, std::uintptr_t data) const {

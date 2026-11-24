@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/scalar/bundle/scalar_type.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/type.hpp>
 #include <hg/scalar/struct/scalar_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
@@ -38,6 +39,8 @@ struct ScalarVariableInstance<ScalarVariable<Name, Constraints...>> {
                                     property_constraints.push_back(&is_struct_scalar);
                                 } else if constexpr (std::same_as<Constraints, tuple_scalar_constraint>) {
                                     property_constraints.push_back(&is_tuple_scalar);
+                                } else if constexpr (std::same_as<Constraints, enum_scalar_constraint>) {
+                                    property_constraints.push_back(&is_enum_scalar);
                                 } else {
                                     alternatives.push_back(&cpp_scalar_type<Constraints>());
                                 }

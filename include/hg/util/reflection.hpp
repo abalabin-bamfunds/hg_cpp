@@ -298,6 +298,29 @@ template <typename T> consteval std::string_view unqualified_type_name() {
     return name;
 }
 
+template <auto Value> consteval std::string_view enum_value_name() {
+    constexpr auto signature = detail::value_signature<Value>();
+#if defined(_MSC_VER)
+    constexpr auto begin_marker = std::string_view{"value_signature<"};
+    constexpr auto begin = signature.find(begin_marker) + begin_marker.size();
+    constexpr auto end = signature.find(">(void)", begin);
+#else
+    constexpr auto begin_marker = std::string_view{"Value = "};
+    constexpr auto begin = signature.find(begin_marker) + begin_marker.size();
+    constexpr auto semicolon = signature.find(';', begin);
+    constexpr auto bracket = signature.find(']', begin);
+    constexpr auto end = semicolon == std::string_view::npos ? bracket : semicolon;
+#endif
+
+    auto name = signature.substr(begin, end - begin);
+    const auto scope = name.rfind("::");
+    if (scope != std::string_view::npos) {
+        name.remove_prefix(scope + 2);
+    }
+
+    return name;
+}
+
 template <auto Function> consteval std::string_view function_name() {
     static_assert(std::is_pointer_v<decltype(Function)> &&
                   std::is_function_v<std::remove_pointer_t<decltype(Function)>>);

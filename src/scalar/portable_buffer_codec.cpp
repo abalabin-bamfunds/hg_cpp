@@ -5,6 +5,7 @@
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/bytes_builder.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
@@ -52,6 +53,7 @@ std::size_t minimum_encoded_size(const ScalarType &type) {
                 result = WireScalarEncoding<T>::minimum_size;
             });
         },
+        [&](const EnumScalarType *enum_type) { result = enum_type->underlying_size(); },
         [&](const ListScalarType *) { result = 4; },
         [&](const SetScalarType *) { result = 4; },
         [&](const DictScalarType *) { result = 4; },
@@ -404,7 +406,7 @@ void write_value(Scalar<> value, const ScalarType &type, WireTickWriteContext &w
                 write_value(Scalar<>::from(item), type_cast<ScalarType>(*field.type), writer);
             }
         },
-        [&](const Scalar<> *) {
+        [&](const auto *) {
             const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
             const auto *runtime_operations = dispatch.find_exact(value.runtime_type());
             const auto *type_operations = dispatch.find_exact(type);

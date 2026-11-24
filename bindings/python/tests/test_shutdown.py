@@ -59,6 +59,48 @@ def _run_shutdown_script(script):
         assert NativePair._native_time_series_schema
         """,
         """
+        import gc
+        import weakref
+        from enum import Enum
+
+        import hgraph as hg
+
+        def register_enum():
+            class Side(Enum):
+                BUY = 1
+
+            hg._scalar_type(Side)
+            return weakref.ref(Side)
+
+        enum_class = register_enum()
+        assert enum_class() is not None
+        hg._shutdown()
+        gc.collect()
+        assert enum_class() is None
+        """,
+        """
+        import gc
+        import weakref
+        from enum import Enum
+
+        import hgraph as hg
+        from hgraph._hg_test_extension import export_native_enum
+
+        def register_enum():
+            class NativeSide(Enum):
+                UP = -3
+                DOWN = 8
+
+            export_native_enum(NativeSide)
+            return weakref.ref(NativeSide)
+
+        enum_class = register_enum()
+        assert enum_class() is not None
+        hg._shutdown()
+        gc.collect()
+        assert enum_class() is None
+        """,
+        """
         import hgraph as hg
 
         def check_exception_identity(operation):
@@ -179,6 +221,8 @@ def _run_shutdown_script(script):
         "scalar-schema",
         "generic-schema",
         "native-schema",
+        "automatic-enum",
+        "native-enum",
         "key-exception",
         "native-stop",
         "reentrant",

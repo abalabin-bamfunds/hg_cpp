@@ -55,6 +55,10 @@
 #include <hg/scalar/canonical.hpp>
 #include <hg/scalar/cpp_runtime_type.hpp>
 #include <hg/scalar/dispatch.hpp>
+#include <hg/scalar/enum/declaration.hpp>
+#include <hg/scalar/enum/runtime_type.hpp>
+#include <hg/scalar/enum/scalar.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/dict/type.hpp>

@@ -4,6 +4,7 @@
 #include <hg/scalar/list/type.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/string.hpp>
+#include <hg/scalar/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -16,6 +17,37 @@
 #include <string_view>
 
 using namespace hg;
+
+struct InlineFinalizationValue {
+    hg::i64 number{};
+};
+
+inline auto inline_finalization_count = 0;
+
+template <> struct hg::scalar_storage_traits<hg::Opaque<InlineFinalizationValue>> {
+    using stored_type = InlineFinalizationValue;
+    using value_type = InlineFinalizationValue;
+
+    static constexpr bool supports_equality = true;
+    static constexpr bool supports_hash = true;
+    static constexpr bool supports_alternative_layouts = false;
+    static constexpr bool uses_shared_handle = false;
+    static constexpr bool uses_variable_memory = false;
+    static constexpr bool requires_finalization = true;
+    static constexpr bool assign_uses_memory_resource = false;
+
+    static value_type read(const stored_type &value) noexcept { return value; }
+    static std::size_t hash(value_type value) { return std::hash<hg::i64>{}(value.number); }
+    static bool equals(value_type left, value_type right) { return left.number == right.number; }
+    static void construct(stored_type *destination, value_type value, hg::allocator &) {
+        std::construct_at(destination, value);
+    }
+    static void assign(stored_type &destination, value_type value, hg::allocator &) { destination = value; }
+    static void destroy(stored_type *value, hg::allocator &) noexcept {
+        ++inline_finalization_count;
+        std::destroy_at(value);
+    }
+};
 
 namespace {
 
@@ -104,6 +136,25 @@ TEST_CASE("scalar storage distinguishes variable memory from finalization",
     opaque.construct_from_value(storage, &source, allocator);
     opaque.destroy(storage, allocator);
     CHECK(finalization_count == 1);
+}
+
+TEST_CASE("inline scalar values preserve provider finalization",
+          "[feature:scalar-api][feature:scalar-storage][scalar:opaque]") {
+    using Value = Opaque<InlineFinalizationValue>;
+    inline_finalization_count = 0;
+
+    {
+        const auto value = ScalarValue<Value>::from_construction(
+            {nullptr, [](void *, const ScalarRuntimeType &, void *destination, allocator &) {
+                 std::construct_at(static_cast<InlineFinalizationValue *>(destination), InlineFinalizationValue{42});
+             }});
+        CHECK(value.view().value().number == 42);
+
+        const auto copy = ScalarValue<Value>{value.view()};
+        CHECK(copy.view().value().number == 42);
+    }
+
+    CHECK(inline_finalization_count == 2);
 }
 
 TEST_CASE("an opaque scalar runtime constructs a default value through its read type",

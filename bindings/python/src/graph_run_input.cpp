@@ -6,6 +6,7 @@
 #include <hg/python/wiring_point.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/set/scalar_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
@@ -131,7 +132,7 @@ bool scalar_shape(const ScalarType &type, nb::handle value) {
                PyType_IsSubtype(Py_TYPE(value.ptr()), reinterpret_cast<PyTypeObject *>(python_type.ptr())) != 0;
     }
 
-    if (type_cast<BuiltinScalarType>(&type) != nullptr) {
+    if (type_cast<BuiltinScalarType>(&type) != nullptr || type_cast<EnumScalarType>(&type) != nullptr) {
         return !is_sequence(value) && !is_mapping(value) && !PySet_Check(value.ptr()) &&
                !PyFrozenSet_Check(value.ptr());
     }

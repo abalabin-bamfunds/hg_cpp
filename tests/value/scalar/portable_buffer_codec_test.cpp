@@ -7,6 +7,7 @@
 #include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/details/allocation_pool.hpp>
 #include <hg/scalar/dict/scalar.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/details/portable_buffer_codec.hpp>
 #include <hg/scalar/details/portable_integer.hpp>
 #include <hg/scalar/list/scalar.hpp>
@@ -35,6 +36,19 @@
 #include <vector>
 
 using namespace hg;
+
+enum class PortableBoolEnum : bool { OFF = false, ON = true };
+enum class PortableByteEnum : std::int8_t { LOW = -128 };
+enum class PortableShortEnum : std::uint16_t { HIGH = 0xffff };
+enum class PortableWordEnum : std::int32_t { LOW = -1000000 };
+enum class PortableWideEnum : std::uint64_t { HIGH = UINT64_MAX };
+
+template <> struct hg::enum_traits<PortableBoolEnum>
+    : hg::enum_members<PortableBoolEnum::OFF, PortableBoolEnum::ON> {};
+template <> struct hg::enum_traits<PortableByteEnum> : hg::enum_members<PortableByteEnum::LOW> {};
+template <> struct hg::enum_traits<PortableShortEnum> : hg::enum_members<PortableShortEnum::HIGH> {};
+template <> struct hg::enum_traits<PortableWordEnum> : hg::enum_members<PortableWordEnum::LOW> {};
+template <> struct hg::enum_traits<PortableWideEnum> : hg::enum_members<PortableWideEnum::HIGH> {};
 
 namespace portable_buffer_schemas {
 
@@ -266,6 +280,33 @@ std::vector<std::byte> read_bytes(const util::buffer &encoded) {
 }
 
 } // namespace
+
+template <typename E> void check_portable_enum_roundtrip(E input) {
+    const auto value = ScalarValue<E>{input};
+    const auto encoded = encode_scalar(value.view());
+    CHECK(read_bytes(encoded).size() == sizeof(E));
+
+    const auto decoded = decode_scalar(encoded, cpp_scalar_type<E>());
+    CHECK(scalar_cast<E>(decoded.view()).value() == input);
+    CHECK(decoded.hash() == value.hash());
+}
+
+TEST_CASE("portable bool-backed enums reject bits outside their numeric width", "[feature:scalar-storage][scalar:enum]") {
+    auto encoded = util::buffer::chain(1);
+    auto writer = util::buffer_writer{encoded};
+    writer.write(std::uint8_t{2});
+    writer.commit();
+
+    CHECK_THROWS_AS(decode_scalar(encoded, cpp_scalar_type<PortableBoolEnum>()), std::invalid_argument);
+}
+
+TEST_CASE("portable enum codecs preserve signed values at each underlying width",
+          "[feature:scalar-storage][scalar:enum]") {
+    check_portable_enum_roundtrip(PortableByteEnum::LOW);
+    check_portable_enum_roundtrip(PortableShortEnum::HIGH);
+    check_portable_enum_roundtrip(PortableWordEnum::LOW);
+    check_portable_enum_roundtrip(PortableWideEnum::HIGH);
+}
 
 TEST_CASE("portable scalar integers use little-endian bytes across buffer blocks",
           "[feature:scalar-storage][scalar:i64]") {

@@ -186,6 +186,7 @@ add_executable(
     value/scalar/dict/storage_test.cpp
     value/scalar/dict/value_test.cpp
     value/scalar/dispatch_test.cpp
+    value/scalar/enum_test.cpp
     value/scalar/format_test.cpp
     value/scalar/erased_value_test.cpp
     value/scalar/fallible_operations_test.cpp
@@ -317,6 +318,7 @@ add_executable(
     library/service_structured_patterns_test.cpp
     library/graph_utilities_test.cpp
     library/range_test.cpp
+    library/enum_test.cpp
     library/operator_parity_test.cpp)
 target_link_libraries(hg_library_tests PRIVATE hg::library Catch2::Catch2WithMain)
 target_compile_options(hg_library_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

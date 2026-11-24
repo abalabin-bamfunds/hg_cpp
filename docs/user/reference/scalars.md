@@ -54,6 +54,65 @@ scalar mapping. For example, `ScalarValue{std::array{1, 2}}` owns a `List<i64>`.
 Arrays also work directly as graph arguments, including named arguments. The
 list owns its elements independently of the source array.
 
+## Enums
+
+Use an enum when a scalar has named alternatives. Each enum declaration is a
+distinct scalar type. Enums work as time series values, collection items and
+keys, and schema fields. An enum and its underlying integer type are distinct
+graph types; convert explicitly when an integer is required.
+
+Ordering compares underlying numeric values. Graph conversion uses the normal
+`convert` operator: `convert[TS[int]](sides)` in Python or
+`convert[type<TS<i64>>](sides)` in C++. Select `TS[Side]` or `TS<Side>` for the
+reverse conversion. Conversion rejects values outside the destination's numeric
+range.
+
+In C++, use an enum with a fixed underlying type and register its members through
+`enum_traits`. Scoped enums have a fixed underlying type; unscoped enums require
+an explicit enum base.
+
+```cpp
+enum class Side : std::uint8_t { BUY = 1, SELL = 2 };
+
+template <>
+struct hg::enum_traits<Side> : hg::enum_members<Side::BUY, Side::SELL> {};
+```
+
+HG derives member names from these values. The scalar stores the native enum
+value. Named values format as `Side.BUY`; values without a registered name
+format as their underlying integer.
+
+Python integer-valued `enum.Enum` and `enum.IntEnum` classes declare native enum
+scalars automatically:
+
+```python
+from enum import Enum
+
+class Side(Enum):
+    BUY = 1
+    SELL = 2
+```
+
+Python scalar conversion returns a member of the original class and requires
+a member of that class as input. Bare integers and members of another enum
+class are rejected at this boundary. Conversion to Python raises if the class
+cannot represent a native value. All declared values must fit a common signed
+or unsigned 64-bit representation. Unsupported integer ranges are rejected
+during registration.
+String-valued enums and `Flag` classes use
+[Python object scalars](#python-object-scalars).
+
+For a node that accepts any native enum time series, use `In<TS<ENUM>>` in C++ or
+`TS[SIDE]` with `SIDE = TypeVar("SIDE", bound=Enum)` in Python. Reusing the same
+variable for several parameters requires the arguments to have the same enum
+type. C++ code accesses a generic enum scalar through `Scalar<ENUM>`.
+
+Native extensions use `hg::python::export_enum(python_class, enum_type)` from
+`<hg/python/enum.hpp>` to associate a Python enum class with an existing
+`EnumScalarType`. Exported classes share the native semantic descriptor.
+The class must provide the native member names and values; additional aliases
+may refer to those values.
+
 ## Schemas
 
 To give record fields names and checked types, declare them with Python `@schema`. `Bundle[Schema]`

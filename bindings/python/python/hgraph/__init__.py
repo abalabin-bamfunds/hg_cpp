@@ -9,6 +9,7 @@ import types
 import unicodedata
 from collections.abc import Callable, Iterable as IterableABC
 from datetime import datetime, timedelta
+from enum import Enum as _PythonEnum
 from functools import update_wrapper
 from typing import Annotated, Any, Generic, Iterable, Tuple, TypeVar, get_args, get_origin, get_type_hints
 from weakref import WeakKeyDictionary
@@ -61,6 +62,8 @@ from ._hg import (
     _shutdown,
     _scalar_type,
     _scalar_variable_type,
+    _enum_scalar_type,
+    _enum_scalar_variable_type,
     _make_service,
     _make_service_catalogue,
     _feedback_service_implementation,
@@ -1680,12 +1683,19 @@ def _is_time_series_type_variable(annotation: TypeVar) -> bool:
 def _native_type(annotation: Any) -> Any:
     if isinstance(annotation, _Type):
         return annotation
+    if annotation is _PythonEnum:
+        return _enum_scalar_type()
     if annotation is TimeSeries:
         raise TypeError("hgraph.TimeSeries is only valid as a TypeVar bound")
     if isinstance(annotation, TypeVar):
         existing = _type_variables.get(annotation)
         if existing is not None:
             return existing
+
+        if annotation.__bound__ is _PythonEnum:
+            descriptor = _enum_scalar_variable_type(annotation.__name__)
+            _type_variables[annotation] = descriptor
+            return descriptor
 
         if _is_time_series_type_variable(annotation):
             descriptor = _time_series_variable_type(annotation.__name__)

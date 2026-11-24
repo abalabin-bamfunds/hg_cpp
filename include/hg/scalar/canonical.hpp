@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/scalar/builtins.hpp>
+#include <hg/scalar/enum/declaration.hpp>
 #include <hg/scalar/struct/declaration.hpp>
 
 #include <array>
@@ -102,6 +103,12 @@ struct canonical_scalar<T> {
 };
 
 template <typename T>
+    requires native_enum<std::remove_cvref_t<T>>
+struct canonical_scalar<T> {
+    using type = std::remove_cvref_t<T>;
+};
+
+template <typename T>
     requires requires {
         typename canonical_scalar<typename array_traits<std::remove_cvref_t<T>>::type>::type;
     }
@@ -172,6 +179,8 @@ constexpr const std::array<T, Size> &canonical_scalar(const std::array<T, Size> 
 constexpr date_time_t canonical_scalar(date_time_t value) noexcept {
     return value;
 }
+
+template <details::native_enum T> constexpr T canonical_scalar(T value) noexcept { return value; }
 
 template <std::same_as<float> T> constexpr float canonical_scalar(T value) noexcept {
     return value;

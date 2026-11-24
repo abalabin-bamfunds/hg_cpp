@@ -2,6 +2,7 @@
 
 #include <hg/allocator.hpp>
 #include <hg/scalar/builtins.hpp>
+#include <hg/scalar/enum/declaration.hpp>
 #include <hg/scalar/details/bytes_storage.hpp>
 #include <hg/scalar/details/string_storage.hpp>
 #include <hg/scalar/opaque.hpp>
@@ -74,6 +75,38 @@ template <typename T> struct scalar_storage_traits {
         destination = std::move(value);
     }
 
+    static void destroy(stored_type *value, allocator &) noexcept { std::destroy_at(value); }
+};
+
+namespace details {
+
+template <native_enum E> E enum_scalar_value(const ScalarData &value);
+
+} // namespace details
+
+template <details::native_enum E> struct scalar_storage_traits<E> {
+    using stored_type = E;
+    using value_type = E;
+
+    static constexpr bool supports_equality = true;
+    static constexpr bool supports_hash = true;
+    static constexpr bool supports_alternative_layouts = true;
+    static constexpr bool uses_shared_handle = false;
+    static constexpr bool uses_variable_memory = false;
+    static constexpr bool requires_finalization = false;
+    static constexpr bool assign_uses_memory_resource = false;
+
+    static value_type read(const stored_type &value) noexcept { return value; }
+    static value_type read_value(const ScalarData &value) { return details::enum_scalar_value<E>(value); }
+
+    static std::size_t hash(value_type value) { return std::hash<std::uint64_t>{}(details::enum_value_bits(value)); }
+    static bool equals(value_type left, value_type right) { return left == right; }
+
+    static void construct(stored_type *destination, value_type value, allocator &) {
+        std::construct_at(destination, value);
+    }
+
+    static void assign(stored_type &destination, value_type value, allocator &) { destination = value; }
     static void destroy(stored_type *value, allocator &) noexcept { std::destroy_at(value); }
 };
 

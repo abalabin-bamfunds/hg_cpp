@@ -67,6 +67,17 @@ void format_duration(timedelta_t value, fmt::format_context &context) {
 
 void format_string(std::string_view value, fmt::format_context &context) { write(context, "{:?}", value); }
 
+void format_enum(Scalar<ENUM> value, fmt::format_context &context) {
+    const auto bits = value.value_bits();
+    if (const auto *member = value.type().member(bits); member != nullptr) {
+        write(context, "{}.{}", value.type().name().text(), member->name.text());
+    } else if (value.type().underlying_is_signed()) {
+        write(context, "{}", value.type().signed_value(bits));
+    } else {
+        write(context, "{}", bits);
+    }
+}
+
 void format_value(Scalar<SCALAR> value, fmt::format_context &context) {
     value.visit(
         [&](const Scalar<byte> *item) { format_byte(*item, context); },
@@ -143,6 +154,7 @@ void format_value(Scalar<SCALAR> value, fmt::format_context &context) {
             }
             write(context, "}}");
         },
+        [&](const Scalar<ENUM> *item) { format_enum(*item, context); },
         [&](const Scalar<HIERARCHICAL> *items) {
             write(context, "{{");
             auto first = true;

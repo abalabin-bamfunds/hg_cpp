@@ -17,7 +17,7 @@ template <int Index> const LazyType &lazy_type() {
 
 } // namespace
 
-std::array<const hg::Type *, 17> provider_types() { return declaration_types(); }
+std::array<const hg::Type *, 18> provider_types() { return declaration_types(); }
 
 std::array<const hg::Variable *, 4> provider_variables() { return declaration_variables(); }
 

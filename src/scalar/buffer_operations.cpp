@@ -1,5 +1,9 @@
 #include <hg/scalar/buffer_operations.hpp>
 #include <hg/scalar/buffer.hpp>
+#include <hg/scalar/enum/runtime_type.hpp>
+#include <hg/scalar/enum/scalar.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/wire_tick_encoding.hpp>
 #include <hg/type/scalar_type.hpp>
 #include <hg/util/static_storage.hpp>
@@ -11,6 +15,136 @@
 
 namespace hg {
 namespace {
+
+struct EnumValueConstruction {
+    std::uint64_t bits;
+
+    static void construct(void *context, const ScalarRuntimeType &runtime_type, void *destination,
+                          allocator &memory) {
+        const auto bits = static_cast<const EnumValueConstruction *>(context)->bits;
+        static_cast<const EnumScalarRuntimeType &>(runtime_type).construct_from_bits(destination, bits, memory);
+    }
+};
+
+ScalarValue<> read_enum_value(const EnumScalarType &type, std::uint64_t bits) {
+    if (type.normalize_value_bits(bits) != bits) {
+        throw std::invalid_argument{"enum encoding contains bits outside its underlying numeric width"};
+    }
+    auto construction = EnumValueConstruction{type.normalize_value_bits(bits)};
+    const auto &runtime_type = static_cast<const EnumScalarRuntimeType &>(resolve_default_scalar_runtime_type(type));
+    return ScalarValue<>::from_construction(runtime_type, {&construction, &EnumValueConstruction::construct});
+}
+
+void write_enum_value(Scalar<> scalar, ScalarBufferWriteContext &writer, allocator &) {
+    const auto value = Scalar<ENUM>::from(scalar);
+    const auto bits = value.type().normalize_value_bits(value.value_bits());
+    switch (value.type().underlying_size()) {
+    case 1:
+        writer.write(static_cast<std::uint8_t>(bits));
+        return;
+    case 2:
+        writer.write(static_cast<std::uint16_t>(bits));
+        return;
+    case 4:
+        writer.write(static_cast<std::uint32_t>(bits));
+        return;
+    case 8:
+        writer.write(bits);
+        return;
+    default:
+        throw std::logic_error{"enum storage has an unsupported underlying width"};
+    }
+}
+
+void project_enum_value(Scalar<> scalar, ScalarBufferProjectionContext &projection) {
+    const auto value = Scalar<ENUM>::from(scalar);
+    switch (value.type().underlying_size()) {
+    case 1:
+        projection.emplace<std::uint8_t>();
+        return;
+    case 2:
+        projection.emplace<std::uint16_t>();
+        return;
+    case 4:
+        projection.emplace<std::uint32_t>();
+        return;
+    case 8:
+        projection.emplace<std::uint64_t>();
+        return;
+    default:
+        throw std::logic_error{"enum storage has an unsupported underlying width"};
+    }
+}
+
+void write_wire_enum_value(Scalar<> scalar, WireTickWriteContext &writer, allocator &) {
+    const auto value = Scalar<ENUM>::from(scalar);
+    const auto bits = value.type().normalize_value_bits(value.value_bits());
+    switch (value.type().underlying_size()) {
+    case 1:
+        writer.write_integer(static_cast<std::uint8_t>(bits));
+        return;
+    case 2:
+        writer.write_integer(static_cast<std::uint16_t>(bits));
+        return;
+    case 4:
+        writer.write_integer(static_cast<std::uint32_t>(bits));
+        return;
+    case 8:
+        writer.write_integer(bits);
+        return;
+    default:
+        throw std::logic_error{"enum storage has an unsupported underlying width"};
+    }
+}
+
+void discard_enum_value(util::buffer_reader &reader, std::size_t size) {
+    switch (size) {
+    case 1:
+        reader.skip<std::uint8_t>();
+        return;
+    case 2:
+        reader.skip<std::uint16_t>();
+        return;
+    case 4:
+        reader.skip<std::uint32_t>();
+        return;
+    case 8:
+        reader.skip<std::uint64_t>();
+        return;
+    default:
+        throw std::logic_error{"enum storage has an unsupported underlying width"};
+    }
+}
+
+std::uint64_t read_enum_bits(util::buffer_reader &reader, std::size_t size) {
+    switch (size) {
+    case 1:
+        return reader.read<std::uint8_t>();
+    case 2:
+        return reader.read<std::uint16_t>();
+    case 4:
+        return reader.read<std::uint32_t>();
+    case 8:
+        return reader.read<std::uint64_t>();
+    default:
+        throw std::logic_error{"enum storage has an unsupported underlying width"};
+    }
+}
+
+std::uint64_t read_wire_enum_bits(WireTickReadContext &reader, std::size_t size) {
+    switch (size) {
+    case 1:
+        return reader.read_integer<std::uint8_t>();
+    case 2:
+        return reader.read_integer<std::uint16_t>();
+    case 4:
+        return reader.read_integer<std::uint32_t>();
+    case 8:
+        return reader.read_integer<std::uint64_t>();
+    default:
+        throw std::logic_error{"enum storage has an unsupported underlying width"};
+    }
+}
 
 void write_buffer(Scalar<buffer> value, WireTickWriteContext &writer, allocator &) {
     auto reader = util::buffer_reader{value.value()};
@@ -65,7 +199,37 @@ template <typename Consume> void read_buffer(WireTickReadContext &reader, Consum
     consume(stored.view());
 }
 
+template <typename Consume> void read_enum_value(const EnumScalarType &type, util::buffer_reader &reader,
+                                                  Consume &&consume) {
+    auto value = read_enum_value(type, read_enum_bits(reader, type.underlying_size()));
+    std::invoke(std::forward<Consume>(consume), Scalar<ENUM>::from(value));
+}
+
+template <typename Consume> void read_wire_enum_value(const EnumScalarType &type, WireTickReadContext &reader,
+                                                       Consume &&consume) {
+    auto value = read_enum_value(type, read_wire_enum_bits(reader, type.underlying_size()));
+    std::invoke(std::forward<Consume>(consume), Scalar<ENUM>::from(value));
+}
+
 } // namespace
+
+namespace details {
+
+void register_enum_scalar_buffer_operations(const EnumScalarType &type) {
+    auto operations = ScalarBufferOperations{};
+    operations.set_write(&write_enum_value);
+    operations.set_project(&project_enum_value);
+    operations.set_read<ENUM>([&type](auto &reader, auto consume) { read_enum_value(type, reader, consume); });
+    operations.set_discard([size = type.underlying_size()](util::buffer_reader &reader) {
+        discard_enum_value(reader, size);
+    });
+    operations.set_wire_write(&write_wire_enum_value);
+    operations.set_wire_read<ENUM>(
+        [&type](auto &reader, auto consume) { read_wire_enum_value(type, reader, consume); });
+    (void)ScalarDispatch<ScalarBufferOperations>::instance().add(type, std::move(operations));
+}
+
+} // namespace details
 
 template <> ScalarDispatch<ScalarBufferOperations> &ScalarDispatch<ScalarBufferOperations>::instance() noexcept {
     static auto dispatch = util::static_storage<ScalarDispatch<ScalarBufferOperations>>{};

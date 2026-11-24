@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/scalar/details/type_access.hpp>
+#include <hg/scalar/enum/declaration.hpp>
 #include <hg/util/compile_time_string.hpp>
 
 #include <concepts>
@@ -17,6 +18,7 @@ namespace details {
 struct hierarchical_scalar_constraint {};
 struct struct_scalar_constraint {};
 struct tuple_scalar_constraint {};
+struct enum_scalar_constraint {};
 }
 
 template <util::compile_time_string Name, typename... Constraints>
@@ -28,6 +30,7 @@ using SCALAR = ScalarVariable<"SCALAR">;
 using HIERARCHICAL = ScalarVariable<"HIERARCHICAL", details::hierarchical_scalar_constraint>;
 using STRUCT = ScalarVariable<"STRUCT", details::struct_scalar_constraint, EqualityComparable, Hashable>;
 using TUPLE = ScalarVariable<"TUPLE", details::tuple_scalar_constraint>;
+using ENUM = ScalarVariable<"ENUM", details::enum_scalar_constraint, EqualityComparable, Hashable>;
 
 namespace details {
 

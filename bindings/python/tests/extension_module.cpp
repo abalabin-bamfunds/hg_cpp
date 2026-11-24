@@ -6,6 +6,7 @@
 #include <hg/python/node.hpp>
 #include <hg/python/operator.hpp>
 #include <hg/python/object.hpp>
+#include <hg/python/enum.hpp>
 #include <hg/python/graph_definition.hpp>
 #include <hg/python/schema.hpp>
 #include <hg/python/scalar_conversion.hpp>
@@ -49,6 +50,10 @@
 #include <stdexcept>
 #include <string_view>
 #include <variant>
+
+enum class NativeDirection : std::int16_t { UP = -3, DOWN = 8 };
+
+template <> struct hg::enum_traits<NativeDirection> : hg::enum_members<NativeDirection::UP, NativeDirection::DOWN> {};
 
 namespace {
 
@@ -472,6 +477,9 @@ NB_MODULE(_hg_test_extension, module) {
     });
     module.def("export_native_pair_schema", [](nanobind::handle python_type) {
         hg::python::export_schema(python_type, native_pair_time_series_schema(), &native_pair_scalar_schema());
+    });
+    module.def("export_native_enum", [](nanobind::handle python_type) {
+        hg::python::export_enum(python_type, hg::details::enum_scalar_type<NativeDirection>());
     });
     module.def("export_native_tsb_schema", [](nanobind::handle python_type) {
         hg::python::export_schema(python_type, native_pair_time_series_schema());

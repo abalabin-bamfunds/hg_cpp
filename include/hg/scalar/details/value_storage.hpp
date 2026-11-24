@@ -130,6 +130,10 @@ template <typename Construct>
     return {&runtime_type, reinterpret_cast<std::uintptr_t>(data), mode};
 }
 
+template <typename Construct>
+[[nodiscard]] OwnedScalarData construct_owned_scalar_value(const ScalarRuntimeType &runtime_type,
+                                                           allocator *requested_memory, Construct &&construct);
+
 [[nodiscard]] inline OwnedScalarData copy_scalar_value(const ScalarData &source,
                                                        const ScalarRuntimeType &runtime_type,
                                                        allocator *memory) {
@@ -148,7 +152,7 @@ template <typename Construct>
         }
     }
 
-    return allocate_scalar_value(runtime_type, memory, [&](void *destination, allocator &resource) {
+    return construct_owned_scalar_value(runtime_type, memory, [&](void *destination, allocator &resource) {
         runtime_type.construct_from_input(destination, source, resource);
     });
 }
@@ -161,6 +165,24 @@ inline allocator scalar_value_allocator(allocator *requested_memory) {
         return owner->memory;
     }
     return allocator{};
+}
+
+template <typename Construct>
+[[nodiscard]] OwnedScalarData construct_owned_scalar_value(const ScalarRuntimeType &runtime_type,
+                                                           allocator *requested_memory, Construct &&construct) {
+    auto inline_data = std::uintptr_t{};
+    auto memory = scalar_value_allocator(requested_memory);
+    auto callback = std::ref(construct);
+    const auto construction = ScalarConstruction{
+        std::addressof(callback),
+        [](void *context, const ScalarRuntimeType &, void *destination, allocator &resource) {
+            std::invoke(*static_cast<decltype(callback) *>(context), destination, resource);
+        }};
+    if (runtime_type.try_construct_inline(construction, memory, inline_data)) {
+        return {&runtime_type, inline_data, ScalarDataMode::inline_value};
+    }
+
+    return allocate_scalar_value(runtime_type, requested_memory, std::forward<Construct>(construct));
 }
 
 void release_scalar_value(const ScalarData &value) noexcept;

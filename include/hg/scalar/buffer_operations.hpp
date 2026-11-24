@@ -130,6 +130,14 @@ struct ScalarBufferOperations {
         return true;
     }
 
+    bool set_write(Write function) {
+        if (write_) {
+            return false;
+        }
+        write_ = std::move(function);
+        return true;
+    }
+
     template <typename ScalarType, typename Function>
     bool set_project(Function &&function) {
         if (project_) {
@@ -139,12 +147,28 @@ struct ScalarBufferOperations {
         return true;
     }
 
+    bool set_project(Project function) {
+        if (project_) {
+            return false;
+        }
+        project_ = std::move(function);
+        return true;
+    }
+
     template <typename ScalarType, typename Function>
     bool set_wire_write(Function &&function) {
         if (wire_write_) {
             return false;
         }
         wire_write_ = typed_wire_write<ScalarType>(std::forward<Function>(function));
+        return true;
+    }
+
+    bool set_wire_write(WireWrite function) {
+        if (wire_write_) {
+            return false;
+        }
+        wire_write_ = std::move(function);
         return true;
     }
 
