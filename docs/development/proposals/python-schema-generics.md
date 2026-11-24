@@ -37,6 +37,11 @@ Check Python schema-registration ownership at interpreter shutdown. Reflected
 dataclass round-trips currently emit nanobind leak diagnostics even without
 type-valued arguments.
 
+Check catalogue ownership at interpreter shutdown. Module-global catalogues and
+implementation graphs emit nanobind leak diagnostics with both specialized and
+unspecialized services, including explicit registration without `@service_impl`.
+The equivalent specialized graph with a function-local catalogue exits cleanly.
+
 Python scalar defaults, including `AUTO_RESOLVE`, are registered in native node
 and graph signatures. An optional scalar default of `None` contributes no type
 mapping; its type must resolve from other arguments or specialization. Defaults

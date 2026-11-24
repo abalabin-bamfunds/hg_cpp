@@ -393,17 +393,34 @@ class PythonServiceDefinition {
   public:
     PythonServiceDefinition(ServiceDefinition service,
                             std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature)
-        : service_{std::move(service)}, signature_{std::move(signature)} {}
+        : service_{std::move(service)}, signature_{std::move(signature)},
+          python_type_map_{std::make_shared<TypeMap>()} {}
 
     const ServiceDefinition &service() const noexcept { return service_; }
     const PythonNodeDefinition::SignatureDefinition &signature() const noexcept { return *signature_; }
 
-    void bind_native_service(const ServiceDefinition &service) {
-        if (service_.definition() == service.definition() &&
-            service_.effective_type_map().has_same_mappings(service.effective_type_map())) {
-            return;
+    bool same_specialization(const PythonServiceDefinition &other) const {
+        return service_.definition() == other.service_.definition() &&
+               service_.effective_type_map().has_same_mappings(other.service_.effective_type_map());
+    }
+
+    PythonServiceDefinition specialize(const TypeMap &specialization) const {
+        auto python_type_map = python_type_map_->copy();
+        if (!python_type_map.apply_compatible(specialization.copy())) {
+            throw std::invalid_argument{"Python service type arguments conflict with its existing specialization"};
         }
-        if (!native_binding_available_) {
+
+        auto service = ServiceDefinition{service_};
+        auto type_map = native_binding_available_ ? python_type_map.copy() : native_type_map(python_type_map, service_);
+        service.configure_type_map(std::move(type_map));
+        return PythonServiceDefinition{std::move(service), signature_,
+                                       std::make_shared<TypeMap>(std::move(python_type_map)),
+                                       native_binding_available_};
+    }
+
+    void bind_native_service(const ServiceDefinition &service) {
+        const auto already_bound = !native_binding_available_;
+        if (already_bound && service_.definition() != service.definition()) {
             throw std::invalid_argument{"a Python service declaration is already bound to a different native service"};
         }
 
@@ -413,7 +430,7 @@ class PythonServiceDefinition {
         }
 
         const auto &python_signature = signature_->signature;
-        const auto &native_signature = service.signature();
+        const auto &native_signature = service.definition()->signature();
         auto python_to_native = TypeMap{};
         auto native_to_python = TypeMap{};
         if (!python_signature.match(native_signature, python_to_native) ||
@@ -421,7 +438,22 @@ class PythonServiceDefinition {
             throw std::invalid_argument{"a Python service declaration does not match the native service signature"};
         }
 
-        service_ = service;
+        auto native_map = native_type_map(*python_type_map_, service);
+        if (already_bound) {
+            const auto same_type_map = python_type_map_->has_same_mappings(TypeMap{})
+                                           ? service_.effective_type_map().has_same_mappings(service.effective_type_map())
+                                           : service_.effective_type_map().has_same_mappings(native_map);
+            if (same_type_map) {
+                return;
+            }
+            throw std::invalid_argument{"a Python service declaration is already bound to a different native service"};
+        }
+
+        auto native_service = ServiceDefinition{service};
+        if (!python_type_map_->has_same_mappings(TypeMap{})) {
+            native_service.configure_type_map(std::move(native_map));
+        }
+        service_ = std::move(native_service);
         native_binding_available_ = false;
     }
 
@@ -506,8 +538,7 @@ class PythonServiceDefinition {
         const auto &service_signature = signature_->signature;
         auto parameter_count = std::size_t{};
         for (auto index = std::size_t{}; index < service_signature.parameter_count(); ++index) {
-            const auto &parameter = service_signature.parameter(index);
-            if (!scalar_parameters_only || parameter.type->is_scalar()) {
+            if (!scalar_parameters_only || service_signature.parameter(index).type->is_scalar()) {
                 ++parameter_count;
             }
         }
@@ -517,15 +548,20 @@ class PythonServiceDefinition {
 
         auto wiring_arguments = std::vector<WiringArgument>{};
         wiring_arguments.reserve(parameter_count);
+        const auto parameter_types = resolved_parameter_types(
+            signature_->wiring_parameter_types,
+            python_type_map_->has_same_mappings(TypeMap{}) ? nullptr : python_type_map_.get());
         auto argument_index = std::size_t{};
         for (auto index = std::size_t{}; index < service_signature.parameter_count(); ++index) {
-            const auto &parameter_type = *signature_->wiring_parameter_types[index];
+            const auto &parameter_type = *parameter_types[index];
             if (scalar_parameters_only && !parameter_type.is_scalar()) {
                 continue;
             }
             if (parameter_type.is_scalar()) {
-                wiring_arguments.push_back(
-                    details::wiring_argument(parameter_type, arguments[argument_index++], memory, wiring));
+                const auto value = arguments[argument_index++];
+                wiring_arguments.push_back(parameter_type.is_resolved()
+                                               ? details::wiring_argument(parameter_type, value, memory, wiring)
+                                               : details::wiring_argument(value, memory, wiring));
                 continue;
             }
             if (!nb::isinstance<PythonWiringPoint>(arguments[argument_index])) {
@@ -554,9 +590,25 @@ class PythonServiceDefinition {
         return arguments;
     }
 
+    TypeMap native_type_map(const TypeMap &python_type_map, const ServiceDefinition &service) const {
+        auto result = TypeMap{};
+        if (!service.definition()->signature().match(signature_->signature.resolve(python_type_map), result)) {
+            throw std::invalid_argument{"Python service specialization does not match the native service signature"};
+        }
+        return result;
+    }
+
     ServiceDefinition service_;
     std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature_;
+    std::shared_ptr<const TypeMap> python_type_map_;
     bool native_binding_available_{true};
+
+    PythonServiceDefinition(ServiceDefinition service,
+                            std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature,
+                            std::shared_ptr<const TypeMap> python_type_map,
+                            bool native_binding_available)
+        : service_{std::move(service)}, signature_{std::move(signature)}, python_type_map_{std::move(python_type_map)},
+          native_binding_available_{native_binding_available} {}
 };
 
 class PythonFeedbackServiceImplementation {
@@ -607,11 +659,22 @@ class PythonServiceCatalogue {
         auto memory = allocator{temporary_memory};
         auto arguments = std::vector<WiringArgument>{};
         arguments.reserve(nb::len(positional) + nb::len(named));
+        const auto &implementation_signature = graph->signature();
+        const auto service_parameter_count = service.service().signature().parameter_count();
         for (auto index = std::size_t{}; index < nb::len(positional); ++index) {
-            arguments.push_back(registration_argument(positional[index], memory));
+            const auto parameter_index = service_parameter_count + index;
+            const auto *expected = parameter_index < implementation_signature.parameter_count()
+                                       ? implementation_signature.parameter(parameter_index).type
+                                       : nullptr;
+            arguments.push_back(registration_argument(positional[index], memory, std::nullopt, expected));
         }
         for (const auto [name, value] : named) {
-            arguments.push_back(registration_argument(value, memory, util::symbol{nb::cast<std::string>(name)}));
+            const auto parameter_name = util::symbol{nb::cast<std::string>(name)};
+            const auto *expected = service_filter_type(service.service().signature(), parameter_name);
+            if (expected == nullptr) {
+                expected = parameter_type(implementation_signature, parameter_name);
+            }
+            arguments.push_back(registration_argument(value, memory, parameter_name, expected));
         }
 
         keep_alive_.emplace_back(service_owner);
@@ -628,11 +691,17 @@ class PythonServiceCatalogue {
         auto memory = allocator{temporary_memory};
         auto arguments = std::vector<WiringArgument>{};
         arguments.reserve(nb::len(positional) + nb::len(named));
+        const auto &implementation_signature = implementation.signature();
         for (auto index = std::size_t{}; index < nb::len(positional); ++index) {
-            arguments.push_back(registration_argument(positional[index], memory));
+            const auto *expected = index < implementation_signature.parameter_count()
+                                       ? implementation_signature.parameter(index).type
+                                       : nullptr;
+            arguments.push_back(registration_argument(positional[index], memory, std::nullopt, expected));
         }
         for (const auto [name, value] : named) {
-            arguments.push_back(registration_argument(value, memory, util::symbol{nb::cast<std::string>(name)}));
+            const auto parameter_name = util::symbol{nb::cast<std::string>(name)};
+            const auto *expected = parameter_type(implementation_signature, parameter_name);
+            arguments.push_back(registration_argument(value, memory, parameter_name, expected));
         }
 
         auto graph = std::make_shared<PythonGraphDefinition>(implementation);
@@ -651,7 +720,9 @@ class PythonServiceCatalogue {
         auto filters = std::vector<WiringArgument>{};
         filters.reserve(nb::len(named));
         for (const auto [name, value] : named) {
-            filters.push_back(registration_argument(value, memory, util::symbol{nb::cast<std::string>(name)}));
+            const auto parameter_name = util::symbol{nb::cast<std::string>(name)};
+            const auto *expected = service_filter_type(service.service().signature(), parameter_name);
+            filters.push_back(registration_argument(value, memory, parameter_name, expected));
         }
 
         registration.register_impl(service, filters);
@@ -662,8 +733,24 @@ class PythonServiceCatalogue {
     const ServiceCatalogue &catalogue() const noexcept { return catalogue_; }
 
   private:
+    const Type *parameter_type(const Signature &signature, util::symbol name) const {
+        for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
+            const auto &parameter = signature.parameter(index);
+            if (parameter.name == name) {
+                return parameter.type;
+            }
+        }
+        return nullptr;
+    }
+
+    const Type *service_filter_type(const Signature &signature, util::symbol name) const {
+        const auto *type = parameter_type(signature, name);
+        return type != nullptr && type->is_scalar() ? type : nullptr;
+    }
+
     WiringArgument registration_argument(nb::handle value, allocator &memory,
-                                         std::optional<util::symbol> name = std::nullopt) {
+                                         std::optional<util::symbol> name = std::nullopt,
+                                         const Type *expected_type = nullptr) {
         if (nb::isinstance<PythonWiringPoint>(value)) {
             auto wiring_argument =
                 nb::cast<const PythonWiringPoint &>(value).argument(WiringContext::current().wiring());
@@ -675,6 +762,36 @@ class PythonServiceCatalogue {
         }
         if (value.is_none()) {
             throw std::invalid_argument{"None is not a service implementation argument"};
+        }
+
+        if (const auto *type_scalar = type_cast<TypeScalarType>(expected_type)) {
+            auto argument = details::wiring_type_argument(value, &type_scalar->type());
+            if (name) {
+                auto named_argument = WiringArgument{*name, std::move(argument)};
+                named_argument.match_fixed_parameter_by_name();
+                return named_argument;
+            }
+            return argument;
+        }
+
+        if (expected_type != nullptr && expected_type->is_resolved()) {
+            if (const auto *scalar_type = type_cast<ScalarType>(expected_type)) {
+                try {
+                    auto scalar = scalar_conversions().from_python(*scalar_type, value, memory);
+                    auto argument = WiringArgument{std::move(scalar)};
+                    if (name) {
+                        auto named_argument = WiringArgument{*name, std::move(argument)};
+                        named_argument.match_fixed_parameter_by_name();
+                        return named_argument;
+                    }
+                    return argument;
+                } catch (nb::python_error &error) {
+                    if (!error.matches(PyExc_TypeError)) {
+                        throw;
+                    }
+                    // Keep the catalogue's service-filter type diagnostic for incompatible Python values.
+                }
+            }
         }
 
         auto scalar = scalar_conversions().from_python(value, memory);
@@ -1767,6 +1884,16 @@ void bind_core(nb::module_ &module) {
     });
     module.def("_make_service", &make_service, "name"_a, "kind"_a, "parameters"_a, "output"_a);
     module.def("_make_service_catalogue", [] { return PythonServiceCatalogue{}; });
+    module.def("_specialize_service_parameters",
+               [](const PythonServiceDefinition &definition, const std::vector<TypeDescriptor> &parameters,
+                  const std::vector<TypeDescriptor> &arguments) {
+                   try {
+                       return definition.specialize(type_map_from_type_arguments(parameters, arguments));
+                   } catch (const TypeResolutionError &error) {
+                       throw std::invalid_argument{std::string{"cannot specialize Python service: "} + error.what()};
+                   }
+               });
+    module.def("_same_service_definition", &PythonServiceDefinition::same_specialization);
     module.def("_wire_service", [](const PythonServiceDefinition &definition, nb::sequence arguments) {
         return definition.wire(arguments);
     });

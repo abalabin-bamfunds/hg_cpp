@@ -77,6 +77,8 @@ from ._hg import (
     _enum_scalar_type,
     _enum_scalar_variable_type,
     _make_service,
+    _specialize_service_parameters,
+    _same_service_definition,
     _make_service_catalogue,
     _feedback_service_implementation,
     feedback,
@@ -615,7 +617,9 @@ def _schema_class_getitem(cls: type, arguments: Any) -> type:
         raise TypeError(f"{cls.__qualname__} requires {len(parameters)} schema type arguments, received {len(arguments)}")
 
     native_arguments = tuple(
-        _schema_type(argument) if _schema_typevar_alternatives(parameter) is not None else _native_type(argument)
+        _schema_type(argument)
+        if _schema_typevar_alternatives(parameter) is not None and not isinstance(argument, TypeVar)
+        else _native_type(argument)
         for parameter, argument in zip(parameters, arguments)
     )
     if any(isinstance(argument, _ScalarAnnotation) for argument in native_arguments):
@@ -1118,6 +1122,7 @@ class GraphDefinition:
         context_parameters: tuple[str, ...],
         type_parameters: tuple[TypeVar, ...] = (),
         requires: Any = None,
+        service_interfaces: tuple[Any, ...] | None = None,
     ):
         self.function = function
         self._callback = callback
@@ -1126,9 +1131,27 @@ class GraphDefinition:
         self._context_parameters = context_parameters
         self._type_parameters = type_parameters
         self._requires = requires
+        self._service_interfaces = None if service_interfaces is None else tuple(service_interfaces)
         update_wrapper(self, function)
         self.signature = _contextual_signature(inspect.signature(function), context_parameters)
         self.__signature__ = self.signature
+
+    def _with_service_interfaces(self, interfaces: tuple[Any, ...]) -> GraphDefinition:
+        if self._service_interfaces is not None:
+            raise ValueError("a graph can have only one service_impl declaration")
+        if len(interfaces) > 1 and _parsed_signature(self._native_definition)[1] is not None:
+            raise TypeError("a multiservice implementation graph cannot have an output")
+
+        return GraphDefinition(
+            self.function,
+            self._native_definition,
+            self._fixed_parameters,
+            self._callback,
+            self._context_parameters,
+            self._type_parameters,
+            self._requires,
+            interfaces,
+        )
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         fixed, positional, named = _bind_definition_arguments(
@@ -1157,7 +1180,7 @@ class GraphDefinition:
             )
             return GraphDefinition(
                 self.function, native, self._fixed_parameters, self._callback, self._context_parameters,
-                self._type_parameters, self._requires,
+                self._type_parameters, self._requires, self._service_interfaces,
             )
         native = _specialize_graph(
             self._native_definition,
@@ -1165,7 +1188,7 @@ class GraphDefinition:
         )
         return GraphDefinition(
             self.function, native, self._fixed_parameters, self._callback, self._context_parameters,
-            self._type_parameters, self._requires,
+            self._type_parameters, self._requires, self._service_interfaces,
         )
 
 
@@ -1224,6 +1247,7 @@ def _callable_graph(function: Any) -> GraphDefinition:
     invoke.__name__ = function_name
     invoke.__qualname__ = getattr(function, "__qualname__", invoke.__name__)
     invoke.__module__ = getattr(function, "__module__", __name__)
+    invoke.__doc__ = getattr(function, "__doc__", None)
     invoke.__annotations__ = annotations
     invoke.__signature__ = signature
     defaults = _definition_defaults(signature, native_parameters)
@@ -1447,9 +1471,16 @@ class _FeedbackServiceImplementation:
 
 
 class _ServiceDefinition:
-    def __init__(self, function: Any, native_definition: Any, scalar_parameters: tuple[str, ...]):
+    def __init__(
+        self,
+        function: Any,
+        native_definition: Any,
+        scalar_parameters: tuple[str, ...],
+        type_parameters: tuple[TypeVar, ...] = (),
+    ):
         self.function = function
         self._native_definition = native_definition
+        self._type_parameters = type_parameters
         update_wrapper(self, function)
         self.signature = inspect.signature(function)
         self.scalar_signature = inspect.Signature(
@@ -1480,6 +1511,29 @@ class _ServiceDefinition:
     def implementation_replies(self, reply: Any, *args: Any, **kwargs: Any) -> None:
         _service_implementation_replies(self._native_definition, reply, args, kwargs)
 
+    def __getitem__(self, type_arguments: Any) -> _ServiceDefinition:
+        if not self._type_parameters:
+            raise TypeError(
+                f"{self.__name__} does not declare type parameters; use Python 3.13 generic function syntax "
+                "to specialize a service"
+            )
+        arguments = type_arguments if isinstance(type_arguments, tuple) else (type_arguments,)
+        if len(arguments) != len(self._type_parameters):
+            raise TypeError(
+                f"{self.__name__} requires {len(self._type_parameters)} type arguments, received {len(arguments)}"
+            )
+        native_parameters = tuple(_native_type(parameter) for parameter in self._type_parameters)
+        native_arguments = tuple(
+            _native_type_argument(argument, parameter)
+            for argument, parameter in zip(arguments, native_parameters)
+        )
+        native_definition = _specialize_service_parameters(
+            self._native_definition, native_parameters, native_arguments
+        )
+        return _ServiceDefinition(
+            self.function, native_definition, tuple(self.scalar_signature.parameters), self._type_parameters
+        )
+
 
 class MultiserviceRegistration:
     def __init__(self, catalogue: ServiceCatalogue, native_registration: Any):
@@ -1494,24 +1548,66 @@ class MultiserviceRegistration:
         )
 
 
+_SERVICE_IMPL_OMITTED = object()
+
+
 class ServiceCatalogue:
     """Register Python graph implementations for service declarations."""
 
     def __init__(self):
         self._native_catalogue = _make_service_catalogue()
 
+    def _implementation_filters(
+        self, implementation: GraphDefinition, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[tuple[_ServiceDefinition, dict[str, Any]], ...]:
+        bound = implementation.signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        input_types, _ = _parsed_signature(implementation._native_definition)
+
+        registrations = []
+        for interface in implementation._service_interfaces or ():
+            filters = {}
+            for name in interface.scalar_signature.parameters:
+                parameter_type = input_types.get(name)
+                if (
+                    name in bound.arguments
+                    and parameter_type is not None
+                    and not parameter_type.is_time_series
+                    and not parameter_type.context
+                ):
+                    filters[name] = bound.arguments[name]
+            registrations.append((interface, filters))
+
+        return tuple(registrations)
+
     def register_impl(
         self,
-        service: _ServiceDefinition,
-        implementation: GraphDefinition | _FeedbackServiceImplementation,
+        service: _ServiceDefinition | GraphDefinition,
+        implementation: GraphDefinition | _FeedbackServiceImplementation | object = _SERVICE_IMPL_OMITTED,
         *args: Any,
         **kwargs: Any,
     ) -> None:
+        if isinstance(service, GraphDefinition) and service._service_interfaces is not None:
+            installation_args = (() if implementation is _SERVICE_IMPL_OMITTED else (implementation,)) + args
+            if len(service._service_interfaces) == 1:
+                self.register_impl(service._service_interfaces[0], service, *installation_args, **kwargs)
+                return
+
+            filters = self._implementation_filters(service, installation_args, kwargs)
+            registration = self.register_multiservice(service, *installation_args, **kwargs)
+            for interface, scalar_filters in filters:
+                registration.register_impl(interface, **scalar_filters)
+            return
+
+        if implementation is _SERVICE_IMPL_OMITTED:
+            raise TypeError("register_impl expects a service and implementation, or a @service_impl graph")
         if not isinstance(service, _ServiceDefinition):
             raise TypeError("register_impl expects a Python service declaration")
         if not isinstance(implementation, (GraphDefinition, _FeedbackServiceImplementation)):
             raise TypeError("register_impl expects a decorated @graph or feedback service implementation")
-        if isinstance(implementation, _FeedbackServiceImplementation) and implementation._service is not service:
+        if isinstance(implementation, _FeedbackServiceImplementation) and not _same_service_definition(
+            implementation._service._native_definition, service._native_definition
+        ):
             raise ValueError("feedback service implementation was created for a different service")
         _register_service_impl(self._native_catalogue, service, implementation, args, kwargs)
 
@@ -2046,8 +2142,9 @@ def _define_service(function: Any, kind: str) -> _ServiceDefinition:
         if isinstance(output, _ScalarAnnotation) or not output.is_time_series:
             raise TypeError("Python service outputs must use an explicit TS[...] annotation")
 
+    type_parameters = tuple(getattr(function, "__type_params__", ()))
     native_definition = _make_service(function.__name__, kind, parameters, output)
-    return _ServiceDefinition(function, native_definition, tuple(scalar_parameters))
+    return _ServiceDefinition(function, native_definition, tuple(scalar_parameters), type_parameters)
 
 
 def _is_time_series_type_variable(annotation: TypeVar) -> bool:
@@ -2287,6 +2384,41 @@ def service(function: Any) -> _ServiceDefinition:
 def subscription_service(function: Any) -> _ServiceDefinition:
     """Declare a service that requests values for final time-series keys."""
     return _define_service(function, "subscription")
+
+
+def service_impl(function: Any = None, *, interfaces: Any) -> Any:
+    """Associate one graph with the service declarations it implements."""
+    if isinstance(interfaces, _ServiceDefinition):
+        interfaces = (interfaces,)
+    elif isinstance(interfaces, (tuple, list)):
+        interfaces = tuple(interfaces)
+    else:
+        raise TypeError("service_impl interfaces must be a service declaration or a tuple or list of them")
+
+    if not interfaces:
+        raise ValueError("service_impl requires at least one service interface")
+    if any(not isinstance(interface, _ServiceDefinition) for interface in interfaces):
+        raise TypeError("service_impl interfaces must be Python service declarations")
+    if any(
+        _same_service_definition(interface._native_definition, other._native_definition)
+        for index, interface in enumerate(interfaces)
+        for other in interfaces[:index]
+    ):
+        raise ValueError("service_impl interfaces cannot contain duplicates")
+
+    def decorate(implementation: Any) -> GraphDefinition:
+        if isinstance(implementation, GraphDefinition):
+            definition = implementation
+        elif isinstance(implementation, NodeDefinition):
+            definition = _callable_graph(implementation)
+        elif callable(implementation):
+            definition = graph(implementation)
+        else:
+            raise TypeError("service_impl expects a Python graph, node, or callable")
+
+        return definition._with_service_interfaces(tuple(interfaces))
+
+    return decorate if function is None else decorate(function)
 
 
 def service_client_id() -> _WiringPoint:
@@ -2618,6 +2750,7 @@ __all__ = [
     "reference_service",
     "reduce",
     "service",
+    "service_impl",
     "subscription_service",
     "service_client_id",
     "source_node",

@@ -29,6 +29,41 @@ duration, and service registration.
 Access an `if_` result through `routed.true_value` and `routed.false_value`
 instead of unpacking its wiring point. See [conditional routing](../reference/library-selection.md#if_).
 
+## Services
+
+Keep `@service_impl(interfaces=...)` on the implementation. Create a
+`ServiceCatalogue`, call `catalogue.register_impl(implementation, **configuration)`,
+and pass `catalogue=catalogue` to `run_graph`. Move registration out of the client
+graph. For a shared implementation, the catalogue reads its declared interfaces;
+separate service claim registrations are unnecessary.
+
+| Existing API | HG replacement |
+| --- | --- |
+| `@request_reply_service` | `@service` |
+| `register_service(path, implementation, **configuration)` | `catalogue.register_impl(implementation, path=path, **configuration)` |
+| `default_path` or a `None` path default | An explicit string default for the service's `path` parameter |
+| `interface.wire_impl_inputs_stub(path)` | `interface.implementation_requests(path)` |
+| `interface.wire_impl_out_stub(path, output)` | `interface.implementation_replies(output, path)` |
+| `WiringGraphContext.instance().build_services()` | Service finalization performed by `run_graph` |
+
+`path` is an ordinary scalar parameter. Declare it on the implementation when
+the service requires it. Request/reply implementation requests contain a
+dictionary for each named request parameter. Subscription implementation requests
+are a `TSS[K]` directly, without the old one-field bundle.
+
+Subscription keys require `TS[K, final]` or a stronger guarantee. Changing-key
+subscription code needs a separate migration; adding `final` does not make an
+ordinary changing input compatible.
+
+Declare service type parameters in the function signature before using explicit
+specialization. For example, migrate `ORDER = TypeVar("ORDER", bound=Order)` to
+`def order_states[ORDER: Order](path: str) -> TSD[str, TSB[OrderState[ORDER]]]`,
+where `Order` is the base schema.
+`order_states[SingleLegOrder]` then binds `ORDER` in calls, catalogue registrations,
+and implementation request/reply methods. Preserve each parameter's bounds in the
+new declaration. Legacy free `TypeVar` annotations still support inference from
+arguments. See the [service reference](../reference/services.md#generic-service-declarations).
+
 ## Python domain models
 
 Keep Python-owned dataclasses as ordinary dataclasses. `TS[Model]` retains the

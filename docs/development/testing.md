@@ -952,6 +952,11 @@ For each reusable node and graph, test:
 - queue delta conversion, standard and eliding modes, batch element conversion, and collection removals
 - copied Python writers, concurrent submission, realtime wakeups, and closed-handle rejection before conversion
 - queue payload ownership, conversion failures, startup failures, and unread-message cleanup
+- Python service implementation decorators, catalogue inference, shared graph
+  instances, installation defaults and scalar filters, specialization, and callable lifetime
+- Python service declaration specialization in declared type parameter order,
+  output-only and nested schema types, native type constraints, scalar conversion,
+  instance sharing and isolation, catalogue claims, and split client and implementation methods
 - Python multiservice implementation graphs with reference, subscription, and
   request/reply ports, outputless services, scalar filters, error cases, and
   catalogue, registration, service, and graph wrapper lifetime

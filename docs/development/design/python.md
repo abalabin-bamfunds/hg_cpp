@@ -407,13 +407,15 @@ traceback. Exception notes include the context described by
 `@reference_service` declares a source-like service, `@subscription_service`
 declares a keyed subscription, and `@service` declares a request/reply service.
 Service inputs require annotations; scalar inputs use their scalar annotation
-and time-series inputs use `TS[...]`. Service outputs must use an explicit
-`TS[...]` annotation. An outputless `@service` declaration is a sink. Reference
+and time-series inputs use a time-series annotation. Service outputs use a
+time-series annotation or a type parameter bound to `TimeSeries`.
+An outputless `@service` declaration is a sink. Reference
 and subscription services require an output. Calling a declaration wires a
 service request and returns its output wiring point, or `None` for a sink.
 
-Register graph implementations with `ServiceCatalogue.register_impl`, then
-pass the catalogue to `run_graph`:
+Associate an implementation graph with its declarations using `@service_impl`,
+then register it with `ServiceCatalogue.register_impl` and pass the catalogue to
+`run_graph`:
 
 ```python
 @hgraph.reference_service
@@ -424,12 +426,12 @@ def clock() -> hgraph.TS[int]:
 def source() -> hgraph.TS[int]:
     return 42
 
-@hgraph.graph
+@hgraph.service_impl(interfaces=clock)
 def clock_implementation() -> hgraph.TS[int]:
     return source()
 
 catalogue = hgraph.ServiceCatalogue()
-catalogue.register_impl(clock, clock_implementation)
+catalogue.register_impl(clock_implementation)
 
 @hgraph.graph
 def client() -> hgraph.TS[int]:
@@ -445,6 +447,23 @@ argument matching a scalar service parameter filters the implementation by
 that parameter's value. Other registration arguments are passed to the
 implementation graph as installation arguments. The catalogue retains the
 Python service and graph wrappers while its native registrations are in use.
+
+The decorator stores its declarations on the graph definition and preserves them
+through graph specialization. It accepts a graph function, an existing graph
+definition, or a node without injected parameters. One declared interface uses
+ordinary implementation registration, including request sinks. Explicit
+`register_impl(declaration, graph, ...)` remains available. See the
+[service reference](../../user/reference/services.md#catalogue-registration) for
+the public decorator contract.
+
+Service declarations support explicit specialization in their `__type_params__`
+order, including output-only parameters. Each specialization configures the native
+service definition's type map and retains its declaration identity. Calls, scalar
+argument conversion, split client methods, implementation request/reply methods,
+and catalogue claims use that configuration. Native matching checks bounds and
+conflicting mappings. Legacy free `TypeVar` declarations retain inferred calls;
+explicit specialization requires declared function type parameters. The
+[service model](services.md#implementation-multiplicity) defines instance sharing.
 
 Wrap a request/reply or subscription implementation with
 `hgraph.feedback_service_implementation(service, implementation)` to delay each
@@ -465,9 +484,9 @@ catalogue.register_impl(
 The service must accept requests and declare an output. The implementation
 graph must declare an output.
 
-One graph can implement several services through a multiservice registration.
-Connect each service's request and reply ports inside the graph, then register
-the graph and its service claims:
+For several declared interfaces, catalogue registration installs one shared
+graph and its service claims. Connect each service's requests and replies inside
+the implementation:
 
 ```python
 @hgraph.reference_service
@@ -486,23 +505,28 @@ def clock_source() -> hgraph.TS[int]:
 def answer(keys: hgraph.TSS[int]) -> hgraph.TSD[int, hgraph.TS[int]]:
     return {key: key * 10 for key in keys.value}
 
-@hgraph.graph
+@hgraph.service_impl(interfaces=(clock, lookup))
 def implementation() -> None:
     lookup.implementation_replies(answer(lookup.implementation_requests()))
     clock.implementation_replies(clock_source())
 
 catalogue = hgraph.ServiceCatalogue()
-registration = catalogue.register_multiservice(implementation)
-registration.register_impl(clock)
-registration.register_impl(lookup)
+catalogue.register_impl(implementation)
 ```
+
+The catalogue binds graph installation arguments and defaults before registering
+the claims. Matching scalar graph parameters supply each service's scalar filters;
+unrelated parameters only configure the graph. Native signature reflection
+identifies those parameter types and the graph's output. A graph with several
+interfaces must have no output. Explicit `register_multiservice` registration
+remains available. Both forms use the same native catalogue and runtime.
 
 `implementation_requests` and `implementation_replies` take every scalar
 service parameter as a positional or named argument. A request port is
 available for `@service` and `@subscription_service`; a reply port is
 available for services with an output. An outputless `@service` uses its
-request port without a reply. Generic service type mappings are not supported
-by the Python multiservice API. Scalar filters passed to
+request port without a reply. Use the same service specialization for a
+multiservice claim and its request/reply methods. Scalar filters passed to
 `registration.register_impl(service, **filters)` must be named service
 parameters.
 
@@ -1152,7 +1176,8 @@ C++ service:
 hg::python::export_service(python_declaration, native_service);
 ```
 
-Export before wiring or registering implementations, while holding the GIL.
+Export before creating specializations, wiring, or registering implementations,
+while holding the GIL. A specialization retains the definition it configures.
 The declarations must agree on their signatures and whether they define a
 request/reply, subscription, or reference service. Python then uses the C++
 service identity. The native service must outlive the Python declaration.
