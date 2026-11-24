@@ -44,7 +44,7 @@ dist/
 .vscode/
 *~
 
-# Local benchmark runs; committed publication baselines remain tracked
+# Local benchmark runs
 /benchmarks/results/
 /extensions/frame/benchmarks/results/
 *.callgrind

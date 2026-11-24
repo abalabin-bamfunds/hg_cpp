@@ -1095,8 +1095,8 @@ prefix on `PYTHONPATH`.
 
 ### Performance and portability
 
-The [benchmark catalog](benchmarks.md) lists harnesses and retained results. The
-[published benchmark page](../user/benchmarks.md) summarizes application-facing measurements.
+The [benchmark catalog](benchmarks.md) lists maintained harnesses. The
+[user benchmark guide](../user/benchmarks.md) describes common workloads.
 
 - public and runtime object sizes
 - graph and global-state allocation accounting

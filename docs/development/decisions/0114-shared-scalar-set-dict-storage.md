@@ -25,5 +25,4 @@ Owning copies take constant time and allocate no storage. Each nonempty value
 records its reference count and retained allocation pool or borrowed memory
 resource. Empty owning values allocate nothing.
 
-See the [scalar API](../design/scalar-api.md#ownership) and
-[Set and Dict measurements](../reports/shared-scalar-collections-2026-11-11.md).
+See the [scalar API](../design/scalar-api.md#ownership).

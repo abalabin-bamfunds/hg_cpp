@@ -1220,7 +1220,6 @@ finds its `ddvisitor` dependency. Set `HG_INSTALL_PREFIX` to the directory
 containing the installed `lib64/cmake/hg/hgConfig.cmake`.
 HG and the extension must use matching Debug or Release build configurations.
 Tests require Catch2 3.
-The retained Arrow benchmark baselines use Arrow 24.0.0.
 
 ```sh
 HG_INSTALL_PREFIX=/path/to/hg-release-install
@@ -1276,4 +1275,4 @@ also verify allocator cleanup.
 
 The [design index](docs/design/index.md) defines schema, expression, projection,
 and storage contracts. The [benchmark catalog](../../docs/development/benchmarks.md)
-links maintained harnesses, reproduction instructions, and publication baselines.
+links maintained harnesses and reproduction instructions.

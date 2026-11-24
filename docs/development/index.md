@@ -36,7 +36,7 @@ history and are marked `superseded`.
 ## Contributor guidance
 
 - [Testing](testing.md): test organization, coverage dimensions, and required checks.
-- [Benchmark catalog](benchmarks.md): maintained harnesses, published baselines, and result retention.
+- [Benchmark catalog](benchmarks.md): maintained harnesses, build options, and result retention.
 - [hgraph compatibility](hgraph-compatibility.md): contract differences and remaining comparison work.
 - [Library implementation](library-implementation.md): operator implementation conventions.
 - [Documentation maintenance](documentation.md): page structure, examples, tooling, and publication.
