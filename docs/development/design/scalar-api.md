@@ -80,6 +80,13 @@ the completed value into a `ScalarValue<bytes>`.
 The list stores byte scalar items; the byte value stores one contiguous binary
 payload.
 
+`buffer`, declared in `<hg/scalar/buffer.hpp>`, is `util::buffer` used as a scalar.
+Default construction creates an empty buffer without allocating storage. An
+empty buffer has no readable bytes. Copying a buffer retains its blocks without
+copying their bytes. The producer commits its writes before publishing the buffer
+and must not modify published data. `List<buffer>` retains independent buffers
+without joining their contents into contiguous storage.
+
 `std::byte` is the only source type that canonicalizes to `byte`. Character and
 eight-bit integer types do not canonicalize to it. The supported `int` and
 `float` declarations remain outside the built-in visitor list and use the
@@ -109,7 +116,9 @@ registration. Complete registration before formatting on concurrent threads.
 `ScalarValue<T>` owns its value and is not copy constructible. Moving it
 transfers ownership. Construction from `Scalar<T>` copies the current value.
 `ScalarValue<>` owns a value of any resolved scalar type. It can copy or replace
-its value from any `Scalar` or `ScalarValue`. An owning value directly exposes
+its value from any `Scalar` or `ScalarValue`. Construction from
+`ScalarValue<T>&&` transfers ownership and empties the source without copying
+the stored value. An owning value directly exposes
 its type, equality, and hashing operations when its scalar type supports them.
 
 `ScalarValue<T>::view()` returns a `Scalar<T>`. The returned view remains valid
@@ -664,7 +673,7 @@ Complete registration before concurrent lookup. `ScalarDispatch::add()`
 rejects a duplicate exact registration.
 
 `ScalarBufferOperations` is the shared optional operation set for scalar values
-stored in buffers. It registers independent project, write, read, and discard handlers
+stored in buffers. It registers independent native project, write, read, and discard handlers
 through `ScalarDispatch<ScalarBufferOperations>::instance()`. Scalar extensions
 can use this registry for any buffer-backed facility; retained tick storage is
 one consumer. Write handlers receive `ScalarBufferWriteContext`, which exposes
@@ -679,6 +688,16 @@ They must support repeated reads through reader forks. Discard handlers destroy
 the encoded objects.
 Read handlers advance past the scalar before invoking the consumer, which can
 read a nested payload from the same reader.
+
+Wire scalar codecs register `set_wire_write<T>()` and `set_wire_read<T>()` on
+the same operations record. They receive `WireTickWriteContext` and
+`WireTickReadContext`, declared in `<hg/time_series/wire_tick_encoding.hpp>`,
+so they can compose typed scalar fields and byte operations. A wire read handler supplies
+a typed scalar view to its consumer and keeps that view alive until the consumer
+returns. Wire codecs contain bytes only and need neither projection nor owned
+payload discard. Exact runtime handlers take precedence over semantic handlers
+for each wire action. Built-in atomic codecs use their concrete implementations
+directly.
 
 Bounded reservations require a projection handler on the same registration as
 the selected write handler. The handler receives the scalar value and a

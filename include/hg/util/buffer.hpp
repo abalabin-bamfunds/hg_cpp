@@ -17,13 +17,17 @@
 
 namespace hg::util {
 
-enum class buffer_type { contiguous, single_writer_chain, concurrent_writer_chain };
+enum class buffer_type { empty, contiguous, single_writer_chain, concurrent_writer_chain };
 
 class buffer_reader;
 class buffer_writer;
 
 class buffer {
   public:
+    static constexpr bool supports_byte_copy_initialization = true;
+
+    buffer() noexcept = default;
+
     // The allocator must outlive all handles. Concurrent chains require thread-safe allocation and deallocation.
     // A retained chain handle pins its block and successors; move the root into a cursor to release prefixes.
     static buffer contiguous(std::size_t capacity, hg::allocator allocator = {}) {
@@ -61,7 +65,13 @@ class buffer {
     }
     ~buffer() { reset(); }
 
+    // True when this handle has no storage. An allocated buffer can still contain no committed bytes.
+    bool empty() const noexcept { return !control_; }
+
     buffer_type type() const noexcept {
+        if (empty()) {
+            return buffer_type::empty;
+        }
         if (end_ != 0 || control_.holds<details::buffer_block>()) {
             return buffer_type::contiguous;
         }
@@ -70,6 +80,9 @@ class buffer {
     }
 
     std::size_t size() const {
+        if (empty()) {
+            return 0;
+        }
         require_contiguous();
         auto *block = base_block();
         const auto begin = data_begin();
@@ -79,6 +92,9 @@ class buffer {
     }
 
     std::span<const std::byte> bytes() const {
+        if (empty()) {
+            return {};
+        }
         require_contiguous();
         return {base_block()->at(data_begin()), size()};
     }
@@ -93,7 +109,6 @@ class buffer {
     }
 
   private:
-    buffer() = default;
     template <typename Block> explicit buffer(Block *block) : control_{block} {}
     buffer(details::block_pointer block, std::size_t begin, std::size_t end) : begin_{begin}, end_{end} {
         block.visit([&](auto *value) { control_ = value; });
@@ -221,6 +236,9 @@ class buffer_writer {
   public:
     // Use one writer per buffer. Commit an unsized write before making a sized reservation, and vice versa.
     explicit buffer_writer(buffer buffer) {
+        if (buffer.empty()) {
+            throw std::invalid_argument{"buffer_writer requires a nonempty buffer"};
+        }
         if (buffer.type() == buffer_type::contiguous) {
             auto *block = buffer.control_.get<details::buffer_block>();
             if (block == nullptr || buffer.begin_ != 0 || buffer.end_ != 0) {
@@ -558,6 +576,9 @@ class concurrent_buffer_writer {
 class buffer_reader {
   public:
     explicit buffer_reader(buffer buffer) {
+        if (buffer.empty()) {
+            return;
+        }
         const auto type = buffer.type();
         const auto begin = buffer.data_begin();
         const auto end = buffer.end_;
@@ -586,6 +607,18 @@ class buffer_reader {
             throw std::logic_error{"cannot fork a reader over uncommitted buffer data"};
         }
         return buffer_reader{*this};
+    }
+
+    // Continue from a reader forked from this reader after it has consumed the desired data.
+    void resume_from(const buffer_reader &reader) {
+        block_ = reader.block_;
+        position_ = reader.position_;
+        mode_ = reader.mode_;
+        if (mode_ == mode::pending_write) {
+            writer_ = reader.writer_;
+        } else {
+            limit_ = reader.limit_;
+        }
     }
 
     std::span<const std::byte> readable() {
@@ -649,6 +682,9 @@ class buffer_reader {
         if (mode_ == mode::reservation_write) {
             throw std::logic_error{"cannot create a buffer handle over a reservation's unpublished writes"};
         }
+        if (!block_) {
+            return {};
+        }
         const auto available = readable();
         if (available.empty()) {
             throw std::logic_error{"the reader has no committed bytes"};
@@ -660,6 +696,9 @@ class buffer_reader {
     buffer current_block() {
         if (mode_ == mode::reservation_write) {
             throw std::logic_error{"cannot create a buffer handle over a reservation's unpublished writes"};
+        }
+        if (!block_) {
+            return {};
         }
         return buffer{block_.pointer(), position_, 0};
     }
@@ -769,7 +808,7 @@ class buffer_reader {
         std::size_t limit_{};
         const buffer_writer *writer_;
     };
-    mode mode_{mode::contiguous};
+    mode mode_{mode::chain};
 
     friend class buffer_writer;
     friend class concurrent_buffer_reservation;

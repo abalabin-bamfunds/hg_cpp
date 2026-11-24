@@ -26,6 +26,7 @@
 #include <hg/type/type_resolution_error.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/time_series/details/scalar_literal.hpp>
+#include <hg/time_series/tick_record.hpp>
 #include <hg/time_series/tick_serializer.hpp>
 
 #include <algorithm>

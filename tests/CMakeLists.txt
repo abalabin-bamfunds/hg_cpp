@@ -170,6 +170,8 @@ add_executable(
     value/scalar/storage_test.cpp
     value/scalar/string_storage_test.cpp
     value/scalar/bytes_storage_test.cpp
+    value/scalar/buffer_storage_test.cpp
+    value/scalar/portable_buffer_codec_test.cpp
     value/scalar/storage_traits_test.cpp
     value/scalar/struct_test.cpp
     value/scalar/tuple_test.cpp
@@ -267,6 +269,7 @@ add_executable(
     library/per_key_reset_patterns_test.cpp
     value/scalar/test_scalar_provider.cpp
     library/tick_selection_test.cpp
+    library/tick_serialization_test.cpp
     library/timed_test.cpp
     library/temporal_test.cpp
     library/timed_lifecycle_patterns_test.cpp

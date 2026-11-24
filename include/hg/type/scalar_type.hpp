@@ -148,6 +148,10 @@ template <> struct scalar_type_traits<symbol> {
     static const ScalarType &type() noexcept;
 };
 
+template <> struct scalar_type_traits<buffer> {
+    static const ScalarType &type() noexcept;
+};
+
 template <> struct scalar_type_traits<const Type *> {
     static const ScalarType &type() noexcept;
 };

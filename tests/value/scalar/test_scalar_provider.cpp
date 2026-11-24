@@ -105,9 +105,7 @@ class ImmutableSnapshotRuntimeType final : public hg::ScalarRuntimeType {
                           *static_cast<const immutable_snapshot_storage *>(source));
     }
 
-    std::size_t hash(const void *stored) const noexcept override {
-        return std::hash<int>{}(static_cast<const immutable_snapshot_storage *>(stored)->number);
-    }
+    std::size_t hash(const void *) const noexcept override { return 0; }
 
     void destroy(void *stored, hg::allocator &) const noexcept override {
         std::destroy_at(static_cast<immutable_snapshot_storage *>(stored));

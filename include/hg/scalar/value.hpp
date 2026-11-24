@@ -43,6 +43,9 @@ concept direct_scalar_source =
 
 } // namespace details
 
+template <typename T> class ScalarValue;
+template <> class ScalarValue<>;
+
 template <typename T> class ScalarValue {
   public:
     [[nodiscard]] static ScalarValue from_construction(ScalarConstruction construction)
@@ -159,6 +162,7 @@ template <typename T> class ScalarValue {
 
   private:
     friend class details::HierarchicalScalarValueFactory;
+    friend class ScalarValue<>;
 
     explicit ScalarValue(details::OwnedScalarData value) noexcept : value_{make(value)} {}
 
@@ -221,6 +225,12 @@ template <> class ScalarValue<> {
     template <typename T>
     explicit ScalarValue(const ScalarValue<T> &source)
         : value_{make(details::copy_scalar_value<T>(details::scalar_data(source), nullptr))} {}
+
+    template <typename T>
+        requires(!std::same_as<T, void>)
+    explicit ScalarValue(ScalarValue<T> &&source) noexcept : value_{source.value_} {
+        source.value_ = details::ScalarData{};
+    }
 
     template <typename T>
     ScalarValue(const ScalarValue<T> &source, allocator &memory)

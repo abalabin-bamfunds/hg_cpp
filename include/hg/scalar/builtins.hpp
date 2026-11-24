@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/evaluation_time.hpp>
+#include <hg/scalar/buffer.hpp>
 #include <hg/scalar/bytes.hpp>
 #include <hg/scalar/string.hpp>
 #include <hg/util/symbol.hpp>

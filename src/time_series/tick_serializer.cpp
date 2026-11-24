@@ -655,7 +655,8 @@ void TimeSeriesTickDiscard::apply_payload(const TimeSeriesType &type) {
             if (operations == nullptr || !operations->has_discard()) {
                 throw std::invalid_argument{"no tick discard operation is registered for this time series type"};
             }
-            operations->discard(*reader_);
+            auto codec = NativeTickReadContext{*reader_, true};
+            operations->discard(codec);
         });
 }
 
@@ -672,8 +673,7 @@ void TimeSeriesTickDiscard::discard_scalar(const ScalarType &type) {
     if (const auto *builtin = type_cast<BuiltinScalarType>(&type)) {
         builtin->visit_builtin_type([&]<typename Builtin>() {
             using Stored = scalar_stored_t<Builtin>;
-            if constexpr (std::is_trivially_copyable_v<Stored> &&
-                          !scalar_storage_traits<Builtin>::uses_shared_handle) {
+            if constexpr (details::NativeScalarEncoding<Builtin>::raw) {
                 reader_->consume(sizeof(Stored));
             } else {
                 reader_->skip<ScalarValue<>>();
@@ -968,8 +968,9 @@ bool QueueTickApply::apply(OutputState &output) {
         }
     }
 
-    auto replay = TimeSeriesTickReplay{*reader_, TimeSeriesDispatch<TimeSeriesTickOperations>::instance(), true,
-                                       mode_, &queue_dispatch};
+    auto replay = TimeSeriesTickReplay<NativeTickEncoding>{*reader_,
+                                                            TimeSeriesDispatch<TimeSeriesTickOperations>::instance(),
+                                                            true, mode_, &queue_dispatch};
     auto replay_started = false;
     try {
         auto erased_output = output_factory::make<Out<TS_T>>(output);

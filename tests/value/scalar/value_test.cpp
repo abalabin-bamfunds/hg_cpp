@@ -203,3 +203,26 @@ TEST_CASE("a scalar value transfers ownership when moved", "[value][scalar][feat
 
     CHECK(destination.view().value() == "value");
 }
+
+TEST_CASE("a typed scalar value transfers storage when erased",
+          "[value][scalar][feature:scalar-api][scalar:string][storage:variable]") {
+    auto memory = counting_memory_resource{};
+    auto allocator = hg::allocator{memory};
+
+    {
+        auto source = ScalarValue<string>{std::string_view{"a scalar value with separately allocated storage"},
+                                          allocator};
+        const auto *storage = source.view().value().data();
+        const auto allocations = memory.allocations;
+        const auto deallocations = memory.deallocations;
+        auto erased = ScalarValue<>{std::move(source)};
+
+        CHECK(scalar_cast<string>(erased.view()).value().data() == storage);
+        CHECK(source.view().data() == nullptr);
+        CHECK(memory.allocations == allocations);
+        CHECK(memory.deallocations == deallocations);
+        CHECK(scalar_cast<string>(erased.view()).value() == "a scalar value with separately allocated storage");
+    }
+
+    CHECK(memory.allocations == memory.deallocations);
+}

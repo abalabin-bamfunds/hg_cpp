@@ -1,7 +1,8 @@
 #include <hg/scalar/format.hpp>
+#include <hg/time_series/native_tick_encoding.hpp>
 #include <hg/time_series/tick_format.hpp>
 #include <hg/time_series/tick_format_operations.hpp>
-#include <hg/time_series/tick_serializer.hpp>
+#include <hg/time_series/tick_record.hpp>
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tss/tss_type.hpp>

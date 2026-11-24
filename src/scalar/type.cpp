@@ -53,6 +53,8 @@ template <typename T> class CppScalarType final : public CppScalarTypeBase<T> {
             result += "bytes";
         } else if constexpr (std::same_as<T, symbol>) {
             result += "symbol";
+        } else if constexpr (std::same_as<T, buffer>) {
+            result += "buffer";
         } else {
             ScalarType::format_name(result);
         }
@@ -157,6 +159,10 @@ const ScalarType &scalar_type_traits<bytes>::type() noexcept {
 
 const ScalarType &scalar_type_traits<symbol>::type() noexcept {
     return symbol_type();
+}
+
+const ScalarType &scalar_type_traits<buffer>::type() noexcept {
+    return registered_cpp_scalar_type<buffer>();
 }
 
 const ScalarType &scalar_type_traits<const Type *>::type() noexcept {

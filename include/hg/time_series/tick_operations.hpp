@@ -6,7 +6,6 @@
 #include <hg/time_series/dispatch.hpp>
 #include <hg/time_series/time_series_input.hpp>
 #include <hg/time_series/time_series_output.hpp>
-#include <hg/util/buffer.hpp>
 
 #include <concepts>
 #include <functional>
@@ -14,10 +13,17 @@
 
 namespace hg {
 
+class NativeTickWriteContext;
+class NativeTickReadContext;
+class WireTickWriteContext;
+class WireTickReadContext;
+
 struct TimeSeriesTickOperations {
-    using Write = std::function<void(const In<TS_T> &, ScalarBufferWriteContext &, allocator &)>;
-    using Replay = std::function<void(util::buffer_reader &, OutputState &)>;
-    using Discard = std::function<void(util::buffer_reader &)>;
+    using NativeWrite = std::function<void(const In<TS_T> &, NativeTickWriteContext &, allocator &)>;
+    using WireWrite = std::function<void(const In<TS_T> &, WireTickWriteContext &, allocator &)>;
+    using NativeReplay = std::function<void(NativeTickReadContext &, OutputState &)>;
+    using WireReplay = std::function<void(WireTickReadContext &, OutputState &)>;
+    using NativeDiscard = std::function<void(NativeTickReadContext &)>;
 
     template <typename Series, typename Function> static TimeSeriesTickOperations for_write(Function &&function) {
         auto operations = TimeSeriesTickOperations{};
@@ -49,64 +55,81 @@ struct TimeSeriesTickOperations {
     }
 
     template <typename Series, typename Function> bool set_write(Function &&function) {
-        if (write_) {
+        if (native_write_ || wire_write_) {
             return false;
         }
-        write_ = typed_write<Series>(std::forward<Function>(function));
+        auto handler = std::decay_t<Function>{std::forward<Function>(function)};
+        auto native = typed_write<Series, NativeTickWriteContext>(handler);
+        auto wire = typed_write<Series, WireTickWriteContext>(handler);
+        native_write_ = std::move(native);
+        wire_write_ = std::move(wire);
         return true;
     }
 
     template <typename Output, typename Function> bool set_replay(Function &&function) {
-        if (replay_) {
+        if (native_replay_ || wire_replay_) {
             return false;
         }
-        replay_ = typed_replay<Output>(std::forward<Function>(function));
+        auto handler = std::decay_t<Function>{std::forward<Function>(function)};
+        auto native = typed_replay<Output, NativeTickReadContext>(handler);
+        auto wire = typed_replay<Output, WireTickReadContext>(handler);
+        native_replay_ = std::move(native);
+        wire_replay_ = std::move(wire);
         return true;
     }
 
     template <typename Function> bool set_discard(Function &&function) {
-        if (discard_) {
+        if (native_discard_) {
             return false;
         }
-        discard_ = Discard{std::forward<Function>(function)};
+        native_discard_ = NativeDiscard{std::forward<Function>(function)};
         return true;
     }
 
-    bool has_write() const noexcept { return static_cast<bool>(write_); }
-    bool has_replay() const noexcept { return static_cast<bool>(replay_); }
-    bool has_discard() const noexcept { return static_cast<bool>(discard_); }
+    bool has_write() const noexcept { return static_cast<bool>(native_write_); }
+    bool has_wire_write() const noexcept { return static_cast<bool>(wire_write_); }
+    bool has_replay() const noexcept { return static_cast<bool>(native_replay_); }
+    bool has_wire_replay() const noexcept { return static_cast<bool>(wire_replay_); }
+    bool has_discard() const noexcept { return static_cast<bool>(native_discard_); }
 
-    void write(const In<TS_T> &input, ScalarBufferWriteContext &writer, allocator &memory) const {
-        write_(input, writer, memory);
+    void write(const In<TS_T> &input, NativeTickWriteContext &writer, allocator &memory) const {
+        native_write_(input, writer, memory);
     }
 
-    void replay(util::buffer_reader &reader, OutputState &state) const { replay_(reader, state); }
-    void discard(util::buffer_reader &reader) const { discard_(reader); }
+    void write_wire(const In<TS_T> &input, WireTickWriteContext &writer, allocator &memory) const {
+        wire_write_(input, writer, memory);
+    }
+
+    void replay(NativeTickReadContext &reader, OutputState &state) const { native_replay_(reader, state); }
+    void replay_wire(WireTickReadContext &reader, OutputState &state) const { wire_replay_(reader, state); }
+    void discard(NativeTickReadContext &reader) const { native_discard_(reader); }
 
   private:
-    template <typename Series, typename Function> static Write typed_write(Function &&function) {
-        return [function = std::forward<Function>(function)](const In<TS_T> &input,
-                                                              ScalarBufferWriteContext &writer,
-                                                              allocator &memory) {
-            std::invoke(function, input.template as<Series>(), writer, memory);
-        };
+    template <typename Series, typename Context, typename Function> static auto typed_write(Function function) {
+        return std::function<void(const In<TS_T> &, Context &, allocator &)>{
+            [function = std::move(function)](const In<TS_T> &input, Context &writer, allocator &memory) {
+                std::invoke(function, input.template as<Series>(), writer, memory);
+            }};
     }
 
-    template <typename Output, typename Function> static Replay typed_replay(Function &&function) {
-        return [function = std::forward<Function>(function)](util::buffer_reader &reader, OutputState &state) {
-            const auto erased = Out<TS_T>{TimeSeriesOutputBinding{state}};
-            if constexpr (std::same_as<Output, Out<TS_T>>) {
-                std::invoke(function, reader, erased);
-            } else {
-                const auto output = erased.template as_output<Output>();
-                std::invoke(function, reader, output);
-            }
-        };
+    template <typename Output, typename Context, typename Function> static auto typed_replay(Function function) {
+        return std::function<void(Context &, OutputState &)>{
+            [function = std::move(function)](Context &reader, OutputState &state) {
+                const auto erased = Out<TS_T>{TimeSeriesOutputBinding{state}};
+                if constexpr (std::same_as<Output, Out<TS_T>>) {
+                    std::invoke(function, reader, erased);
+                } else {
+                    const auto output = erased.template as_output<Output>();
+                    std::invoke(function, reader, output);
+                }
+            }};
     }
 
-    Write write_;
-    Replay replay_;
-    Discard discard_;
+    NativeWrite native_write_;
+    WireWrite wire_write_;
+    NativeReplay native_replay_;
+    WireReplay wire_replay_;
+    NativeDiscard native_discard_;
 };
 
 template <> HG_EXPORT TimeSeriesDispatch<TimeSeriesTickOperations> &

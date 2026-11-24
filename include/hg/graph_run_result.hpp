@@ -3,6 +3,7 @@
 #include <hg/details/graph_run.hpp>
 #include <hg/scalar/format.hpp>
 #include <hg/time_series/tick_format.hpp>
+#include <hg/time_series/tick_record.hpp>
 
 #include <cstddef>
 #include <functional>

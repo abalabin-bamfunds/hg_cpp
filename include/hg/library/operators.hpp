@@ -72,6 +72,8 @@ extern HG_LIBRARY_EXPORT operator_<auto(SCALAR) -> SCALAR> invert;
 
 // Conversion.
 extern HG_EXPORT operator_<CONVERT_RESULT, auto(TS_T) -> CONVERT_RESULT> convert;
+extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> TS<buffer>> serialise;
+extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS<buffer>) -> OUT> deserialise;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT> combine;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T, Union<"reset", SIGNAL>) -> OUT> collect;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT> emit;

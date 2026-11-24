@@ -125,10 +125,39 @@ Register a record under either a semantic type or a runtime representation.
 Writing and replay select exact runtime handlers first, then use the semantic
 record when that action is absent from the runtime record. Discard uses the
 semantic record because the semantic type determines the record grammar.
-Write handlers receive the provider's `In<Series>` view and a restricted
-`ScalarBufferWriteContext`. Replay handlers receive a typed output view;
-discard handlers receive `util::buffer_reader`. A semantic replay handler must
-support every runtime representation that has no exact replay handler.
+Write handlers receive the provider's `In<Series>` view, a concrete write
+context, and an allocator. Replay handlers receive a concrete read context and
+a typed output view. Register generic write and replay handlers once;
+registration instantiates them for native and wire contexts. Discard handlers
+receive `NativeTickReadContext`; wire records need no payload destruction. A
+semantic replay handler must support every runtime representation that has no
+exact replay handler.
+
+`<hg/time_series/native_tick_encoding.hpp>` and
+`<hg/time_series/wire_tick_encoding.hpp>` define their encoding policies and
+provider contexts. Include `<hg/time_series/tick_codec.hpp>` to use both.
+
+```cpp
+auto operations = TimeSeriesTickOperations::for_type<MySeries>(
+    [](const In<MySeries>& input, auto& writer, allocator&) {
+        writer.template write_scalar<i64>(input.value());
+    },
+    [](auto& reader, const Out<MySeries>& output) {
+        output.set(reader.template read_scalar<i64>());
+    },
+    [](auto& reader) {
+        reader.template discard_scalar<i64>();
+    });
+```
+
+Contexts provide scalar, integer, and byte operations. `read_scalar<T>()`
+returns a self-contained value. `visit_scalar<T>(callback)` supplies a typed
+scalar view and an optional owner whose lifetime covers the callback. Native
+reads borrow retained values or consume their existing owners; wire reads own
+decoded values. A callback that accepts ownership uses an `auto*` owner parameter
+because the native and wire owner types can differ.
+`NativeTickReadContext::discard_scalar<T>()` consumes and destroys an encoded
+scalar directly, including during failed-write cleanup.
 
 Discard handlers must destroy provider-owned objects. Failed writes discard
 the complete prefix through that same record grammar, so handlers must write
@@ -142,16 +171,33 @@ without registered write operations uses the owning `ScalarValue<>` fallback.
 Each retained record is read and discarded according to its declared semantic
 scalar type.
 
-Discard handlers must consume valid records without throwing. The reader
-discards unread records during destruction and terminates if that cleanup
+Discard handlers must consume valid native records without throwing. The native
+reader discards unread records during destruction and terminates if that cleanup
 fails.
 
 Each writer buffer contains records for one semantic time-series type. Construct
 its reader with that same type; individual records do not repeat the type header.
 
-The buffer does not destroy owned tick payloads when its final handle is
-released. Create a `TimeSeriesTickReader` for a buffer containing records. It
-discards unread records on destruction, releasing their scalar payloads.
+Native and wire tick traversal use the same time-series grammar, parameterised
+by a stateless encoding policy. The policy selects scalar operations, provider
+hooks, and payload cleanup. Traversal stores its reader or writer and calls
+the policy without testing its identity. Provider hooks receive concrete bound
+contexts. Statically typed scalar calls retain their type; runtime-typed scalars
+select a concrete implementation through a visitor.
+
+Native records can retain owning C++ scalar objects. Wire records contain bytes
+only and require a wire codec for extension scalars. Wire payload cleanup does
+nothing; wire replay errors propagate immediately.
+
+`operators::serialise(value)` publishes each encoded delta as `TS<buffer>`.
+`operators::deserialise[type<TS_TYPE>](data)` applies each wire delta to its
+declared output type. The producer and consumer must agree on that type and the
+initial state; graph sampling supplies an initial value when required.
+
+The buffer does not destroy native owning tick payloads when its final handle
+is released. Create a `TimeSeriesTickReader` for a buffer containing native
+records. It discards unread records on destruction, releasing their scalar
+payloads. Wire records need no payload destruction.
 
 ## Tick formatting
 

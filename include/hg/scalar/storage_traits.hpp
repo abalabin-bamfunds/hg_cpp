@@ -7,6 +7,7 @@
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/string.hpp>
 #include <hg/scalar/struct/declaration.hpp>
+#include <hg/util/buffer.hpp>
 
 #include <concepts>
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <functional>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -238,6 +240,29 @@ template <> struct scalar_storage_traits<bytes> {
             *value = nullptr;
         }
     }
+};
+
+template <> struct scalar_storage_traits<buffer> {
+    using stored_type = buffer;
+    using value_type = const buffer &;
+
+    static constexpr bool supports_equality = false;
+    static constexpr bool supports_hash = false;
+    static constexpr bool supports_alternative_layouts = false;
+    static constexpr bool uses_shared_handle = false;
+    static constexpr bool uses_variable_memory = false;
+    static constexpr bool requires_finalization = true;
+    static constexpr bool assign_uses_memory_resource = false;
+
+    static value_type read(const stored_type &value) { return value; }
+
+    static void construct(stored_type *destination, value_type value, allocator &) {
+        std::construct_at(destination, value);
+    }
+
+    static void assign(stored_type &destination, value_type value, allocator &) { destination = value; }
+
+    static void destroy(stored_type *value, allocator &) noexcept { std::destroy_at(value); }
 };
 
 template <typename T> struct scalar_storage_traits<Opaque<T>> {
