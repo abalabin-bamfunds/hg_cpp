@@ -180,7 +180,7 @@ its reader with that same type; individual records do not repeat the type header
 
 Native and wire tick traversal use the same time-series grammar, parameterised
 by a stateless encoding policy. The policy selects scalar operations, provider
-hooks, and payload cleanup. Traversal stores its reader or writer and calls
+hooks, and payload cleanup. Traversal borrows a concrete encoding context and calls
 the policy without testing its identity. Provider hooks receive concrete bound
 contexts. Statically typed scalar calls retain their type; runtime-typed scalars
 select a concrete implementation through a visitor.
@@ -189,10 +189,24 @@ Native records can retain owning C++ scalar objects. Wire records contain bytes
 only and require a wire codec for extension scalars. Wire payload cleanup does
 nothing; wire replay errors propagate immediately.
 
-`operators::serialise(value)` publishes each encoded delta as `TS<buffer>`.
-`operators::deserialise[type<TS_TYPE>](data)` applies each wire delta to its
-declared output type. The producer and consumer must agree on that type and the
-initial state; graph sampling supplies an initial value when required.
+`operators::serialise(value)` publishes each encoded delta as
+`TSB<SerialisedMessage>`. Its `buffers` field is `TS<List<buffer>>` containing
+one payload; its `symbols` field is `TS<Set<symbol>>` containing the symbols
+referenced by that payload. Both fields publish after encoding succeeds. A
+payload without symbols publishes an empty set.
+
+`operators::deserialise[type<TS_TYPE>](message)` accepts
+`TSB<ReceivedMessage>`. Its `buffers` field has the same type; its `symbols`
+field is `TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>`, mapping sender
+identifiers to local symbols. Buffer ticks drive replay. Dictionary updates
+alone do not schedule decoding. The graph node provides dictionary access
+through the wire context's [borrowed callback](scalar-api.md#optional-operations).
+
+Each buffer-list entry contains complete scalars or structural fields. Wire
+replay advances entries between those operations; scalar codecs read from one
+entry. An entry can itself be a buffer chain. The producer and consumer must
+agree on the output type and initial state; graph sampling supplies an initial
+value when required.
 
 The buffer does not destroy native owning tick payloads when its final handle
 is released. Create a `TimeSeriesTickReader` for a buffer containing native

@@ -2,6 +2,7 @@
 
 #include <hg/util/compile_time_string.hpp>
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -13,6 +14,7 @@ class symbol {
     explicit symbol(std::string_view text);
 
     bool has_value() const noexcept { return text_ != nullptr; }
+    std::uint32_t id() const noexcept;
     std::string_view text() const noexcept {
         return text_ == nullptr ? std::string_view{} : std::string_view{text_->data(), text_->size()};
     }

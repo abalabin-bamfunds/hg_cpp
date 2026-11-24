@@ -53,10 +53,10 @@ template <typename Consume> void read_buffer(WireTickReadContext &reader, Consum
     auto writer = util::buffer_writer{value};
     auto remaining = static_cast<std::size_t>(size);
     while (remaining != 0) {
-        const auto bytes = reader.reader.readable();
+        const auto bytes = reader.reader().readable();
         const auto count = std::min(remaining, bytes.size());
         writer.write_bytes(bytes.first(count));
-        reader.reader.consume(count);
+        reader.reader().consume(count);
         remaining -= count;
     }
     writer.commit();

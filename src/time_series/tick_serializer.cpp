@@ -968,9 +968,9 @@ bool QueueTickApply::apply(OutputState &output) {
         }
     }
 
-    auto replay = TimeSeriesTickReplay<NativeTickEncoding>{*reader_,
-                                                            TimeSeriesDispatch<TimeSeriesTickOperations>::instance(),
-                                                            true, mode_, &queue_dispatch};
+    auto context = NativeTickReadContext{*reader_, true};
+    auto replay = TimeSeriesTickReplay<NativeTickEncoding>{
+        context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance(), mode_, &queue_dispatch};
     auto replay_started = false;
     try {
         auto erased_output = output_factory::make<Out<TS_T>>(output);

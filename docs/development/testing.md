@@ -28,7 +28,7 @@ Use `[dimension:value]` for each applicable dimension:
   `multiservice`, `reduce`, `late-bound-wiring`, `http`, `websocket`,
   `variadic-wiring`, or `wiring-materialisation`
 - `series`: `value`, `fixed-tsl`, `tss`, `tsd`, `tsb`, `reference`, or `generic`
-- `schema`: `named`, `unnamed`, or `generic`
+- `schema`: `named`, `unnamed`, `generic`, or `local`
 - `representation`: `native`, `free`, or `covariant`
 - `scalar`: `byte`, `bytes`, `buffer`, `i64`, `integer`, `floating-point`, `boolean`, `string`, `symbol`, `evaluation-time`, `timedelta`,
   `opaque`, `compound`, `hierarchical`, `list`, `tuple`, `set`, `dict`, or `generic`
@@ -297,8 +297,11 @@ graph compilation or evaluation.
   size and alignment, and construction-failure cleanup
 - scalar buffer provider writes through reserved contexts, byte and typed field alignment, and owning value replay and
   discard lifetime; value-dependent provider projection, write-handler selection, and missing projection rejection
-- wire scalar codecs across buffer blocks, nested values, null and empty symbols, provider precedence,
-  and invalid or truncated input
+- wire scalar codecs across buffer blocks, nested values, null and empty symbols, referenced-symbol collection,
+  sender-ID resolution through borrowed callbacks, missing mappings, provider precedence, and invalid or truncated input
+- hierarchical wire values with declared and derived schemas, nested covariant values, missing or incompatible schema
+  names, completed scalar-schema lookup, late name binding, scalar/time-series projection name sharing, and
+  exclusion of C++ schemas without external linkage
 - provider scalar literal construction through typed and erased values, runtime registration precedence,
   nested construction, unsupported destinations, and construction-failure cleanup
 - shared literal sentinel constants and scalar types across libraries, scalar-wrapper recognition,
@@ -495,6 +498,8 @@ graph compilation or evaluation.
   provider scalar handlers, and unsupported references
 - shared native and wire provider handlers, typed scalar reads and writes, borrowed payload lifetime across buffer
   blocks, and consuming ownership transfer
+- wire delta message publication, complete scalars within buffer-list entries, symbol keys and removals,
+  empty symbol sets, invalidation, and passive receive dictionaries
 - live and retained tick formatting, scalar formatting and extension dispatch, nested collection deltas, removal,
   invalid children, and reader preservation
 - queue message serialization for scalar and collection literals, frame targets and sizes, root skip, malformed

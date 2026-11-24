@@ -61,6 +61,13 @@ representations:
 - `bytes` is `std::span<const std::byte>`.
 - `symbol` is the existing `util::symbol` representation.
 
+Symbols are interned for the process lifetime. A symbol stores a pointer to its
+immutable text. `symbol::id()` reads a cached process-local 32-bit identifier
+without a table lookup or lock. Equal symbols have equal identifiers; identifiers
+remain valid for the process lifetime. The null symbol has identifier
+`UINT32_MAX` and differs from the interned empty string. Remote identifiers must
+be resolved through the sender's symbol mapping.
+
 `string` stores immutable UTF-8 bytes in a reference-counted `StringStorage`.
 Its scalar and time-series read value is `std::string_view`. Construction from
 a `std::string_view` copies the bytes; copying a view of canonical string
@@ -698,6 +705,27 @@ returns. Wire codecs contain bytes only and need neither projection nor owned
 payload discard. Exact runtime handlers take precedence over semantic handlers
 for each wire action. Built-in atomic codecs use their concrete implementations
 directly.
+
+Wire symbols encode the sender's 32-bit symbol identifier. The write context
+collects the referenced symbols for publication with the payload. `UINT32_MAX`
+encodes the null symbol and requires no mapping. The read context resolves other
+identifiers through a borrowed `SymbolResolver` callback; it never interprets
+them as local identifiers. The callback throws when an identifier is unknown.
+Its context must outlive synchronous replay. Nested codecs and provider handlers
+use the same wire context and symbol mapping.
+
+Hierarchical scalars prefix their fields with a symbol. A null symbol selects
+the declared scalar type. Otherwise the symbol names the concrete derived
+schema by its qualified name and is included in the referenced-symbol set.
+Replay looks up the completed scalar schema and checks compatibility with the
+declared type before constructing its fields. Both processes must register the
+concrete scalar schemas they use. The registry indexes completed scalar schemas
+by qualified name and updates the index when a schema receives its name later.
+
+C++ schemas declared in anonymous namespaces or local scopes retain their
+diagnostic names and local type identities. They are excluded from name lookup
+and wire serialization. Runtime-defined schemas use their registered identities
+and names.
 
 Bounded reservations require a projection handler on the same registration as
 the selected write handler. The handler receives the scalar value and a

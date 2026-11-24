@@ -2,13 +2,24 @@
 
 #include <hg/scalar/buffer.hpp>
 #include <hg/scalar/buffer_operations.hpp>
+#include <hg/scalar/bundle/runtime_type.hpp>
+#include <hg/scalar/bundle/value.hpp>
+#include <hg/scalar/details/allocation_context.hpp>
+#include <hg/scalar/details/allocation_pool.hpp>
+#include <hg/scalar/dict/scalar.hpp>
 #include <hg/scalar/details/portable_buffer_codec.hpp>
 #include <hg/scalar/details/portable_integer.hpp>
+#include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/tuple/scalar.hpp>
 #include <hg/time_series/tick_codec.hpp>
+#include <hg/time_series/tick_serializer.hpp>
+#include <hg/time_series/tsb/tsb_type.hpp>
+#include <hg/type/schema.hpp>
+#include <hg/type/type_registry.hpp>
 #include <hg/util/buffer.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -25,7 +36,36 @@
 
 using namespace hg;
 
+namespace portable_buffer_schemas {
+
+template <template <typename, auto...> typename Field> struct BaseBundle {
+    static constexpr auto schema_name = "tests.portable_buffer.Base";
+    Field<i64> value;
+};
+
+template <template <typename, auto...> typename Field>
+struct DerivedBundle : schema_extends<BaseBundle, Field> {
+    static constexpr auto schema_name = "tests.portable_buffer.Derived";
+    Field<double> extra;
+};
+
+template <template <typename, auto...> typename Field> struct UnrelatedBundle {
+    static constexpr auto schema_name = "tests.portable_buffer.Unrelated";
+    Field<double> value;
+};
+
+} // namespace portable_buffer_schemas
+
 namespace {
+
+using portable_buffer_schemas::BaseBundle;
+using portable_buffer_schemas::DerivedBundle;
+using portable_buffer_schemas::UnrelatedBundle;
+
+template <template <typename, auto...> typename Field> struct LocalBundle {
+    static constexpr auto schema_name = "tests.portable_buffer.Local";
+    Field<i64> value;
+};
 
 struct RuntimeValue {
     std::uint32_t number;
@@ -35,8 +75,14 @@ struct SemanticValue {
     std::uint32_t number;
 };
 
+struct SymbolProviderValue {
+    std::uint32_t number;
+    symbol name;
+};
+
 using RuntimeScalar = Opaque<RuntimeValue>;
 using SemanticScalar = Opaque<SemanticValue>;
+using SymbolProviderScalar = Opaque<SymbolProviderValue>;
 
 struct ProviderCounts {
     int runtime_writes{};
@@ -119,10 +165,28 @@ bool register_provider_operations() {
                 writer.write_integer(value.value().get());
             });
 
+        auto symbol_provider = ScalarBufferOperations{};
+        symbol_provider.set_wire_write<SymbolProviderScalar>(
+            [](Scalar<SymbolProviderScalar> value, WireTickWriteContext &writer, allocator &) {
+                writer.write_integer(std::uint8_t{0xe1});
+                writer.write_scalar<symbol>(value.value().name);
+                writer.write_integer(value.value().number);
+            });
+        symbol_provider.set_wire_read<SymbolProviderScalar>([](WireTickReadContext &reader, auto consume) {
+            if (reader.read_integer<std::uint8_t>() != 0xe1) {
+                throw std::invalid_argument{"portable symbol provider marker does not match"};
+            }
+            const auto name = reader.read_scalar<symbol>();
+            const auto number = reader.read_integer<std::uint32_t>();
+            const auto value = ScalarValue<SymbolProviderScalar>{SymbolProviderValue{number, name}};
+            consume(value.view());
+        });
+
         return dispatch.add(cpp_scalar_type<RuntimeScalar>(), std::move(semantic)) &&
                dispatch.add(cpp_scalar_type<SemanticScalar>(), std::move(semantic_scalar)) &&
                dispatch.add(cpp_scalar_runtime_type<RuntimeScalar>(), std::move(runtime)) &&
-               dispatch.add(test_scalar_provider::immutable_snapshot_runtime_type(), std::move(provider_runtime));
+               dispatch.add(test_scalar_provider::immutable_snapshot_runtime_type(), std::move(provider_runtime)) &&
+               dispatch.add(cpp_scalar_type<SymbolProviderScalar>(), std::move(symbol_provider));
     }();
     return registered;
 }
@@ -132,8 +196,24 @@ template <typename T> util::buffer encode_scalar(Scalar<T> value) {
     auto writer = util::buffer_writer{encoded};
     auto buffer_context = ScalarBufferWriteContext{writer};
     auto memory = allocator{};
-    auto context = WireTickWriteContext{buffer_context, memory};
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto release_symbols = util::scope_exit{[&]() noexcept { symbols.release(memory.memory_resource()); }};
+    auto context = WireTickWriteContext{buffer_context, memory, symbols};
     context.write_scalar(value);
+    writer.commit();
+    return encoded;
+}
+
+template <typename T> util::buffer encode_scalar_as(Scalar<T> value, const ScalarType &declared_type) {
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    auto buffer_context = ScalarBufferWriteContext{writer};
+    auto memory = allocator{};
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto release_symbols = util::scope_exit{[&]() noexcept { symbols.release(memory.memory_resource()); }};
+    auto context = WireTickWriteContext{buffer_context, memory, symbols};
+    const auto erased_value = Scalar<>::from(value);
+    details::WireTickEncoding::write_scalar(context, erased_value, declared_type);
     writer.commit();
     return encoded;
 }
@@ -143,15 +223,31 @@ template <typename T> util::buffer encode_scalar_via_policy(Scalar<T> value) {
     auto writer = util::buffer_writer{encoded};
     auto buffer_context = ScalarBufferWriteContext{writer};
     auto memory = allocator{};
-    details::WireTickEncoding::write_scalar(buffer_context, memory, value);
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto release_symbols = util::scope_exit{[&]() noexcept { symbols.release(memory.memory_resource()); }};
+    auto context = WireTickWriteContext{buffer_context, memory, symbols};
+    details::WireTickEncoding::write_scalar(context, value);
     writer.commit();
     return encoded;
 }
 
-ScalarValue<> decode_scalar(const util::buffer &encoded, const ScalarType &type) {
-    auto reader = util::buffer_reader{encoded};
+ScalarValue<> decode_scalar(const util::buffer &encoded, const ScalarType &type,
+                            std::vector<std::pair<std::uint32_t, symbol>> symbols = {}) {
     auto memory = allocator{};
-    auto context = WireTickReadContext{reader, memory};
+    const auto symbol_resolver = SymbolResolver{
+        &symbols,
+        [](void *context, std::uint32_t id) {
+            const auto &values = *static_cast<std::vector<std::pair<std::uint32_t, symbol>> *>(context);
+            for (const auto &[sender_id, value] : values) {
+                if (sender_id == id) {
+                    return value;
+                }
+            }
+            throw std::invalid_argument{"test symbol mapping does not contain the requested identifier"};
+        }};
+    const auto list_value = ScalarValue<List<buffer>>{std::array{encoded}};
+    auto context = WireTickReadContext{Scalar<List<buffer>>::from(list_value), memory, symbol_resolver};
+    context.next_field();
     return details::read_portable_scalar(context, type);
 }
 
@@ -209,6 +305,248 @@ TEST_CASE("portable empty buffer scalars round trip without allocating storage",
     CHECK(read_bytes(value).empty());
 }
 
+TEST_CASE("portable hierarchical scalars preserve derived values under base declarations",
+          "[feature:scalar-storage][scalar:hierarchical][scalar:list][scalar:dict][schema:named]") {
+    auto memory = allocator{};
+    const auto derived = bundle<DerivedBundle>(memory, i64{42}, 2.5);
+    const auto &base_type = cpp_scalar_type<Bundle<BaseBundle>>();
+    const auto &derived_type = static_cast<const ResolvedHierarchicalScalarType &>(
+        cpp_scalar_type<Bundle<DerivedBundle>>());
+    const auto derived_name = derived_type.schema().qualified_name();
+    const auto symbols = std::vector<std::pair<std::uint32_t, symbol>>{{derived_name.id(), derived_name}};
+
+    const auto base = ScalarValue<Bundle<BaseBundle>>{derived.view()};
+    const auto encoded_base = encode_scalar_as(base.view(), base_type);
+    const auto typed_encoded_base = encode_scalar(base.view());
+    CHECK(read_bytes(typed_encoded_base) == read_bytes(encoded_base));
+    const auto typed_derived_as_base = encode_scalar_as(derived.view(), base_type);
+    CHECK(read_bytes(typed_derived_as_base) == read_bytes(encoded_base));
+    const auto encoded_bytes = read_bytes(encoded_base);
+    auto prefix_reader = util::buffer_reader{encoded_base};
+    CHECK(details::read_little_endian<std::uint32_t>(prefix_reader) == derived_name.id());
+
+    const auto decoded_base = decode_scalar(encoded_base, base_type, symbols);
+    CHECK(&decoded_base.view().concrete_type() == &derived_type);
+    const auto decoded_derived = scalar_cast<Bundle<DerivedBundle>>(decoded_base.view());
+    CHECK(scalar_cast<i64>(decoded_derived[0]).value() == 42);
+    CHECK(scalar_cast<double>(decoded_derived[1]).value() == 2.5);
+    CHECK(encoded_bytes.size() > sizeof(std::uint32_t));
+
+    const auto derived_list = ScalarValue<List<Bundle<DerivedBundle>>>{
+        std::array<Scalar<Bundle<DerivedBundle>>, 1>{derived.view()}};
+    const auto derived_list_view = derived_list.view();
+    const auto base_list = Scalar<List<Bundle<BaseBundle>>>::from(derived_list_view);
+    const auto encoded_list = encode_scalar_as(base_list, cpp_scalar_type<List<Bundle<BaseBundle>>>());
+    const auto decoded_list = decode_scalar(encoded_list, cpp_scalar_type<List<Bundle<BaseBundle>>>(),
+                                           symbols);
+    const auto decoded_list_value = scalar_cast<List<Bundle<BaseBundle>>>(decoded_list.view());
+    const auto decoded_list_item = decoded_list_value[0];
+    const auto decoded_list_hierarchical = Scalar<HIERARCHICAL>::from(decoded_list_item);
+    CHECK(&decoded_list_hierarchical.type() == &derived_type);
+    CHECK(scalar_cast<i64>(decoded_list_hierarchical[0]).value() == 42);
+    CHECK(scalar_cast<double>(decoded_list_hierarchical[1]).value() == 2.5);
+
+    const auto derived_dictionary = ScalarValue<Dict<i64, Bundle<DerivedBundle>>>{
+        std::array{std::pair{i64{1}, derived.view()}}};
+    const auto derived_dictionary_view = derived_dictionary.view();
+    const auto base_dictionary = Scalar<Dict<i64, Bundle<BaseBundle>>>::from(derived_dictionary_view);
+    const auto encoded_dictionary =
+        encode_scalar_as(base_dictionary, cpp_scalar_type<Dict<i64, Bundle<BaseBundle>>>());
+    const auto decoded_dictionary = decode_scalar(
+        encoded_dictionary, cpp_scalar_type<Dict<i64, Bundle<BaseBundle>>>(), symbols);
+    const auto decoded_dictionary_value = scalar_cast<Dict<i64, Bundle<BaseBundle>>>(decoded_dictionary.view());
+    const auto dictionary_value = decoded_dictionary_value.at(1);
+    const auto dictionary_hierarchical = Scalar<HIERARCHICAL>::from(dictionary_value);
+    CHECK(&dictionary_hierarchical.type() == &derived_type);
+    CHECK(scalar_cast<i64>(dictionary_hierarchical[0]).value() == 42);
+    CHECK(scalar_cast<double>(dictionary_hierarchical[1]).value() == 2.5);
+
+    const auto &time_series_schema = TSB<DerivedBundle>::type().schema();
+    CHECK(time_series_schema.qualified_name() == derived_name);
+    CHECK(TypeRegistry::instance().find_scalar_schema(time_series_schema.qualified_name()) == &derived_type);
+}
+
+TEST_CASE("wire tick traversal preserves a derived scalar under a base time-series declaration",
+          "[feature:time-series-storage][scalar:hierarchical][series:value][schema:named]") {
+    auto memory = allocator{};
+    auto *allocation_pool = details::ScalarAllocationPool::create(memory);
+    auto release_allocation_pool = util::scope_exit{[&]() noexcept { allocation_pool->release(); }};
+    const auto time = EvaluationTime{std::chrono::microseconds{1}};
+    auto last_updated = TimeSeriesState{};
+    last_updated.publish(time);
+    const auto derived = bundle<DerivedBundle>(memory, i64{42}, 2.5);
+    const auto derived_view = derived.view();
+    const auto &base_type = TS<Bundle<BaseBundle>>::type();
+    const auto &derived_type = static_cast<const ResolvedHierarchicalScalarType &>(
+        cpp_scalar_type<Bundle<DerivedBundle>>());
+    const auto &scalar_runtime = resolve_default_scalar_runtime_type(derived_type);
+    const auto &input_runtime = time_series_value_runtime_type(base_type, scalar_runtime);
+    auto *input_storage = memory.allocate_bytes(input_runtime.value_size(), input_runtime.value_alignment());
+    auto release_input_storage = util::scope_exit{[&]() noexcept {
+        memory.deallocate_bytes(input_storage, input_runtime.value_size(), input_runtime.value_alignment());
+    }};
+    input_runtime.construct_runtime_value(input_storage, memory);
+    auto destroy_input_value = util::scope_exit{[&]() noexcept { input_runtime.destroy_value(input_storage, memory); }};
+    {
+        const auto allocation_context = details::ScalarAllocationContext{memory, *allocation_pool, &input_storage, 0};
+        scalar_runtime.assign_from_input(input_storage, details::scalar_data(derived_view));
+    }
+    const auto input = In<TS<Bundle<BaseBundle>>>{last_updated, input_storage, input_runtime, true};
+    const auto generic_input = In<TS<SCALAR>>{input.input_data()};
+    auto encoded = util::buffer::chain(2);
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto release_symbols = util::scope_exit{[&]() noexcept { symbols.release(memory.memory_resource()); }};
+    auto writer = WireTimeSeriesTickWriter{encoded, memory};
+
+    REQUIRE(writer.write(generic_input, time, symbols));
+    const auto derived_name = derived_type.schema().qualified_name();
+    CHECK(symbols.contains(derived_name));
+
+    auto reader = util::buffer_reader{encoded};
+    CHECK(details::TickHeader::read(reader).operation == details::TickOperation::tick);
+    CHECK(details::read_little_endian<std::uint32_t>(reader) == derived_name.id());
+
+    auto symbol_mapping = std::vector<std::pair<std::uint32_t, symbol>>{{derived_name.id(), derived_name}};
+    const auto resolver = SymbolResolver{
+        &symbol_mapping,
+        [](void *context, std::uint32_t id) {
+            const auto &mapping = *static_cast<std::vector<std::pair<std::uint32_t, symbol>> *>(context);
+            for (const auto &[sender_id, local] : mapping) {
+                if (sender_id == id) {
+                    return local;
+                }
+            }
+            throw std::invalid_argument{"test symbol mapping does not contain the requested identifier"};
+        }};
+    const auto wire_buffers = ScalarValue<List<buffer>>{std::array{encoded}};
+    auto read_context = WireTickReadContext{Scalar<List<buffer>>::from(wire_buffers), memory, resolver};
+    auto output_time = TimeSeriesState{};
+    const auto &output_runtime = cpp_time_series_runtime_type<TS<Bundle<BaseBundle>>>();
+    auto *output_storage = memory.allocate_bytes(output_runtime.value_size(), output_runtime.value_alignment());
+    auto release_output_storage = util::scope_exit{[&]() noexcept {
+        memory.deallocate_bytes(output_storage, output_runtime.value_size(), output_runtime.value_alignment());
+    }};
+    output_runtime.construct_runtime_value(output_storage, memory);
+    auto destroy_output_value =
+        util::scope_exit{[&]() noexcept { output_runtime.destroy_value(output_storage, memory); }};
+    auto output_state = OutputState{output_runtime};
+    const auto evaluation_time = time + std::chrono::microseconds{1};
+    output_state.bind(output_time, output_storage, evaluation_time);
+    auto output = Out<TS<Bundle<BaseBundle>>>{TimeSeriesOutputBinding{output_state}};
+    auto replay = details::TimeSeriesTickReplay<details::WireTickEncoding>{
+        read_context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+
+    {
+        const auto allocation_context = details::ScalarAllocationContext{memory, *allocation_pool, &output_state, 0};
+        replay.apply_erased(base_type, output);
+    }
+    CHECK_FALSE(read_context.has_remaining());
+    const auto &base_scalar_runtime =
+        static_cast<const TimeSeriesValueRuntimeType &>(output_runtime).scalar_runtime_type();
+    const auto decoded_base = Scalar<Bundle<BaseBundle>>::from(base_scalar_runtime, output_storage);
+    CHECK(&decoded_base.type() == &derived_type);
+    const auto decoded = scalar_cast<Bundle<DerivedBundle>>(decoded_base);
+    CHECK(scalar_cast<i64>(decoded[0]).value() == 42);
+    CHECK(scalar_cast<double>(decoded[1]).value() == 2.5);
+}
+
+TEST_CASE("portable hierarchical scalar names accept only registered compatible schemas",
+          "[feature:scalar-storage][scalar:hierarchical][schema:named]") {
+    auto memory = allocator{};
+    const auto derived = bundle<DerivedBundle>(memory, i64{42}, 2.5);
+    const auto &base_type = cpp_scalar_type<Bundle<BaseBundle>>();
+    const auto &derived_type = static_cast<const ResolvedHierarchicalScalarType &>(
+        cpp_scalar_type<Bundle<DerivedBundle>>());
+    const auto derived_name = derived_type.schema().qualified_name();
+
+    const auto base = ScalarValue<Bundle<BaseBundle>>{derived.view()};
+    const auto encoded = encode_scalar_as(base.view(), base_type);
+    const auto unknown_name = symbol{"tests.portable_buffer.Unknown"};
+    const auto unknown_symbols = std::vector<std::pair<std::uint32_t, symbol>>{{derived_name.id(), unknown_name}};
+    CHECK_THROWS_AS(decode_scalar(encoded, base_type, unknown_symbols), std::invalid_argument);
+
+    const auto &unrelated_type = cpp_scalar_type<Bundle<UnrelatedBundle>>();
+    const auto registered_symbols = std::vector<std::pair<std::uint32_t, symbol>>{{derived_name.id(), derived_name}};
+    CHECK_THROWS_AS(decode_scalar(encoded, unrelated_type, registered_symbols), std::invalid_argument);
+}
+
+TEST_CASE("portable hierarchical scalars use a null name for exact and anonymous types",
+          "[feature:scalar-storage][scalar:hierarchical][schema:unnamed]") {
+    auto memory = allocator{};
+    const auto exact = bundle<DerivedBundle>(memory, i64{42}, 2.5);
+    const auto &exact_type = static_cast<const ResolvedHierarchicalScalarType &>(
+        cpp_scalar_type<Bundle<DerivedBundle>>());
+    const auto exact_encoded = encode_scalar(exact.view());
+    auto exact_prefix_reader = util::buffer_reader{exact_encoded};
+    CHECK(details::read_little_endian<std::uint32_t>(exact_prefix_reader) ==
+          std::numeric_limits<std::uint32_t>::max());
+    const auto exact_decoded = decode_scalar(exact_encoded, exact_type);
+    CHECK(&exact_decoded.view().concrete_type() == &exact_type);
+
+    const auto anonymous_fields = std::array{SchemaField{symbol{"value"}, &int64_type()}};
+    const auto &anonymous_type = hierarchical_scalar_type(anonymous_schema(anonymous_fields));
+    const auto &anonymous_runtime = static_cast<const HierarchicalScalarRuntimeType &>(
+        resolve_default_scalar_runtime_type(anonymous_type));
+    const auto source_value = ScalarValue<i64>{42};
+    const auto source_view = source_value.view();
+    auto erased_field = Scalar<>::from(source_view);
+    const auto anonymous_value = ScalarValue<>::from_construction(
+        anonymous_runtime,
+        ScalarConstruction{&erased_field, [](void *context, const ScalarRuntimeType &runtime_type,
+                                             void *destination, allocator &resource) {
+            const auto &hierarchical = static_cast<const HierarchicalScalarRuntimeType &>(runtime_type);
+            hierarchical.construct_fields_with(
+                destination, resource,
+                ScalarFieldConstruction{context, [](void *field_context, std::size_t,
+                                                    const ScalarRuntimeType &field_runtime_type,
+                                                    void *field_destination, allocator &field_resource) {
+                    const auto &field = *static_cast<const Scalar<> *>(field_context);
+                    field_runtime_type.construct_from_input(field_destination, details::scalar_data(field),
+                                                            field_resource);
+                    return true;
+                }});
+        }},
+        memory);
+    const auto anonymous_encoded = encode_scalar(anonymous_value.view());
+    auto anonymous_prefix_reader = util::buffer_reader{anonymous_encoded};
+    CHECK(details::read_little_endian<std::uint32_t>(anonymous_prefix_reader) ==
+          std::numeric_limits<std::uint32_t>::max());
+    const auto anonymous_decoded = decode_scalar(anonymous_encoded, anonymous_type);
+    CHECK(&anonymous_decoded.view().concrete_type() == &anonymous_type);
+    const auto anonymous_decoded_view = anonymous_decoded.view();
+    const auto anonymous_decoded_value = Scalar<HIERARCHICAL>::from(anonymous_decoded_view);
+    CHECK(scalar_cast<i64>(anonymous_decoded_value[0]).value() == 42);
+}
+
+TEST_CASE("local C++ schemas keep diagnostic names but cannot use portable serialization",
+          "[feature:scalar-storage][scalar:hierarchical][schema:local]") {
+    CHECK(details::cpp_schema_is_local<LocalBundle>());
+    CHECK_FALSE(details::cpp_schema_is_local<BaseBundle>());
+
+    auto memory = allocator{};
+    const auto value = bundle<LocalBundle>(memory, i64{42});
+    const auto &scalar_type = cpp_scalar_type<Bundle<LocalBundle>>();
+    const auto &schema = static_cast<const ResolvedHierarchicalScalarType &>(scalar_type).schema();
+
+    CHECK(schema.is_local_cpp_type());
+    CHECK(schema.qualified_name() == symbol{"tests.portable_buffer.Local"});
+    CHECK(TSB<LocalBundle>::type().schema().is_local_cpp_type());
+    CHECK(TypeRegistry::instance().find_scalar_schema(schema.qualified_name()) == nullptr);
+    CHECK_THROWS_AS(encode_scalar(value.view()), std::invalid_argument);
+
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    auto buffer_context = ScalarBufferWriteContext{writer};
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto release_symbols = util::scope_exit{[&]() noexcept { symbols.release(memory.memory_resource()); }};
+    auto context = WireTickWriteContext{buffer_context, memory, symbols};
+    context.write_scalar<symbol>(symbol{});
+    context.write_scalar<i64>(42);
+    writer.commit();
+
+    CHECK_THROWS_AS(decode_scalar(encoded, scalar_type), std::invalid_argument);
+}
+
 TEST_CASE("native scalar visits retain and transfer owned values across chained blocks",
           "[feature:scalar-storage][scalar:string][storage:variable]") {
     constexpr auto prefix = std::array{std::byte{0x11}, std::byte{0x22}, std::byte{0x33}};
@@ -250,11 +588,15 @@ TEST_CASE("portable symbols preserve null and empty values",
     const auto encoded_null = encode_scalar(null_symbol.view());
     const auto encoded_empty = encode_scalar(empty_symbol.view());
 
-    CHECK(read_bytes(encoded_null) == std::vector<std::byte>{std::byte{0}});
-    CHECK(read_bytes(encoded_empty) ==
-          std::vector<std::byte>{std::byte{1}, std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}});
+    const auto encode_id = [](std::uint32_t id) {
+        return std::vector<std::byte>{static_cast<std::byte>(id), static_cast<std::byte>(id >> 8),
+                                      static_cast<std::byte>(id >> 16), static_cast<std::byte>(id >> 24)};
+    };
+    CHECK(read_bytes(encoded_null) == encode_id(std::numeric_limits<std::uint32_t>::max()));
+    CHECK(read_bytes(encoded_empty) == encode_id(symbol{""}.id()));
     const auto decoded_null = decode_scalar(encoded_null, symbol_type());
-    const auto decoded_empty_value = decode_scalar(encoded_empty, symbol_type());
+    const auto decoded_empty_value =
+        decode_scalar(encoded_empty, symbol_type(), {{symbol{""}.id(), symbol{""}}});
     CHECK_FALSE(scalar_cast<symbol>(decoded_null.view()).value().has_value());
     const auto decoded_empty = scalar_cast<symbol>(decoded_empty_value.view()).value();
     CHECK(decoded_empty.has_value());
@@ -270,7 +612,9 @@ TEST_CASE("portable scalar composites recursively encode nested tuple and list v
     const auto context_encoded = encode_scalar(source.view());
     const auto policy_encoded = encode_scalar_via_policy(source.view());
     CHECK(read_bytes(context_encoded) == read_bytes(policy_encoded));
-    const auto decoded = decode_scalar(context_encoded, source.view().type());
+    const auto decoded = decode_scalar(context_encoded, source.view().type(),
+                                       {{symbol{"alpha"}.id(), symbol{"alpha"}},
+                                        {symbol{"beta"}.id(), symbol{"beta"}}});
     const auto values = scalar_cast<Value>(decoded.view());
 
     REQUIRE(values.size() == 2);
@@ -278,6 +622,124 @@ TEST_CASE("portable scalar composites recursively encode nested tuple and list v
     CHECK(values[0].get<1>().value() == symbol{"alpha"});
     CHECK(values[1].get<0>().value() == 9);
     CHECK(values[1].get<1>().value() == symbol{"beta"});
+}
+
+TEST_CASE("portable symbols resolve sender identifiers to local symbols",
+          "[feature:scalar-storage][scalar:symbol][transition:replay]") {
+    const auto sender = symbol{"wire.sender.symbol"};
+    const auto local = symbol{"wire.receiver.symbol"};
+    const auto sender_value = ScalarValue<symbol>{sender};
+    const auto encoded = encode_scalar(sender_value.view());
+
+    const auto decoded = decode_scalar(encoded, symbol_type(), {{sender.id(), local}});
+    CHECK(scalar_cast<symbol>(decoded.view()).value() == local);
+    CHECK_THROWS_AS(decode_scalar(encoded, symbol_type()), std::invalid_argument);
+}
+
+TEST_CASE("wire scalar provider hooks collect and resolve nested symbols",
+          "[feature:scalar-storage][scalar:symbol][declaration:provider][transition:replay]") {
+    REQUIRE(register_provider_operations());
+    const auto sender = symbol{"wire.provider.sender"};
+    const auto local = symbol{"wire.provider.receiver"};
+    const auto value = ScalarValue<SymbolProviderScalar>{SymbolProviderValue{91, sender}};
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    auto buffer_context = ScalarBufferWriteContext{writer};
+    auto memory = allocator{};
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto release_symbols = util::scope_exit{[&]() noexcept { symbols.release(memory.memory_resource()); }};
+    auto context = WireTickWriteContext{buffer_context, memory, symbols};
+    context.write_scalar(value.view());
+    writer.commit();
+
+    REQUIRE(symbols.size() == 1);
+    CHECK(symbols.contains(sender));
+    const auto decoded = decode_scalar(encoded, cpp_scalar_type<SymbolProviderScalar>(), {{sender.id(), local}});
+    const auto result = scalar_cast<SymbolProviderScalar>(decoded.view()).value();
+    CHECK(result.number == 91);
+    CHECK(result.name == local);
+}
+
+TEST_CASE("wire replay advances between list entries at field boundaries",
+          "[feature:time-series-storage][scalar:buffer][transition:replay]") {
+    const auto make_entry = [](std::span<const std::byte> bytes) {
+        auto entry = util::buffer::contiguous(bytes.size());
+        auto writer = util::buffer_writer{entry};
+        writer.write_bytes(bytes);
+        writer.commit();
+        return entry;
+    };
+    const auto time = EvaluationTime{std::chrono::microseconds{1}};
+    auto input_time = TimeSeriesState{};
+    input_time.publish(time);
+    const auto input_value = i64{0x12345678};
+    const auto input = In<TS<i64>>{input_time, &input_value, true};
+    auto encoded = util::buffer::contiguous(32);
+    auto memory = allocator{};
+    auto symbol_set = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto writer = WireTimeSeriesTickWriter{encoded, memory};
+    REQUIRE(writer.write(input, time, symbol_set));
+    const auto encoded_bytes = encoded.bytes();
+    REQUIRE(encoded_bytes.size() == 1 + sizeof(std::uint64_t));
+    const auto fields = ScalarValue<List<buffer>>{
+        std::array{make_entry(encoded_bytes.first(1)), make_entry(encoded_bytes.subspan(1))}};
+    const auto resolver = SymbolResolver{nullptr, [](void *, std::uint32_t) -> symbol {
+                                             throw std::invalid_argument{"unexpected symbol resolution"};
+                                         }};
+    auto context = WireTickReadContext{Scalar<List<buffer>>::from(fields), memory, resolver};
+    auto output_time = TimeSeriesState{};
+    auto output_value = i64{};
+    auto output_state = OutputState{cpp_time_series_runtime_type<TS<i64>>()};
+    const auto evaluation_time = time + std::chrono::microseconds{1};
+    output_state.bind(output_time, &output_value, evaluation_time);
+    auto output = Out<TS<i64>>{TimeSeriesOutputBinding{output_state}};
+    auto replay = details::TimeSeriesTickReplay<details::WireTickEncoding>{
+        context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+
+    replay.apply_erased(TS<i64>::type(), output);
+    CHECK(output_value == input_value);
+    CHECK_FALSE(context.has_remaining());
+}
+
+TEST_CASE("wire scalar payloads cannot cross list entries",
+          "[feature:time-series-storage][scalar:buffer][transition:replay]") {
+    const auto make_entry = [](std::span<const std::byte> bytes) {
+        auto entry = util::buffer::contiguous(bytes.size());
+        auto writer = util::buffer_writer{entry};
+        writer.write_bytes(bytes);
+        writer.commit();
+        return entry;
+    };
+    const auto time = EvaluationTime{std::chrono::microseconds{1}};
+    auto input_time = TimeSeriesState{};
+    input_time.publish(time);
+    const auto input_value = i64{0x12345678};
+    const auto input = In<TS<i64>>{input_time, &input_value, true};
+    auto encoded = util::buffer::contiguous(32);
+    auto memory = allocator{};
+    auto symbol_set = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto writer = WireTimeSeriesTickWriter{encoded, memory};
+    REQUIRE(writer.write(input, time, symbol_set));
+    const auto encoded_bytes = encoded.bytes();
+    REQUIRE(encoded_bytes.size() == 1 + sizeof(std::uint64_t));
+    const auto scalar_bytes = encoded_bytes.subspan(1);
+    const auto entries = ScalarValue<List<buffer>>{
+        std::array{make_entry(encoded_bytes.first(1)), make_entry(scalar_bytes.first(4)),
+                   make_entry(scalar_bytes.subspan(4))}};
+    const auto resolver = SymbolResolver{nullptr, [](void *, std::uint32_t) -> symbol {
+                                             throw std::invalid_argument{"unexpected symbol resolution"};
+                                         }};
+    auto context = WireTickReadContext{Scalar<List<buffer>>::from(entries), memory, resolver};
+    auto output_time = TimeSeriesState{};
+    auto output_value = i64{};
+    auto output_state = OutputState{cpp_time_series_runtime_type<TS<i64>>()};
+    const auto evaluation_time = time + std::chrono::microseconds{1};
+    output_state.bind(output_time, &output_value, evaluation_time);
+    auto output = Out<TS<i64>>{TimeSeriesOutputBinding{output_state}};
+    auto replay = details::TimeSeriesTickReplay<details::WireTickEncoding>{
+        context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+
+    CHECK_THROWS_AS(replay.apply_erased(TS<i64>::type(), output), std::out_of_range);
 }
 
 TEST_CASE("portable scalar codecs use exact-runtime handlers before semantic handlers",
@@ -310,15 +772,20 @@ TEST_CASE("wire typed extension views preserve their runtime representation",
     auto writer = util::buffer_writer{encoded};
     auto buffer_context = ScalarBufferWriteContext{writer};
     auto memory = allocator{};
-    auto context = WireTickWriteContext{buffer_context, memory};
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto context = WireTickWriteContext{buffer_context, memory, symbols};
     context.write_scalar(source);
     writer.commit();
 
-    auto reader = util::buffer_reader{encoded};
-    auto read_context = WireTickReadContext{reader, memory};
+    auto list_value = ScalarValue<List<buffer>>{std::array{encoded}};
+    const auto resolver = SymbolResolver{nullptr, [](void *, std::uint32_t) -> symbol {
+                                             throw std::invalid_argument{"unexpected symbol resolution"};
+                                         }};
+    auto read_context = WireTickReadContext{Scalar<List<buffer>>::from(list_value), memory, resolver};
+    read_context.next_field();
     CHECK(read_context.read_integer<std::uint8_t>() == 0xd1);
     CHECK(read_context.read_integer<int>() == 57);
-    CHECK(reader.readable().empty());
+    CHECK(read_context.reader().readable().empty());
     CHECK(provider_counts().provider_view_writes == 1);
 }
 
@@ -331,7 +798,8 @@ TEST_CASE("wire raw extension values use registered wire handlers",
     auto writer = util::buffer_writer{encoded};
     auto buffer_context = ScalarBufferWriteContext{writer};
     auto memory = allocator{};
-    auto context = WireTickWriteContext{buffer_context, memory};
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    auto context = WireTickWriteContext{buffer_context, memory, symbols};
     context.write_scalar<RuntimeScalar>(RuntimeValue{73});
     writer.commit();
 

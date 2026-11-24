@@ -7,8 +7,10 @@
 #include <hg/operators.hpp>
 #include <hg/scalar/builtins.hpp>
 #include <hg/scalar/list/type.hpp>
+#include <hg/scalar/set/type.hpp>
 #include <hg/switch.hpp>
 #include <hg/time_series/time_series_type.hpp>
+#include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/time_series_variable.hpp>
 #include <hg/type/scalar_variable.hpp>
 #include <hg/type/type_variable.hpp>
@@ -51,6 +53,16 @@ template <template <typename, auto...> typename Field> struct if_result {
     Field<REF<TS_T>> false_value;
 };
 
+template <template <typename, auto...> typename Field> struct SerialisedMessage {
+    Field<TS<List<buffer>>> buffers;
+    Field<TS<Set<symbol>>> symbols;
+};
+
+template <template <typename, auto...> typename Field> struct ReceivedMessage {
+    Field<TS<List<buffer>>> buffers;
+    Field<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>> symbols;
+};
+
 // Arithmetic and unary operators.
 extern HG_LIBRARY_EXPORT operator_<auto(SCALAR, SCALAR) -> SCALAR> add;
 extern HG_LIBRARY_EXPORT operator_<auto(SCALAR, SCALAR) -> SCALAR> sub;
@@ -72,8 +84,8 @@ extern HG_LIBRARY_EXPORT operator_<auto(SCALAR) -> SCALAR> invert;
 
 // Conversion.
 extern HG_EXPORT operator_<CONVERT_RESULT, auto(TS_T) -> CONVERT_RESULT> convert;
-extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> TS<buffer>> serialise;
-extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS<buffer>) -> OUT> deserialise;
+extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> TSB<SerialisedMessage>> serialise;
+extern HG_LIBRARY_EXPORT operator_<OUT, auto(TSB<ReceivedMessage>) -> OUT> deserialise;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT> combine;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T, Union<"reset", SIGNAL>) -> OUT> collect;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT> emit;

@@ -57,11 +57,11 @@ class Schema final : public SchemaType {
     Schema(util::symbol name, SchemaIdentity identity, const Schema *base, std::vector<SchemaField> fields,
            SchemaMetadata metadata = {}, util::symbol qualified_name = {},
            std::optional<std::vector<const Variable *>> declared_variables = std::nullopt,
-           std::span<const SchemaBinding> bindings = {});
+           std::span<const SchemaBinding> bindings = {}, bool local_cpp_type = false);
     Schema(util::symbol name, SchemaIdentity identity, const Schema *base, SchemaMetadata metadata = {},
            util::symbol qualified_name = {},
            std::optional<std::vector<const Variable *>> declared_variables = std::nullopt,
-           std::span<const SchemaBinding> bindings = {});
+           std::span<const SchemaBinding> bindings = {}, bool local_cpp_type = false);
 
     util::symbol name() const noexcept { return name_; }
     util::symbol qualified_name() const noexcept { return concrete_qualified_name_; }
@@ -71,6 +71,7 @@ class Schema final : public SchemaType {
     void bind_qualified_name(util::symbol qualified_name) const;
     const SchemaIdentity &identity() const noexcept { return identity_; }
     bool named() const noexcept { return !std::holds_alternative<std::monostate>(identity_); }
+    bool is_local_cpp_type() const noexcept { return local_cpp_type_; }
     const Schema *base() const noexcept { return base_; }
     const SchemaMetadata &direct_metadata() const noexcept { return direct_metadata_; }
     const SchemaMetadata &metadata() const noexcept { return metadata_; }
@@ -104,6 +105,7 @@ class Schema final : public SchemaType {
     std::vector<const Variable *> declared_variables_;
     std::vector<SchemaBinding> bindings_;
     bool infer_declared_variables_{};
+    bool local_cpp_type_{};
     bool finalized_{false};
 };
 
@@ -131,7 +133,7 @@ class SchemaRegistration {
                                    std::span<const SchemaField> fields, SchemaMetadata metadata = {},
                                    util::symbol qualified_name = {},
                                    std::optional<std::vector<const Variable *>> declared_variables = std::nullopt,
-                                   std::span<const SchemaBinding> bindings = {});
+                                   std::span<const SchemaBinding> bindings = {}, bool local_cpp_type = false);
 [[nodiscard]] const Schema &anonymous_schema(std::span<const SchemaField> fields, SchemaMetadata metadata = {});
 
 } // namespace hg

@@ -49,6 +49,7 @@ history and are marked `superseded`.
 
 ## Reports
 
+- [hgraph deep composition and removal sweep, 2026-11-06](reports/hgraph-deep-composition-removal-sweep-2026-11-06.md): nested graph pipelines, free bundles, removals, and reduction-tree changes.
 - [hgraph held values, nested deltas, and derived-value merge sweep, 2026-11-06](reports/hgraph-held-values-nested-deltas-merge-sweep-2026-11-06.md): quiet-cycle collection reads, nested dictionary deltas, and native scalar inheritance through merge.
 - [hgraph coverage survey, 2026-11-06](reports/hgraph-coverage-survey-2026-11-06.md): delivered graph-pattern tests, partial upstream source mappings, and remaining test priorities.
 - [hgraph graph-pattern review](reports/hgraph-pattern-review-2026-10-28.md): source patterns, additional tests, and classified findings.

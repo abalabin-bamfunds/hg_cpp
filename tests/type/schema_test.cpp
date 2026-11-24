@@ -22,6 +22,7 @@
 #include <hg/time_series/tsb/schema_field.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/type_registry.hpp>
+#include <hg/util/compile_time_string.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -40,6 +41,15 @@
 using namespace hg;
 
 namespace schema_name_test {
+
+template <util::compile_time_string LABEL> struct Outer {
+    template <template <typename, auto...> typename Field> struct Schema {
+        Field<i64> value;
+    };
+};
+
+template <template <typename, auto...> typename Field>
+using AnonymousNamespaceText = Outer<"anonymous-namespace">::template Schema<Field>;
 
 template <template <typename, auto...> typename Field> struct Base {
     static constexpr auto schema_name = "tests.Base";
@@ -88,6 +98,11 @@ struct InputGuaranteeScope {};
 } // namespace schema_name_test
 
 namespace {
+
+template <template <typename, auto...> typename Field> struct LocalGenericSchema {
+    static constexpr auto schema_name = "tests.LocalGenericSchema";
+    Field<TS<ScalarVariable<"LOCAL_SCHEMA_VALUE">>> value;
+};
 
 SchemaMetadata shutdown_schema_metadata() {
     const auto labels = ScalarValue<List<string>>{std::vector<std::string_view>{"shutdown", "probe"}};
@@ -273,6 +288,51 @@ TEST_CASE("C++ schemas derive stable qualified names from declarations",
           hg::details::cpp_schema_qualified_name<DoubleMessage, bundle_schema_field>());
     CHECK(details::hierarchical_scalar_type<Derived>().schema().qualified_name() ==
           util::symbol{"schema_name_test::Derived"});
+}
+
+TEST_CASE("C++ schema name parsing excludes local declarations",
+          "[feature:type-system][schema:local][declaration:concrete]") {
+    CHECK(details::is_local_cpp_type_name("{anonymous}::Hidden"));
+    CHECK(details::is_local_cpp_type_name("(anonymous namespace)::Hidden"));
+    CHECK(details::is_local_cpp_type_name("struct `anonymous-namespace'::Hidden"));
+    CHECK(details::is_local_cpp_type_name("main()::Local"));
+    CHECK(details::is_local_cpp_type_name("external::Holder<main()::Local>"));
+    CHECK(details::is_local_cpp_type_name("const main()::<lambda()>"));
+    CHECK(details::is_local_cpp_type_name("external::Holder<{lambda()#1}>"));
+    CHECK(details::is_local_cpp_type_name("external::Holder<class <lambda_12>>"));
+    CHECK(details::is_local_cpp_type_name("external::Wrapper<(lambda at source.cpp:12)>"));
+    CHECK(details::is_local_cpp_type_name("struct `function'::Local"));
+
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Widget"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Wrapper<lambda_traits>"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Wrapper<lambda_thing>"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Wrapper<lambda_12>"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Holder<void (*)(external::Item)>"));
+    CHECK_FALSE(details::is_local_cpp_type_name("ns::Message<'x'>::schema"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Message<\"anonymous-namespace\">"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Message<\"escaped \\\" anonymous-namespace\">"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Message<'`'>::schema"));
+    CHECK_FALSE(details::is_local_cpp_type_name("external::Message<'\\''>::schema"));
+
+    const auto external_schema_name = util::type_name<schema_name_test::AnonymousNamespaceText<
+        details::schema_identity_field>>();
+    CHECK(external_schema_name.find("anonymous-namespace") != std::string_view::npos);
+    CHECK_FALSE(details::cpp_schema_is_local<schema_name_test::AnonymousNamespaceText>());
+}
+
+TEST_CASE("resolved local C++ schemas retain their declaration status and diagnostic name",
+          "[feature:type-system][schema:local][declaration:generic]") {
+    using VALUE = ScalarVariable<"LOCAL_SCHEMA_VALUE">;
+    const auto &generic = static_cast<const GenericTimeSeriesBundleType &>(TSB<LocalGenericSchema>::type());
+    const auto &declared = static_cast<const Schema &>(generic.schema_type());
+    CHECK(declared.is_local_cpp_type());
+    CHECK(declared.qualified_name() == util::symbol{"tests.LocalGenericSchema"});
+
+    auto type_map = TypeMap{};
+    type_map.set(VALUE::type(), &int64_type());
+    const auto &resolved = static_cast<const TimeSeriesBundleType &>(generic.resolve(type_map));
+    CHECK(resolved.schema().is_local_cpp_type());
+    CHECK(resolved.schema().qualified_name() == util::symbol{"tests.LocalGenericSchema[LOCAL_SCHEMA_VALUE=i64]"});
 }
 
 TEST_CASE("C++ bundle names exclude inherited input guarantees",

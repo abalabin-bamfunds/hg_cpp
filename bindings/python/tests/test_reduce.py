@@ -191,6 +191,65 @@ def test_reduce_observes_updates_through_reference_backed_items(use_callable):
 
 
 @pytest.mark.parametrize("use_callable", [False, True])
+@pytest.mark.parametrize("map_values", [False, True])
+def test_reduce_observes_simultaneous_updates_from_four_reference_targets(use_callable, map_values):
+    @hg.compute_node
+    def make_references(
+        trigger: hg.TS[int],
+        first: hg.REF[hg.TS[int]],
+        second: hg.REF[hg.TS[int]],
+        third: hg.REF[hg.TS[int]],
+        fourth: hg.REF[hg.TS[int]],
+    ) -> hg.TSD[int, hg.REF[hg.TS[int]]]:
+        if trigger.value == 1:
+            return {0: first.value, 1: second.value, 2: third.value, 3: fourth.value}
+
+    @hg.compute_node
+    def copy_value_node(value: hg.TS[int]) -> hg.TS[int]:
+        return value.value
+
+    @hg.graph
+    def copy_value(value: hg.TS[int]) -> hg.TS[int]:
+        return copy_value_node(value)
+
+    @hg.compute_node
+    def add(left: hg.TS[int], right: hg.TS[int]) -> hg.TS[int]:
+        return left.value + right.value
+
+    reducer = (lambda left, right: left + right) if use_callable else add
+
+    @hg.graph
+    def graph(
+        trigger: hg.TS[int],
+        first: hg.TS[int],
+        second: hg.TS[int],
+        third: hg.TS[int],
+        fourth: hg.TS[int],
+    ) -> hg.TS[int]:
+        values = make_references(trigger, first, second, third, fourth)
+        if map_values:
+            values = hg.map(copy_value, values)
+        return hg.reduce(reducer, values, default=0)
+
+    assert hg.run_graph(
+        graph,
+        [1, 2, 3],
+        [10, 11, 12],
+        [20, 21, 22],
+        [30, 31, 32],
+        [40, 41, 42],
+    ) == [100, 104, 108]
+    assert hg.run_graph(
+        graph,
+        [1, 2, 3],
+        [10, hg.INVALID, 12],
+        [20, hg.INVALID, 22],
+        [30, hg.INVALID, 32],
+        [40, hg.INVALID, 42],
+    ) == [100, 0, 108]
+
+
+@pytest.mark.parametrize("use_callable", [False, True])
 def test_reduce_weakens_final_item_guarantees_for_tree_reuse(use_callable):
     @hg.compute_node
     def values(trigger: hg.TS[int]) -> hg.TSD[int, hg.TS[int, hg.final]]:

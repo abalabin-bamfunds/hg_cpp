@@ -65,6 +65,8 @@ class NativeTickWriteContext {
 
     void write_bytes(std::span<const std::byte> bytes) { writer_->write_bytes(bytes); }
 
+    ScalarBufferWriteContext &writer() const noexcept { return *writer_; }
+
     template <std::integral T>
         requires(!std::same_as<T, bool>)
     void write_integer(T value) {
@@ -147,6 +149,8 @@ class NativeTickReadContext {
     NativeTickReadContext(util::buffer_reader &reader, bool consume) noexcept : reader_{&reader}, consume_{consume} {}
 
     bool consuming() const noexcept { return consume_; }
+
+    util::buffer_reader &reader() const noexcept { return *reader_; }
 
     void read_bytes(std::span<std::byte> bytes) { reader_->read_bytes(bytes); }
 
@@ -414,38 +418,36 @@ class TimeSeriesTickDiscard {
 };
 
 struct NativeTickEncoding {
-    static void write_integer(ScalarBufferWriteContext &writer, std::uint32_t value) {
-        writer.write_bytes(std::as_bytes(std::span{&value, std::size_t{1}}));
-    }
+    using WriteContext = NativeTickWriteContext;
+    using ReadContext = NativeTickReadContext;
 
-    static item_id_t read_integer(util::buffer_reader &reader) { return reader.read_raw<item_id_t>(); }
+    static util::buffer_reader &reader(ReadContext &context) { return context.reader(); }
+
+    static TickHeader read_header(ReadContext &context) { return TickHeader::read(context.reader()); }
+
+    template <typename T> static void write_scalar(WriteContext &writer, const Scalar<T> &value) {
+        writer.template write_scalar<T>(value);
+    }
 
     template <typename T>
-        requires(!std::same_as<T, SCALAR>)
-    static void write_scalar(ScalarBufferWriteContext &writer, allocator &memory, const Scalar<T> &value) {
-        if constexpr (NativeScalarEncoding<T>::builtin) {
-            NativeScalarEncoding<T>::write_builtin(writer, memory, value);
-        } else {
-            auto context = NativeTickWriteContext{writer, memory};
-            context.write_scalar<T>(value);
-        }
+    static void write_scalar(WriteContext &writer, const Scalar<T> &value, const ScalarType &) {
+        write_scalar(writer, value);
     }
 
-    static void write_scalar(ScalarBufferWriteContext &writer, allocator &memory, const Scalar<SCALAR> &value) {
-        const auto &type = value.type();
-        if (const auto *builtin = type_cast<BuiltinScalarType>(&type)) {
-            builtin->visit_builtin_type([&]<typename T>() {
-                write_scalar<T>(writer, memory, scalar_cast<T>(value));
-            });
-            return;
-        }
-
-        auto context = NativeTickWriteContext{writer, memory};
-        context.write_scalar(Scalar<>::from(value), type);
+    static void write_scalar(WriteContext &writer, const Scalar<SCALAR> &value) {
+        writer.write_scalar(Scalar<>::from(value), value.type());
     }
+
+    static void write_integer(WriteContext &writer, std::uint32_t value) {
+        writer.write_integer(value);
+    }
+
+    static void write_header(WriteContext &writer, const TickHeader &header) { header.write(writer.writer()); }
+
+    static item_id_t read_integer(ReadContext &context) { return context.read_integer<item_id_t>(); }
 
     template <typename Input>
-    static void write_time_series(const Input &input, ScalarBufferWriteContext &writer, allocator &memory,
+    static void write_time_series(const Input &input, NativeTickWriteContext &context, allocator &memory,
                                   const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch) {
         const auto &runtime_type = input.runtime_type();
         const auto *type_operations = dispatch.find_exact(runtime_type.type());
@@ -453,7 +455,6 @@ struct NativeTickEncoding {
             throw std::invalid_argument{"no tick discard operation is registered for this time series type"};
         }
 
-        auto context = NativeTickWriteContext{writer, memory};
         if (const auto *runtime_operations = dispatch.find_exact(runtime_type);
             runtime_operations != nullptr && runtime_operations->has_write()) {
             runtime_operations->write(input, context, memory);
@@ -466,10 +467,10 @@ struct NativeTickEncoding {
         throw std::invalid_argument{"no tick write operation is registered for this time series type"};
     }
 
-    static bool visit_scalar(util::buffer_reader &reader, allocator *, const ScalarType &type, auto &&function,
-                             bool consume, std::exception_ptr *failure) {
-        return TimeSeriesTickScalarRead::visit(reader, type, std::forward<decltype(function)>(function), consume,
-                                               failure);
+    static bool visit_scalar(ReadContext &context, const ScalarType &type, auto &&function,
+                             std::exception_ptr *failure) {
+        return TimeSeriesTickScalarRead::visit(context.reader(), type, std::forward<decltype(function)>(function),
+                                               context.consuming(), failure);
     }
 
     static void discard_child(util::buffer_reader &reader,
@@ -486,18 +487,16 @@ struct NativeTickEncoding {
         TimeSeriesTickDiscard{reader, dispatch, mode, queue_dispatch}.discard_scalar(type);
     }
 
-    static bool replay_time_series(util::buffer_reader &reader, allocator *,
+    static bool replay_time_series(ReadContext &context,
                                    const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch,
                                    const TimeSeriesRuntimeType &runtime_type, OutputState &state) {
         const auto *operations = dispatch.find_exact(runtime_type);
         if (operations != nullptr && operations->has_replay()) {
-            auto context = NativeTickReadContext{reader, false};
             operations->replay(context, state);
             return true;
         }
         const auto *type_operations = dispatch.find_exact(runtime_type.type());
         if (type_operations != nullptr && type_operations->has_replay()) {
-            auto context = NativeTickReadContext{reader, false};
             type_operations->replay(context, state);
             return true;
         }

@@ -1,9 +1,11 @@
 #include <hg/graph/graph_argument.hpp>
+#include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/type/guarantee_variable.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/schema.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/type/variable_registry.hpp>
@@ -220,6 +222,46 @@ TEST_CASE("registry membership covers primitive, generic, composed, graph, and s
     const auto &schema =
         hg::schema(util::symbol{"RegistrySchema"}, std::monostate{}, nullptr, std::span<const SchemaField>{});
     CHECK(TypeRegistry::instance().contains(schema));
+}
+
+TEST_CASE("type registry indexes completed scalar schemas and binds their names once",
+          "[type_system][feature:type-system][scalar:hierarchical][schema:named]") {
+    const auto name = util::symbol{"tests.type_registry.scalar_name"};
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &int64_type(), false}};
+    const auto &first_schema = hg::schema(util::symbol{"RegistryFirstScalar"}, new_runtime_schema_id(), nullptr,
+                                          fields);
+    const auto &first = hierarchical_scalar_type(first_schema);
+    auto &registry = TypeRegistry::instance();
+
+    CHECK(registry.find_scalar_schema(name) == nullptr);
+    first_schema.bind_qualified_name(name);
+    CHECK(registry.find_scalar_schema(name) == &first);
+
+    const auto &second_schema = hg::schema(util::symbol{"RegistrySecondScalar"}, new_runtime_schema_id(), nullptr,
+                                           fields);
+    const auto &second = hierarchical_scalar_type(second_schema);
+    CHECK(&second != &first);
+    CHECK_THROWS_AS(second_schema.bind_qualified_name(name), std::invalid_argument);
+    CHECK_FALSE(second_schema.qualified_name().has_value());
+    CHECK(registry.find_scalar_schema(name) == &first);
+}
+
+TEST_CASE("type registry indexes a scalar schema only after schema registration completes",
+          "[type_system][feature:type-system][scalar:hierarchical][schema:named]") {
+    auto &registry = TypeRegistry::instance();
+    const auto name = util::symbol{"tests.type_registry.pending_scalar"};
+    auto registration = SchemaRegistration{};
+    auto &schema = registration.reserve_schema(util::symbol{"RegistryPendingScalar"}, new_runtime_schema_id(),
+                                                nullptr, {}, name);
+    const auto &type = hierarchical_scalar_type(schema);
+
+    CHECK(registry.find_scalar_schema(name) == nullptr);
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &int64_type()}};
+    schema.finalize(fields);
+    CHECK(registry.find_scalar_schema(name) == nullptr);
+
+    registration.commit();
+    CHECK(registry.find_scalar_schema(name) == &type);
 }
 
 TEST_CASE("same-name metadata variables retain separate identity", "[type_system][feature:type-system]") {

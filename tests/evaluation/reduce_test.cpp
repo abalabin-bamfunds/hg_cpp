@@ -695,6 +695,56 @@ TEST_CASE("reduce combines same-cycle updates in different subtrees of a referen
     CHECK(actual.equals<i64>({0, 2, 19, 10}));
 }
 
+TEST_CASE("reduce observes simultaneous updates through mapped computations",
+          "[feature:reduce][feature:map][feature:reference][series:tsd][shape:nested][transition:update]") {
+    const auto copy_value = node([](i64 value) { return value; });
+    const auto copy_graph = graph("name"_n = "copy_for_reduce",
+                                  [copy_value](wp<TS<i64>> value) { return copy_value(value); });
+
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> values) {
+        return reduce(add_graph, map(copy_graph, values), "default"_n = i64{0});
+    };
+
+    const auto actual = hg::run_graph(
+        tested,
+        {{{0, 0}, {1, 0}, {2, 0}, {3, 0}}, {{0, 1}, {2, 1}}, {{1, 2}, {3, 3}}});
+
+    CHECK(actual.equals<i64>({0, 2, 7}));
+}
+
+TEST_CASE("reduce observes simultaneous updates and validity changes through four reference targets",
+          "[feature:reduce][feature:reference][series:tsd][transition:update][transition:invalidation]"
+          "[transition:revalidation]") {
+    const auto retain_references = node([](In<TS<i64>> install, In<REF<TS<i64>>, passive> first,
+                                           In<REF<TS<i64>>, passive> second, In<REF<TS<i64>>, passive> third,
+                                           In<REF<TS<i64>>, passive> fourth,
+                                           Out<TSD<i64, REF<TS<i64>>>> output) {
+        if (*install != 1) {
+            return;
+        }
+        output[0].copy(first);
+        output[1].copy(second);
+        output[2].copy(third);
+        output[3].copy(fourth);
+    });
+    const auto tested = [&](wp<TS<i64>> install, wp<TS<i64>> first, wp<TS<i64>> second,
+                            wp<TS<i64>> third, wp<TS<i64>> fourth) {
+        return reduce(add_graph, retain_references(install, first, second, third, fourth),
+                      "default"_n = i64{0});
+    };
+
+    const auto updates = hg::run_graph(tested, ticks({1, 2, 3}), ticks({10, 11, 12}), ticks({20, 21, 22}),
+                                       ticks({30, 31, 32}), ticks({40, 41, 42}));
+
+    CHECK(updates.equals<i64>({100, 104, 108}));
+
+    const auto actual = hg::run_graph(tested, ticks({1, 2, 3}), ticks({10, literal::INVALID, 12}),
+                                      ticks({20, literal::INVALID, 22}), ticks({30, literal::INVALID, 32}),
+                                      ticks({40, literal::INVALID, 42}));
+
+    CHECK(actual.equals<i64>({100, 0, 108}));
+}
+
 TEST_CASE("reduce maps and combines nested dictionaries",
           "[feature:reduce][feature:map][series:tsd][shape:doubly-nested]") {
     const auto add = graph("name"_n = "add_defaulted_values",

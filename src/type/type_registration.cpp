@@ -2,6 +2,7 @@
 
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
+#include <hg/type/type_registry.hpp>
 
 #include <algorithm>
 #include <stdexcept>
@@ -123,6 +124,10 @@ void SemanticTypeRegistration::complete() {
             throw std::invalid_argument{"time series set item type does not support hashing"};
         }
         throw std::invalid_argument{"time series dictionary key type does not support hashing"};
+    }
+
+    for (const auto *type : hierarchical_types_) {
+        TypeRegistry::instance().register_scalar_schema(*type);
     }
 }
 

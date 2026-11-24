@@ -2,6 +2,7 @@
 
 #include <hg/export.hpp>
 #include <hg/type/type.hpp>
+#include <hg/util/symbol.hpp>
 
 #include <concepts>
 #include <functional>
@@ -15,10 +16,17 @@
 
 namespace hg {
 
+class ResolvedHierarchicalScalarType;
+class Schema;
+
 // Owns semantic types whose references can outlive the operation that created them.
 // Static registration accepts only objects with process-static storage duration.
 class HG_EXPORT TypeRegistry {
   private:
+    struct SymbolHash {
+        std::size_t operator()(util::symbol value) const noexcept { return value.id(); }
+    };
+
     class CacheBase {
       public:
         virtual ~CacheBase() = default;
@@ -95,6 +103,12 @@ class HG_EXPORT TypeRegistry {
 
     bool contains(const Type &type) const;
 
+    const ResolvedHierarchicalScalarType *find_scalar_schema(util::symbol qualified_name) const noexcept;
+    // Register a scalar schema after its semantic type registration completes.
+    void register_scalar_schema(const ResolvedHierarchicalScalarType &type);
+    // Bind a name for an already registered scalar schema before Schema publishes the name.
+    void bind_scalar_schema_name(const Schema &schema, util::symbol qualified_name);
+
   private:
     template <typename Descriptor, typename Key, typename Hash>
     KeyedCache<Descriptor, Key, Hash> &keyed_cache() {
@@ -118,6 +132,8 @@ class HG_EXPORT TypeRegistry {
     void register_owned_type(std::unique_ptr<Type> type);
 
     std::unordered_map<std::type_index, std::unique_ptr<CacheBase>> caches_;
+    std::unordered_map<util::symbol, const ResolvedHierarchicalScalarType *, SymbolHash> scalar_schemas_;
+    std::unordered_map<const Schema *, const ResolvedHierarchicalScalarType *> scalar_schemas_by_schema_;
     details::StaticRegistryEntry<Type> *static_entries_{};
     std::vector<std::unique_ptr<Type>> owned_types_;
 };

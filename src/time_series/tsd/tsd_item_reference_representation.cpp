@@ -208,7 +208,8 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
                                           [](void *value, item_id_t id) {
                                               auto &callback = *static_cast<Callback *>(value);
                                               callback.representation->add_item(id, callback.input_time,
-                                                                                *callback.base_time_series);
+                                                                                *callback.base_time_series,
+                                                                                callback.context);
                                           });
         input_runtime_type.for_each_updated(base_time_series.last_updated, base_time_series.storage, &callback,
                                              [](void *value, item_id_t id) {
@@ -304,9 +305,13 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
         ReferenceProvider::notify(reference(), context, OutputChange::revalidation);
     }
 
-    void add_item(item_id_t id, EvaluationTime reference_time, const ResolvedTimeSeries &base_time_series) {
+    void add_item(item_id_t id, EvaluationTime reference_time, const ResolvedTimeSeries &base_time_series,
+                  OutputChangeContext *context = nullptr) {
         if (positions_.contains(id)) {
             restore_item(id);
+            if (context != nullptr) {
+                update_item(*context, id, base_time_series);
+            }
             return;
         }
 

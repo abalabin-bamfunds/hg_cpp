@@ -2895,22 +2895,28 @@ TEST_CASE("runtime-specific provider write replays through its semantic handler"
 
     const auto wire_buffer = util::buffer::chain(2);
     auto wire_writer = WireTimeSeriesTickWriter{wire_buffer};
-    REQUIRE(wire_writer.write(input, time));
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    REQUIRE(wire_writer.write(input, time, symbols));
 
-    auto wire_reader = util::buffer_reader{wire_buffer};
     auto memory = allocator{};
+    auto wire_buffers = ScalarValue<List<hg::buffer>>{std::array{wire_buffer}};
+    const auto resolver = SymbolResolver{nullptr, [](void *, std::uint32_t) -> symbol {
+                                             throw std::invalid_argument{"unexpected symbol resolution"};
+                                         }};
+    auto wire_context = WireTickReadContext{Scalar<List<hg::buffer>>::from(wire_buffers), memory, resolver};
     auto wire_output_time = TimeSeriesState{};
     auto wire_output_value = i64{};
     auto wire_output_state = OutputState{provider::series_runtime_type(Series::type())};
-    wire_output_state.bind(wire_output_time, &wire_output_value, time + std::chrono::microseconds{1});
+    const auto wire_evaluation_time = time + std::chrono::microseconds{1};
+    wire_output_state.bind(wire_output_time, &wire_output_value, wire_evaluation_time);
     auto wire_output = Out<Series>{TimeSeriesOutputBinding{wire_output_state}};
     auto replay = details::TimeSeriesTickReplay<details::WireTickEncoding>{
-        wire_reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance(), memory};
+        wire_context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
 
     replay.apply_erased(Series::type(), wire_output);
 
     CHECK(wire_output_value == 17);
-    CHECK(wire_reader.readable().empty());
+    CHECK(wire_context.reader().readable().empty());
 }
 
 TEST_CASE("consuming TSD replay resumes after provider keys across buffer blocks",
@@ -2941,8 +2947,9 @@ TEST_CASE("consuming TSD replay resumes after provider keys across buffer blocks
             }
 
             auto reader = util::buffer_reader{buffer};
+            auto read_context = NativeTickReadContext{reader, true};
             auto tick_replay = details::TimeSeriesTickReplay<details::NativeTickEncoding>{
-                reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance(), true};
+                read_context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
             try {
                 tick_replay.apply_erased(Dictionary::type(), output);
             } catch (const std::runtime_error &) {
@@ -3095,7 +3102,8 @@ TEST_CASE("failed wire tick writes roll back bytes without native discard callba
 
     const auto buffer = util::buffer::contiguous(256);
     auto writer = WireTimeSeriesTickWriter{buffer};
-    CHECK_THROWS_AS(writer.write(input, time), std::runtime_error);
+    auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    CHECK_THROWS_AS(writer.write(input, time, symbols), std::runtime_error);
     CHECK(buffer.bytes().empty());
     CHECK(provider::wire_tick_discard_count == 0);
 }
@@ -3121,16 +3129,22 @@ TEST_CASE("wire replay preserves provider errors and leaves the unread suffix un
 
     const auto buffer = util::buffer::contiguous(256);
     auto writer = WireTimeSeriesTickWriter{buffer};
-    REQUIRE(writer.write(input, time));
+    auto written_symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+    REQUIRE(writer.write(input, time, written_symbols));
     const auto record_size = buffer.bytes().size();
-    auto reader = util::buffer_reader{buffer};
     auto memory = allocator{};
+    auto wire_buffers = ScalarValue<List<hg::buffer>>{std::array{buffer}};
+    const auto resolver = SymbolResolver{nullptr, [](void *, std::uint32_t) -> symbol {
+                                             throw std::invalid_argument{"unexpected symbol resolution"};
+                                         }};
+    auto wire_context = WireTickReadContext{Scalar<List<hg::buffer>>::from(wire_buffers), memory, resolver};
     auto replay = details::TimeSeriesTickReplay<details::WireTickEncoding>{
-        reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance(), memory};
+        wire_context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
     auto output_time = TimeSeriesState{};
     auto output_value = i64{};
     auto output_state = OutputState{provider::series_runtime_type(Series::type())};
-    output_state.bind(output_time, &output_value, time + std::chrono::microseconds{1});
+    const auto evaluation_time = time + std::chrono::microseconds{1};
+    output_state.bind(output_time, &output_value, evaluation_time);
     const auto output = Out<Series>{TimeSeriesOutputBinding{output_state}};
 
     auto failure = std::string{};
@@ -3141,7 +3155,7 @@ TEST_CASE("wire replay preserves provider errors and leaves the unread suffix un
     }
 
     CHECK(failure == "wire provider replay failed before reading the payload");
-    CHECK(reader.readable().size() == record_size - 1 - sizeof(std::uint32_t));
+    CHECK(wire_context.reader().readable().size() == record_size - 1 - sizeof(std::uint32_t));
     CHECK(provider::wire_tick_discard_count == 0);
 }
 
@@ -3388,7 +3402,8 @@ TEST_CASE("provider replay accepts an erased output with its runtime representat
     output_state.bind(output_time, &output_value, evaluation_time);
     const auto output = Out<TS_T>{TimeSeriesOutputBinding{output_state}};
     auto reader = util::buffer_reader{buffer};
-    auto replay = details::TimeSeriesTickReplay<details::NativeTickEncoding>{reader, dispatch};
+    auto read_context = NativeTickReadContext{reader, false};
+    auto replay = details::TimeSeriesTickReplay<details::NativeTickEncoding>{read_context, dispatch};
 
     replay.apply_erased(Series::type(), output);
 

@@ -490,17 +490,18 @@ void cache_reserved_schema(const Schema &schema) {
 Schema::Schema(util::symbol name, SchemaIdentity identity, const Schema *base, std::vector<SchemaField> fields,
                SchemaMetadata metadata, util::symbol qualified_name,
                std::optional<std::vector<const Variable *>> declared_variables,
-               std::span<const SchemaBinding> bindings)
+               std::span<const SchemaBinding> bindings, bool local_cpp_type)
     : Schema{name, std::move(identity), base, std::move(metadata), qualified_name, std::move(declared_variables),
-             bindings} {
+             bindings, local_cpp_type} {
     finalize(fields);
 }
 
 Schema::Schema(util::symbol name, SchemaIdentity identity, const Schema *base, SchemaMetadata metadata,
                util::symbol qualified_name, std::optional<std::vector<const Variable *>> declared_variables,
-               std::span<const SchemaBinding> bindings)
+               std::span<const SchemaBinding> bindings, bool local_cpp_type)
     : name_{name}, identity_{std::move(identity)}, base_{base}, direct_metadata_{std::move(metadata)},
-      bindings_{bindings.begin(), bindings.end()}, infer_declared_variables_{!declared_variables.has_value()} {
+      bindings_{bindings.begin(), bindings.end()}, infer_declared_variables_{!declared_variables.has_value()},
+      local_cpp_type_{local_cpp_type} {
     if (declared_variables) {
         declared_variables_ = std::move(*declared_variables);
     }
@@ -586,6 +587,7 @@ void Schema::bind_qualified_name(util::symbol qualified_name) const {
         return;
     }
     auto concrete_name = concrete_schema_qualified_name(qualified_name, bindings_);
+    TypeRegistry::instance().bind_scalar_schema_name(*this, concrete_name);
     declaration_qualified_name_ = qualified_name;
     concrete_qualified_name_ = concrete_name;
 }
@@ -643,7 +645,7 @@ const Schema &Schema::resolve(const TypeMap &type_map) const {
         bindings.push_back({variable->name(), std::move(value)});
     }
     return hg::schema(name_, identity_, resolved_base, fields, direct_metadata_, declaration_qualified_name_,
-                      std::vector<const Variable *>{}, bindings);
+                      std::vector<const Variable *>{}, bindings, local_cpp_type_);
 }
 
 RuntimeSchemaId new_runtime_schema_id() {
@@ -660,7 +662,7 @@ RuntimeSchemaId new_runtime_schema_id() {
 const Schema &schema(util::symbol name, SchemaIdentity identity, const Schema *base,
                      std::span<const SchemaField> fields, SchemaMetadata metadata, util::symbol qualified_name,
                      std::optional<std::vector<const Variable *>> declared_variables,
-                     std::span<const SchemaBinding> bindings) {
+                     std::span<const SchemaBinding> bindings, bool local_cpp_type) {
     auto declared_variable_list = declared_variables ? std::move(*declared_variables) : std::vector<const Variable *>{};
     if (!declared_variables.has_value()) {
         if (base != nullptr) {
@@ -687,7 +689,7 @@ const Schema &schema(util::symbol name, SchemaIdentity identity, const Schema *b
 
     const auto &descriptor = TypeRegistry::instance().register_owned(
         std::make_unique<Schema>(key.name, key.identity, key.base, key.direct_fields, key.metadata, qualified_name,
-                                 std::move(declared_variable_list), key.bindings));
+                                 std::move(declared_variable_list), key.bindings, local_cpp_type));
     cache.emplace(key, &descriptor);
     return descriptor;
 }

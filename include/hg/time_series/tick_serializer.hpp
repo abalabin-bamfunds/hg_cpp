@@ -18,6 +18,8 @@
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/type/scalar_type.hpp>
+#include <hg/type/time_series_dict_type.hpp>
+#include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/util/buffer.hpp>
 #include <hg/util/scope_exit.hpp>
@@ -51,9 +53,9 @@ template <typename T> void write_bytes(ScalarBufferWriteContext &writer, const T
 
 template <typename Encoding> class TimeSeriesTickWrite {
   public:
-    TimeSeriesTickWrite(ScalarBufferWriteContext &writer, allocator &memory,
+    TimeSeriesTickWrite(typename Encoding::WriteContext &context, allocator &memory,
                         const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch)
-        : writer_{&writer}, memory_{&memory}, dispatch_{&dispatch} {}
+        : context_{&context}, memory_{&memory}, dispatch_{&dispatch} {}
 
     template <typename Variable, auto... Properties>
     bool write(const In<Variable, Properties...> &input, EvaluationTime now) {
@@ -64,7 +66,7 @@ template <typename Encoding> class TimeSeriesTickWrite {
             return false;
         }
 
-        TickHeader{TickOperation::tick, input.valid()}.write(*writer_);
+        Encoding::write_header(*context_, TickHeader{TickOperation::tick, input.valid()});
         if (input.valid()) {
             write_payload(input, now);
         }
@@ -73,7 +75,8 @@ template <typename Encoding> class TimeSeriesTickWrite {
 
     void operator()(In<TS<SCALAR>> *input, EvaluationTime) {
         if (input->valid()) {
-            write_scalar(input->value_view());
+            const auto &type = static_cast<const TimeSeriesValueType &>(input->runtime_type().type()).value_type();
+            write_scalar(input->value_view(), type);
         }
     }
 
@@ -86,7 +89,7 @@ template <typename Encoding> class TimeSeriesTickWrite {
             const auto &item = (*input)[index];
             write_child(item, TickOperation::tick, now, [&] { write_item_id(index); });
         });
-        TickHeader{TickOperation::end}.write(*writer_);
+        Encoding::write_header(*context_, TickHeader{TickOperation::end});
     }
 
     void operator()(In<TSB<SCHEMA>> *input, EvaluationTime now) {
@@ -98,36 +101,39 @@ template <typename Encoding> class TimeSeriesTickWrite {
             const auto &item = (*input)[index];
             write_child(item, TickOperation::tick, now, [&] { write_item_id(index); });
         });
-        TickHeader{TickOperation::end}.write(*writer_);
+        Encoding::write_header(*context_, TickHeader{TickOperation::end});
     }
 
     void operator()(In<TSS<SCALAR>> *input, EvaluationTime) {
+        const auto &type = static_cast<const TimeSeriesSetType &>(input->runtime_type().type()).item_type();
         input->for_each_added([&](const auto &key) {
-            TickHeader{TickOperation::add}.write(*writer_);
-            write_scalar(key);
+            Encoding::write_header(*context_, TickHeader{TickOperation::add});
+            write_scalar(key, type);
         });
         input->for_each_removed([&](const auto &key) {
-            TickHeader{TickOperation::remove}.write(*writer_);
-            write_scalar(key);
+            Encoding::write_header(*context_, TickHeader{TickOperation::remove});
+            write_scalar(key, type);
         });
-        TickHeader{TickOperation::end}.write(*writer_);
+        Encoding::write_header(*context_, TickHeader{TickOperation::end});
     }
 
     void operator()(In<TSD<SCALAR, TS_T>> *input, EvaluationTime now) {
+        const auto &type =
+            static_cast<const TimeSeriesDictionaryType &>(input->runtime_type().type()).key_type();
         input->for_each_removed([&](const auto &key) {
-            TickHeader{TickOperation::remove}.write(*writer_);
-            write_scalar(key);
+            Encoding::write_header(*context_, TickHeader{TickOperation::remove});
+            write_scalar(key, type);
         });
 
         input->for_each_added([&](const auto &key) {
             const auto item = (*input)[key];
-            write_child(item, TickOperation::add, now, [&] { write_scalar(key); });
+            write_child(item, TickOperation::add, now, [&] { write_scalar(key, type); });
         });
         input->for_each_updated([&](const auto &key) {
             const auto item = (*input)[key];
-            write_child(item, TickOperation::tick, now, [&] { write_scalar(key); });
+            write_child(item, TickOperation::tick, now, [&] { write_scalar(key, type); });
         });
-        TickHeader{TickOperation::end}.write(*writer_);
+        Encoding::write_header(*context_, TickHeader{TickOperation::end});
     }
 
     void operator()(In<REF<TS_T>> *, EvaluationTime) {
@@ -136,21 +142,21 @@ template <typename Encoding> class TimeSeriesTickWrite {
 
     void operator()(In<TS_T> *input, EvaluationTime) {
         if (input->valid()) {
-            Encoding::write_time_series(*input, *writer_, *memory_, *dispatch_);
+            Encoding::write_time_series(*input, *context_, *memory_, *dispatch_);
         }
     }
 
   private:
     void write_item_id(item_id_t index) {
         static_assert(sizeof(item_id_t) == sizeof(std::uint32_t));
-        Encoding::write_integer(*writer_, index);
+        Encoding::write_integer(*context_, index);
     }
 
     template <typename Input, typename WriteIdentity>
     void write_child(const Input &input, TickOperation operation, EvaluationTime now,
                      WriteIdentity &&write_identity) {
         const auto valid = input.valid();
-        TickHeader{operation, valid}.write(*writer_);
+        Encoding::write_header(*context_, TickHeader{operation, valid});
         write_identity();
         if (valid) {
             write_payload(input, now);
@@ -162,34 +168,33 @@ template <typename Encoding> class TimeSeriesTickWrite {
     }
 
     template <typename T> void write_scalar(const Scalar<T> &value) {
-        Encoding::write_scalar(*writer_, *memory_, value);
+        Encoding::write_scalar(*context_, value);
     }
 
-    ScalarBufferWriteContext *writer_;
+    template <typename T> void write_scalar(const Scalar<T> &value, const ScalarType &type) {
+        Encoding::write_scalar(*context_, value, type);
+    }
+
+    typename Encoding::WriteContext *context_;
     allocator *memory_;
     const TimeSeriesDispatch<TimeSeriesTickOperations> *dispatch_;
 };
 
 template <typename Encoding> class TimeSeriesTickReplay {
   public:
-    TimeSeriesTickReplay(util::buffer_reader &reader,
-                         const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch, bool consume = false,
+    TimeSeriesTickReplay(typename Encoding::ReadContext &context,
+                         const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch,
                          QueueMode mode = QueueMode::standard,
-                         const TimeSeriesDispatch<TimeSeriesQueueOperations> *queue_dispatch = nullptr,
-                         allocator *memory = nullptr)
-        : reader_{&reader}, dispatch_{&dispatch}, memory_{memory}, consume_{consume}, mode_{mode},
-          queue_dispatch_{consume_ ? (queue_dispatch != nullptr
+                         const TimeSeriesDispatch<TimeSeriesQueueOperations> *queue_dispatch = nullptr)
+        : context_{&context}, dispatch_{&dispatch}, mode_{mode},
+          queue_dispatch_{context.consuming() ? (queue_dispatch != nullptr
                                          ? queue_dispatch
                                          : &TimeSeriesDispatch<TimeSeriesQueueOperations>::instance())
                                   : nullptr} {}
 
-    TimeSeriesTickReplay(util::buffer_reader &reader,
-                         const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch, allocator &memory)
-        : TimeSeriesTickReplay(reader, dispatch, false, QueueMode::standard, nullptr, &memory) {}
-
     template <typename Variable>
     void apply_erased(const TimeSeriesType &type, const Out<Variable> &output) {
-        const auto header = TickHeader::read(*reader_);
+        const auto header = Encoding::read_header(*context_);
         if (header.operation != TickOperation::tick) {
             throw std::logic_error{"time series tick record does not start with a tick header"};
         }
@@ -223,7 +228,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
     void apply_concrete(const TimeSeriesType &type, const Out<TS<SCALAR>> &output, TickHeader header) {
         const auto &value_type = type_cast<TimeSeriesValueType>(type);
         if (mode_ == QueueMode::batch) {
-            if (!consume_) {
+            if (!context_->consuming()) {
                 throw std::logic_error{"batch queue mode requires consuming tick replay"};
             }
             apply_batch_leaf(value_type, output, header);
@@ -317,7 +322,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
         }
 
         for (;;) {
-            const auto item_header = TickHeader::read(*reader_);
+            const auto item_header = Encoding::read_header(*context_);
             if (item_header.operation == TickOperation::end) {
                 break;
             }
@@ -337,7 +342,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
         }
 
         for (;;) {
-            const auto item_header = TickHeader::read(*reader_);
+            const auto item_header = Encoding::read_header(*context_);
             if (item_header.operation == TickOperation::end) {
                 break;
             }
@@ -360,7 +365,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
         }
 
         for (;;) {
-            const auto entry_header = TickHeader::read(*reader_);
+            const auto entry_header = Encoding::read_header(*context_);
             if (entry_header.operation == TickOperation::end) {
                 break;
             }
@@ -391,7 +396,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
         }
 
         for (;;) {
-            const auto entry_header = TickHeader::read(*reader_);
+            const auto entry_header = Encoding::read_header(*context_);
             if (entry_header.operation == TickOperation::end) {
                 break;
             }
@@ -413,7 +418,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
                     try {
                         return output[key_value];
                     } catch (...) {
-                        if (!consume_) {
+                        if (!context_->consuming()) {
                             throw;
                         }
                         record_failure();
@@ -441,15 +446,15 @@ template <typename Encoding> class TimeSeriesTickReplay {
             return;
         }
         const auto &runtime_type = output.runtime_type();
-        if (consume_) {
+        if (context_->consuming()) {
             const auto *operations = queue_dispatch_->find_exact(runtime_type);
             if (operations == nullptr || !operations->has_apply()) {
                 throw std::invalid_argument{"no queue apply operation is registered for this time series runtime"};
             }
-            mutate([&] { operations->apply(*reader_, output.output_state()); });
+            mutate([&] { operations->apply(Encoding::reader(*context_), output.output_state()); });
             return;
         }
-        if (Encoding::replay_time_series(*reader_, memory_, *dispatch_, runtime_type, output.output_state())) {
+        if (Encoding::replay_time_series(*context_, *dispatch_, runtime_type, output.output_state())) {
             return;
         }
         throw std::invalid_argument{"no tick replay operation is registered for this time series representation"};
@@ -462,10 +467,10 @@ template <typename Encoding> class TimeSeriesTickReplay {
         }
 
         try {
-            return Encoding::visit_scalar(*reader_, memory_, type, std::forward<Function>(function), consume_,
+            return Encoding::visit_scalar(*context_, type, std::forward<Function>(function),
                                           std::addressof(failure_));
         } catch (...) {
-            if (!consume_) {
+            if (!context_->consuming()) {
                 throw;
             }
             record_failure();
@@ -480,7 +485,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
         try {
             std::invoke(std::forward<Function>(function));
         } catch (...) {
-            if (!consume_) {
+            if (!context_->consuming()) {
                 throw;
             }
             record_failure();
@@ -503,7 +508,7 @@ template <typename Encoding> class TimeSeriesTickReplay {
             try {
                 return output[item_id];
             } catch (...) {
-                if (!consume_) {
+                if (!context_->consuming()) {
                     throw;
                 }
                 record_failure();
@@ -518,19 +523,17 @@ template <typename Encoding> class TimeSeriesTickReplay {
     }
 
     void discard_child(const TimeSeriesType &type, TickHeader header) {
-        Encoding::discard_child(*reader_, *dispatch_, mode_, queue_dispatch_, type, header);
+        Encoding::discard_child(Encoding::reader(*context_), *dispatch_, mode_, queue_dispatch_, type, header);
     }
 
     void discard_scalar(const ScalarType &type) {
-        Encoding::discard_scalar(*reader_, *dispatch_, mode_, queue_dispatch_, type);
+        Encoding::discard_scalar(Encoding::reader(*context_), *dispatch_, mode_, queue_dispatch_, type);
     }
 
-    item_id_t read_item_id() { return Encoding::read_integer(*reader_); }
+    item_id_t read_item_id() { return Encoding::read_integer(*context_); }
 
-    util::buffer_reader *reader_;
+    typename Encoding::ReadContext *context_;
     const TimeSeriesDispatch<TimeSeriesTickOperations> *dispatch_;
-    allocator *memory_;
-    bool consume_{};
     QueueMode mode_;
     const TimeSeriesDispatch<TimeSeriesQueueOperations> *queue_dispatch_;
     std::exception_ptr failure_;
@@ -603,17 +606,21 @@ template <typename Encoding> class BasicTimeSeriesTickWriter {
     explicit BasicTimeSeriesTickWriter(util::buffer buffer, allocator memory = {})
         : writer_{std::move(buffer)}, memory_{memory} {}
 
-    template <typename Variable, auto... Properties>
+    template <typename Variable, auto... Properties, typename... ContextArguments>
     // Write a change made at `now`. The caller supplies the evaluation time
     // so an older invalidation is not recorded again when another input ticks.
-    bool write(const In<Variable, Properties...> &input, EvaluationTime now) {
+    bool write(const In<Variable, Properties...> &input, EvaluationTime now,
+               ContextArguments &&...context_arguments) {
         const auto &type = input.runtime_type().type();
         const auto &dispatch = TimeSeriesDispatch<TimeSeriesTickOperations>::instance();
 
         try {
             auto writer = ScalarBufferWriteContext{writer_};
-            auto write = details::TimeSeriesTickWrite<Encoding>{writer, memory_, dispatch};
-            if (!write.write(input, now)) {
+            auto context = typename Encoding::WriteContext{
+                writer, memory_, std::forward<ContextArguments>(context_arguments)...};
+            auto write = details::TimeSeriesTickWrite<Encoding>{context, memory_, dispatch};
+            const auto written = write.write(input, now);
+            if (!written) {
                 return false;
             }
         } catch (...) {
@@ -667,8 +674,9 @@ class TimeSeriesTickReader {
 
         auto replay_buffer = reader_.fork();
         try {
+            auto context = NativeTickReadContext{replay_buffer, false};
             auto replay = details::TimeSeriesTickReplay<details::NativeTickEncoding>{
-                replay_buffer, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+                context, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
             replay.apply_erased(*type_, output);
         } catch (...) {
             try {

@@ -609,7 +609,7 @@ class buffer_reader {
         return buffer_reader{*this};
     }
 
-    // Continue from a reader forked from this reader after it has consumed the desired data.
+    // Copy the cursor and retain its current block so this reader can continue there.
     void resume_from(const buffer_reader &reader) {
         block_ = reader.block_;
         position_ = reader.position_;

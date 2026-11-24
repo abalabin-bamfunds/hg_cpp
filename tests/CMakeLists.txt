@@ -249,6 +249,9 @@ add_executable(
     library/buffering_lifecycle_patterns_test.cpp
     library/debounce_test.cpp
     library/dictionary_transform_composition_patterns_test.cpp
+    library/deep_nested_map_removal_patterns_test.cpp
+    library/deep_reduce_pipeline_patterns_test.cpp
+    library/free_bundle_collection_patterns_test.cpp
     library/overload_registration_test.cpp
     library/merge_test.cpp
     library/reference_consumer_test.cpp

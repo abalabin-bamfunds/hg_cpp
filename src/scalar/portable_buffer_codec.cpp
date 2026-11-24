@@ -67,6 +67,7 @@ std::size_t minimum_encoded_size(const ScalarType &type) {
         },
         [&](const HierarchicalScalarType *hierarchical_type) {
             const auto &schema = static_cast<const ResolvedHierarchicalScalarType &>(*hierarchical_type);
+            result = 4;
             for (const auto &field : schema.fields()) {
                 const auto field_size = field.optional ? 1 : minimum_encoded_size(type_cast<ScalarType>(*field.type));
                 result = add_minimum_size(result, field_size);
@@ -96,6 +97,14 @@ class PortableScalarDecoder {
         : memory_{&reader.memory}, codec_{&reader} {}
 
     ScalarValue<> read(const ScalarType &type) {
+        if (type_cast<HierarchicalScalarType>(&type) != nullptr) {
+            const auto &declared = static_cast<const ResolvedHierarchicalScalarType &>(type);
+            const auto &actual = read_hierarchical_schema(declared);
+            const auto &runtime_type = resolve_default_scalar_runtime_type(actual);
+            auto context = DecodeContext{this, &actual};
+            return ScalarValue<>::from_construction(runtime_type, {&context, &construct_hierarchical_value}, *memory_);
+        }
+
         const auto &runtime_type = resolve_default_scalar_runtime_type(type);
         return ScalarValue<>::from_construction(runtime_type, {this, &construct}, *memory_);
     }
@@ -173,11 +182,23 @@ class PortableScalarDecoder {
                 struct_runtime.construct_fields_with(destination, memory, {&context, &construct_field});
             },
             [&](const HierarchicalScalarType *hierarchical_type) {
-                const auto &schema = static_cast<const ResolvedHierarchicalScalarType &>(*hierarchical_type);
-                const auto &hierarchical_runtime = static_cast<const HierarchicalScalarRuntimeType &>(runtime_type);
-                auto context = DecodeContext{this, &schema};
-                hierarchical_runtime.construct_fields_with(destination, memory,
-                                                           {&context, &construct_hierarchical_field});
+                const auto &declared = static_cast<const ResolvedHierarchicalScalarType &>(*hierarchical_type);
+                const auto &actual = read_hierarchical_schema(declared);
+
+                if (&actual == &declared) {
+                    const auto &hierarchical_runtime = static_cast<const HierarchicalScalarRuntimeType &>(runtime_type);
+                    auto context = DecodeContext{this, &actual};
+                    hierarchical_runtime.construct_fields_with(destination, memory,
+                                                               {&context, &construct_hierarchical_field});
+                    return;
+                }
+
+                const auto &actual_runtime = static_cast<const HierarchicalScalarRuntimeType &>(
+                    resolve_default_scalar_runtime_type(actual));
+                auto context = DecodeContext{this, &actual};
+                auto value = ScalarValue<>::from_construction(
+                    actual_runtime, {&context, &construct_hierarchical_value}, memory);
+                runtime_type.construct_from_input(destination, scalar_data(value), memory);
             },
             [&](const ScalarType *) {
                 const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
@@ -225,6 +246,25 @@ class PortableScalarDecoder {
         const ScalarType *type;
     };
 
+    const ResolvedHierarchicalScalarType &read_hierarchical_schema(const ResolvedHierarchicalScalarType &declared) {
+        if (declared.schema().is_local_cpp_type()) {
+            throw std::invalid_argument{"portable serialization does not support local C++ schemas"};
+        }
+        const auto name = codec_->read_scalar<symbol>();
+        if (!name.has_value()) {
+            return declared;
+        }
+
+        const auto *actual = TypeRegistry::instance().find_scalar_schema(name);
+        if (actual == nullptr) {
+            throw std::invalid_argument{"portable hierarchical scalar names an unknown schema"};
+        }
+        if (!actual->derives_from(declared)) {
+            throw std::invalid_argument{"portable hierarchical scalar is incompatible with its declared type"};
+        }
+        return *actual;
+    }
+
     static void construct(void *context, const ScalarRuntimeType &runtime_type, void *destination, allocator &memory) {
         auto &decoder = *static_cast<PortableScalarDecoder *>(context);
         decoder.read_value(runtime_type.type(), runtime_type, destination, memory);
@@ -267,12 +307,21 @@ class PortableScalarDecoder {
         return true;
     }
 
+    static void construct_hierarchical_value(void *context, const ScalarRuntimeType &runtime_type,
+                                             void *destination, allocator &memory) {
+        auto &decode = *static_cast<DecodeContext *>(context);
+        const auto &hierarchical_runtime = static_cast<const HierarchicalScalarRuntimeType &>(runtime_type);
+        hierarchical_runtime.construct_fields_with(destination, memory,
+                                                   {&decode, &construct_hierarchical_field});
+    }
+
     allocator *memory_;
     WireTickReadContext *codec_;
 };
 
 void write_value(Scalar<> value, const ScalarType &type, WireTickWriteContext &writer) {
-    if (&value.concrete_type() != &type) {
+    const auto &concrete_type = value.concrete_type();
+    if (&concrete_type != &type && !type.accepts(concrete_type)) {
         throw std::invalid_argument{"portable scalar value does not match its declared scalar type"};
     }
     value.visit(
@@ -286,7 +335,7 @@ void write_value(Scalar<> value, const ScalarType &type, WireTickWriteContext &w
         [&](const Scalar<bytes> *item) { writer.write_scalar<bytes>(item->value()); },
         [&](const Scalar<symbol> *item) { writer.write_scalar<symbol>(item->value()); },
         [&](const Scalar<List<SCALAR>> *items) {
-            const auto &list_type = static_cast<const ListScalarType &>(items->type());
+            const auto &list_type = static_cast<const ListScalarType &>(type);
             writer.write_integer(checked_size(items->size()));
             for (auto index = std::size_t{}; index < items->size(); ++index) {
                 const auto item = (*items)[index];
@@ -294,14 +343,14 @@ void write_value(Scalar<> value, const ScalarType &type, WireTickWriteContext &w
             }
         },
         [&](const Scalar<Set<SCALAR>> *items) {
-            const auto &set_type = static_cast<const SetScalarType &>(items->type());
+            const auto &set_type = static_cast<const SetScalarType &>(type);
             writer.write_integer(checked_size(items->size()));
             items->for_each([&](Scalar<SCALAR> item) {
                 write_value(Scalar<>::from(item), set_type.item_type(), writer);
             });
         },
         [&](const Scalar<Dict<SCALAR, SCALAR>> *items) {
-            const auto &dict_type = static_cast<const DictScalarType &>(items->type());
+            const auto &dict_type = static_cast<const DictScalarType &>(type);
             writer.write_integer(checked_size(items->size()));
             items->for_each([&](Scalar<SCALAR> key, Scalar<SCALAR> mapped) {
                 write_value(Scalar<>::from(key), dict_type.key_type(), writer);
@@ -309,21 +358,36 @@ void write_value(Scalar<> value, const ScalarType &type, WireTickWriteContext &w
             });
         },
         [&](const Scalar<TUPLE> *items) {
-            const auto &tuple_type = items->type();
+            const auto &tuple_type = static_cast<const TupleScalarType &>(type);
             for (auto index = std::size_t{}; index < items->size(); ++index) {
                 const auto item = (*items)[index];
                 write_value(Scalar<>::from(item), tuple_type.item_type(index), writer);
             }
         },
         [&](const Scalar<STRUCT> *items) {
-            const auto &struct_type = items->type();
+            const auto &struct_type = static_cast<const StructScalarType &>(type);
             for (auto index = std::size_t{}; index < items->field_count(); ++index) {
                 const auto item = (*items)[index];
                 write_value(Scalar<>::from(item), type_cast<ScalarType>(*struct_type.field(index).type), writer);
             }
         },
         [&](const Scalar<HIERARCHICAL> *items) {
-            const auto &schema = items->type();
+            const auto &declared = static_cast<const ResolvedHierarchicalScalarType &>(type);
+            const auto &actual = static_cast<const ResolvedHierarchicalScalarType &>(concrete_type);
+            if (declared.schema().is_local_cpp_type() || actual.schema().is_local_cpp_type()) {
+                throw std::invalid_argument{"portable serialization does not support local C++ schemas"};
+            }
+
+            auto name = util::symbol{};
+            if (&actual != &declared) {
+                name = actual.schema().qualified_name();
+                if (!name.has_value()) {
+                    throw std::invalid_argument{"a derived portable hierarchical scalar requires a qualified name"};
+                }
+            }
+            writer.write_scalar<symbol>(name);
+
+            const auto &schema = actual;
             for (auto index = std::size_t{}; index < items->field_count(); ++index) {
                 const auto &field = schema.field(index);
                 const auto present = items->present(index);

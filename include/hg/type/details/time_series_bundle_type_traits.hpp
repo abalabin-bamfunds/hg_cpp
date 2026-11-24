@@ -49,7 +49,7 @@ const hg::Schema &cpp_bundle_schema(GuaranteeParameter guarantee) {
     });
     return hg::schema(util::symbol{util::unqualified_type_name<Schema<bundle_schema_field>>()},
                       std::type_index{typeid(Schema<schema_identity_field>)}, base, fields, std::move(metadata),
-                      qualified_name, std::move(declared_variables));
+                      qualified_name, std::move(declared_variables), {}, cpp_schema_is_local<Schema>());
 }
 
 template <template <template <typename, auto...> typename> typename Schema, bool HasBase>
