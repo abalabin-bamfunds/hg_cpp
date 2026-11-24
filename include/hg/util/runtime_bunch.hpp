@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <memory_resource>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -105,15 +106,35 @@ class runtime_bunch_blocks {
     [[nodiscard]] void *ensure(size_type position, const runtime_item_layout &layout,
                                std::pmr::memory_resource &memory) {
         const auto [block_index, offset] = locate(position, layout);
-        auto &current = ensure_descriptor(block_index, memory);
-
-        if (current.data == nullptr) {
-            const auto bytes = layout.size * block_capacity(block_index, layout);
-            current.data = static_cast<std::byte *>(memory.allocate(bytes, layout.alignment()));
-            ++allocated_blocks_;
-        }
+        const auto capacity = block_capacity(block_index, layout);
+        auto &current = ensure_block(block_index, capacity, layout, memory);
 
         return current.data + offset * layout.size;
+    }
+
+    template <typename Constructor>
+    void append_block_with(size_type position, size_type count, const runtime_item_layout &layout,
+                           std::pmr::memory_resource &memory, size_type &completed, Constructor &&construct) {
+        assert(count != 0);
+        const auto [block_index, offset] = locate(position, layout);
+        const auto capacity = block_capacity(block_index, layout);
+        const auto block_count = std::min(count, capacity - offset);
+        auto &current = ensure_block(block_index, capacity, layout, memory);
+
+        auto record_constructed = scope_exit{[&]() noexcept {
+            current.constructed += completed;
+            if (current.constructed == 0) {
+                release_block(block_index, layout, memory);
+            }
+        }};
+
+        const auto item_size = layout.size;
+        auto *item = current.data + offset * item_size;
+        while (completed != block_count) {
+            std::invoke(construct, static_cast<std::size_t>(position) + completed, item);
+            ++completed;
+            item += item_size;
+        }
     }
 
     void added(size_type position, const runtime_item_layout &layout) noexcept {
@@ -208,6 +229,16 @@ class runtime_bunch_blocks {
         return block_index == 0 ? first_ : additional_[block_index - 1];
     }
 
+    [[nodiscard]] block &ensure_block(size_type block_index, size_type capacity, const runtime_item_layout &layout,
+                                      std::pmr::memory_resource &memory) {
+        auto &current = ensure_descriptor(block_index, memory);
+        if (current.data == nullptr) {
+            current.data = static_cast<std::byte *>(memory.allocate(layout.size * capacity, layout.alignment()));
+            ++allocated_blocks_;
+        }
+        return current;
+    }
+
     [[nodiscard]] block &ensure_descriptor(size_type block_index, std::pmr::memory_resource &memory) {
         if (block_index == 0) {
             return first_;
@@ -275,6 +306,7 @@ static_assert(byte_copy_initializable<runtime_bunch_blocks>);
 class runtime_contiguous_bunch {
   public:
     using size_type = std::uint32_t;
+    using storage_block = ::hg::util::storage_block;
     static constexpr bool supports_byte_copy_initialization = true;
 
     template <typename Constructor>
@@ -288,6 +320,26 @@ class runtime_contiguous_bunch {
         blocks_.added(size_, layout);
         ++size_;
         return item;
+    }
+
+    // Appends a known number of items by filling one block range at a time. If construction throws, the completed
+    // prefix remains live and can be released or extended through this bunch.
+    template <typename Constructor>
+    void append_items_with(std::size_t count, const runtime_item_layout &layout, std::pmr::memory_resource &memory,
+                           Constructor &&construct) {
+        if (count > std::numeric_limits<size_type>::max() - size_) {
+            throw std::length_error{"runtime contiguous bunch item count exceeds the supported limit"};
+        }
+
+        auto remaining = static_cast<size_type>(count);
+        while (remaining != 0) {
+            auto completed = size_type{};
+            {
+                auto commit_size = scope_exit{[&]() noexcept { size_ += completed; }};
+                blocks_.append_block_with(size_, remaining, layout, memory, completed, construct);
+            }
+            remaining -= completed;
+        }
     }
 
     template <typename Destructor>
@@ -323,6 +375,10 @@ class runtime_contiguous_bunch {
     const void *get(size_type position, const runtime_item_layout &layout) const noexcept {
         assert(position < size_);
         return blocks_.get(position, layout);
+    }
+
+    storage_block block_containing(size_type position, const runtime_item_layout &layout) const noexcept {
+        return blocks_.block_containing(position, layout);
     }
 
     size_type size() const noexcept { return size_; }

@@ -9,6 +9,8 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -119,4 +121,127 @@ TEST_CASE("a generic scalar list exposes its declared comparison operations",
     CHECK(left == second);
     CHECK(second == left);
     CHECK(left.hash() == right.hash());
+}
+
+namespace scalar_list_equality_test {
+
+struct Item {
+    hg::i64 value;
+    static inline auto equality_calls = std::size_t{};
+};
+
+using Scalar = hg::Opaque<Item>;
+
+} // namespace scalar_list_equality_test
+
+namespace hg {
+
+template <> struct scalar_storage_traits<scalar_list_equality_test::Scalar> {
+    using stored_type = scalar_list_equality_test::Item;
+    using value_type = const stored_type &;
+
+    static constexpr bool supports_equality = true;
+    static constexpr bool supports_hash = false;
+    static constexpr bool supports_alternative_layouts = false;
+    static constexpr bool uses_shared_handle = false;
+    static constexpr bool uses_variable_memory = false;
+    static constexpr bool requires_finalization = false;
+    static constexpr bool assign_uses_memory_resource = false;
+
+    static value_type read(const stored_type &value) noexcept { return value; }
+    static bool equals(value_type left, value_type right) noexcept {
+        ++stored_type::equality_calls;
+        return left.value == right.value;
+    }
+    static void construct(stored_type *destination, value_type value, allocator &) {
+        std::construct_at(destination, value);
+    }
+    static void copy_construct(stored_type *destination, const stored_type &source, allocator &) {
+        std::construct_at(destination, source);
+    }
+    static void destroy(stored_type *value, allocator &) noexcept { std::destroy_at(value); }
+};
+
+} // namespace hg
+
+TEST_CASE("same-runtime scalar list equality preserves custom item equality",
+          "[value][scalar][list][scalar:list][scalar:opaque][feature:scalar-collection]") {
+    using Item = scalar_list_equality_test::Item;
+    using ItemScalar = scalar_list_equality_test::Scalar;
+
+    const auto items = std::array{Item{1}, Item{2}, Item{3}};
+    const auto left = ScalarValue<List<ItemScalar>>{items};
+    const auto right = ScalarValue<List<ItemScalar>>{items};
+    REQUIRE(&left.runtime_type() == &right.runtime_type());
+
+    Item::equality_calls = 0;
+    CHECK(left.view().equals(right.view()));
+    CHECK(Item::equality_calls == items.size());
+}
+
+TEST_CASE("scalar list equality supports alternate runtime representations",
+          "[value][scalar][list][scalar:list][feature:scalar-collection]") {
+    const auto source = ScalarValue<List<i64>>{std::array<i64, 3>{3, 5, 8}};
+    const auto &composed_runtime = details::resolve_composed_list_scalar_runtime_type(cpp_scalar_type<List<i64>>());
+    REQUIRE(&source.runtime_type() != &composed_runtime);
+    const auto make_composed = [&](const ScalarValue<List<i64>> &value) {
+        auto source_data = details::scalar_data(value);
+        return ScalarValue<>::from_construction(
+            composed_runtime,
+            {std::addressof(source_data),
+             [](void *context, const ScalarRuntimeType &runtime_type, void *destination, allocator &memory) {
+                 runtime_type.construct_from_input(destination, *static_cast<const ScalarData *>(context), memory);
+             }});
+    };
+
+    const auto different = ScalarValue<List<i64>>{std::array<i64, 3>{3, 5, 9}};
+    const auto composed = make_composed(source);
+    const auto different_composed = make_composed(different);
+    CHECK(source.view().equals(composed.view()));
+    CHECK(composed.view().equals(source.view()));
+    CHECK_FALSE(source.view().equals(different.view()));
+    CHECK_FALSE(source.view().equals(different_composed.view()));
+    CHECK_FALSE(different_composed.view().equals(source.view()));
+}
+
+TEST_CASE("same-runtime scalar list equality handles empty, unequal-length and edge differences",
+          "[value][scalar][list][scalar:list][feature:scalar-collection]") {
+    const auto empty = ScalarValue<List<i64>>{std::vector<i64>{}};
+    const auto other_empty = ScalarValue<List<i64>>{std::vector<i64>{}};
+    const auto single = ScalarValue<List<i64>>{std::array<i64, 1>{3}};
+    const auto values = ScalarValue<List<i64>>{std::array<i64, 3>{3, 5, 8}};
+    const auto first_difference = ScalarValue<List<i64>>{std::array<i64, 3>{4, 5, 8}};
+    const auto last_difference = ScalarValue<List<i64>>{std::array<i64, 3>{3, 5, 9}};
+
+    CHECK(empty.view().equals(other_empty.view()));
+    CHECK_FALSE(empty.view().equals(single.view()));
+    CHECK_FALSE(single.view().equals(empty.view()));
+    CHECK_FALSE(values.view().equals(first_difference.view()));
+    CHECK_FALSE(values.view().equals(last_difference.view()));
+}
+
+TEST_CASE("same-runtime scalar list equality compares equal and late-different multi-block lists",
+          "[value][scalar][list][scalar:list][feature:scalar-collection][storage:variable]") {
+    for (const auto count : {std::size_t{128}, std::size_t{1024}}) {
+        auto items = std::vector<i64>(count);
+        for (auto index = std::size_t{}; index < count; ++index) {
+            items[index] = static_cast<i64>(index * 3 + 1);
+        }
+        auto different_items = items;
+        different_items.back() += 1;
+
+        const auto left = ScalarValue<List<i64>>{items};
+        const auto equal = ScalarValue<List<i64>>{items};
+        const auto different = ScalarValue<List<i64>>{different_items};
+
+        CHECK(left.view().equals(equal.view()));
+        CHECK_FALSE(left.view().equals(different.view()));
+    }
+}
+
+TEST_CASE("same-storage scalar list equality still evaluates NaN items",
+          "[value][scalar][list][scalar:list][scalar:floating-point][feature:scalar-collection]") {
+    const auto value = ScalarValue<List<double>>{std::array{std::numeric_limits<double>::quiet_NaN()}};
+
+    CHECK_FALSE(value.view().equals(value.view()));
 }

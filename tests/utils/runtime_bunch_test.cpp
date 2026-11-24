@@ -23,8 +23,19 @@ struct alignas(32) item {
     std::byte padding[24];
 };
 
+struct tracked_item {
+    explicit tracked_item(std::uint64_t value) : value{value} { ++live; }
+    tracked_item(const tracked_item &) = delete;
+    tracked_item &operator=(const tracked_item &) = delete;
+    ~tracked_item() { --live; }
+
+    std::uint64_t value;
+    static inline auto live = std::size_t{};
+};
+
 constexpr auto item_layout = util::runtime_item_layout{sizeof(item), alignof(item)};
 constexpr auto byte_layout = util::runtime_item_layout{sizeof(std::byte), alignof(std::byte)};
+constexpr auto tracked_item_layout = util::runtime_item_layout{sizeof(tracked_item), alignof(tracked_item)};
 
 } // namespace
 
@@ -87,6 +98,106 @@ TEST_CASE("a runtime contiguous bunch releases and reuses trivial storage",
                        [](void *storage) noexcept { std::destroy_at(static_cast<item *>(storage)); });
     CHECK(bunch.empty());
     CHECK(bunch.allocated_block_count() == 0);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("a runtime contiguous bunch tracks bulk construction after failure and can be reused",
+          "[util][bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto bunch = util::runtime_contiguous_bunch{};
+    const auto release_items = [&] {
+        bunch.release_with(tracked_item_layout, memory,
+                           [](void *storage) noexcept { std::destroy_at(static_cast<tracked_item *>(storage)); });
+        CHECK(tracked_item::live == 0);
+        CHECK(memory.allocations() == 0);
+    };
+    const auto check_failure = [&](std::size_t failure_index, std::size_t expected_size,
+                                   std::uint32_t expected_blocks) {
+        const auto construct = [failure_index](std::size_t index, void *storage) {
+            if (index == failure_index) {
+                throw std::runtime_error{"bulk item construction failed"};
+            }
+            std::construct_at(static_cast<tracked_item *>(storage), index);
+        };
+
+        CHECK_THROWS_AS(bunch.append_items_with(40, tracked_item_layout, memory, construct), std::runtime_error);
+        CHECK(bunch.size() == expected_size);
+        CHECK(bunch.allocated_block_count() == expected_blocks);
+        CHECK(tracked_item::live == expected_size);
+        release_items();
+    };
+
+    auto constructor_called = false;
+    bunch.append_items_with(0, tracked_item_layout, memory, [&](std::size_t, void *) { constructor_called = true; });
+    CHECK_FALSE(constructor_called);
+    CHECK(bunch.empty());
+    CHECK(memory.allocations() == 0);
+
+    bunch.emplace_back_with(tracked_item_layout, memory, [](void *storage) {
+        std::construct_at(static_cast<tracked_item *>(storage), 1000);
+    });
+    CHECK_THROWS_AS(bunch.append_items_with(2, tracked_item_layout, memory,
+                                            [](std::size_t, void *) {
+                                                throw std::runtime_error{"bulk item construction failed"};
+                                            }),
+                    std::runtime_error);
+    CHECK(bunch.size() == 1);
+    CHECK(bunch.allocated_block_count() == 1);
+    CHECK(tracked_item::live == 1);
+    release_items();
+
+    check_failure(0, 0, 0);
+    check_failure(8, 8, 1);
+    check_failure(20, 20, 2);
+    check_failure(24, 24, 2);
+
+    const auto construct_until_failure = [](std::size_t index, void *storage) {
+        if (index == 20) {
+            throw std::runtime_error{"bulk item construction failed"};
+        }
+        std::construct_at(static_cast<tracked_item *>(storage), index);
+    };
+    CHECK_THROWS_AS(
+        bunch.append_items_with(40, tracked_item_layout, memory, construct_until_failure), std::runtime_error);
+    REQUIRE(bunch.size() == 20);
+    bunch.append_items_with(5, tracked_item_layout, memory, [](std::size_t index, void *storage) {
+        std::construct_at(static_cast<tracked_item *>(storage), index + 100);
+    });
+    REQUIRE(bunch.size() == 25);
+    CHECK(static_cast<const tracked_item *>(bunch.get(7, tracked_item_layout))->value == 7);
+    CHECK(static_cast<const tracked_item *>(bunch.get(8, tracked_item_layout))->value == 8);
+    CHECK(static_cast<const tracked_item *>(bunch.get(19, tracked_item_layout))->value == 19);
+    CHECK(static_cast<const tracked_item *>(bunch.get(24, tracked_item_layout))->value == 124);
+    release_items();
+
+    bunch.append_items_with(40, tracked_item_layout, memory, [](std::size_t index, void *storage) {
+        std::construct_at(static_cast<tracked_item *>(storage), index + 100);
+    });
+    REQUIRE(bunch.size() == 40);
+    CHECK(bunch.allocated_block_count() == 3);
+    CHECK(static_cast<const tracked_item *>(bunch.get(0, tracked_item_layout))->value == 100);
+    CHECK(static_cast<const tracked_item *>(bunch.get(39, tracked_item_layout))->value == 139);
+
+    release_items();
+}
+
+TEST_CASE("a runtime contiguous bunch appends across the capped block boundary", "[util][bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto bunch = util::runtime_contiguous_bunch{};
+    const auto count = static_cast<std::size_t>(byte_layout.first_capped_position) + 2;
+
+    bunch.append_items_with(count, byte_layout, memory, [](std::size_t index, void *storage) {
+        std::construct_at(static_cast<std::byte *>(storage), std::byte{static_cast<unsigned char>(index)});
+    });
+
+    REQUIRE(bunch.size() == count);
+    CHECK(bunch.allocated_block_count() == byte_layout.growth_levels + 1);
+    CHECK(*static_cast<const std::byte *>(bunch.get(byte_layout.first_capped_position - 1, byte_layout)) ==
+          std::byte{static_cast<unsigned char>(byte_layout.first_capped_position - 1)});
+    CHECK(*static_cast<const std::byte *>(bunch.get(byte_layout.first_capped_position, byte_layout)) ==
+          std::byte{static_cast<unsigned char>(byte_layout.first_capped_position)});
+
+    bunch.release_without_destruction(byte_layout, memory);
     CHECK(memory.allocations() == 0);
 }
 

@@ -1,3 +1,5 @@
+import pytest
+
 import hgraph as hg
 from hgraph._hg_test_extension import (
     copy_release_python_dict_without_gil,
@@ -54,6 +56,68 @@ def test_scalar_collection_reads_reuse_python_materialization_for_live_storage()
     assert hg.run_graph(set_graph, [frozenset({1, 2})]) == [2]
     assert hg.run_graph(dictionary_graph, [{1: 2}]) == [1]
     assert hg.run_graph(tuple_graph, [(1, 2)]) == [2]
+
+
+def test_python_scalar_list_converts_primitive_items_during_construction():
+    values = []
+
+    class Number:
+        def __init__(self, value: float, replace_self: bool = False):
+            self.value = value
+            self.replace_self = replace_self
+
+        def __float__(self):
+            if self.replace_self:
+                values[0] = None
+            return self.value
+
+    values.extend([Number(3.5, replace_self=True), Number(4.5)])
+
+    @hg.node
+    def total(items: tuple[float, ...]) -> float:
+        return sum(items)
+
+    @hg.graph
+    def graph() -> hg.TS[float]:
+        return total(values)
+
+    assert hg.run_graph(graph) == [8.0]
+    assert values[0] is None
+
+
+def test_python_scalar_list_primitive_conversion_preserves_errors():
+    @hg.node
+    def item_count(items: tuple[float, ...]) -> int:
+        return len(items)
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return item_count([1.0, object()])
+
+    with pytest.raises(ValueError, match=r"cannot convert Python value to scalar type List<double>"):
+        hg.run_graph(graph)
+
+
+def test_python_scalar_list_preserves_sequence_errors_after_reentrant_mutation():
+    values = []
+
+    class Number:
+        def __float__(self):
+            values.pop()
+            return 1.0
+
+    values.extend([Number(), 2.0])
+
+    @hg.node
+    def item_count(items: tuple[float, ...]) -> int:
+        return len(items)
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return item_count(values)
+
+    with pytest.raises(IndexError):
+        hg.run_graph(graph)
 
 
 def test_cached_python_dictionary_can_be_released_without_gil():

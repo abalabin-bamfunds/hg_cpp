@@ -589,6 +589,7 @@ int run(const Arguments &arguments) {
     } else {
         measure_cycles.template operator()<false>();
     }
+    const auto before_stop_rss = current_rss();
     const auto process_peak_rss = peak_rss();
 
     benchmark_control.measuring = false;
@@ -621,6 +622,8 @@ int run(const Arguments &arguments) {
                                              child_restoration_cleanup.total + broadcast.total;
     const auto validation_passed = benchmark_control.actual == workload.expected;
     const auto rss_delta = static_cast<std::int64_t>(populated_rss) - static_cast<std::int64_t>(empty_started_rss);
+    const auto graph_rss_delta =
+        static_cast<std::int64_t>(before_stop_rss) - static_cast<std::int64_t>(baseline_rss);
     const auto reported_peak_rss = std::max({process_peak_rss, baseline_rss, after_graph_construction_rss,
                                              empty_started_rss, populated_rss, after_stop_rss});
     const auto bytes_per_inner_graph =
@@ -676,7 +679,10 @@ int run(const Arguments &arguments) {
     std::cout << "  \"memory\": {\"baseline_rss_bytes\": " << baseline_rss
               << ", \"after_wiring_rss_bytes\": " << after_graph_construction_rss
               << ", \"empty_runtime_rss_bytes\": " << empty_started_rss
-              << ", \"populated_rss_bytes\": " << populated_rss << ", \"peak_rss_bytes\": " << reported_peak_rss
+              << ", \"populated_rss_bytes\": " << populated_rss
+              << ", \"before_stop_rss_bytes\": " << before_stop_rss
+              << ", \"graph_rss_delta_bytes\": " << graph_rss_delta
+              << ", \"peak_rss_bytes\": " << reported_peak_rss
               << ", \"after_stop_rss_bytes\": " << after_stop_rss << ", \"populated_rss_delta_bytes\": " << rss_delta
               << ", \"bytes_per_active_inner_graph\": " << bytes_per_inner_graph << "}\n";
     std::cout << "}\n";

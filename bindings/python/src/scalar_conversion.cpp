@@ -49,7 +49,7 @@ namespace {
 
 using details::SharedStorageFinalReleaseHook;
 using details::SharedStorageView;
-using PythonSchemaFieldConstructor = void (*)(nanobind::handle, const ScalarRuntimeType &, void *, allocator &,
+using PythonDirectScalarConstructor = void (*)(nanobind::handle, const ScalarRuntimeType &, void *, allocator &,
                                                const PythonScalarConversions &);
 
 struct BytesExporter {
@@ -600,9 +600,8 @@ symbol read_python_symbol(nanobind::handle value, const PythonScalarConversions 
 }
 
 template <typename T, T (*read)(nanobind::handle, const PythonScalarConversions &)>
-void construct_python_schema_field(nanobind::handle value, const ScalarRuntimeType &runtime_type,
-                                   void *destination, allocator &memory,
-                                   const PythonScalarConversions &conversions) {
+void construct_python_scalar(nanobind::handle value, const ScalarRuntimeType &runtime_type,
+                             void *destination, allocator &memory, const PythonScalarConversions &conversions) {
     const auto converted = read(value, conversions);
     runtime_type.construct_from_value(destination, &converted, memory);
 }
@@ -643,27 +642,27 @@ ScalarValue<> from_python_string(nanobind::handle value, allocator &, const Pyth
     return result;
 }
 
-PythonSchemaFieldConstructor schema_field_constructor(PythonToScalar conversion) noexcept {
+PythonDirectScalarConstructor direct_python_scalar_constructor(PythonToScalar conversion) noexcept {
     if (conversion == &from_python_primitive<bool, &read_python_bool>) {
-        return &construct_python_schema_field<bool, &read_python_bool>;
+        return &construct_python_scalar<bool, &read_python_bool>;
     }
     if (conversion == &from_python_primitive<byte, &read_python_byte>) {
-        return &construct_python_schema_field<byte, &read_python_byte>;
+        return &construct_python_scalar<byte, &read_python_byte>;
     }
     if (conversion == &from_python_primitive<i64, &read_python_i64>) {
-        return &construct_python_schema_field<i64, &read_python_i64>;
+        return &construct_python_scalar<i64, &read_python_i64>;
     }
     if (conversion == &from_python_primitive<double, &read_python_double>) {
-        return &construct_python_schema_field<double, &read_python_double>;
+        return &construct_python_scalar<double, &read_python_double>;
     }
     if (conversion == &from_python_primitive<date_time_t, &read_python_date_time>) {
-        return &construct_python_schema_field<date_time_t, &read_python_date_time>;
+        return &construct_python_scalar<date_time_t, &read_python_date_time>;
     }
     if (conversion == &from_python_primitive<timedelta_t, &read_python_timedelta>) {
-        return &construct_python_schema_field<timedelta_t, &read_python_timedelta>;
+        return &construct_python_scalar<timedelta_t, &read_python_timedelta>;
     }
     if (conversion == &from_python_primitive<symbol, &read_python_symbol>) {
-        return &construct_python_schema_field<symbol, &read_python_symbol>;
+        return &construct_python_scalar<symbol, &read_python_symbol>;
     }
     return nullptr;
 }
@@ -725,11 +724,13 @@ ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle valu
         nanobind::raise_python_error();
     }
 
+    const auto item_constructor = direct_python_scalar_constructor(conversions.from_python_handler(type.item_type()));
     struct Construction {
         nanobind::handle value;
         const PythonScalarConversions *conversions;
+        PythonDirectScalarConstructor item_constructor;
         std::size_t size;
-    } construction{value, &conversions, static_cast<std::size_t>(size)};
+    } construction{value, &conversions, item_constructor, static_cast<std::size_t>(size)};
     const auto construct = [](void *context, const ScalarRuntimeType &runtime_type, void *destination,
                               allocator &memory) {
         auto &input = *static_cast<Construction *>(context);
@@ -742,6 +743,10 @@ ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle valu
                 PySequence_GetItem(input.value.ptr(), static_cast<Py_ssize_t>(index)));
             if (!item) {
                 nanobind::raise_python_error();
+            }
+            if (input.item_constructor != nullptr) {
+                input.item_constructor(item, item_runtime, item_destination, item_memory, *input.conversions);
+                return true;
             }
             auto converted = input.conversions->from_python(item_runtime.type(), item, item_memory);
             details::scalar_data(converted).copy_construct(item_destination, item_runtime, item_memory);
@@ -912,7 +917,7 @@ struct PythonSchemaField {
     const ScalarType *type;
     bool optional;
     PythonToScalar conversion;
-    PythonSchemaFieldConstructor construct;
+    PythonDirectScalarConstructor construct;
 };
 
 struct PythonSchemaMetadata {
@@ -1285,7 +1290,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
             const auto name = field.name.text();
             auto python_name = nanobind::str{name.data(), name.size()};
             fields.push_back(PythonSchemaField{Object{python_name}, name, field_type, field.optional, conversion,
-                                               schema_field_constructor(conversion)});
+                                               direct_python_scalar_constructor(conversion)});
         }
         return python_schema_fields.emplace(&schema, PythonSchemaMetadata{std::move(fields)}).first->second;
     }

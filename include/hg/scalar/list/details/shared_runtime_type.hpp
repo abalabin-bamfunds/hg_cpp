@@ -113,11 +113,10 @@ class SharedListRuntimeType : public ScalarListRuntimeType {
 
         const auto &layout = std::invoke(layout_supplier);
         auto &&construct_item = constructor;
-        for (auto index = std::size_t{}; index < count; ++index) {
-            stored->items.items.emplace_back_with(layout, storage_memory.memory_resource(), [&](void *item) {
+        stored->items.items.append_items_with(
+            count, layout, storage_memory.memory_resource(), [&](std::size_t index, void *item) {
                 std::invoke(construct_item, index, item, storage_memory);
             });
-        }
 
         store(destination, stored);
         release_storage.release();

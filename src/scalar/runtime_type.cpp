@@ -466,7 +466,7 @@ void SharedListRuntimeType::construct_initial_value(void *destination) const noe
 void SharedListRuntimeType::construct_items_with(void *destination, allocator &memory, std::size_t count,
                                                  ScalarFieldConstruction construction) const {
     construct_items_with_layout(destination, memory, count, [this]() -> const auto & { return item_layout(); },
-                                [&](std::size_t index, void *item, allocator &item_memory) {
+                                [this, construction](std::size_t index, void *item, allocator &item_memory) {
                                     if (!construction.construct(construction.context, index, item_runtime_type(), item,
                                                                 item_memory)) {
                                         throw std::invalid_argument{"list scalar item was not supplied"};
@@ -558,8 +558,42 @@ bool SharedListRuntimeType::equals(ScalarDataMode mode, std::uintptr_t data, con
         return false;
     }
     const auto *left = storage(mode, data);
-    const auto &right_runtime = static_cast<const ScalarListRuntimeType &>(other.runtime_type());
     const auto count = left == nullptr ? std::size_t{} : left->items.items.size();
+
+    if (&other.runtime_type() == this) {
+        const auto *right = storage(other);
+        const auto right_count = right == nullptr ? std::size_t{} : right->items.items.size();
+        if (count != right_count) {
+            return false;
+        }
+
+        const auto &item_runtime = item_runtime_type();
+        const auto &layout = item_layout();
+        const auto item_size = layout.size;
+        auto index = std::uint64_t{};
+        const auto item_count = static_cast<std::uint64_t>(count);
+        while (index < item_count) {
+            const auto left_block = left->items.items.block_containing(static_cast<std::uint32_t>(index),
+                                                                       layout);
+            const auto right_block = right->items.items.block_containing(static_cast<std::uint32_t>(index),
+                                                                         layout);
+            auto *left_item = static_cast<const std::byte *>(left_block.data);
+            auto *right_item = static_cast<const std::byte *>(right_block.data);
+            const auto block_end = std::min(item_count, left_block.end);
+
+            while (index < block_end) {
+                if (!item_runtime.equals(left_item, item_runtime.borrow(right_item))) {
+                    return false;
+                }
+                left_item += item_size;
+                right_item += item_size;
+                ++index;
+            }
+        }
+        return true;
+    }
+
+    const auto &right_runtime = static_cast<const ScalarListRuntimeType &>(other.runtime_type());
     if (count != right_runtime.item_count(other.data())) {
         return false;
     }
