@@ -3,12 +3,15 @@
 #include <hg/scalar/mutable_collection.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/set/type.hpp>
+#include <hg/scalar/tuple/scalar.hpp>
 #include <hg/scalar/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <concepts>
 #include <cstdint>
+#include <ranges>
+#include <utility>
 
 using namespace hg;
 
@@ -27,6 +30,12 @@ template <typename T>
 concept HasArrowOperator = requires(const T &value) { value.operator->(); };
 
 using KEY = ScalarVariable<"KEY", EqualityComparable, Hashable>;
+
+template <template <typename, auto...> typename Field> struct Record {
+    Field<i64> value;
+};
+
+using RecordBundle = Bundle<Record>;
 
 } // namespace
 
@@ -63,9 +72,23 @@ TEST_CASE("scalar type interfaces expose only supported operations",
           "[value][scalar][capability][feature:scalar-api]") {
     STATIC_CHECK_FALSE(HashableScalarHandle<Scalar<Opaque<int>>>);
     STATIC_CHECK_FALSE(EqualityComparableScalarHandle<Scalar<Opaque<int>>>);
-    STATIC_CHECK_FALSE(HasValueMember<Scalar<List<i64>>>);
-    STATIC_CHECK_FALSE(HasValueMember<Scalar<Set<i64>>>);
-    STATIC_CHECK_FALSE((HasValueMember<Scalar<Dict<i64, i64>>>));
+    STATIC_CHECK(HasValueMember<Scalar<List<i64>>>);
+    STATIC_CHECK((std::same_as<decltype(std::declval<const Scalar<List<i64>> &>().value()), List<i64>>));
+    STATIC_CHECK_FALSE(HasValueMember<Scalar<List<SCALAR>>>);
+    STATIC_CHECK(HasValueMember<Scalar<Set<i64>>>);
+    STATIC_CHECK((std::same_as<decltype(std::declval<const Scalar<Set<i64>> &>().value()), Set<i64>>));
+    STATIC_CHECK_FALSE(HasValueMember<Scalar<Set<SCALAR>>>);
+    STATIC_CHECK(HasValueMember<Scalar<Dict<i64, i64>>>);
+    STATIC_CHECK((std::same_as<decltype(std::declval<const Scalar<Dict<i64, i64>> &>().value()), Dict<i64, i64>>));
+    STATIC_CHECK_FALSE((HasValueMember<Scalar<Dict<SCALAR, SCALAR>>>));
+    STATIC_CHECK(HasValueMember<Scalar<Tuple<i64, i64>>>);
+    STATIC_CHECK_FALSE(HasValueMember<Scalar<Tuple<i64, SCALAR>>>);
+    STATIC_CHECK(HasValueMember<Scalar<RecordBundle>>);
+    STATIC_CHECK_FALSE(HasValueMember<Scalar<Bundle<SCHEMA>>>);
+    STATIC_CHECK((std::ranges::input_range<Set<i64>>));
+    STATIC_CHECK((std::ranges::input_range<const Set<i64>>));
+    STATIC_CHECK((std::ranges::input_range<Dict<i64, i64>>));
+    STATIC_CHECK((std::ranges::input_range<const Dict<i64, i64>>));
     STATIC_CHECK_FALSE(HasArrowOperator<Scalar<SCALAR>>);
     STATIC_CHECK_FALSE(HasArrowOperator<Scalar<List<i64>>>);
     STATIC_CHECK_FALSE(HasArrowOperator<Scalar<Set<i64>>>);

@@ -219,7 +219,8 @@ class Out<TS<T, Properties...>> {
     }
 
     template <std::ranges::input_range Range>
-        requires(is_list_v<T> || is_set_v<T> || is_dict_v<T>)
+        requires((is_list_v<T> || is_set_v<T> || is_dict_v<T>) &&
+                 !std::same_as<std::remove_cvref_t<Range>, std::remove_cvref_t<value_type>>)
     void set(Range &&values) const {
         auto *range = std::addressof(values);
         using RangePointer = decltype(range);

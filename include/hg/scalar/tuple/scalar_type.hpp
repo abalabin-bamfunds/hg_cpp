@@ -81,7 +81,8 @@ template <typename... Items> struct scalar_type_traits<Tuple<Items...>> {
 template <typename... Items> struct scalar_declaration_traits<Tuple<Items...>> {
     static constexpr bool generic = (scalar_declaration_traits<Items>::generic || ...);
     static constexpr bool is_collection = false;
-    static constexpr bool supports_implicit_argument = false;
+    static constexpr bool supports_implicit_argument =
+        (scalar_declaration_traits<Items>::supports_implicit_argument && ...);
     static constexpr bool supports_time_series = (scalar_declaration_traits<Items>::supports_time_series && ...);
 };
 

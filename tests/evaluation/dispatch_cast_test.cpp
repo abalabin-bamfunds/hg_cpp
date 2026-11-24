@@ -101,8 +101,7 @@ TEST_CASE("dispatch casts work inside nested switch cases",
     const auto publish = node([](i64, Scalar<Bundle<DispatchDerived>> value,
                                  Out<TS<Bundle<DispatchBase>>> output) { output.set(value); });
     const auto read_derived = node([](In<TS<Bundle<DispatchDerived>>> input) {
-        const auto derived = scalar_cast<Bundle<DispatchDerived>>(input.value());
-        return scalar_cast<i64>(derived[1]).value();
+        return scalar_cast<i64>(input.value()[1]).value();
     });
 
     const auto leaf = graph("name"_n = "dispatch_cast_leaf", [&](wp<TS<Bundle<DispatchBase>>> input) {
@@ -133,8 +132,7 @@ TEST_CASE("a narrowed reference cast can feed a value input",
     const auto reference_pass = node([](In<REF<TS<Bundle<DispatchBase>>>> input,
                                         Out<REF<TS<Bundle<DispatchBase>>>> output) { output.copy(input); });
     const auto read_derived = node([](In<TS<Bundle<DispatchDerived>>> input) {
-        const auto derived = scalar_cast<Bundle<DispatchDerived>>(input.value());
-        return scalar_cast<i64>(derived[1]).value();
+        return scalar_cast<i64>(input.value()[1]).value();
     });
     const auto tested = [&](wp<TS<i64>> trigger) {
         const auto source = publish(trigger, value);
@@ -172,8 +170,7 @@ TEST_CASE("a widened dispatch branch can advertise the switch output type",
         return details::dispatch_cast(input, target_type).as<REF<TS<Bundle<DispatchBase>>>>();
     });
     const auto read_base = node([](In<TS<Bundle<DispatchBase>>> input) {
-        const auto base = scalar_cast<Bundle<DispatchBase>>(input.value());
-        return scalar_cast<symbol>(base[0]).value().text() == "item";
+        return scalar_cast<symbol>(input.value()[0]).value().text() == "item";
     });
     const auto tested = [&](wp<TS<i64>> trigger, wp<TS<i64>> selector) {
         const auto source = publish_derived(trigger, value);

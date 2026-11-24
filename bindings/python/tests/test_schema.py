@@ -1,8 +1,226 @@
-from typing import Optional
+from typing import Generic, Optional, TypeVar
 
 import pytest
 
 import hgraph as hg
+
+
+def test_generic_schema_bundle_and_tsb_use_the_same_cached_specialization():
+    @hg.schema
+    class Box[VALUE]:
+        value: VALUE
+        entries: tuple[VALUE, ...]
+
+    box_type = Box[int]
+    assert box_type is Box[int]
+    assert box_type is Box[hg._native_type(int)]
+    assert box_type.__qualname__ == f"{Box.__qualname__}<i64>"
+    assert box_type._native_schema.qualified_name == f"{Box.__module__}.{Box.__qualname__}<i64>"
+
+    box = box_type(value=3, entries=(5, 7))
+
+    @hg.source_node
+    def scalar_source() -> hg.TS[hg.Bundle[Box[int]]]:
+        return box
+
+    @hg.compute_node
+    def read_scalar(value: hg.TS[hg.Bundle[Box[int]]]) -> hg.TS[int]:
+        observed = value.value
+        assert type(observed) is box_type
+        return observed.value + sum(observed.entries)
+
+    @hg.graph
+    def scalar_graph() -> hg.TS[int]:
+        return read_scalar(scalar_source())
+
+    assert hg.run_graph(scalar_graph) == [15]
+
+    @hg.compute_node
+    def make_bundle(value: hg.TS[int]) -> hg.TSB[Box[int]]:
+        return {"value": value.value, "entries": (value.value + 1,)}
+
+    @hg.compute_node
+    def read_bundle(value: hg.TSB[Box[int]]) -> hg.TS[int]:
+        return value.value.value + value.entries.value[0]
+
+    @hg.graph
+    def bundle_graph(value: hg.TS[int]) -> hg.TS[int]:
+        return read_bundle(make_bundle(value))
+
+    assert hg.run_graph(bundle_graph, [4]) == [9]
+
+    VALUE = TypeVar("VALUE")
+
+    @hg.graph
+    def generic_identity(value: hg.TSB[Box[VALUE]]) -> hg.TSB[Box[VALUE]]:
+        return value
+
+    @hg.graph
+    def inferred_graph(value: hg.TS[int]) -> hg.TS[int]:
+        return read_bundle(generic_identity(make_bundle(value)))
+
+    assert hg.run_graph(inferred_graph, [6]) == [13]
+
+
+def test_generic_schema_supports_typing_generic_and_nested_parameterized_bases():
+    LEGACY_VALUE = TypeVar("VALUE")
+
+    @hg.schema
+    class LegacyBox(Generic[LEGACY_VALUE]):
+        value: LEGACY_VALUE
+
+    assert LegacyBox[int] is LegacyBox[int]
+    assert LegacyBox[int]._native_schema.qualified_name.endswith("LegacyBox<i64>")
+
+    @hg.schema
+    class Pair[VALUE]:
+        first: VALUE
+        second: VALUE
+
+    @hg.schema
+    class Base[VALUE]:
+        value: VALUE
+
+    @hg.schema
+    class Derived[VALUE](Base[VALUE]):
+        pair: Pair[VALUE]
+        samples: tuple[VALUE, ...]
+
+    derived_type = Derived[int]
+    assert derived_type is Derived[int]
+    assert derived_type._native_schema.qualified_name.endswith("Derived<i64>")
+
+    value = derived_type(value=4, pair=Pair[int](first=2, second=3), samples=(5, 6))
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Derived[int]]]:
+        return value
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[Derived[int]]]) -> hg.TS[int]:
+        observed = value.value
+        assert type(observed) is derived_type
+        assert type(observed.pair) is Pair[int]
+        return observed.value + observed.pair.first + observed.pair.second + sum(observed.samples)
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return read(source())
+
+    assert hg.run_graph(graph) == [20]
+
+
+def test_generic_schema_rejects_missing_or_invalid_arguments():
+    @hg.schema
+    class Bounded[VALUE: int]:
+        value: VALUE
+
+    with pytest.raises(TypeError, match="requires 1 schema type arguments"):
+        Bounded[()]
+
+    with pytest.raises(TypeError, match="incompatible with its declared constraints"):
+        Bounded[str]
+
+    with pytest.raises(TypeError, match="requires concrete type arguments"):
+        hg.TSB[Bounded]
+
+    with pytest.raises(TypeError, match="requires concrete type arguments"):
+
+        @hg.compute_node
+        def invalid(value: hg.TS[Bounded]) -> hg.TS[int]:
+            return 1
+
+
+def test_native_generic_tsb_schema_uses_python_generic_specializations_without_scalar_support():
+    from hgraph._hg_test_extension import export_native_generic_tsb_schema, native_generic_tsb_consumer
+
+    PAYLOAD = TypeVar("PAYLOAD")
+
+    class NativePayload(Generic[PAYLOAD]):
+        pass
+
+    export_native_generic_tsb_schema(NativePayload)
+
+    native_payload_type = NativePayload[int]
+    assert native_payload_type is NativePayload[int]
+    assert native_payload_type._native_time_series_schema.qualified_name.endswith("<i64>")
+    assert "_native_schema" not in native_payload_type.__dict__
+    assert "_native_bundle_type" not in native_payload_type.__dict__
+
+    with pytest.raises(TypeError, match="requires 1 schema type arguments"):
+        NativePayload[()]
+    with pytest.raises(TypeError, match=r"Bundle\[\.\.\.\] requires a schema class"):
+        hg.Bundle[native_payload_type]
+    with pytest.raises(TypeError, match="TSB-only schema cannot be used as a scalar type"):
+        hg._native_type(native_payload_type)
+
+    @hg.compute_node
+    def make(value: hg.TS[int]) -> hg.TSB[NativePayload[int]]:
+        return {"payload": value.value, "value": value.value}
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        return native_generic_tsb_consumer(make(value))
+
+    assert hg.run_graph(graph, [17]) == [17]
+
+
+def test_generic_python_class_is_lazily_materialized_from_a_resolved_schema():
+    from hgraph._hg_test_extension import materialize_python_schema
+
+    @hg.schema
+    class Request[PAYLOAD]:
+        payload: PAYLOAD
+
+    inferred = materialize_python_schema(Request._native_schema, [hg._native_type(int)])
+    assert inferred.__qualname__ == f"{Request.__qualname__}<i64>"
+    assert inferred is Request[int]
+    assert inferred._native_schema == Request[int]._native_schema
+
+
+def test_generic_schema_identity_tracks_unused_and_same_named_type_variables():
+    FIRST = TypeVar("VALUE")
+    SECOND = TypeVar("VALUE")
+
+    @hg.schema
+    class Unused[UNUSED]:
+        value: int
+
+    @hg.schema
+    class First(Generic[FIRST]):
+        value: FIRST
+
+    @hg.schema
+    class Second(Generic[SECOND]):
+        value: SECOND
+
+    @hg.schema
+    class Pair(Generic[FIRST, SECOND]):
+        first: FIRST
+        second: SECOND
+
+    assert Unused[int] is not Unused[str]
+    assert First[int] is not Second[int]
+    assert First[int]._native_schema != Second[int]._native_schema
+
+    pair_type = Pair[int, str]
+    pair = pair_type(first=3, second="right")
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Pair[int, str]]]:
+        return pair
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[Pair[int, str]]]) -> hg.TS[str]:
+        observed = value.value
+        assert type(observed) is pair_type
+        return f"{observed.first}:{observed.second}"
+
+    @hg.graph
+    def graph() -> hg.TS[str]:
+        return read(source())
+
+    assert hg.run_graph(graph) == ["3:right"]
 
 
 def test_bundle_construction_and_python_class_round_trip():

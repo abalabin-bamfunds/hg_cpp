@@ -3,6 +3,7 @@
 #include <hg/scalar/canonical.hpp>
 #include <hg/scalar/details/value_storage.hpp>
 #include <hg/scalar/scalar.hpp>
+#include <hg/scalar/set/type.hpp>
 #include <hg/scalar/set/runtime_type.hpp>
 
 #include <functional>
@@ -21,6 +22,16 @@ template <typename T> class Scalar<Set<T>> {
 
     std::size_t size() const noexcept { return runtime_type().item_count(value_.data()); }
     bool empty() const noexcept { return size() == 0; }
+    Set<T> value() const
+        requires(!details::generic_scalar<Set<T>>)
+    {
+        return details::scalar_data_value<Set<T>>(value_);
+    }
+    Set<T> operator*() const
+        requires(!details::generic_scalar<Set<T>>)
+    {
+        return value();
+    }
     bool contains(const Scalar<T> &item) const {
         return runtime_type().contains(value_.data(), details::scalar_data(item));
     }

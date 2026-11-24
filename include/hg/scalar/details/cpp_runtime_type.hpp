@@ -110,17 +110,8 @@ template <typename T, typename Base> class CppScalarRuntimeTypeBase : public Bas
     }
 
     void copy_construct(void *destination, const void *source, allocator &memory) const override {
-        if constexpr (requires {
-                          Traits::copy_construct(static_cast<Stored *>(destination),
-                                                 *static_cast<const Stored *>(source), memory);
-                      }) {
-            Traits::copy_construct(static_cast<Stored *>(destination), *static_cast<const Stored *>(source),
-                                   memory);
-        } else {
-            std::uninitialized_construct_using_allocator(static_cast<Stored *>(destination),
-                                                         std::pmr::polymorphic_allocator<Stored>{&memory.memory_resource()},
-                                                         *static_cast<const Stored *>(source));
-        }
+        copy_scalar_storage_from_traits<T>(static_cast<Stored *>(destination),
+                                           *static_cast<const Stored *>(source), memory);
     }
 
     void assign_from_value(void *destination, const void *value) const override {
@@ -325,10 +316,6 @@ class CppScalarRuntimeType<Opaque<T>> final : public CppScalarRuntimeTypeBase<Op
 
   public:
     CppScalarRuntimeType() : Base{cpp_scalar_type<Opaque<T>>()} {}
-
-    void copy_construct(void *destination, const void *source, allocator &) const override {
-        std::construct_at(static_cast<T *>(destination), *static_cast<const T *>(source));
-    }
 };
 
 } // namespace hg::details

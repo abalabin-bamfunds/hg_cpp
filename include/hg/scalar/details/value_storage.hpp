@@ -46,17 +46,6 @@ concept scalar_storage_constructible_from =
     };
 
 template <typename T>
-inline constexpr bool scalar_storage_has_borrow_value = [] {
-    if constexpr (std::same_as<T, void>) {
-        return false;
-    } else {
-        return requires(const typename scalar_storage_traits<T>::value_type &value) {
-            { scalar_storage_traits<T>::borrow_value(value) } -> std::same_as<ScalarData>;
-        };
-    }
-}();
-
-template <typename T>
 inline constexpr bool scalar_storage_has_runtime_type_for_copy = [] {
     if constexpr (std::same_as<T, void>) {
         return false;
@@ -67,21 +56,6 @@ inline constexpr bool scalar_storage_has_runtime_type_for_copy = [] {
         };
     }
 }();
-
-template <typename T> consteval bool scalar_source_is_nothrow() {
-    using Traits = scalar_storage_traits<T>;
-    using Value = typename Traits::value_type;
-
-    if constexpr (scalar_storage_has_borrow_value<T>) {
-        return noexcept(Traits::borrow_value(std::declval<const Value &>()));
-    } else if constexpr (requires(const ScalarType &type) {
-                             { Traits::runtime_type(type) } -> std::same_as<const ScalarRuntimeType &>;
-                         }) {
-        return false;
-    } else {
-        return true;
-    }
-}
 
 [[nodiscard]] OwnedScalarData copy_scalar_value(const ScalarData &source, allocator *memory);
 
@@ -188,10 +162,6 @@ inline allocator scalar_value_allocator(allocator *requested_memory) {
 }
 
 void release_scalar_value(const ScalarData &value) noexcept;
-
-template <typename T>
-[[nodiscard]] ScalarData make_scalar_source(const typename scalar_storage_traits<T>::value_type &value)
-    noexcept(scalar_source_is_nothrow<T>());
 
 template <typename T, typename Source>
 [[nodiscard]] OwnedScalarData make_scalar_value_from_value(Source &&source, allocator *memory) {
@@ -304,16 +274,6 @@ template <typename T>
                                                        allocator *memory) {
     const auto &runtime_type = source.runtime_type().runtime_type_for_copy(source);
     return copy_scalar_value(source, runtime_type, memory);
-}
-
-template <typename T>
-[[nodiscard]] ScalarData make_scalar_source(
-    const typename scalar_storage_traits<T>::value_type &value) noexcept(scalar_source_is_nothrow<T>()) {
-    if constexpr (scalar_storage_has_borrow_value<T>) {
-        return scalar_storage_traits<T>::borrow_value(value);
-    } else {
-        return {cpp_scalar_runtime_type<T>(), std::addressof(value), ScalarDataMode::source_view};
-    }
 }
 
 } // namespace hg::details

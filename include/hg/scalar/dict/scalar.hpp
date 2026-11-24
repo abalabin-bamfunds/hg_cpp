@@ -3,6 +3,7 @@
 #include <hg/scalar/canonical.hpp>
 #include <hg/scalar/details/value_storage.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
+#include <hg/scalar/dict/type.hpp>
 #include <hg/scalar/scalar.hpp>
 
 #include <functional>
@@ -22,6 +23,16 @@ template <typename K, typename V> class Scalar<Dict<K, V>> {
 
     std::size_t size() const noexcept { return runtime_type().item_count(value_.data()); }
     bool empty() const noexcept { return size() == 0; }
+    Dict<K, V> value() const
+        requires(!details::generic_scalar<Dict<K, V>>)
+    {
+        return details::scalar_data_value<Dict<K, V>>(value_);
+    }
+    Dict<K, V> operator*() const
+        requires(!details::generic_scalar<Dict<K, V>>)
+    {
+        return value();
+    }
     bool contains(const Scalar<K> &key) const {
         return runtime_type().contains(value_.data(), details::scalar_data(key));
     }

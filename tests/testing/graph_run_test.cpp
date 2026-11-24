@@ -123,13 +123,13 @@ TEST_CASE("run_graph constructs forced collection histories using their input ty
 
     const auto sum_dictionary = node([](In<TS<Dict<i64, i64>>> input) {
         auto sum = i64{};
-        input.value().for_each([&](auto, auto value) { sum += value.value(); });
+        input.value_view().for_each([&](auto, auto value) { sum += value.value(); });
         return sum;
     });
 
     const auto count_true_set = node([](In<TS<Set<bool>>> input) {
         auto count = i64{};
-        input.value().for_each([&](auto value) { count += value.value(); });
+        input.value_view().for_each([&](auto value) { count += value.value(); });
         return count;
     });
 

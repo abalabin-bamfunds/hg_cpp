@@ -337,8 +337,8 @@ TEST_CASE("hierarchical scalar covariance composes through scalar containers",
     CHECK(base_nested.accepts(derived_nested));
     CHECK_FALSE(derived_nested.accepts(base_nested));
 
-    STATIC_CHECK_FALSE(scalar_declaration_traits<Base>::supports_implicit_argument);
-    STATIC_CHECK_FALSE(scalar_declaration_traits<List<Base>>::supports_implicit_argument);
+    STATIC_CHECK(scalar_declaration_traits<Base>::supports_implicit_argument);
+    STATIC_CHECK(scalar_declaration_traits<List<Base>>::supports_implicit_argument);
     STATIC_CHECK(scalar_declaration_traits<List<Base>>::supports_time_series);
 }
 

@@ -138,6 +138,7 @@ template <> struct scalar_storage_traits<test_scalar_provider::value> {
 
     static constexpr bool supports_equality = true;
     static constexpr bool supports_hash = true;
+    static constexpr bool supports_alternative_layouts = true;
     static constexpr bool uses_variable_memory = false;
     static constexpr bool requires_finalization = false;
     static constexpr bool assign_uses_memory_resource = false;

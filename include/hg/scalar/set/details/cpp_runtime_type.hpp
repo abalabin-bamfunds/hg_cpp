@@ -14,7 +14,7 @@ template <typename T>
 class CppScalarRuntimeType<Set<T>> final : public CppScalarRuntimeTypeBase<Set<T>, ScalarSetRuntimeType> {
     using Base = CppScalarRuntimeTypeBase<Set<T>, ScalarSetRuntimeType>;
 
-    static_assert(util::byte_copy_initializable<details::scalar_set_storage<T>>);
+    static_assert(util::byte_copy_initializable<details::scalar_set_storage>);
 
   public:
     CppScalarRuntimeType() : Base{cpp_scalar_type<Set<T>>()} {}
@@ -22,7 +22,7 @@ class CppScalarRuntimeType<Set<T>> final : public CppScalarRuntimeTypeBase<Set<T
     void initialize_runtime_type() { this->initialize_item_runtime_type(cpp_scalar_runtime_type<T>()); }
 
     void construct_initial_value(void *destination) const noexcept override {
-        std::construct_at(static_cast<details::scalar_set_storage<T> *>(destination));
+        std::construct_at(static_cast<details::scalar_set_storage *>(destination));
     }
 
     void do_construct_from_input(void *destination, const details::ScalarData &value,
@@ -37,21 +37,21 @@ class CppScalarRuntimeType<Set<T>> final : public CppScalarRuntimeTypeBase<Set<T
 
     void do_assign_from_input(void *destination, const details::ScalarData &value) const override {
         auto memory = current_scalar_allocator();
-        auto replacement = details::scalar_set_storage<T>{};
+        auto replacement = details::scalar_set_storage{};
         auto release_replacement = util::scope_exit{[&]() noexcept { clear(&replacement, memory); }};
         auto copy = SetCopy{this, &replacement, &memory};
         const auto &source_type = static_cast<const ScalarSetRuntimeType &>(value.runtime_type());
         source_type.for_each(value.data(), &copy, copy_item);
 
-        static_cast<details::scalar_set_storage<T> *>(destination)->items.swap(replacement.items);
+        static_cast<details::scalar_set_storage *>(destination)->swap(replacement);
     }
 
     bool assign_with(void *destination, ScalarConstruction construction, bool suppress_equal) const override {
         auto memory = current_scalar_allocator();
-        alignas(details::scalar_set_storage<T>) std::byte replacement_bytes[sizeof(details::scalar_set_storage<T>)];
+        alignas(details::scalar_set_storage) std::byte replacement_bytes[sizeof(details::scalar_set_storage)];
         construction.construct(construction.context, *this, replacement_bytes, memory);
         auto *replacement = std::launder(
-            reinterpret_cast<details::scalar_set_storage<T> *>(replacement_bytes));
+            reinterpret_cast<details::scalar_set_storage *>(replacement_bytes));
         auto release_replacement = util::scope_exit{[&]() noexcept { this->destroy(replacement, memory); }};
         const auto source = this->borrow(replacement);
 
@@ -59,7 +59,7 @@ class CppScalarRuntimeType<Set<T>> final : public CppScalarRuntimeTypeBase<Set<T
             return false;
         }
 
-        static_cast<details::scalar_set_storage<T> *>(destination)->items.swap(replacement->items);
+        static_cast<details::scalar_set_storage *>(destination)->swap(*replacement);
         return true;
     }
 
@@ -69,9 +69,8 @@ class CppScalarRuntimeType<Set<T>> final : public CppScalarRuntimeTypeBase<Set<T
             return false;
         }
 
-        auto &target_items = static_cast<details::scalar_set_storage<T> *>(destination)->items;
-        auto &source_items = static_cast<details::scalar_set_storage<T> *>(source)->items;
-        target_items.swap(source_items);
+        static_cast<details::scalar_set_storage *>(destination)->swap(
+            *static_cast<details::scalar_set_storage *>(source));
         return true;
     }
 
@@ -87,65 +86,66 @@ class CppScalarRuntimeType<Set<T>> final : public CppScalarRuntimeTypeBase<Set<T
     }
 
     std::size_t item_count(const void *storage) const noexcept override {
-        return static_cast<const details::scalar_set_storage<T> *>(storage)->items.size();
+        return static_cast<const details::scalar_set_storage *>(storage)->size();
     }
 
     bool contains(const void *storage, const details::ScalarData &value) const override {
-        const auto &items = static_cast<const details::scalar_set_storage<T> *>(storage)->items;
-        return items.contains_with(value.hash(), [&](const auto &item) {
-            return this->item_runtime_type().equals(std::addressof(item), value);
-        });
+        const auto &items = *static_cast<const details::scalar_set_storage *>(storage);
+        return items.find(value.hash(), details::scalar_set_item_layout<T>, [&](const void *item) {
+            return this->item_runtime_type().equals(item, value);
+        }).has_value();
     }
 
     void for_each(const void *storage, void *context, ScalarSetRuntimeType::ItemFunction function) const override {
-        for (const auto &item : static_cast<const details::scalar_set_storage<T> *>(storage)->items) {
-            function(context, {this->item_runtime_type(), std::addressof(item)});
+        const auto &items = *static_cast<const details::scalar_set_storage *>(storage);
+        for (const auto position : items.positions) {
+            function(context, {this->item_runtime_type(), items.item(position, details::scalar_set_item_layout<T>)});
         }
     }
 
     [[nodiscard]] bool insert(void *storage, const details::ScalarData &value,
                               allocator &memory) const override {
-        auto &items = static_cast<details::scalar_set_storage<T> *>(storage)->items;
-        return items
-            .insert_with(
-                value.hash(),
-                [&](const auto &item) { return this->item_runtime_type().equals(std::addressof(item), value); },
-                memory.memory_resource(),
-                [&](auto *destination) { value.copy_construct(destination, this->item_runtime_type(), memory); },
-                [&](auto *destination) noexcept { scalar_storage_traits<T>::destroy(destination, memory); })
-            .second;
+        auto &items = *static_cast<details::scalar_set_storage *>(storage);
+        return items.insert(
+            value.hash(), details::scalar_set_item_layout<T>, memory.memory_resource(),
+            [&](const void *item) { return this->item_runtime_type().equals(item, value); },
+            [&](void *destination) { value.copy_construct(destination, this->item_runtime_type(), memory); },
+            [&](void *destination) noexcept { scalar_storage_traits<T>::destroy(
+                static_cast<typename scalar_storage_traits<T>::stored_type *>(destination), memory); });
     }
 
     [[nodiscard]] bool insert_with(void *storage, allocator &memory,
                                    ScalarConstruction construction) const override {
-        auto &items = static_cast<details::scalar_set_storage<T> *>(storage)->items;
-        return items
-            .insert_constructed_with(
-                memory.memory_resource(),
-                [&](const auto &item) { return this->item_runtime_type().hash(std::addressof(item)); },
-                [&](const auto &stored, const auto &candidate) {
-                    const auto candidate_data = this->item_runtime_type().borrow(std::addressof(candidate));
-                    return this->item_runtime_type().equals(std::addressof(stored), candidate_data);
-                },
-                [&](auto *destination) {
-                    construction.construct(construction.context, this->item_runtime_type(), destination, memory);
-                },
-                [&](auto *destination) noexcept { scalar_storage_traits<T>::destroy(destination, memory); })
-            .second;
+        auto &items = *static_cast<details::scalar_set_storage *>(storage);
+        return items.insert_constructed(
+            details::scalar_set_item_layout<T>, memory.memory_resource(),
+            [&](const void *item) { return this->item_runtime_type().hash(item); },
+            [&](const void *stored, const void *candidate) {
+                return this->item_runtime_type().equals(stored, this->item_runtime_type().borrow(candidate));
+            },
+            [&](void *destination) {
+                construction.construct(construction.context, this->item_runtime_type(), destination, memory);
+            },
+            [&](void *destination) noexcept { scalar_storage_traits<T>::destroy(
+                static_cast<typename scalar_storage_traits<T>::stored_type *>(destination), memory); });
     }
 
     [[nodiscard]] bool erase(void *storage, const details::ScalarData &value,
                              allocator &memory) const override {
-        auto &items = static_cast<details::scalar_set_storage<T> *>(storage)->items;
-        return items.erase_with(
-            value.hash(),
-            [&](const auto &item) { return this->item_runtime_type().equals(std::addressof(item), value); },
-            memory.memory_resource(), [&](auto *item) noexcept { scalar_storage_traits<T>::destroy(item, memory); });
+        auto &items = *static_cast<details::scalar_set_storage *>(storage);
+        return items.erase(
+            value.hash(), details::scalar_set_item_layout<T>, memory.memory_resource(),
+            [&](void *item) noexcept { scalar_storage_traits<T>::destroy(
+                static_cast<typename scalar_storage_traits<T>::stored_type *>(item), memory); },
+            [&](const void *item) { return this->item_runtime_type().equals(item, value); });
     }
 
     void clear(void *storage, allocator &memory) const noexcept override {
-        static_cast<details::scalar_set_storage<T> *>(storage)->items.release_with(
-            memory.memory_resource(), [&](auto *item) noexcept { scalar_storage_traits<T>::destroy(item, memory); });
+        static_cast<details::scalar_set_storage *>(storage)->clear(
+            details::scalar_set_item_layout<T>, memory.memory_resource(), [&](void *item) noexcept {
+                scalar_storage_traits<T>::destroy(static_cast<typename scalar_storage_traits<T>::stored_type *>(item),
+                                                  memory);
+            });
     }
 
   private:

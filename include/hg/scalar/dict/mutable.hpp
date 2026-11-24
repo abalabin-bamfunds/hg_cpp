@@ -11,12 +11,12 @@ namespace hg {
 
 template <typename K, typename V> class MutableDict : public Dict<K, V> {
     using Base = Dict<K, V>;
-    using Storage = details::scalar_dict_storage<K, V>;
+    using Storage = details::scalar_dict_storage;
     using KeyTraits = scalar_storage_traits<K>;
     using ValueTraits = scalar_storage_traits<V>;
 
   public:
-    explicit MutableDict(Storage &storage) noexcept : Base{storage} {}
+    explicit MutableDict(Storage &storage) noexcept : Base{scalar_storage_traits<Dict<K, V>>::read(storage)} {}
 
     std::size_t size() const noexcept { return Base::size(); }
     bool empty() const noexcept { return Base::empty(); }
@@ -25,47 +25,93 @@ template <typename K, typename V> class MutableDict : public Dict<K, V> {
 
     void insert_or_assign(typename KeyTraits::value_type key, typename ValueTraits::value_type value) const {
         auto memory = details::current_scalar_allocator();
-        auto [stored, inserted] = mutable_storage().items.try_emplace_with(
-            key, memory, [&](auto *destination) { KeyTraits::construct(destination, key, memory); },
-            [&](auto *destination) noexcept { KeyTraits::destroy(destination, memory); },
-            [&](auto *destination) { ValueTraits::construct(destination, value, memory); });
-        if (!inserted) {
-            if constexpr (requires { ValueTraits::assign(*stored, value, memory); }) {
-                ValueTraits::assign(*stored, value, memory);
-            } else {
-                (void)erase(key);
-                (void)mutable_storage().items.try_emplace_with(
-                    key, memory, [&](auto *destination) { KeyTraits::construct(destination, key, memory); },
-                    [&](auto *destination) noexcept { KeyTraits::destroy(destination, memory); },
-                    [&](auto *destination) { ValueTraits::construct(destination, value, memory); });
-            }
+        const auto hash = KeyTraits::hash(key);
+        const auto key_equal = [&](const void *stored) {
+            return KeyTraits::equals(
+                KeyTraits::read(*static_cast<const typename KeyTraits::stored_type *>(stored)), key);
+        };
+        const auto construct_key = [&](void *destination) {
+            KeyTraits::construct(static_cast<typename KeyTraits::stored_type *>(destination), key, memory);
+        };
+        const auto destroy_key = [&](void *destination) noexcept {
+            KeyTraits::destroy(static_cast<typename KeyTraits::stored_type *>(destination), memory);
+        };
+        const auto construct_value = [&](void *destination) {
+            ValueTraits::construct(static_cast<typename ValueTraits::stored_type *>(destination), value, memory);
+        };
+        const auto destroy_value = [&](void *destination) noexcept {
+            ValueTraits::destroy(static_cast<typename ValueTraits::stored_type *>(destination), memory);
+        };
+
+        if constexpr (requires(typename ValueTraits::stored_type &stored) {
+                          ValueTraits::assign(stored, value, memory);
+                      }) {
+            mutable_storage().insert_or_assign(hash, details::scalar_dict_item_layout<K>,
+                                               details::scalar_dict_item_layout<V>, memory.memory_resource(), key_equal,
+                                               construct_key, destroy_key, construct_value, destroy_value,
+                                               [&](void *destination) {
+                                                   ValueTraits::assign(
+                                                       *static_cast<typename ValueTraits::stored_type *>(destination),
+                                                       value, memory);
+                                               });
+        } else {
+            (void)mutable_storage().erase(hash, details::scalar_dict_item_layout<K>,
+                                          details::scalar_dict_item_layout<V>, memory.memory_resource(), destroy_key,
+                                          destroy_value, key_equal);
+            mutable_storage().emplace(hash, details::scalar_dict_item_layout<K>,
+                                      details::scalar_dict_item_layout<V>, memory.memory_resource(), construct_key,
+                                      destroy_key, construct_value, destroy_value);
         }
     }
 
     void insert_or_assign(typename KeyTraits::value_type key, const Scalar<V> &value) const {
         auto memory = details::current_scalar_allocator();
         const auto &runtime_type = cpp_scalar_runtime_type<V>();
-        auto [stored, inserted] = mutable_storage().items.try_emplace_with(
-            key, memory, [&](auto *destination) { KeyTraits::construct(destination, key, memory); },
-            [&](auto *destination) noexcept { KeyTraits::destroy(destination, memory); },
-            [&](auto *destination) { details::scalar_data(value).copy_construct(destination, runtime_type, memory); });
-        if (!inserted) {
-            details::scalar_data(value).assign(stored, runtime_type);
-        }
+        mutable_storage().insert_or_assign(
+            KeyTraits::hash(key), details::scalar_dict_item_layout<K>, details::scalar_dict_item_layout<V>,
+            memory.memory_resource(), [&](const void *stored) {
+                return KeyTraits::equals(
+                    KeyTraits::read(*static_cast<const typename KeyTraits::stored_type *>(stored)), key);
+            },
+            [&](void *destination) {
+                KeyTraits::construct(static_cast<typename KeyTraits::stored_type *>(destination), key, memory);
+            },
+            [&](void *destination) noexcept {
+                KeyTraits::destroy(static_cast<typename KeyTraits::stored_type *>(destination), memory);
+            },
+            [&](void *destination) { details::scalar_data(value).copy_construct(destination, runtime_type, memory); },
+            [&](void *destination) noexcept {
+                ValueTraits::destroy(static_cast<typename ValueTraits::stored_type *>(destination), memory);
+            },
+            [&](void *destination) { details::scalar_data(value).assign(destination, runtime_type); });
     }
 
     [[nodiscard]] bool erase(typename KeyTraits::value_type key) const {
         auto memory = details::current_scalar_allocator();
-        return mutable_storage().items.erase_with(
-            key, memory, [&](auto *stored) noexcept { KeyTraits::destroy(stored, memory); },
-            [&](auto *stored) noexcept { ValueTraits::destroy(stored, memory); });
+        return mutable_storage().erase(
+            KeyTraits::hash(key), details::scalar_dict_item_layout<K>, details::scalar_dict_item_layout<V>,
+            memory.memory_resource(), [&](void *stored) noexcept {
+                KeyTraits::destroy(static_cast<typename KeyTraits::stored_type *>(stored), memory);
+            },
+            [&](void *stored) noexcept {
+                ValueTraits::destroy(static_cast<typename ValueTraits::stored_type *>(stored), memory);
+            },
+            [&](const void *stored) {
+                return KeyTraits::equals(
+                    KeyTraits::read(*static_cast<const typename KeyTraits::stored_type *>(stored)), key);
+            });
     }
 
     void clear() const {
         auto memory = details::current_scalar_allocator();
-        mutable_storage().items.release_with(
-            memory, [&](auto *stored) noexcept { KeyTraits::destroy(stored, memory); },
-            [&](auto *stored) noexcept { ValueTraits::destroy(stored, memory); });
+        mutable_storage().clear(
+            details::scalar_dict_item_layout<K>, details::scalar_dict_item_layout<V>, memory.memory_resource(),
+            [&](void *stored) noexcept {
+                KeyTraits::destroy(static_cast<typename KeyTraits::stored_type *>(stored), memory);
+            },
+            [&](void *stored) noexcept {
+                ValueTraits::destroy(static_cast<typename ValueTraits::stored_type *>(stored), memory);
+            });
     }
 
   private:
@@ -80,7 +126,7 @@ namespace hg::details {
 template <typename K, typename V>
     requires(!generic_scalar<Dict<K, V>>)
 struct scalar_mutable_traits<Dict<K, V>> {
-    using storage_type = scalar_dict_storage<K, V>;
+    using storage_type = scalar_dict_storage;
     using view_type = MutableDict<K, V>;
 };
 

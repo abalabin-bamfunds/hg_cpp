@@ -280,6 +280,10 @@ template <typename T> struct scalar_storage_traits<Opaque<T>> {
 
     static value_type read(const stored_type &value) noexcept { return value; }
 
+    static void copy_construct(stored_type *destination, const stored_type &source, allocator &) {
+        std::construct_at(destination, source);
+    }
+
     template <typename Source>
     static void construct(stored_type *destination, Source &&value, allocator &) {
         std::construct_at(destination, std::forward<Source>(value));

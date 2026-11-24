@@ -48,6 +48,8 @@ class HG_PYTHON_API PythonScalarConversions {
     [[nodiscard]] const ScalarType &add_python_type(nanobind::handle python_type);
     [[nodiscard]] bool add_python_type(nanobind::handle python_type, const ScalarType &type);
     [[nodiscard]] const ScalarType &add_python_schema(nanobind::handle python_type, const hg::Schema &schema);
+    void add_python_schema_template(nanobind::handle python_type, const hg::Schema &scalar_schema,
+                                    const hg::Schema &time_series_schema);
     nanobind::object python_schema_class(const hg::Schema &schema) const;
     nanobind::object python_object_class(const ScalarType &type) const;
     const ScalarType &python_object_root_type() const;

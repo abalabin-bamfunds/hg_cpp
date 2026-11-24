@@ -815,6 +815,9 @@ For each reusable node and graph, test:
   existing-attribute precedence, missing attributes, and saved-callable lifetime
 - native schema export preserving declaration identity for TSB annotations and
   scalar Bundle conversion, including time-series-only schemas
+- Python generic schemas using type parameters and `typing.Generic`, cached
+  specialization classes, native scalar and TSB resolution, request/reply
+  services, and class preservation after inferred specialization
 - homogeneous scalar tuple annotations, nested and generic items, immutable
   Python materialization, expected-type sequence conversion and ownership,
   and rejection of mutable sequence annotations

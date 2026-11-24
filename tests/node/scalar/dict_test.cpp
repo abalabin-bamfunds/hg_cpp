@@ -37,6 +37,17 @@ TEST_CASE("a scalar dictionary propagates through a value time series",
     CHECK(hg::run_graph(graph).equals<i64>({6}));
 }
 
+TEST_CASE("plain callable dictionary parameters read scalar and time-series values",
+          "[node][time_series][scalar][dict][feature:node-api][feature:scalar-api]") {
+    const auto sum = node([](Dict<i64, i64> values) { return values.at(1) + values.at(3); });
+    const auto scalar = ScalarValue<Dict<i64, i64>>{
+        std::array{std::pair<i64, i64>{1, 2}, std::pair<i64, i64>{3, 4}}};
+
+    CHECK(hg::run_graph(sum, scalar).equals<i64>({6}));
+    const auto input = hg::input<TS<Dict<i64, i64>>>({{{1, 2}, {3, 4}}, {{1, 10}, {3, 20}}});
+    CHECK(hg::run_graph(sum, input).equals<i64>({6, 30}));
+}
+
 TEST_CASE("a scalar dictionary output accepts a C++ range",
           "[node][time_series][scalar][dict][scalar:dict][feature:state]") {
     const auto source = node([](Out<TS<Dict<i64, i64>>> output) {
@@ -86,7 +97,7 @@ TEST_CASE("a scalar dictionary output rejects incompatible items and rolls back 
             CHECK_THROWS_AS(output.set(duplicates), std::invalid_argument);
             const auto values = output.value();
             REQUIRE(values.size() == 1);
-            CHECK(values.at(1).value() == 10);
+            CHECK(values.at(1) == 10);
         }
     };
     const auto duplicate_source = node<duplicate_range_output>();
@@ -106,7 +117,7 @@ TEST_CASE("a scalar dictionary output rejects incompatible items and rolls back 
         const auto values = output.value();
         REQUIRE(values.size() == 1);
         REQUIRE(values.contains("kept"));
-        CHECK(values.at("kept").value() == "original");
+        CHECK(values.at("kept") == "original");
     });
 
     auto wiring = GraphWiring{};

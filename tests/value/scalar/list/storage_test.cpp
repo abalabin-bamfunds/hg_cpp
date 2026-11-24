@@ -6,6 +6,7 @@
 #include <hg/scalar/details/allocation_pool.hpp>
 #include <hg/util/scope_exit.hpp>
 
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include "../../../utils/counting_memory_resource.hpp"
@@ -48,6 +49,108 @@ TEST_CASE("resolved scalar list storage supports mutation",
 
     list.destroy(storage, allocator);
     allocator.deallocate_bytes(storage, list.size(), list.alignment());
+}
+
+TEST_CASE("scalar list erasure does not allocate for tail or nonthrowing middle copies",
+          "[value][scalar][list][scalar:list][storage][feature:scalar-storage]") {
+    using ListType = List<i64>;
+
+    const auto &runtime = static_cast<const ScalarListRuntimeType &>(cpp_scalar_runtime_type<ListType>());
+    const auto first = ScalarValue<i64>{11};
+    const auto second = ScalarValue<i64>{22};
+    const auto third = ScalarValue<i64>{33};
+    const auto erased_index = GENERATE(std::size_t{1}, std::size_t{2});
+
+    auto resource = counting_memory_resource{};
+    auto memory = allocator{resource};
+    auto *storage = memory.allocate_bytes(runtime.size(), runtime.alignment());
+    runtime.construct_initial_value(storage);
+    auto release = util::scope_exit{[&]() noexcept {
+        resource.allow_allocations();
+        runtime.destroy(storage, memory);
+        memory.deallocate_bytes(storage, runtime.size(), runtime.alignment());
+    }};
+    runtime.append(storage, details::scalar_data(first.view()), memory);
+    runtime.append(storage, details::scalar_data(second.view()), memory);
+    runtime.append(storage, details::scalar_data(third.view()), memory);
+
+    resource.fail_after(0);
+    CHECK_NOTHROW(runtime.erase(storage, erased_index, memory));
+    CHECK(runtime.item_count(storage) == 2);
+    CHECK(Scalar<i64>::from(cpp_scalar_runtime_type<i64>(), runtime.item(storage, 0)).value() == 11);
+    CHECK(Scalar<i64>::from(cpp_scalar_runtime_type<i64>(), runtime.item(storage, 1)).value() ==
+          (erased_index == 1 ? 33 : 22));
+}
+
+TEST_CASE("scalar list erasure retains strings and preserves nested values on fallback failure",
+          "[value][scalar][list][scalar:list][storage][scalar:string][feature:scalar-storage]") {
+    SECTION("tail and middle erasure retain the remaining strings") {
+        using ListType = List<string>;
+
+        const auto &runtime = static_cast<const ScalarListRuntimeType &>(cpp_scalar_runtime_type<ListType>());
+        const auto erased_index = GENERATE(std::size_t{1}, std::size_t{2});
+        auto resource = counting_memory_resource{};
+        auto memory = allocator{resource};
+        auto *storage = memory.allocate_bytes(runtime.size(), runtime.alignment());
+        runtime.construct_initial_value(storage);
+        auto release = util::scope_exit{[&]() noexcept {
+            resource.allow_allocations();
+            runtime.destroy(storage, memory);
+            memory.deallocate_bytes(storage, runtime.size(), runtime.alignment());
+        }};
+
+        {
+            const auto first = ScalarValue<string>{"first"};
+            const auto removed = ScalarValue<string>{"removed"};
+            const auto last = ScalarValue<string>{"last"};
+            runtime.append(storage, details::scalar_data(first.view()), memory);
+            runtime.append(storage, details::scalar_data(removed.view()), memory);
+            runtime.append(storage, details::scalar_data(last.view()), memory);
+        }
+
+        resource.fail_after(0);
+        CHECK_NOTHROW(runtime.erase(storage, erased_index, memory));
+        const auto values = Scalar<ListType>::from(runtime, storage).value();
+        REQUIRE(values.size() == 2);
+        CHECK(values[0] == "first");
+        CHECK(values[1] == (erased_index == 1 ? "last" : "removed"));
+    }
+
+    SECTION("a failed nested-list rebuild leaves the source list intact") {
+        using Inner = List<string>;
+        using Outer = List<Inner>;
+
+        const auto &runtime = static_cast<const ScalarListRuntimeType &>(cpp_scalar_runtime_type<Outer>());
+        const auto first = ScalarValue<Inner>{std::array<std::string_view, 1>{"first"}};
+        const auto removed = ScalarValue<Inner>{std::array<std::string_view, 1>{"removed"}};
+        const auto last = ScalarValue<Inner>{std::array<std::string_view, 1>{"last"}};
+        const auto source = ScalarValue<Outer>{
+            std::array{first.view().value(), removed.view().value(), last.view().value()}};
+        auto resource = counting_memory_resource{};
+        auto memory = allocator{resource};
+        auto *storage = memory.allocate_bytes(runtime.size(), runtime.alignment());
+        runtime.construct_from_input(storage, details::scalar_data(source.view()), memory);
+        auto release = util::scope_exit{[&]() noexcept {
+            resource.allow_allocations();
+            runtime.destroy(storage, memory);
+            memory.deallocate_bytes(storage, runtime.size(), runtime.alignment());
+        }};
+
+        resource.fail_after(0);
+        CHECK_THROWS_AS(runtime.erase(storage, 1, memory), std::bad_alloc);
+        auto values = Scalar<Outer>::from(runtime, storage).value();
+        REQUIRE(values.size() == 3);
+        CHECK(values[0][0] == "first");
+        CHECK(values[1][0] == "removed");
+        CHECK(values[2][0] == "last");
+
+        resource.allow_allocations();
+        CHECK_NOTHROW(runtime.erase(storage, 1, memory));
+        values = Scalar<Outer>::from(runtime, storage).value();
+        REQUIRE(values.size() == 2);
+        CHECK(values[0][0] == "first");
+        CHECK(values[1][0] == "last");
+    }
 }
 
 TEST_CASE("the default scalar list assignment constructs before replacing provider values",

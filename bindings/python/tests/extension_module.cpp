@@ -27,8 +27,11 @@
 #include <hg/time_series/tsl/tsl.hpp>
 #include <hg/type/schema.hpp>
 #include <hg/type/scalar_type.hpp>
+#include <hg/type/type_map.hpp>
 #include <hg/service.hpp>
 #include <hg/util/scope_exit.hpp>
+
+#include "../src/type_descriptor.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
@@ -45,6 +48,7 @@
 #include <vector>
 #include <stdexcept>
 #include <string_view>
+#include <variant>
 
 namespace {
 
@@ -52,6 +56,15 @@ struct ConflictingNativeSchemaIdentity {};
 
 template <template <typename, auto...> typename Field> struct NativePairSchema {
     Field<hg::i64> value;
+};
+
+template <template <typename, auto...> typename Field, typename PAYLOAD> struct NativeGenericTsbSchema {
+    Field<hg::TS<PAYLOAD>> payload;
+    Field<hg::TS<hg::i64>> value;
+};
+
+template <typename PAYLOAD> struct NativeGenericTsbSchemaFamily {
+    template <template <typename, auto...> typename Field> using schema = NativeGenericTsbSchema<Field, PAYLOAD>;
 };
 
 template <template <typename, auto...> typename Field> struct NativeOptionalSchema {
@@ -64,6 +77,12 @@ const hg::Schema &native_pair_scalar_schema() {
 
 const hg::Schema &native_pair_time_series_schema() {
     return static_cast<const hg::TimeSeriesBundleType &>(hg::TSB<NativePairSchema>::type()).schema();
+}
+
+const hg::Schema &native_generic_tsb_time_series_schema() {
+    return static_cast<const hg::TimeSeriesBundleType &>(
+               hg::TSB<NativeGenericTsbSchemaFamily<hg::SCALAR>::template schema>::type())
+        .schema();
 }
 
 const hg::Schema &native_optional_scalar_schema() {
@@ -291,6 +310,18 @@ hg::Operator &native_pair_consumer_operator() {
     return operation;
 }
 
+hg::Operator &native_generic_tsb_consumer_operator() {
+    static auto operation = hg::operator_<
+        auto(hg::TSB<NativeGenericTsbSchemaFamily<hg::SCALAR>::template schema>) -> hg::TS<hg::i64>>{
+        "native_generic_tsb_consumer", {"value"}};
+    static const auto &implementation = operation.overload(
+        hg::node([](hg::In<hg::TSB<NativeGenericTsbSchemaFamily<hg::SCALAR>::template schema>> input) {
+            return *input->value;
+        }));
+    (void)implementation;
+    return operation;
+}
+
 hg::Operator &native_start_only_source_operator() {
     static auto operation = hg::operator_<auto() -> hg::TS<hg::i64>>{"native_start_only_source"};
     static const auto &implementation = operation.overload(
@@ -382,6 +413,24 @@ nanobind::object extension_scalar_to_python(hg::Scalar<>, const hg::python::Pyth
 } // namespace
 
 NB_MODULE(_hg_test_extension, module) {
+    module.def("materialize_python_schema", [](const hg::python::TypeDescriptor &schema_descriptor,
+                                                const std::vector<hg::python::TypeDescriptor> &arguments) {
+        const auto *schema = schema_descriptor.schema();
+        const auto *identity = schema == nullptr
+                                   ? nullptr
+                                   : std::get_if<hg::TemplateSchemaIdentity>(&schema->identity());
+        if (identity == nullptr || identity->arguments.size() != arguments.size()) {
+            throw std::invalid_argument{"generic schema specialization arguments do not match the declaration"};
+        }
+
+        auto type_map = hg::TypeMap{};
+        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+            if (!identity->arguments[index]->match(arguments[index].type(), type_map)) {
+                throw std::invalid_argument{"generic schema specialization argument is incompatible"};
+            }
+        }
+        return hg::python::scalar_conversions().python_schema_class(schema->resolve(type_map));
+    });
     module.def("compiled_wiring_paths", [](const hg::python::PythonGraphDefinition &definition) {
         auto wiring = hg::GraphWiring{};
         auto context = hg::WiringContext{wiring};
@@ -408,6 +457,9 @@ NB_MODULE(_hg_test_extension, module) {
     module.def("export_native_tsb_schema", [](nanobind::handle python_type) {
         hg::python::export_schema(python_type, native_pair_time_series_schema());
     });
+    module.def("export_native_generic_tsb_schema", [](nanobind::handle python_type) {
+        hg::python::export_schema(python_type, native_generic_tsb_time_series_schema());
+    });
     module.def("export_native_optional_schema", [](nanobind::handle python_type) {
         hg::python::export_schema(python_type, native_optional_time_series_schema(), &native_optional_scalar_schema());
     });
@@ -432,6 +484,7 @@ NB_MODULE(_hg_test_extension, module) {
     hg::python::export_operator(module, "native_python_exception", native_python_exception_operator());
     hg::python::export_operator(module, "native_stop_exception", native_stop_exception_operator());
     hg::python::export_operator(module, "native_pair_consumer", native_pair_consumer_operator());
+    hg::python::export_operator(module, "native_generic_tsb_consumer", native_generic_tsb_consumer_operator());
     hg::python::export_operator(module, "native_start_only_source", native_start_only_source_operator());
     hg::python::export_operator(module, "native_continuous_timer", native_continuous_timer_operator());
     hg::python::export_operator(module, "native_python_object_property", native_python_object_property_operator());

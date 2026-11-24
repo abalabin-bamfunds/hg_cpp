@@ -243,6 +243,39 @@ def test_feedback_service_implementation_preserves_filter_installation_and_gener
     assert hg.run_graph(client, [2, 4], catalogue=catalogue) == [None, 6, 12]
 
 
+def test_request_reply_service_resolves_generic_schema_types():
+    PAYLOAD = TypeVar("PAYLOAD")
+
+    @hg.schema
+    class Envelope[ITEM]:
+        value: ITEM
+
+    @hg.service
+    def echo(value: hg.TS[hg.Bundle[Envelope[PAYLOAD]]]) -> hg.TS[hg.Bundle[Envelope[PAYLOAD]]]:
+        """Return the supplied envelope."""
+
+    @hg.graph
+    def implementation(
+        value: hg.TSD[int, hg.TS[hg.Bundle[Envelope[int]]]],
+    ) -> hg.TSD[int, hg.TS[hg.Bundle[Envelope[int]]]]:
+        return value
+
+    @hg.compute_node
+    def make_envelope(value: hg.TS[int]) -> hg.TS[hg.Bundle[Envelope[int]]]:
+        return Envelope[int](value=value.value)
+
+    @hg.graph
+    def client(value: hg.TS[int]) -> hg.TS[hg.Bundle[Envelope[int]]]:
+        return echo(make_envelope(value))
+
+    catalogue = hg.ServiceCatalogue()
+    catalogue.register_impl(echo, implementation)
+    results = hg.run_graph(client, [5, 8], catalogue=catalogue)
+
+    assert [result.value for result in results] == [5, 8]
+    assert all(type(result) is Envelope[int] for result in results)
+
+
 def test_feedback_subscription_implementation_delays_keys_and_keeps_installation_argument():
     @hg.subscription_service
     def lookup(key: hg.TS[int, hg.final]) -> hg.TS[int]:

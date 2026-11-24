@@ -506,6 +506,28 @@ class MarketData:
 
 Schemas support single inheritance. Each declaration has one identity shared by
 its scalar and TSB projections. The qualified Python name is descriptive.
+Generic declarations use Python type parameters or `typing.Generic`:
+
+```python
+@hgraph.schema
+class Request[T]:
+    payload: T
+
+assert Request[int] is Request[int]
+assert type(Request[int](1)) is Request[int]
+```
+
+Specialization returns a cached class. `hgraph.Bundle[Request[T]]` and
+`hgraph.TSB[Request[T]]` resolve through native schema matching. Explicit
+specialization and graph type inference produce the same concrete schema and
+Python class. Every declared type argument contributes to identity, including
+arguments absent from the fields. Qualified names include the native argument
+types, for example `module.Request<i64>`.
+Type arguments cannot carry annotation modifiers such as `Optional` or input
+guarantees. Recursive generic schemas are not supported.
+Generic matching requires the same schema declaration; it does not infer base
+schema arguments from a derived schema.
+
 Optional direct self-fields support recursive scalar bundles:
 
 ```python

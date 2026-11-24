@@ -1499,6 +1499,86 @@ TEST_CASE("time-series runtime resolution applies nested scalar overrides",
     CHECK(&resolve_default_time_series_runtime_type(Bundle::type()) == &default_bundle_runtime);
 }
 
+TEST_CASE("a plain list parameter reads values from composed item storage",
+          "[evaluation][scalar][list][feature:node-api][feature:scalar-storage]") {
+    using Value = test_scalar_provider::value;
+
+    const auto item = ScalarValue<Value>{Value{23}};
+    auto item_data = details::scalar_data(item);
+    const auto available = std::array<const ScalarRuntimeType *, 1>{
+        &test_scalar_provider::immutable_snapshot_runtime_type()};
+    const auto &runtime_type = resolve_scalar_runtime_type(cpp_scalar_type<List<Value>>(), available);
+    const auto construct = [](void *context, const ScalarRuntimeType &runtime_type, void *destination,
+                              allocator &memory) {
+        const auto &list_runtime = static_cast<const ScalarListRuntimeType &>(runtime_type);
+        list_runtime.construct_initial_value(destination);
+        list_runtime.append(destination, *static_cast<const ScalarData *>(context), memory);
+    };
+    const auto values = ScalarValue<>::from_construction(runtime_type, {&item_data, construct});
+    const auto input = values.view();
+    const auto inspect = node([](List<Value> list) { return static_cast<i64>(list[0].get()); });
+    const auto forward = node([](List<Value> list) { return list; });
+    const auto forward_and_inspect = [&] { return inspect(forward(input)); };
+
+    CHECK(hg::run_graph(inspect, input).equals<i64>({23}));
+    CHECK(hg::run_graph(forward_and_inspect).equals<i64>({23}));
+}
+
+TEST_CASE("plain set and dictionary parameters read provider-backed items",
+          "[evaluation][scalar][set][dict][feature:node-api][feature:scalar-storage]") {
+    using Value = test_scalar_provider::value;
+    using View = test_scalar_provider::value_view;
+
+    auto first_storage = test_scalar_provider::storage{23};
+    auto second_storage = test_scalar_provider::storage{37};
+    const auto values = std::array{View{std::addressof(first_storage.number)},
+                                   View{std::addressof(second_storage.number)}};
+    const auto set = ScalarValue<Set<Value>>{values};
+    const auto dictionary = ScalarValue<Dict<i64, Value>>{
+        std::array{std::pair{i64{1}, values[0]}, std::pair{i64{2}, values[1]}}};
+    const auto set_sum = node([](Set<Value> items) {
+        auto result = i64{};
+        for (const auto item : items) {
+            result += item.get();
+        }
+        return result;
+    });
+    const auto dict_sum = node([](Dict<i64, Value> items) { return items.at(1).get() + items.at(2).get(); });
+
+    CHECK(hg::run_graph(set_sum, set).equals<i64>({60}));
+    CHECK(hg::run_graph(dict_sum, dictionary).equals<i64>({60}));
+}
+
+struct ProviderCollectionState {
+    State<Set<test_scalar_provider::value>> values;
+    State<Dict<i64, test_scalar_provider::value>> dictionary;
+    Out<TS<i64>> output;
+
+    static constexpr bool schedule_on_start = true;
+
+    void start() const {
+        (void)values->insert(test_scalar_provider::value{23});
+        (void)values->insert(test_scalar_provider::value{37});
+        dictionary->insert_or_assign(1, test_scalar_provider::value{23});
+        dictionary->insert_or_assign(2, test_scalar_provider::value{37});
+
+        auto set_sum = i64{};
+        for (const auto value : *values) {
+            set_sum += value.get();
+        }
+        output.set(static_cast<i64>(values->size()) + set_sum + dictionary->at(2).get());
+    }
+
+    void evaluate() const {}
+};
+
+TEST_CASE("state mutates and reads collections of provider values",
+          "[evaluation][state][scalar][set][dict][feature:scalar-storage]") {
+    const auto state = node<ProviderCollectionState>();
+
+    CHECK(hg::run_graph([&] { return state(); }).equals<i64>({99}));
+}
+
 TEST_CASE("resolved built-in time-series types provide default runtime factories",
           "[type][time_series][feature:type-system][declaration:runtime]") {
     using Series = TS<i64>;

@@ -6,6 +6,9 @@
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/type/details/time_series_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
+#include <hg/type/scalar_variable.hpp>
+#include <hg/type/signature.hpp>
+#include <hg/service.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
@@ -66,6 +69,53 @@ template <template <typename, auto...> typename Field> struct UnresolvedFieldBun
     Field<TS<i64, guarantee_variable<"G1">>> value;
 };
 
+template <template <typename, auto...> typename Field, typename VALUE> struct PayloadBundle {
+    static constexpr auto schema_name = "tests.PayloadBundle";
+    Field<TS<i64>> value;
+};
+
+template <typename VALUE> struct PayloadBundleFamily {
+    template <template <typename, auto...> typename Field> using schema = PayloadBundle<Field, VALUE>;
+};
+
+template <template <typename, auto...> typename Field, typename VALUE> struct RequestBundle {
+    static constexpr auto schema_name = "tests.RequestBundle";
+    Field<TS<VALUE>> payload;
+};
+
+template <typename VALUE> struct RequestBundleFamily {
+    template <template <typename, auto...> typename Field> using schema = RequestBundle<Field, VALUE>;
+};
+
+template <template <typename, auto...> typename Field, typename VALUE> struct ReplyBundle {
+    static constexpr auto schema_name = "tests.ReplyBundle";
+    Field<TS<List<VALUE>>> payloads;
+};
+
+template <typename VALUE> struct ReplyBundleFamily {
+    template <template <typename, auto...> typename Field> using schema = ReplyBundle<Field, VALUE>;
+};
+
+template <template <typename, auto...> typename Field, typename VALUE> struct OtherRequestBundle {
+    Field<TS<VALUE>> payload;
+};
+
+template <typename VALUE> struct OtherRequestBundleFamily {
+    template <template <typename, auto...> typename Field> using schema = OtherRequestBundle<Field, VALUE>;
+};
+
+template <template <typename, auto...> typename Field, typename VALUE> struct LimitedBundle {
+    Field<TS<i64, guarantee_variable<"FIELD_GUARANTEE">>> value;
+};
+
+template <template <typename, auto...> typename Field> struct LimitedBundle<Field, hg::bytes> {
+    Field<TS<i64, TimeSeriesGuarantee::const_>> value;
+};
+
+template <typename VALUE> struct LimitedBundleFamily {
+    template <template <typename, auto...> typename Field> using schema = LimitedBundle<Field, VALUE>;
+};
+
 struct BundleTypeScope {};
 
 template <typename> struct TestField {
@@ -84,6 +134,79 @@ TEST_CASE("bundle schemas include inherited fields",
     CHECK(&type.item_type(0) == &TS<i64>::type());
     CHECK(&type.item_type(1) == &TS<float>::type());
     CHECK(type.schema().base() != nullptr);
+}
+
+TEST_CASE("TSB schema template arguments participate in identity, matching, and signature resolution",
+          "[feature:type-system][series:tsb][schema:named][declaration:generic]") {
+    using VALUE = ScalarVariable<"PAYLOAD">;
+    const auto &generic = TSB<PayloadBundleFamily<VALUE>::template schema>::type();
+    const auto &bytes = TSB<PayloadBundleFamily<hg::bytes>::template schema>::type();
+    const auto &buffer = TSB<PayloadBundleFamily<hg::buffer>::template schema>::type();
+
+    auto declared_payloads = 0;
+    details::for_each_declaration_variable<TSB<PayloadBundleFamily<VALUE>::template schema>>(
+        [&]<typename Declaration>(const Variable &variable) {
+            if constexpr (std::same_as<Declaration, VALUE>) {
+                CHECK(&variable == &VALUE::type());
+                ++declared_payloads;
+            }
+        });
+    CHECK(declared_payloads == 1);
+
+    const auto signature = Signature{util::symbol{"request_reply"},
+                                     {{util::symbol{"request"}, &generic}},
+                                     TS<VALUE>::type()};
+    const auto arguments = std::array<const Type *, 1>{&bytes};
+    const auto resolved = signature.resolve(arguments);
+
+    CHECK(resolved.parameters[0].type == &bytes);
+    CHECK(resolved.output == &TS<hg::bytes>::type());
+    CHECK(static_cast<const TimeSeriesBundleType &>(*resolved.parameters[0].type)
+              .schema()
+              .qualified_name() == util::symbol{"tests.PayloadBundle<bytes>"});
+
+    const auto &generic_request = TSB<RequestBundleFamily<VALUE>::template schema>::type();
+    const auto &bytes_request = TSB<RequestBundleFamily<hg::bytes>::template schema>::type();
+    const auto &unrelated_request = TSB<OtherRequestBundleFamily<hg::bytes>::template schema>::type();
+    const auto request_signature = Signature{util::symbol{"typed_request_reply"},
+                                             {{util::symbol{"request"}, &generic_request}},
+                                             TS<VALUE>::type()};
+    const auto request_arguments = std::array<const Type *, 1>{&bytes_request};
+    const auto resolved_request = request_signature.resolve(request_arguments);
+    CHECK(resolved_request.parameters[0].type == &bytes_request);
+    CHECK(resolved_request.output == &TS<hg::bytes>::type());
+    CHECK(static_cast<const TimeSeriesBundleType &>(bytes_request).schema().qualified_name() ==
+          util::symbol{"tests.RequestBundle<bytes>"});
+
+    const auto generic_service = service<
+        auto(TSB<RequestBundleFamily<VALUE>::template schema>) -> TSB<ReplyBundleFamily<VALUE>::template schema>>{
+        "generic_websocket", {"request"}};
+    const auto request_types = std::array<const Type *, 1>{&bytes_request};
+    const auto service_signature = generic_service.default_signature().resolve(request_types);
+    CHECK(service_signature.parameters[0].type == &bytes_request);
+    CHECK(service_signature.output == &TSB<ReplyBundleFamily<hg::bytes>::template schema>::type());
+
+    auto unrelated_map = TypeMap{};
+    CHECK_FALSE(generic_request.match(unrelated_request, unrelated_map));
+
+    auto type_map = TypeMap{};
+    CHECK_FALSE(bytes.match(buffer, type_map));
+
+    const auto &base_argument = TSB<PayloadBundleFamily<Bundle<ScalarBaseBundle>>::template schema>::type();
+    const auto &derived_argument =
+        TSB<PayloadBundleFamily<Bundle<ScalarDerivedBundle>>::template schema>::type();
+    CHECK(cpp_scalar_type<Bundle<ScalarBaseBundle>>().accepts(cpp_scalar_type<Bundle<ScalarDerivedBundle>>()));
+    auto covariance_map = TypeMap{};
+    CHECK_FALSE(base_argument.match(derived_argument, covariance_map));
+
+    using FIELD_VALUE = ScalarVariable<"FIELD_VALUE">;
+    const auto &limited = TSB<LimitedBundleFamily<FIELD_VALUE>::template schema>::type();
+    const auto &constant_reference =
+        REF<TSB<LimitedBundleFamily<hg::bytes>::template schema>, TimeSeriesGuarantee::deduplicated>::type();
+    auto limited_map = TypeMap{};
+    CHECK(limited.match(constant_reference, limited_map));
+    const auto &limited_resolution = static_cast<const TimeSeriesBundleType &>(limited.resolve(limited_map));
+    CHECK(limited_resolution.item_type(0).guarantee().value() == TimeSeriesGuarantee::ordinary);
 }
 
 TEST_CASE("common bundles preserve schema identity and combine nested field guarantees",

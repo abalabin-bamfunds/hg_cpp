@@ -12,10 +12,131 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <memory_resource>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
 namespace hg::details {
+
+template <typename T>
+inline constexpr bool scalar_storage_has_copy_construct = [] {
+    using Traits = scalar_storage_traits<T>;
+    using Stored = typename Traits::stored_type;
+    return requires(Stored *destination, const Stored &source, allocator &memory) {
+        Traits::copy_construct(destination, source, memory);
+    };
+}();
+
+template <typename T>
+inline constexpr bool scalar_storage_has_custom_runtime_type = requires(const ScalarType &type) {
+    { scalar_storage_traits<T>::runtime_type(type) } -> std::same_as<const ScalarRuntimeType &>;
+};
+
+template <typename T>
+inline constexpr bool scalar_storage_copy_uses_runtime_type =
+    scalar_storage_has_custom_runtime_type<T> && !scalar_storage_has_copy_construct<T>;
+
+template <typename T> const ScalarRuntimeType *scalar_storage_copy_runtime_type() {
+    if constexpr (scalar_storage_copy_uses_runtime_type<T>) {
+        return std::addressof(cpp_scalar_runtime_type<T>());
+    } else {
+        return nullptr;
+    }
+}
+
+template <typename Stored, typename Arguments, std::size_t... Index>
+consteval bool scalar_storage_copy_arguments_are_nothrow(std::index_sequence<Index...>) {
+    return std::is_nothrow_constructible_v<
+        Stored, decltype(std::get<Index>(std::declval<Arguments>()))...>;
+}
+
+template <typename T> consteval bool scalar_storage_copy_is_nothrow() {
+    using Traits = scalar_storage_traits<T>;
+    using Stored = typename Traits::stored_type;
+
+    if constexpr (scalar_storage_has_copy_construct<T>) {
+        return noexcept(Traits::copy_construct(std::declval<Stored *>(), std::declval<const Stored &>(),
+                                               std::declval<allocator &>()));
+    } else if constexpr (scalar_storage_has_custom_runtime_type<T>) {
+        return false;
+    } else {
+        using Memory = std::pmr::polymorphic_allocator<Stored>;
+        if constexpr (requires(Stored *destination, const Stored &source, allocator &memory) {
+                          std::uninitialized_construct_using_allocator(
+                              destination, Memory{std::addressof(memory.memory_resource())}, source);
+                      }) {
+            using Arguments = decltype(std::uses_allocator_construction_args<Stored>(
+                std::declval<Memory>(), std::declval<const Stored &>()));
+            return scalar_storage_copy_arguments_are_nothrow<Stored, Arguments>(
+                std::make_index_sequence<std::tuple_size_v<Arguments>>{});
+        } else {
+            return false;
+        }
+    }
+}
+
+template <typename T>
+void copy_scalar_storage_from_traits(typename scalar_storage_traits<T>::stored_type *destination,
+                                     const typename scalar_storage_traits<T>::stored_type &source,
+                                     allocator &memory) {
+    using Traits = scalar_storage_traits<T>;
+    using Stored = typename Traits::stored_type;
+
+    if constexpr (scalar_storage_has_copy_construct<T>) {
+        Traits::copy_construct(destination, source, memory);
+    } else {
+        std::uninitialized_construct_using_allocator(
+            destination, std::pmr::polymorphic_allocator<Stored>{std::addressof(memory.memory_resource())}, source);
+    }
+}
+
+template <typename T>
+void copy_scalar_storage(typename scalar_storage_traits<T>::stored_type *destination,
+                         const typename scalar_storage_traits<T>::stored_type &source, allocator &memory,
+                         const ScalarRuntimeType *runtime_type) {
+    if constexpr (scalar_storage_copy_uses_runtime_type<T>) {
+        runtime_type->copy_construct(destination, std::addressof(source), memory);
+    } else {
+        copy_scalar_storage_from_traits<T>(destination, source, memory);
+    }
+}
+
+template <typename T>
+inline constexpr bool scalar_storage_has_borrow_value = [] {
+    if constexpr (std::same_as<T, void>) {
+        return false;
+    } else {
+        return requires(const typename scalar_storage_traits<T>::value_type &value) {
+            { scalar_storage_traits<T>::borrow_value(value) } -> std::same_as<ScalarData>;
+        };
+    }
+}();
+
+template <typename T> consteval bool scalar_source_is_nothrow() {
+    using Traits = scalar_storage_traits<T>;
+    using Value = typename Traits::value_type;
+
+    if constexpr (scalar_storage_has_borrow_value<T>) {
+        return noexcept(Traits::borrow_value(std::declval<const Value &>()));
+    } else if constexpr (requires(const ScalarType &type) {
+                             { Traits::runtime_type(type) } -> std::same_as<const ScalarRuntimeType &>;
+                         }) {
+        return false;
+    } else {
+        return true;
+    }
+}
+
+template <typename T>
+[[nodiscard]] ScalarData make_scalar_source(const typename scalar_storage_traits<T>::value_type &value)
+    noexcept(scalar_source_is_nothrow<T>()) {
+    if constexpr (scalar_storage_has_borrow_value<T>) {
+        return scalar_storage_traits<T>::borrow_value(value);
+    } else {
+        return {cpp_scalar_runtime_type<T>(), std::addressof(value), ScalarDataMode::source_view};
+    }
+}
 
 template <typename T>
 concept scalar_exposes_value = requires(const Scalar<T> &scalar) { scalar.value(); };

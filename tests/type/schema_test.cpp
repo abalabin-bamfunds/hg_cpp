@@ -97,6 +97,20 @@ struct InputGuaranteeScope {};
 
 } // namespace schema_name_test
 
+namespace schema_template_identity_test {
+
+template <template <typename, auto...> typename Field, typename VALUE> struct ScalarTemplateSchema {
+    static constexpr auto schema_name = "tests.ScalarTemplateSchema";
+    Field<i64> value;
+};
+
+template <typename VALUE> struct ScalarTemplate {
+    template <template <typename, auto...> typename Field>
+    using schema = ScalarTemplateSchema<Field, VALUE>;
+};
+
+} // namespace schema_template_identity_test
+
 namespace {
 
 template <template <typename, auto...> typename Field> struct LocalGenericSchema {
@@ -288,6 +302,23 @@ TEST_CASE("C++ schemas derive stable qualified names from declarations",
           hg::details::cpp_schema_qualified_name<DoubleMessage, bundle_schema_field>());
     CHECK(details::hierarchical_scalar_type<Derived>().schema().qualified_name() ==
           util::symbol{"schema_name_test::Derived"});
+}
+
+TEST_CASE("schema template scalar projections retain unused arguments in identity",
+          "[feature:type-system][schema:named][declaration:concrete]") {
+    using namespace schema_template_identity_test;
+
+    const auto &bytes_type = cpp_scalar_type<Bundle<ScalarTemplate<hg::bytes>::template schema>>();
+    const auto &buffer_type = cpp_scalar_type<Bundle<ScalarTemplate<hg::buffer>::template schema>>();
+    const auto &bytes_schema =
+        static_cast<const Schema &>(type_cast<HierarchicalScalarType>(bytes_type).schema_type());
+    const auto &buffer_schema =
+        static_cast<const Schema &>(type_cast<HierarchicalScalarType>(buffer_type).schema_type());
+
+    REQUIRE(std::holds_alternative<TemplateSchemaIdentity>(bytes_schema.identity()));
+    CHECK(bytes_schema.identity() != buffer_schema.identity());
+    CHECK(bytes_schema.qualified_name() == util::symbol{"tests.ScalarTemplateSchema<bytes>"});
+    CHECK(buffer_schema.qualified_name() == util::symbol{"tests.ScalarTemplateSchema<buffer>"});
 }
 
 TEST_CASE("C++ schema name parsing excludes local declarations",

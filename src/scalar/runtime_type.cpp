@@ -1,10 +1,12 @@
 #include <hg/scalar/bundle/runtime_type.hpp>
 #include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
+#include <hg/scalar/dict/details/storage.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/set/runtime_type.hpp>
+#include <hg/scalar/set/details/storage.hpp>
 #include <hg/scalar/set/scalar_type.hpp>
 #include <hg/scalar/struct/runtime_type.hpp>
 #include <hg/scalar/tuple/runtime_type.hpp>
@@ -129,13 +131,7 @@ details::ScalarData ScalarRuntimeType::borrow_shared(const void *) const noexcep
 
 namespace {
 
-struct RuntimeListStorage {
-    static constexpr bool supports_byte_copy_initialization = true;
-
-    util::runtime_contiguous_bunch items;
-
-    void swap(RuntimeListStorage &other) noexcept { items.swap(other.items); }
-};
+using RuntimeListStorage = details::scalar_list_storage;
 
 static_assert(util::byte_copy_initializable<RuntimeListStorage>);
 
@@ -318,21 +314,7 @@ class ComposedListRuntimeType final : public ScalarListRuntimeType {
     std::optional<util::runtime_item_layout> item_layout_;
 };
 
-struct RuntimeSetStorage {
-    static constexpr bool supports_byte_copy_initialization = true;
-
-    util::occupancy_index positions;
-    util::runtime_sparse_bunch items;
-    util::linear_hash_table lookup;
-
-    void swap(RuntimeSetStorage &other) noexcept {
-        positions.swap(other.positions);
-        items.swap(other.items);
-        lookup.swap(other.lookup);
-    }
-};
-
-static_assert(util::byte_copy_initializable<RuntimeSetStorage>);
+using RuntimeSetStorage = details::scalar_set_storage;
 
 class ComposedSetRuntimeType final : public ScalarSetRuntimeType {
   public:
@@ -453,86 +435,36 @@ class ComposedSetRuntimeType final : public ScalarSetRuntimeType {
 
     [[nodiscard]] bool insert(void *value, const details::ScalarData &item, allocator &memory) const override {
         auto &target = storage(value);
-        const auto hash = util::linear_hash_table::hash_code(item.hash());
-        if (target.lookup.find(hash, [&](auto position) {
-                return item_runtime_type().equals(target.items.get(position, item_layout()), item);
-            })) {
-            return false;
-        }
-
-        const auto position = target.positions.acquire(memory);
-        auto release_position = util::scope_exit{[&]() noexcept {
-            (void)target.positions.reset(position);
-            target.positions.trim(memory);
-        }};
-        target.items.emplace_at_with(position, item_layout(), memory,
-                                     [&](void *stored) { item.copy_construct(stored, item_runtime_type(), memory); });
-        auto release_item = util::scope_exit{[&]() noexcept {
-            target.items.erase_at_with(position, item_layout(), memory,
-                                       [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); });
-        }};
-        target.lookup.insert(hash, position, memory);
-        release_item.release();
-        release_position.release();
-        return true;
+        return target.insert(
+            item.hash(), item_layout(), memory.memory_resource(),
+            [&](const void *stored) { return item_runtime_type().equals(stored, item); },
+            [&](void *stored) { item.copy_construct(stored, item_runtime_type(), memory); },
+            [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); });
     }
 
     [[nodiscard]] bool insert_with(void *value, allocator &memory,
                                    ScalarConstruction construction) const override {
         auto &target = storage(value);
-        const auto position = target.positions.acquire(memory);
-        auto release_position = util::scope_exit{[&]() noexcept {
-            (void)target.positions.reset(position);
-            target.positions.trim(memory);
-        }};
-
-        target.items.emplace_at_with(position, item_layout(), memory, [&](void *stored) {
-            construction.construct(construction.context, item_runtime_type(), stored, memory);
-        });
-        auto release_item = util::scope_exit{[&]() noexcept {
-            target.items.erase_at_with(position, item_layout(), memory,
-                                       [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); });
-        }};
-
-        const auto *constructed_item = target.items.get(position, item_layout());
-        const auto hash = util::linear_hash_table::hash_code(item_runtime_type().hash(constructed_item));
-        const auto candidate_data = item_runtime_type().borrow(constructed_item);
-        if (target.lookup.find(hash, [&](auto existing_position) {
-                return item_runtime_type().equals(target.items.get(existing_position, item_layout()), candidate_data);
-            })) {
-            return false;
-        }
-
-        target.lookup.insert(hash, position, memory);
-        release_item.release();
-        release_position.release();
-        return true;
+        return target.insert_constructed(
+            item_layout(), memory.memory_resource(),
+            [&](const void *stored) { return item_runtime_type().hash(stored); },
+            [&](const void *stored, const void *candidate) {
+                return item_runtime_type().equals(stored, item_runtime_type().borrow(candidate));
+            },
+            [&](void *stored) { construction.construct(construction.context, item_runtime_type(), stored, memory); },
+            [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); });
     }
 
     [[nodiscard]] bool erase(void *value, const details::ScalarData &item, allocator &memory) const override {
-        auto &target = storage(value);
-        const auto hash = util::linear_hash_table::hash_code(item.hash());
-        const auto position = target.lookup.find(hash, [&](auto candidate) {
-            return item_runtime_type().equals(target.items.get(candidate, item_layout()), item);
-        });
-        if (!position) {
-            return false;
-        }
-
-        (void)target.lookup.erase(hash, *position, memory);
-        target.items.erase_at_with(*position, item_layout(), memory,
-                                   [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); });
-        (void)target.positions.reset(*position);
-        target.positions.trim(memory);
-        return true;
+        return storage(value).erase(
+            item.hash(), item_layout(), memory.memory_resource(),
+            [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); },
+            [&](const void *stored) { return item_runtime_type().equals(stored, item); });
     }
 
     void clear(void *value, allocator &memory) const noexcept override {
-        auto &target = storage(value);
-        target.lookup.release(memory);
-        target.items.release_with(target.positions, item_layout(), memory,
-                                  [&](void *item) noexcept { item_runtime_type().destroy(item, memory); });
-        target.positions.release(memory);
+        storage(value).clear(item_layout(), memory.memory_resource(),
+                             [&](void *item) noexcept { item_runtime_type().destroy(item, memory); });
     }
 
   private:
@@ -559,52 +491,24 @@ class ComposedSetRuntimeType final : public ScalarSetRuntimeType {
     }
 
     std::uint32_t find(const RuntimeSetStorage &source, const details::ScalarData &item) const {
-        const auto hash = util::linear_hash_table::hash_code(item.hash());
-        const auto result = source.lookup.find(hash, [&](auto position) {
-            return item_runtime_type().equals(source.items.get(position, item_layout()), item);
+        const auto result = source.find(item.hash(), item_layout(), [&](const void *stored) {
+            return item_runtime_type().equals(stored, item);
         });
         return result.value_or(util::occupancy_index::npos);
     }
 
     void insert_stored(void *value, const void *item, allocator &memory) const {
         auto &target = storage(value);
-        const auto hash = util::linear_hash_table::hash_code(item_runtime_type().hash(item));
-        const auto position = target.positions.acquire(memory);
-        auto release_position = util::scope_exit{[&]() noexcept {
-            (void)target.positions.reset(position);
-            target.positions.trim(memory);
-        }};
-        target.items.emplace_at_with(position, item_layout(), memory,
-                                     [&](void *stored) { item_runtime_type().copy_construct(stored, item, memory); });
-        auto release_item = util::scope_exit{[&]() noexcept {
-            target.items.erase_at_with(position, item_layout(), memory,
-                                       [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); });
-        }};
-        target.lookup.insert(hash, position, memory);
-        release_item.release();
-        release_position.release();
+        const auto hash = item_runtime_type().hash(item);
+        target.emplace(hash, item_layout(), memory.memory_resource(),
+                       [&](void *stored) { item_runtime_type().copy_construct(stored, item, memory); },
+                       [&](void *stored) noexcept { item_runtime_type().destroy(stored, memory); });
     }
 
     std::optional<util::runtime_item_layout> item_layout_;
 };
 
-struct RuntimeDictStorage {
-    static constexpr bool supports_byte_copy_initialization = true;
-
-    util::occupancy_index positions;
-    util::runtime_sparse_bunch keys;
-    util::runtime_sparse_bunch values;
-    util::linear_hash_table lookup;
-
-    void swap(RuntimeDictStorage &other) noexcept {
-        positions.swap(other.positions);
-        keys.swap(other.keys);
-        values.swap(other.values);
-        lookup.swap(other.lookup);
-    }
-};
-
-static_assert(util::byte_copy_initializable<RuntimeDictStorage>);
+using RuntimeDictStorage = details::scalar_dict_storage;
 
 class ComposedDictRuntimeType final : public ScalarDictRuntimeType {
   public:
@@ -770,106 +674,43 @@ class ComposedDictRuntimeType final : public ScalarDictRuntimeType {
     void insert_or_assign(void *value, const details::ScalarData &key, const details::ScalarData &mapped,
                           allocator &memory) const override {
         auto &target = storage(value);
-        const auto hash = util::linear_hash_table::hash_code(key.hash());
-        if (const auto position = target.lookup.find(hash, [&](auto candidate) {
-                return key_runtime_type().equals(target.keys.get(candidate, key_layout()), key);
-            })) {
-            mapped.assign(target.values.get(*position, mapped_layout()), mapped_runtime_type());
-            return;
-        }
-
-        const auto position = target.positions.acquire(memory);
-        auto release_position = util::scope_exit{[&]() noexcept {
-            (void)target.positions.reset(position);
-            target.positions.trim(memory);
-        }};
-        target.keys.emplace_at_with(position, key_layout(), memory,
-                                    [&](void *stored) { key.copy_construct(stored, key_runtime_type(), memory); });
-        auto release_key = util::scope_exit{[&]() noexcept {
-            target.keys.erase_at_with(position, key_layout(), memory,
-                                      [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); });
-        }};
-        target.values.emplace_at_with(position, mapped_layout(), memory, [&](void *stored) {
-            mapped.copy_construct(stored, mapped_runtime_type(), memory);
-        });
-        auto release_value = util::scope_exit{[&]() noexcept {
-            target.values.erase_at_with(position, mapped_layout(), memory,
-                                        [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); });
-        }};
-        target.lookup.insert(hash, position, memory);
-        release_value.release();
-        release_key.release();
-        release_position.release();
+        target.insert_or_assign(
+            key.hash(), key_layout(), mapped_layout(), memory.memory_resource(),
+            [&](const void *stored) { return key_runtime_type().equals(stored, key); },
+            [&](void *stored) { key.copy_construct(stored, key_runtime_type(), memory); },
+            [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); },
+            [&](void *stored) { mapped.copy_construct(stored, mapped_runtime_type(), memory); },
+            [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); },
+            [&](void *stored) { mapped.assign(stored, mapped_runtime_type()); });
     }
 
     [[nodiscard]] bool try_emplace_with(void *value, allocator &memory, ScalarConstruction key,
                                         ScalarConstruction mapped) const override {
         auto &target = storage(value);
-        const auto position = target.positions.acquire(memory);
-        auto release_position = util::scope_exit{[&]() noexcept {
-            (void)target.positions.reset(position);
-            target.positions.trim(memory);
-        }};
-
-        target.keys.emplace_at_with(position, key_layout(), memory, [&](void *destination) {
-            key.construct(key.context, key_runtime_type(), destination, memory);
-        });
-        auto release_key = util::scope_exit{[&]() noexcept {
-            target.keys.erase_at_with(position, key_layout(), memory,
-                                      [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); });
-        }};
-
-        auto *candidate = target.keys.get(position, key_layout());
-        const auto hash = util::linear_hash_table::hash_code(key_runtime_type().hash(candidate));
-        if (target.lookup.find(hash, [&](auto existing) {
-                return key_runtime_type().equals(target.keys.get(existing, key_layout()),
-                                                 details::ScalarData{key_runtime_type(), candidate});
-            })) {
-            return false;
-        }
-
-        target.values.emplace_at_with(position, mapped_layout(), memory, [&](void *destination) {
-            mapped.construct(mapped.context, mapped_runtime_type(), destination, memory);
-        });
-        auto release_value = util::scope_exit{[&]() noexcept {
-            target.values.erase_at_with(position, mapped_layout(), memory,
-                                        [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); });
-        }};
-        target.lookup.insert(hash, position, memory);
-        release_value.release();
-        release_key.release();
-        release_position.release();
-        return true;
+        return target.try_emplace_constructed(
+            key_layout(), mapped_layout(), memory.memory_resource(),
+            [&](void *destination) { key.construct(key.context, key_runtime_type(), destination, memory); },
+            [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); },
+            [&](void *destination) { mapped.construct(mapped.context, mapped_runtime_type(), destination, memory); },
+            [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); },
+            [&](const void *candidate) { return key_runtime_type().hash(candidate); },
+            [&](const void *stored, const void *candidate) {
+                return key_runtime_type().equals(stored, key_runtime_type().borrow(candidate));
+            });
     }
 
     [[nodiscard]] bool erase(void *value, const details::ScalarData &key, allocator &memory) const override {
-        auto &target = storage(value);
-        const auto hash = util::linear_hash_table::hash_code(key.hash());
-        const auto position = target.lookup.find(hash, [&](auto candidate) {
-            return key_runtime_type().equals(target.keys.get(candidate, key_layout()), key);
-        });
-        if (!position) {
-            return false;
-        }
-
-        (void)target.lookup.erase(hash, *position, memory);
-        target.values.erase_at_with(*position, mapped_layout(), memory,
-                                    [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); });
-        target.keys.erase_at_with(*position, key_layout(), memory,
-                                  [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); });
-        (void)target.positions.reset(*position);
-        target.positions.trim(memory);
-        return true;
+        return storage(value).erase(
+            key.hash(), key_layout(), mapped_layout(), memory.memory_resource(),
+            [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); },
+            [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); },
+            [&](const void *stored) { return key_runtime_type().equals(stored, key); });
     }
 
     void clear(void *value, allocator &memory) const noexcept override {
-        auto &target = storage(value);
-        target.lookup.release(memory);
-        target.values.release_with(target.positions, mapped_layout(), memory,
-                                   [&](void *item) noexcept { mapped_runtime_type().destroy(item, memory); });
-        target.keys.release_with(target.positions, key_layout(), memory,
-                                 [&](void *item) noexcept { key_runtime_type().destroy(item, memory); });
-        target.positions.release(memory);
+        storage(value).clear(key_layout(), mapped_layout(), memory.memory_resource(),
+                             [&](void *item) noexcept { key_runtime_type().destroy(item, memory); },
+                             [&](void *item) noexcept { mapped_runtime_type().destroy(item, memory); });
     }
 
   private:
@@ -915,38 +756,20 @@ class ComposedDictRuntimeType final : public ScalarDictRuntimeType {
     }
 
     std::uint32_t find_position(const RuntimeDictStorage &source, const details::ScalarData &key) const {
-        const auto hash = util::linear_hash_table::hash_code(key.hash());
-        const auto result = source.lookup.find(hash, [&](auto position) {
-            return key_runtime_type().equals(source.keys.get(position, key_layout()), key);
+        const auto result = source.find(key.hash(), key_layout(), [&](const void *stored) {
+            return key_runtime_type().equals(stored, key);
         });
         return result.value_or(util::occupancy_index::npos);
     }
 
     void insert_stored(void *value, const void *key, const void *mapped, allocator &memory) const {
         auto &target = storage(value);
-        const auto hash = util::linear_hash_table::hash_code(key_runtime_type().hash(key));
-        const auto position = target.positions.acquire(memory);
-        auto release_position = util::scope_exit{[&]() noexcept {
-            (void)target.positions.reset(position);
-            target.positions.trim(memory);
-        }};
-        target.keys.emplace_at_with(position, key_layout(), memory,
-                                    [&](void *stored) { key_runtime_type().copy_construct(stored, key, memory); });
-        auto release_key = util::scope_exit{[&]() noexcept {
-            target.keys.erase_at_with(position, key_layout(), memory,
-                                      [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); });
-        }};
-        target.values.emplace_at_with(position, mapped_layout(), memory, [&](void *stored) {
-            mapped_runtime_type().copy_construct(stored, mapped, memory);
-        });
-        auto release_value = util::scope_exit{[&]() noexcept {
-            target.values.erase_at_with(position, mapped_layout(), memory,
-                                        [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); });
-        }};
-        target.lookup.insert(hash, position, memory);
-        release_value.release();
-        release_key.release();
-        release_position.release();
+        const auto hash = key_runtime_type().hash(key);
+        target.emplace(hash, key_layout(), mapped_layout(), memory.memory_resource(),
+                       [&](void *stored) { key_runtime_type().copy_construct(stored, key, memory); },
+                       [&](void *stored) noexcept { key_runtime_type().destroy(stored, memory); },
+                       [&](void *stored) { mapped_runtime_type().copy_construct(stored, mapped, memory); },
+                       [&](void *stored) noexcept { mapped_runtime_type().destroy(stored, memory); });
     }
 
     const util::runtime_item_layout &key_layout() const noexcept {

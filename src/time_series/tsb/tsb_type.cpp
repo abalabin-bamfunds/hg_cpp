@@ -303,21 +303,27 @@ bool TimeSeriesBundleType::do_match(const Type &supplied, TypeMap &type_map,
 
     auto trial = type_map.overlay();
     if (const auto *parameter_schema = dynamic_cast<const Schema *>(schema_)) {
+        auto template_schema_matched = false;
         if (parameter_schema->named() && bundle->schema().named() &&
             !bundle->schema().derives_from(*parameter_schema)) {
-            return false;
-        }
-
-        for (const auto &parameter : parameter_schema->fields()) {
-            const auto *argument = bundle->schema().find(parameter.name);
-            if (argument == nullptr) {
+            if (!parameter_schema->match(bundle->schema(), trial, reference_limit)) {
                 return false;
             }
+            template_schema_matched = true;
+        }
 
-            const auto &parameter_type = static_cast<const TimeSeriesType &>(*parameter.type);
-            const auto &argument_type = static_cast<const TimeSeriesType &>(*argument->type);
-            if (!parameter_type.match(argument_type, trial, reference_limit)) {
-                return false;
+        if (!template_schema_matched) {
+            for (const auto &parameter : parameter_schema->fields()) {
+                const auto *argument = bundle->schema().find(parameter.name);
+                if (argument == nullptr) {
+                    return false;
+                }
+
+                const auto &parameter_type = static_cast<const TimeSeriesType &>(*parameter.type);
+                const auto &argument_type = static_cast<const TimeSeriesType &>(*argument->type);
+                if (!parameter_type.match(argument_type, trial, reference_limit)) {
+                    return false;
+                }
             }
         }
     } else {

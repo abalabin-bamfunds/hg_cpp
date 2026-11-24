@@ -174,7 +174,10 @@ const ResolvedHierarchicalScalarType &canonical_hierarchical_scalar_type(const S
     if (const auto found = associations.find(&schema); found != associations.end()) {
         return *found->second;
     }
-    if (std::holds_alternative<std::type_index>(schema.identity())) {
+    const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&schema.identity());
+    const auto cpp_template = template_identity != nullptr &&
+                              std::holds_alternative<std::type_index>(template_identity->primary);
+    if (std::holds_alternative<std::type_index>(schema.identity()) || cpp_template) {
         throw std::logic_error{"a C++-identified schema requires prior hierarchical scalar registration"};
     }
     if ((!schema.is_finalized() && SemanticTypeRegistration::current() == nullptr) ||

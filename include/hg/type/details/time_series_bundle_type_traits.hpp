@@ -6,6 +6,7 @@
 #include <hg/type/schema_variable_instance.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/schema/name.hpp>
+#include <hg/schema/template_identity.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
 
@@ -48,7 +49,7 @@ const hg::Schema &cpp_bundle_schema(GuaranteeParameter guarantee) {
         }
     });
     return hg::schema(util::symbol{util::unqualified_type_name<Schema<bundle_schema_field>>()},
-                      std::type_index{typeid(Schema<schema_identity_field>)}, base, fields, std::move(metadata),
+                      schema_identity<Schema<schema_identity_field>>(), base, fields, std::move(metadata),
                       qualified_name, std::move(declared_variables), {}, cpp_schema_is_local<Schema>());
 }
 
@@ -99,7 +100,9 @@ struct time_series_type_traits<TSB<Schema, Properties...>> {
         if constexpr (schema_variable) {
             return true;
         } else {
-            return BaseTraits::generic || fields_generic(std::make_index_sequence<direct_bundle_field_count<Schema>>{});
+            return BaseTraits::generic ||
+                   schema_template_identity_traits<Schema<schema_identity_field>>::generic ||
+                   fields_generic(std::make_index_sequence<direct_bundle_field_count<Schema>>{});
         }
     }
     static consteval bool is_supported() {
@@ -167,6 +170,8 @@ struct declaration_variable_traits<TSB<Schema, Properties...>> {
             }
             for_each_bundle_field_variable<Schema>(std::make_index_sequence<direct_bundle_field_count<Schema>>{},
                                                    visitor);
+            schema_template_identity_traits<Schema<schema_identity_field>>::for_each_argument(
+                [&]<typename Argument> { for_each_declaration_variable<Argument>(visitor); });
         }
         time_series_properties<Properties...>::for_each_variable(std::forward<Visitor>(visitor));
     }

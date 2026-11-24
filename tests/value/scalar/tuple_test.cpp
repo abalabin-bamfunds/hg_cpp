@@ -186,6 +186,15 @@ TEST_CASE("scalar tuples construct from pair and tuple sources",
     const auto pair_value = ScalarValue<PairValue>{std::pair{std::string{"temperature"}, 42}};
     CHECK(pair_value.view().get<0>().value() == "temperature");
     CHECK(pair_value.view().get<1>().value() == 42);
+    CHECK(pair_value.view().value().get<0>() == "temperature");
+    CHECK(pair_value.view().value().get<1>() == 42);
+
+    const auto pair_copy = [&] {
+        const auto source = ScalarValue<PairValue>{std::pair{std::string{"humidity"}, 37}};
+        return ScalarValue<PairValue>{source.view().value()};
+    }();
+    CHECK(pair_copy.view().value().get<0>() == "humidity");
+    CHECK(pair_copy.view().value().get<1>() == 37);
 
     auto memory = allocator{};
     const auto tuple_value = [&] {
@@ -271,7 +280,7 @@ TEST_CASE("positional scalar tuple copies retain nested items after the source i
           "[feature:scalar-api][scalar:tuple][storage:variable]") {
     const auto copy = [&] {
         auto source = ScalarValue<Nested>::from_literal(literal::ScalarLiteral{7, {"NASDAQ", symbol{"NQ"}}});
-        return ScalarValue<Nested>{source.view()};
+        return ScalarValue<Nested>{source.view().value()};
     }();
 
     CHECK(copy.view().get<1>().get<0>().value() == "NASDAQ");
@@ -355,7 +364,7 @@ TEST_CASE("run_graph accepts a tuple-valued time series input and output",
         if (!retained) {
             retained.emplace(input.value());
         }
-        output.set_value(input.value());
+        output.set(input.value());
     });
 
     const auto graph = [&](wp<TS<Nested>> input) { return identity(input); };

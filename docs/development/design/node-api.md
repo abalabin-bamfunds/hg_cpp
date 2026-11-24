@@ -239,8 +239,11 @@ form lets the definition request initial evaluation based on the concrete input
 types selected during wiring.
 
 Plain parameters retain their declared C++ type and use its canonical graph
-type for matching. Passing a time series can copy its value. Use
-`In<TS<T>, ...>` to access an expensive value by reference.
+type for matching. Passing a time series can copy its value. List, set,
+dictionary, tuple, and bundle parameters are borrowed views, so a plain
+parameter reads them without copying their contents. A view supplied to a node
+is valid only for that invocation. Use `In<TS<T>, ...>` when the node needs the
+time-series input API or when it must avoid copying another value type.
 
 An aggregate with a plain field resolved as a time series cannot declare
 `start()`, `stop()`, or `finalize()`. Wiring rejects that call. Scalar-resolved

@@ -1,11 +1,28 @@
 #pragma once
 
+#include <hg/scalar/data.hpp>
+#include <hg/scalar/declaration.hpp>
+
+#include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <type_traits>
 
 namespace hg {
 
 template <typename T> struct scalar_storage_traits;
+template <typename T> class Scalar;
+class ScalarType;
+class ResolvedHierarchicalScalarType;
+class HierarchicalScalarRuntimeType;
+template <template <template <typename, auto...> typename> typename Schema> class Bundle;
+
+namespace details {
+
+template <template <template <typename, auto...> typename> typename Schema>
+const ScalarData &scalar_data(const Bundle<Schema> &value) noexcept;
+
+} // namespace details
 
 namespace details {
 
@@ -23,12 +40,23 @@ class Bundle {
     template <template <typename, auto...> typename Field>
     using schema_type = Schema<Field>;
 
+    std::size_t field_count() const noexcept;
+    std::string_view field_name(std::size_t index) const;
+    const ScalarType &field_type(std::size_t index) const;
+    bool present(std::size_t index) const;
+    Scalar<SCALAR> operator[](std::size_t index) const;
+
+    const ResolvedHierarchicalScalarType &type() const noexcept;
+    const HierarchicalScalarRuntimeType &runtime_type() const noexcept;
+    const ScalarData &data() const noexcept { return value_; }
+    using scalar_type = Bundle<Schema>;
+
   private:
     template <typename T> friend struct scalar_storage_traits;
 
-    explicit Bundle(const details::scalar_bundle_storage &storage) noexcept : storage_{&storage} {}
+    explicit Bundle(ScalarData value) noexcept : value_{value} {}
 
-    const details::scalar_bundle_storage *storage_;
+    ScalarData value_;
 };
 
 namespace details {

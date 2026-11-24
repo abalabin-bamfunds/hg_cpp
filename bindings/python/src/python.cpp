@@ -55,6 +55,7 @@
 #include "python_queue.hpp"
 #include "python_wiring_error.hpp"
 #include "python_context.hpp"
+#include "type_descriptor.hpp"
 #include "wiring_argument.hpp"
 
 #include <nanobind/stl/optional.h>
@@ -101,38 +102,46 @@ PeriodicCallback python_periodic_callback() {
     };
 }
 
-class TypeDescriptor {
-  public:
-    explicit TypeDescriptor(const Type &type, bool accepts_absent_scalar = false,
-                            std::optional<TimeSeriesGuarantee> minimum_guarantee = std::nullopt,
-                            bool valid_items = false, bool context = false) noexcept
-        : type_{&type}, accepts_absent_scalar_{accepts_absent_scalar}, minimum_guarantee_{minimum_guarantee},
-          valid_items_{valid_items}, context_{context} {}
-    explicit TypeDescriptor(const Schema &schema) noexcept : type_{&schema}, schema_{&schema} {}
-    TypeDescriptor(const TypeDescriptor &value, bool accepts_time_series_value) noexcept
-        : type_{value.type_}, schema_{value.schema_}, accepts_absent_scalar_{value.accepts_absent_scalar_},
-          accepts_time_series_value_{accepts_time_series_value}, minimum_guarantee_{value.minimum_guarantee_},
-          valid_items_{value.valid_items_}, context_{value.context_} {}
-
-    const Type &type() const noexcept { return *type_; }
-    const Schema *schema() const noexcept { return schema_; }
-    bool accepts_absent_scalar() const noexcept { return accepts_absent_scalar_; }
-    bool accepts_time_series_value() const noexcept { return accepts_time_series_value_; }
-    std::optional<TimeSeriesGuarantee> minimum_guarantee() const noexcept { return minimum_guarantee_; }
-    bool valid_items() const noexcept { return valid_items_; }
-    bool context() const noexcept { return context_; }
-
-  private:
-    const Type *type_;
-    const Schema *schema_{};
-    bool accepts_absent_scalar_{};
-    bool accepts_time_series_value_{};
-    std::optional<TimeSeriesGuarantee> minimum_guarantee_;
-    bool valid_items_{};
-    bool context_{};
-};
-
 using PythonParameter = std::tuple<std::string, TypeDescriptor, std::string>;
+
+std::pair<const Schema *, const Schema &>
+resolve_python_schema_template(const Schema *scalar_template, const Schema &time_series_template,
+                               std::span<const TypeDescriptor> arguments) {
+    const auto &identity_schema = scalar_template != nullptr ? *scalar_template : time_series_template;
+    const auto *identity = std::get_if<TemplateSchemaIdentity>(&identity_schema.identity());
+    if (identity == nullptr || arguments.size() != identity->arguments.size()) {
+        throw nb::type_error("Python schema type argument count does not match the declaration");
+    }
+
+    if (scalar_template != nullptr) {
+        const auto *time_series_identity = std::get_if<TemplateSchemaIdentity>(&time_series_template.identity());
+        if (time_series_identity == nullptr || *identity != *time_series_identity) {
+            throw nb::type_error("Python schema projections do not share one template declaration");
+        }
+    }
+
+    auto type_map = TypeMap{};
+    for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+        const auto &argument = arguments[index];
+        if (argument.accepts_absent_scalar() || argument.accepts_time_series_value() || argument.minimum_guarantee() ||
+            argument.valid_items() || argument.context()) {
+            throw nb::type_error("Python schema type arguments cannot include annotation modifiers");
+        }
+
+        const auto *parameter = identity->arguments[index];
+        if (!parameter->match(argument.type(), type_map)) {
+            const auto *variable = dynamic_cast<const Variable *>(parameter);
+            const auto parameter_name = variable == nullptr ? std::to_string(index + 1)
+                                                            : std::string{variable->name().text()};
+            throw nb::type_error(("Python schema type argument for '" + parameter_name +
+                                  "' is incompatible with its declared constraints")
+                                     .c_str());
+        }
+    }
+
+    return {scalar_template == nullptr ? nullptr : &scalar_template->resolve(type_map),
+            time_series_template.resolve(type_map)};
+}
 
 class PythonServiceDefinition {
   public:
@@ -894,6 +903,11 @@ void export_schema(nb::handle python_type, const Schema &time_series_schema, con
         const auto schema_constructor = hgraph_package.attr("_schema_constructor");
         nb::setattr(python_type, "__init__", schema_constructor(field_name_tuple, optional_fields));
     }
+
+    const auto *time_series_identity = std::get_if<TemplateSchemaIdentity>(&time_series_schema.identity());
+    if (effective_scalar_schema == nullptr && time_series_identity != nullptr && !time_series_schema.is_resolved()) {
+        hgraph_package.attr("_register_native_schema_template")(python_type, time_series_identity->arguments.size());
+    }
 }
 
 const Type &details::python_type_argument(nb::handle value) {
@@ -1128,14 +1142,24 @@ void bind_core(nb::module_ &module) {
     module.def("_make_schema", [](std::string name, std::string qualified_name,
                                    std::optional<TypeDescriptor> base_scalar,
                                    std::optional<TypeDescriptor> base_time_series,
-                                   const std::vector<std::pair<std::string, nb::object>> &fields) {
+                                   const std::vector<std::pair<std::string, nb::object>> &fields,
+                                   const std::vector<TypeDescriptor> &template_arguments) {
         const auto *scalar_base = base_scalar ? base_scalar->schema() : nullptr;
         const auto *time_series_base = base_time_series ? base_time_series->schema() : nullptr;
         if ((base_scalar && scalar_base == nullptr) || (base_time_series && time_series_base == nullptr)) {
             throw std::invalid_argument{"a Python schema base must be a schema declaration"};
         }
 
-        const auto identity = SchemaIdentity{new_runtime_schema_id()};
+        const auto declaration_id = new_runtime_schema_id();
+        auto identity = SchemaIdentity{declaration_id};
+        if (!template_arguments.empty()) {
+            auto arguments = std::vector<const Type *>{};
+            arguments.reserve(template_arguments.size());
+            for (const auto &argument : template_arguments) {
+                arguments.push_back(&argument.type());
+            }
+            identity = TemplateSchemaIdentity{declaration_id, std::move(arguments)};
+        }
         const auto name_symbol = util::symbol{name};
         const auto qualified_name_symbol = util::symbol{qualified_name};
         auto registration = SchemaRegistration{};
@@ -1212,6 +1236,37 @@ void bind_core(nb::module_ &module) {
         }
         return TypeDescriptor{scalar_conversions().add_python_schema(python_type, *schema)};
     });
+    module.def("_register_python_schema_template", [](nb::handle python_type, const TypeDescriptor &scalar_type,
+                                                       const TypeDescriptor &time_series_type) {
+        const auto *scalar_schema = scalar_type.schema();
+        const auto *time_series_schema = time_series_type.schema();
+        if (scalar_schema == nullptr || time_series_schema == nullptr) {
+            throw std::invalid_argument{"a Python schema template requires scalar and time-series schemas"};
+        }
+        scalar_conversions().add_python_schema_template(python_type, *scalar_schema, *time_series_schema);
+    });
+    module.def("_specialize_python_schema", [](nb::handle origin, const std::vector<TypeDescriptor> &arguments) {
+        const auto scalar_type = nb::getattr(origin, "_native_schema", nb::none());
+        const auto time_series_type = nb::getattr(origin, "_native_time_series_schema");
+        if ((!scalar_type.is_none() && !nb::isinstance<TypeDescriptor>(scalar_type)) ||
+            !nb::isinstance<TypeDescriptor>(time_series_type)) {
+            throw nb::type_error("generic schema specialization requires an exported schema origin");
+        }
+
+        const auto *scalar_template =
+            scalar_type.is_none() ? nullptr : nb::cast<const TypeDescriptor &>(scalar_type).schema();
+        const auto *time_series_template = nb::cast<const TypeDescriptor &>(time_series_type).schema();
+        if ((scalar_template == nullptr && !scalar_type.is_none()) || time_series_template == nullptr) {
+            throw nb::type_error("generic schema specialization requires schema descriptors");
+        }
+
+        const auto [scalar_schema, time_series_schema] =
+            resolve_python_schema_template(scalar_template, *time_series_template, arguments);
+        const auto hgraph = nb::module_::import_("hgraph");
+        return hgraph.attr("_make_schema_specialization")(
+            origin, scalar_schema == nullptr ? nb::none() : nb::cast(TypeDescriptor{*scalar_schema}),
+            TypeDescriptor{time_series_schema});
+    });
     module.def("_register_key_value_schema", [](nb::handle python_type) {
         const auto &bundle = static_cast<const TimeSeriesBundleType &>(TSB<operators::key_value>::type());
         export_schema(python_type, bundle.schema());
@@ -1224,6 +1279,11 @@ void bind_core(nb::module_ &module) {
         const auto *schema = schema_type.schema();
         if (schema == nullptr) {
             throw std::invalid_argument{"Bundle[...] requires a schema declaration"};
+        }
+        if (!schema->is_resolved()) {
+            const auto &type = TypeRegistry::instance().register_owned(
+                std::make_unique<GenericHierarchicalScalarType>(*schema));
+            return TypeDescriptor{type};
         }
         return TypeDescriptor{hierarchical_scalar_type(*schema)};
     });
@@ -1535,12 +1595,22 @@ void bind_core(nb::module_ &module) {
     const auto rshift_operator = details::PythonOperator{operators::rshift};
 
     nb::class_<TypeDescriptor>(module, "_Type")
+        .def("__eq__", [](const TypeDescriptor &left, const TypeDescriptor &right) { return left == right; },
+             nb::is_operator())
+        .def("__hash__", &TypeDescriptor::hash)
+        .def_prop_ro("is_resolved", &TypeDescriptor::is_resolved)
         .def_prop_ro("is_time_series", [](const TypeDescriptor &value) { return value.type().is_time_series(); })
         .def_prop_ro("qualified_name", [](const TypeDescriptor &value) {
             if (value.schema() == nullptr) {
                 throw nb::type_error("this type does not describe a schema");
             }
             return std::string{value.schema()->qualified_name().text()};
+        })
+        .def_prop_ro("declaration_qualified_name", [](const TypeDescriptor &value) {
+            if (value.schema() == nullptr) {
+                throw nb::type_error("this type does not describe a schema");
+            }
+            return std::string{value.schema()->declaration_qualified_name().text()};
         })
         .def_prop_ro("valid_items", &TypeDescriptor::valid_items)
         .def_prop_ro("context", &TypeDescriptor::context)

@@ -111,6 +111,17 @@ TEST_CASE("a scalar dictionary owns variable-size keys and values",
     CHECK(dict.at("key").value() == "value");
 }
 
+TEST_CASE("copying a borrowed string dictionary retains its item storage",
+          "[value][scalar][dict][scalar:string][feature:scalar-storage][storage:variable]") {
+    const auto copy = [] {
+        const auto source = ScalarValue<Dict<string, string>>{
+            std::vector<std::pair<std::string_view, std::string_view>>{{"key", "value"}}};
+        return ScalarValue<Dict<string, string>>{source.view().value()};
+    }();
+
+    CHECK(copy.view().at("key").value() == "value");
+}
+
 TEST_CASE("a scalar dictionary owns nested collection values",
           "[value][scalar][dict][scalar:dict][feature:scalar-collection]") {
     const auto first = ScalarValue<List<i64>>{std::vector<i64>{1, 2}};

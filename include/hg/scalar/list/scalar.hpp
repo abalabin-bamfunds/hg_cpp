@@ -16,6 +16,17 @@ template <typename T> class Scalar<List<T>> {
     std::size_t size() const noexcept { return runtime_type().item_count(value_.data()); }
     bool empty() const noexcept { return size() == 0; }
 
+    List<T> value() const
+        requires(!details::generic_scalar<List<T>>)
+    {
+        return details::scalar_data_value<List<T>>(value_);
+    }
+    List<T> operator*() const
+        requires(!details::generic_scalar<List<T>>)
+    {
+        return value();
+    }
+
     Scalar<T> operator[](std::size_t index) const {
         const auto &item_type = runtime_type().item_runtime_type();
         return Scalar<T>::from(item_type, runtime_type().item(value_.data(), index));

@@ -33,7 +33,8 @@ concept direct_scalar_source =
       std::constructible_from<typename scalar_storage_traits<T>::value_type, Source &&>)) &&
     [] {
         if constexpr (hierarchical_scalar_handle<Source>) {
-            return false;
+            return std::same_as<typename std::remove_cvref_t<Source>::scalar_type, T> &&
+                   std::same_as<std::remove_cvref_t<Source>, typename scalar_storage_traits<T>::value_type>;
         } else if constexpr (scalar_source<Source>) {
             return !std::same_as<canonical_scalar_t<Source>, T>;
         } else {

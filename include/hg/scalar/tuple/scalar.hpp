@@ -17,6 +17,17 @@ template <typename... Items> class Scalar<Tuple<Items...>> {
     Scalar(Scalar &&) noexcept = default;
     Scalar &operator=(Scalar &&) noexcept = default;
 
+    Tuple<Items...> value() const
+        requires(!details::generic_scalar<Tuple<Items...>>)
+    {
+        return details::scalar_data_value<Tuple<Items...>>(value_);
+    }
+    Tuple<Items...> operator*() const
+        requires(!details::generic_scalar<Tuple<Items...>>)
+    {
+        return value();
+    }
+
     template <std::size_t Index> auto get() const -> Scalar<typename Tuple<Items...>::template item_type<Index>> {
         static_assert(Index < sizeof...(Items));
         const auto item = Scalar<>::from(runtime_type().item(value_, Index));
@@ -120,13 +131,15 @@ namespace hg {
 
 template <typename... Items>
 auto scalar_storage_traits<Tuple<Items...>>::read(const stored_type &value) -> value_type {
-    return value_type::from(cpp_scalar_runtime_type<Tuple<Items...>>(), &value);
+    return value_type{cpp_scalar_runtime_type<Tuple<Items...>>().borrow(&value)};
 }
 
 template <typename... Items>
 auto scalar_storage_traits<Tuple<Items...>>::read_value(const ScalarData &value) -> value_type {
-    const auto scalar = Scalar<>::from(value);
-    return value_type::from(scalar);
+    if (value.mode() == ScalarDataMode::source_view) {
+        return *static_cast<const value_type *>(value.data());
+    }
+    return value_type{value};
 }
 
 template <typename... Items> std::size_t scalar_storage_traits<Tuple<Items...>>::hash(value_type value) {
@@ -157,6 +170,25 @@ void scalar_storage_traits<Tuple<Items...>>::assign(stored_type &destination, va
 template <typename... Items>
 void scalar_storage_traits<Tuple<Items...>>::destroy(stored_type *value, allocator &memory) noexcept {
     cpp_scalar_runtime_type<Tuple<Items...>>().destroy(value, memory);
+}
+
+} // namespace hg
+
+namespace hg::details {
+
+template <typename... Items> const ScalarData &scalar_data(const Tuple<Items...> &value) noexcept {
+    return value.data();
+}
+
+} // namespace hg::details
+
+namespace hg {
+
+template <typename... Items>
+template <std::size_t Index>
+auto Tuple<Items...>::get() const -> typename scalar_storage_traits<item_type<Index>>::value_type {
+    const auto &runtime_type = static_cast<const ScalarTupleRuntimeType &>(value_.runtime_type());
+    return details::scalar_data_value<item_type<Index>>(runtime_type.item(value_, Index));
 }
 
 } // namespace hg

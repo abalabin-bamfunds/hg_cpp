@@ -112,19 +112,29 @@ struct scalar_storage_traits<Bundle<Schema>> {
     static constexpr bool requires_finalization = false;
     static constexpr bool assign_uses_memory_resource = false;
 
-    static value_type read(const stored_type &value) noexcept { return value_type{value}; }
+    static value_type read(const stored_type &value) noexcept {
+        return value_type{cpp_scalar_runtime_type<Declaration>().borrow(std::addressof(value))};
+    }
+
+    static value_type read_value(const ScalarData &value) noexcept {
+        if (value.mode() == ScalarDataMode::source_view) {
+            return *static_cast<const value_type *>(value.data());
+        }
+        return value_type{value};
+    }
+
+    static ScalarData borrow_value(const value_type &value) noexcept { return value.data(); }
 
     static std::size_t hash(value_type value) {
-        return cpp_scalar_runtime_type<Declaration>().hash(value.storage_);
+        return value.data().hash();
     }
 
     static bool equals(value_type left, value_type right) {
-        const auto &runtime_type = cpp_scalar_runtime_type<Declaration>();
-        return runtime_type.equals(left.storage_, runtime_type.borrow(right.storage_));
+        return left.data().equals(right.data());
     }
 
     static void construct(stored_type *destination, value_type value, allocator &memory) {
-        cpp_scalar_runtime_type<Declaration>().copy_construct(destination, value.storage_, memory);
+        value.data().copy_construct(destination, cpp_scalar_runtime_type<Declaration>(), memory);
     }
 
     template <details::hierarchical_scalar_handle Source>
@@ -139,8 +149,7 @@ struct scalar_storage_traits<Bundle<Schema>> {
     }
 
     static void assign(stored_type &destination, value_type value, allocator &) {
-        const auto &runtime_type = cpp_scalar_runtime_type<Declaration>();
-        runtime_type.assign_from_input(&destination, details::ScalarData{runtime_type, value.storage_});
+        value.data().assign(&destination, cpp_scalar_runtime_type<Declaration>());
     }
 
     template <details::hierarchical_scalar_handle Source>

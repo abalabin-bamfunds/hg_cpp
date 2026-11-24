@@ -12,12 +12,13 @@ defines its lifetime. A view supplied to a node is valid for that node
 invocation and must not be retained.
 
 A concrete leaf scalar exposes `value()` and `operator*`. When its value is a
-class, union, or pointer, `operator->` accesses that value. A collection scalar
-exposes its collection operations directly and has no `value()` operation. `Scalar<SCALAR>`
-exposes any resolved scalar type accepted by that variable without assuming
-equality or hashing. `Scalar<Variable>` exposes either operation only when the
-variable requires it. `Scalar<>` is a view erased independently of a type
-variable.
+class, union, or pointer, `operator->` accesses that value. Concrete list, set,
+dictionary, tuple, and bundle scalars expose `value()` and `operator*`, which
+return their borrowed read-only value views. Generic declarations retain their
+structural access APIs. `Scalar<SCALAR>` exposes any resolved scalar type
+accepted by that variable without assuming equality or hashing.
+`Scalar<Variable>` exposes either operation only when the variable requires it.
+`Scalar<>` is a view erased independently of a type variable.
 
 `scalar_cast<T>()` checks the resolved type before narrowing a view.
 `unchecked_scalar_cast<T>()` requires the caller to prove compatibility. Both
@@ -334,18 +335,27 @@ instruction behavior is defined by the [output API](node-api.md#output-parameter
 
 ## Lists
 
-`List<T>` declares a homogeneous scalar list type. `Scalar<List<T>>` provides
-read-only access. `ScalarValue<List<T>>` owns the list and its items.
+`List<T>` declares a homogeneous scalar list type and is also its borrowed
+read-only value. It exposes `size()`, `empty()`, indexing, and range iteration.
+The list and its items remain owned by the scalar or time-series value that
+created it. A borrowed list must not outlive that value.
 
-Node code uses `Scalar<List<T>>` to access a resolved list. Indexing it returns
-`Scalar<T>`.
+`Scalar<List<T>>` provides runtime-aware access to a resolved list. Its
+`value()` and `operator*()` return a borrowed `List<T>` view. Indexing the
+scalar view returns `Scalar<T>`; indexing `List<T>` returns the declared item
+read value. `Scalar<List<SCALAR>>` remains a generic structural view and does
+not expose a concrete `List<SCALAR>` value. `ScalarValue<List<T>>` owns the list
+and its items.
 
 ## Collections
 
-`Set<T>` declares a homogeneous scalar set type. `Dict<K, V>` declares a scalar
-dictionary type. `Scalar<Set<T>>` and `Scalar<Dict<K, V>>` provide read-only
-access. Their storage receives an allocator from its owner without
-retaining its pointer. Dictionary keys and values occupy separate columns.
+`Set<T>` declares a homogeneous scalar set type and is also its borrowed
+read-only value. `Dict<K, V>` declares a scalar dictionary type and is also its
+borrowed read-only value. `Scalar<Set<T>>::value()` and
+`Scalar<Dict<K, V>>::value()` return these views for concrete declarations.
+The scalar or time-series value owns their items. A view must not outlive that
+owner. Their storage uses its owner's allocator without retaining its pointer.
+Dictionary keys and mapped values occupy separate columns.
 
 `MutableList<T>`, `MutableSet<T>`, and `MutableDict<K, V>` provide the matching
 mutation operations. `State` exposes these views during a node invocation. An
@@ -366,11 +376,13 @@ parameters and `State` declarations such as `State<Dict<K, SCALAR>>`.
 
 ## Scalar tuples
 
-`Tuple<T...>` declares a fixed-length positional scalar. The items can have
-different scalar types. `Scalar<Tuple<T...>>::get<Index>()` returns a borrowed
-`Scalar` view with that position's declared type. `Scalar<TUPLE>` provides
-runtime-indexed item access for any resolved tuple. Equality and hashing require
-the respective operation on every item.
+`Tuple<T...>` declares a fixed-length positional scalar and is also its borrowed
+read-only value. The items can have different scalar types.
+`Scalar<Tuple<T...>>::get<Index>()` returns a borrowed `Scalar` view with that
+position's declared type. `Tuple<T...>::get<Index>()` returns its item read
+value.
+`Scalar<TUPLE>` provides runtime-indexed item access for any resolved tuple.
+Equality and hashing require the respective operation on every item.
 
 ```cpp
 auto value = ScalarValue<Tuple<string, i64, symbol>>::from_literal(
@@ -409,6 +421,10 @@ views. Generic field access is allocation-free and does not derive field
 addresses from offsets. Equality and hashing process fields and ignore padding.
 
 ## Hierarchical scalars
+
+`Bundle<Schema>` is a borrowed read-only value. `Scalar<Bundle<Schema>>::value()`
+returns this view for a concrete schema declaration. The scalar or time-series
+value owns its fields, and the view must not outlive that owner.
 
 `Scalar<Bundle<Schema>>` exposes the fields of the actual value through its
 runtime type. A base annotation controls compatibility; field inspection
@@ -567,6 +583,14 @@ Providers can supply these storage-trait operations:
 These operations are extension-facing APIs. Node code uses the typed value
 interfaces. A borrowed descriptor retains no ownership; its payload must remain
 valid for the operation that consumes it.
+
+Canonical `List<T>`, `Set<T>`, and `Dict<K, V>` storage copy each stored value
+through `scalar_storage_traits<T>::copy_construct` when provided. Otherwise,
+HG uses the provider-selected canonical runtime's copy operation when the trait
+defines `runtime_type(const ScalarType&)`; generated canonical runtimes use
+allocator-aware copying of the stored value. Dict applies this policy
+independently to keys and mapped values, and retains typed access for a fixed
+axis when only the other axis has alternative layouts.
 
 ### Alternative runtime types
 

@@ -35,7 +35,16 @@ class RuntimeSchemaId {
     std::uint64_t value_;
 };
 
-using SchemaIdentity = std::variant<std::monostate, std::type_index, RuntimeSchemaId>;
+using SchemaTemplatePrimary = std::variant<std::type_index, RuntimeSchemaId>;
+
+struct TemplateSchemaIdentity {
+    SchemaTemplatePrimary primary;
+    std::vector<const Type *> arguments;
+
+    bool operator==(const TemplateSchemaIdentity &) const noexcept = default;
+};
+
+using SchemaIdentity = std::variant<std::monostate, std::type_index, RuntimeSchemaId, TemplateSchemaIdentity>;
 
 struct SchemaField {
     util::symbol name;
@@ -91,6 +100,9 @@ class Schema final : public SchemaType {
 
     bool is_resolved() const noexcept override;
     [[nodiscard]] const Schema &resolve(const TypeMap &type_map) const override;
+    [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;
+    [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map,
+                                std::optional<TimeSeriesGuarantee> reference_limit) const override;
 
   private:
     util::symbol name_;

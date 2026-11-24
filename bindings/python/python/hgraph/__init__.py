@@ -33,7 +33,10 @@ from ._hg import (
     _make_node,
     _make_operator,
     _make_schema,
+    _bundle_scalar_type,
+    _specialize_python_schema,
     _register_python_schema,
+    _register_python_schema_template,
     _dict_scalar_type,
     _dispatch,
     _list_scalar_type,
@@ -411,17 +414,109 @@ def _schema_constructor(field_names: tuple[str, ...], optional_fields: dict[str,
     return initialize
 
 
+def _schema_base(cls: type) -> type | None:
+    base_specs = cls.__dict__.get("__orig_bases__", cls.__bases__)
+    schema_bases = []
+    for base_spec in base_specs:
+        base_origin = get_origin(base_spec)
+        if base_spec is object or base_spec is Generic or base_origin is Generic:
+            continue
+        if base_origin is not None:
+            if "_native_time_series_schema" not in base_origin.__dict__:
+                raise TypeError("a schema subclass requires a schema class base")
+            arguments = get_args(base_spec)
+            base = base_origin[arguments[0] if len(arguments) == 1 else arguments]
+        else:
+            base = base_spec
+        if not isinstance(base, type) or "_native_time_series_schema" not in base.__dict__:
+            raise TypeError("a schema subclass requires a schema class base")
+        schema_bases.append(base)
+
+    if len(schema_bases) > 1:
+        raise TypeError("schemas support one schema base")
+    return schema_bases[0] if schema_bases else None
+
+
+def _schema_class_getitem(cls: type, arguments: Any) -> type:
+    if "_schema_origin" in cls.__dict__:
+        raise TypeError("a schema specialization cannot be specialized again")
+
+    parameters = cls.__dict__.get("_schema_template_parameters", ())
+    arguments = arguments if isinstance(arguments, tuple) else (arguments,)
+    if len(arguments) != len(parameters):
+        raise TypeError(f"{cls.__qualname__} requires {len(parameters)} schema type arguments, received {len(arguments)}")
+
+    native_arguments = tuple(_native_type(argument) for argument in arguments)
+    if any(isinstance(argument, _ScalarAnnotation) for argument in native_arguments):
+        raise TypeError("schema type arguments cannot use Scalar[...] annotations")
+    return _specialize_python_schema(cls, native_arguments)
+
+
+def _register_native_schema_template(cls: type, argument_count: int) -> None:
+    parameters = tuple(getattr(cls, "__parameters__", ()))
+    if len(parameters) != argument_count:
+        raise TypeError(
+            f"native schema {cls.__qualname__} requires {argument_count} generic type parameters, "
+            f"found {len(parameters)}"
+        )
+    cls._schema_template_parameters = parameters
+    cls.__class_getitem__ = classmethod(_schema_class_getitem)
+
+
+def _make_schema_specialization(origin: type, scalar_schema: _Type | None, time_series_schema: _Type) -> type:
+    cache = origin.__dict__.get("_schema_specialization_cache_by_type")
+    if cache is None:
+        cache = {}
+        origin._schema_specialization_cache_by_type = cache
+    cache_key = scalar_schema if scalar_schema is not None else time_series_schema
+    if cache_key in cache:
+        return cache[cache_key]
+
+    identity_schema = scalar_schema if scalar_schema is not None else time_series_schema
+    qualified_name = identity_schema.qualified_name
+    declaration_name = identity_schema.declaration_qualified_name
+    if not qualified_name.startswith(declaration_name):
+        raise RuntimeError("a specialized schema name must extend its declaration name")
+    specialization_name = qualified_name[len(declaration_name) :]
+    class_name = f"{origin.__name__}{specialization_name}"
+    namespace = {
+        "__module__": origin.__module__,
+        "__qualname__": f"{origin.__qualname__}{specialization_name}",
+        "_schema_origin": origin,
+        "_native_time_series_schema": time_series_schema,
+        "_schema_field_names": origin._schema_field_names,
+        "_schema_optional_fields": origin._schema_optional_fields,
+        "_bundle_compatible": scalar_schema is not None and origin._bundle_compatible,
+    }
+    if scalar_schema is not None:
+        namespace["_native_schema"] = scalar_schema
+    specialization = type(class_name, (origin,), namespace)
+    if scalar_schema is not None and origin._bundle_compatible:
+        specialization._native_bundle_type = (
+            _register_python_schema(specialization, scalar_schema)
+            if scalar_schema.is_resolved
+            else _bundle_scalar_type(scalar_schema)
+        )
+    cache[cache_key] = specialization
+    return specialization
+
+
+def _validate_schema_annotation(schema_type: Any, name: str) -> type:
+    if not isinstance(schema_type, type) or "_native_time_series_schema" not in schema_type.__dict__:
+        raise TypeError(f"{name}[...] requires a @schema declaration")
+    if "_schema_template_parameters" in schema_type.__dict__ and "_schema_origin" not in schema_type.__dict__:
+        raise TypeError(f"generic schema {schema_type.__qualname__} requires concrete type arguments")
+    return schema_type
+
+
 def schema(cls: type | None = None, *, name: str | None = None) -> type | Callable[[type], type]:
     """Declare one scalar and time-series schema from an annotated class."""
     if cls is None:
         return lambda schema_type: schema(schema_type, name=name)
 
-    schema_bases = [base for base in cls.__bases__ if base is not object]
-    if len(schema_bases) > 1:
-        raise TypeError("schemas support one schema base")
-    base = schema_bases[0] if schema_bases else None
-    if base is not None and "_native_time_series_schema" not in base.__dict__:
-        raise TypeError("a schema subclass requires a schema class base")
+    base = _schema_base(cls)
+    template_parameters = tuple(getattr(cls, "__parameters__", ()))
+    template_arguments = tuple(_native_type(parameter) for parameter in template_parameters)
 
     try:
         direct_annotations = inspect.get_annotations(cls)
@@ -438,9 +533,13 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
             if recursive_type is cls:
                 fields.append((field_name, None))
                 continue
+            if get_origin(recursive_type) is cls:
+                raise TypeError("recursive generic schema fields are not supported")
         if resolved is cls:
             fields.append((field_name, Ellipsis))
             continue
+        if get_origin(resolved) is cls:
+            raise TypeError("recursive generic schema fields are not supported")
 
         field_type = _native_type(resolved)
         if isinstance(field_type, _ScalarAnnotation):
@@ -452,7 +551,7 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
     base_scalar = base.__dict__.get("_native_schema") if base is not None else None
     base_time_series = base.__dict__.get("_native_time_series_schema") if base is not None else None
     cls._native_schema, cls._native_time_series_schema = _make_schema(
-        display_name, qualified_name, base_scalar, base_time_series, fields
+        display_name, qualified_name, base_scalar, base_time_series, fields, template_arguments
     )
 
     if base is None:
@@ -477,7 +576,15 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
         for _, field_type in fields
     )
     if cls._bundle_compatible:
-        cls._native_bundle_type = _register_python_schema(cls, cls._native_schema)
+        if template_parameters:
+            cls._native_bundle_type = _bundle_scalar_type(cls._native_schema)
+        else:
+            cls._native_bundle_type = _register_python_schema(cls, cls._native_schema)
+
+    if template_parameters:
+        cls._schema_template_parameters = template_parameters
+        _register_python_schema_template(cls, cls._native_schema, cls._native_time_series_schema)
+        cls.__class_getitem__ = classmethod(_schema_class_getitem)
 
     if "__init__" not in cls.__dict__:
         cls.__init__ = _schema_constructor(cls._schema_field_names, optional_fields)
@@ -488,11 +595,14 @@ class Bundle(Generic[_SCHEMA_T]):
     """A hierarchical scalar type declared by ``@schema``."""
 
     def __class_getitem__(cls, schema_type: type) -> Any:
-        if not isinstance(schema_type, type) or "_native_schema" not in schema_type.__dict__:
+        schema_type = _validate_schema_annotation(schema_type, "Bundle")
+        if "_native_schema" not in schema_type.__dict__:
             raise TypeError("Bundle[...] requires a schema class")
         if not schema_type._bundle_compatible:
             raise TypeError("Bundle[...] requires a scalar Bundle schema")
-        return _register_python_schema(schema_type, schema_type._native_schema)
+        if "_native_bundle_type" not in schema_type.__dict__:
+            schema_type._native_bundle_type = _bundle_scalar_type(schema_type._native_schema)
+        return schema_type._native_bundle_type
 
 
 class TSB(TimeSeries, Generic[_SCHEMA_T]):
@@ -504,8 +614,7 @@ class TSB(TimeSeries, Generic[_SCHEMA_T]):
             if guarantee is not None:
                 raise ValueError("a time-series guarantee requires a concrete time-series type")
             return _with_guarantee(_variadic_time_series_bundle_type(), guarantee)
-        if not isinstance(schema, type) or "_native_time_series_schema" not in schema.__dict__:
-            raise TypeError("TSB[...] requires a schema class")
+        schema = _validate_schema_annotation(schema, "TSB")
         return _with_guarantee(_time_series_bundle_type(schema._native_time_series_schema), guarantee)
 
 
@@ -1524,9 +1633,13 @@ def _native_type(annotation: Any) -> Any:
             raise TypeError(str(error)) from error
     if isinstance(annotation, type):
         if "_native_schema" in annotation.__dict__:
+            if "_schema_template_parameters" in annotation.__dict__ and "_schema_origin" not in annotation.__dict__:
+                raise TypeError(f"generic schema {annotation.__qualname__} requires concrete type arguments")
             if not annotation._bundle_compatible:
                 raise TypeError("a scalar Bundle schema must contain only scalar fields")
             return annotation._native_bundle_type
+        if "_native_time_series_schema" in annotation.__dict__:
+            raise TypeError("a TSB-only schema cannot be used as a scalar type")
         return _scalar_type(annotation)
     if origin is dict:
         key_type, value_type = get_args(annotation)

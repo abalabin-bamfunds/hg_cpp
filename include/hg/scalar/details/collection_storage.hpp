@@ -29,7 +29,7 @@ void replace_collection_storage(scalar_stored_t<Collection> &destination,
     auto *replacement = reinterpret_cast<Storage *>(replacement_storage);
     Traits::construct(replacement, value, memory);
 
-    destination.items.swap(replacement->items);
+    destination.swap(*replacement);
     Traits::destroy(replacement, memory);
 }
 

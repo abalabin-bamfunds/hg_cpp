@@ -6,6 +6,7 @@
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/schema/reflection.hpp>
 #include <hg/schema/name.hpp>
+#include <hg/schema/template_identity.hpp>
 #include <hg/time_series/schema_variable.hpp>
 #include <hg/type/details/declaration_variables.hpp>
 #include <hg/type/schema.hpp>
@@ -260,7 +261,7 @@ const hg::Schema &cpp_hierarchical_scalar_schema() {
             declared_variables.push_back(&variable);
         }
     });
-    return hg::schema(name, std::type_index{typeid(Schema<schema_identity_field>)}, base, fields,
+    return hg::schema(name, schema_identity<Schema<schema_identity_field>>(), base, fields,
                       std::move(metadata), qualified_name, std::move(declared_variables), {},
                       cpp_schema_is_local<Schema>());
 }
@@ -328,7 +329,7 @@ template <template <template <typename, auto...> typename> typename Schema>
 struct scalar_declaration_traits<Bundle<Schema>> {
     static constexpr bool generic = false;
     static constexpr bool is_collection = false;
-    static constexpr bool supports_implicit_argument = false;
+    static constexpr bool supports_implicit_argument = details::hierarchical_scalar_schema_supported<Schema>;
     static constexpr bool supports_time_series = details::hierarchical_scalar_schema_supported<Schema>;
 };
 

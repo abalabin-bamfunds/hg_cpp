@@ -480,7 +480,7 @@ TEST_CASE("a generic bundle node forwards a derived runtime scalar through its b
         node([](In<TS<Bundle<SCHEMA>>> input, Out<TS<Bundle<SCHEMA>>> output) { output.set(input.value()); });
 
     const auto inspect = node([](In<TS<Bundle<Instrument>>> input) {
-        const auto equity = scalar_cast<Bundle<Equity>>(input.value());
+        const auto equity = scalar_cast<Bundle<Equity>>(input.value_view());
         return scalar_cast<i64>(equity[1]).value();
     });
 
@@ -550,8 +550,7 @@ TEST_CASE("a derived hierarchical value crosses a nested graph boundary",
         node([](i64 lot_size, Out<TS<Bundle<Equity>>> output) { output.set(bundle<Equity>(symbol{"ABC"}, lot_size)); });
 
     const auto read = node([](In<TS<Bundle<Equity>>> input) {
-        const auto equity = scalar_cast<Bundle<Equity>>(input.value());
-        return scalar_cast<i64>(equity[1]).value();
+        return scalar_cast<i64>(input.value()[1]).value();
     });
 
     const auto copy =

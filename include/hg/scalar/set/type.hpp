@@ -1,9 +1,11 @@
 #pragma once
 
 #include <hg/scalar/details/hash.hpp>
+#include <hg/scalar/details/value_access.hpp>
+#include <hg/scalar/set/details/storage.hpp>
 #include <hg/scalar/storage_traits.hpp>
 #include <hg/scalar/declaration.hpp>
-#include <hg/util/hash_set.hpp>
+#include <hg/scalar/set/runtime_type.hpp>
 
 #include <cstddef>
 #include <iterator>
@@ -15,21 +17,22 @@ template <typename T> class MutableSet;
 
 namespace details {
 
-template <typename T> struct scalar_set_storage {
-    using Traits = scalar_storage_traits<T>;
-    using Stored = typename Traits::stored_type;
-    using Items = util::hash_set<Stored, scalar_hash<T>, scalar_equal<T>>;
+template <bool HasAlternativeItemLayouts> struct set_runtime_type {};
 
-    static constexpr bool supports_byte_copy_initialization = true;
-
-    Items items;
+template <> struct set_runtime_type<true> {
+    const ScalarSetRuntimeType *value{};
 };
+
+template <typename T>
+inline constexpr util::runtime_item_layout scalar_set_item_layout{
+    sizeof(typename scalar_storage_traits<T>::stored_type), alignof(typename scalar_storage_traits<T>::stored_type)};
 
 } // namespace details
 
 template <typename T> class Set {
-    using Storage = details::scalar_set_storage<T>;
+    using Storage = details::scalar_set_storage;
     using ItemTraits = scalar_storage_traits<T>;
+    static constexpr bool has_alternative_item_layouts = details::scalar_storage_supports_alternative_layouts<T>;
 
   public:
     using item_type = T;
@@ -40,42 +43,47 @@ template <typename T> class Set {
   private:
     template <typename> friend struct scalar_storage_traits;
     friend class MutableSet<T>;
+    template <typename> friend class Scalar;
 
-    std::size_t size() const noexcept { return storage_->items.size(); }
-    bool empty() const noexcept { return storage_->items.empty(); }
-    bool contains(value_type value) const { return storage_->items.contains(value); }
+  public:
+    std::size_t size() const noexcept { return storage_->size(); }
+    bool empty() const noexcept { return storage_->empty(); }
+    bool contains(value_type value) const;
 
-    class iterator {
+    class const_iterator {
       public:
+        const_iterator() noexcept = default;
+
+        using difference_type = std::ptrdiff_t;
+        using value_type = typename ItemTraits::value_type;
         using iterator_concept = std::forward_iterator_tag;
         using iterator_category = std::forward_iterator_tag;
-        using value_type = typename scalar_storage_traits<T>::value_type;
-        using difference_type = std::ptrdiff_t;
 
-        iterator() = default;
-
-        value_type operator*() const noexcept { return ItemTraits::read(*position_); }
-        iterator &operator++() noexcept {
+        value_type operator*() const;
+        const_iterator &operator++() noexcept {
             ++position_;
             return *this;
         }
-        iterator operator++(int) noexcept {
+        const_iterator operator++(int) noexcept {
             auto previous = *this;
             ++*this;
             return previous;
         }
-        bool operator==(const iterator &) const noexcept = default;
+        friend bool operator==(const const_iterator &, const const_iterator &) = default;
 
       private:
-        friend Set;
+        friend class Set;
+        const_iterator(const Set *set, util::occupancy_index::iterator position) noexcept
+            : set_{set}, position_{position} {}
 
-        explicit iterator(typename Storage::Items::iterator position) : position_{position} {}
-
-        typename Storage::Items::iterator position_;
+        const Set *set_{};
+        util::occupancy_index::iterator position_;
     };
 
-    iterator begin() const noexcept { return iterator{storage_->items.begin()}; }
-    iterator end() const noexcept { return iterator{storage_->items.end()}; }
+    using iterator = const_iterator;
+
+    const_iterator begin() const noexcept { return {this, storage_->positions.begin()}; }
+    const_iterator end() const noexcept { return {this, storage_->positions.end()}; }
 
     friend bool operator==(const Set &left, const Set &right) {
         if (left.size() != right.size()) {
@@ -91,11 +99,22 @@ template <typename T> class Set {
         return true;
     }
 
-    explicit Set(const Storage &storage) noexcept : storage_(&storage) {}
+  private:
+    explicit Set(const Storage &storage) noexcept requires(!has_alternative_item_layouts) : storage_(&storage) {}
+    Set(const Storage &storage, const ScalarSetRuntimeType &runtime_type) noexcept
+        requires(has_alternative_item_layouts)
+        : storage_(&storage), runtime_type_{&runtime_type} {}
 
     const Storage &storage() const noexcept { return *storage_; }
+    value_type read_item(std::uint32_t position) const;
 
     const Storage *storage_{};
+#if defined(_MSC_VER)
+    [[msvc::no_unique_address]]
+#else
+    [[no_unique_address]]
+#endif
+    details::set_runtime_type<has_alternative_item_layouts> runtime_type_{};
 };
 
 template <details::scalar_variable Variable> class Set<Variable> {
@@ -108,6 +127,33 @@ template <details::scalar_variable Variable> class Set<Variable> {
 template <typename T> struct is_set : std::false_type {};
 template <typename T> struct is_set<Set<T>> : std::true_type {};
 template <typename T> inline constexpr bool is_set_v = is_set<T>::value;
+
+template <typename T> auto Set<T>::contains(value_type value) const -> bool {
+    if constexpr (has_alternative_item_layouts) {
+        return runtime_type_.value->contains(storage_, details::make_scalar_source<T>(value));
+    } else {
+        return storage_->find(ItemTraits::hash(value), details::scalar_set_item_layout<T>, [&](const void *stored) {
+            return ItemTraits::equals(
+                ItemTraits::read(*static_cast<const typename ItemTraits::stored_type *>(stored)), value);
+        }).has_value();
+    }
+}
+
+template <typename T> auto Set<T>::read_item(std::uint32_t position) const -> value_type {
+    if constexpr (has_alternative_item_layouts) {
+        const auto &item_runtime_type = runtime_type_.value->item_runtime_type();
+        const auto layout = util::runtime_item_layout{item_runtime_type.size(), item_runtime_type.alignment()};
+        const auto *stored = storage_->item(position, layout);
+        return details::scalar_data_value<T>(item_runtime_type.borrow(stored));
+    } else {
+        const auto *stored = storage_->item(position, details::scalar_set_item_layout<T>);
+        return ItemTraits::read(*static_cast<const typename ItemTraits::stored_type *>(stored));
+    }
+}
+
+template <typename T> auto Set<T>::const_iterator::operator*() const -> value_type {
+    return set_->read_item(*position_);
+}
 
 } // namespace hg
 

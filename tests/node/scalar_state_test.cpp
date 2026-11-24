@@ -15,6 +15,55 @@
 
 using namespace hg;
 
+namespace mutable_dict_exception_test {
+
+struct Value {
+    i64 number;
+};
+
+struct Storage {
+    explicit Storage(i64 number) noexcept : number{number} {}
+    Storage(const Storage &) = default;
+    ~Storage() { ++destructor_count; }
+
+    inline static int destructor_count{};
+    i64 number;
+};
+
+inline bool throw_on_construct{};
+
+} // namespace mutable_dict_exception_test
+
+namespace hg {
+
+template <> struct scalar_storage_traits<mutable_dict_exception_test::Value> {
+    using stored_type = mutable_dict_exception_test::Storage;
+    using value_type = mutable_dict_exception_test::Value;
+
+    static constexpr bool supports_equality = true;
+    static constexpr bool supports_hash = true;
+    static constexpr bool supports_alternative_layouts = false;
+    static constexpr bool uses_shared_handle = false;
+    static constexpr bool uses_variable_memory = false;
+    static constexpr bool requires_finalization = true;
+    static constexpr bool assign_uses_memory_resource = false;
+
+    static value_type read(const stored_type &stored) noexcept { return {stored.number}; }
+    static std::size_t hash(value_type value) noexcept { return std::hash<i64>{}(value.number); }
+    static bool equals(value_type left, value_type right) noexcept { return left.number == right.number; }
+
+    static void construct(stored_type *destination, value_type value, allocator &) {
+        if (mutable_dict_exception_test::throw_on_construct) {
+            throw std::runtime_error{"mapped-value construction failed"};
+        }
+        std::construct_at(destination, value.number);
+    }
+
+    static void destroy(stored_type *stored, allocator &) noexcept { std::destroy_at(stored); }
+};
+
+} // namespace hg
+
 namespace {
 
 struct collection_state_node {
@@ -49,6 +98,43 @@ TEST_CASE("collection state is mutable during a node invocation", "[node][state]
     const auto graph = [&] { return collection_state(); };
 
     CHECK(hg::run_graph(graph).equals<i64>({12}));
+}
+
+namespace {
+
+struct failed_dictionary_update_node {
+    State<Dict<i64, mutable_dict_exception_test::Value>> values;
+    Out<TS<i64>> output;
+
+    static constexpr bool schedule_on_start = true;
+
+    void start() const {
+        using mutable_dict_exception_test::Value;
+        using mutable_dict_exception_test::Storage;
+
+        Storage::destructor_count = 0;
+        values->insert_or_assign(1, Value{5});
+        mutable_dict_exception_test::throw_on_construct = true;
+        try {
+            values->insert_or_assign(1, Value{6});
+        } catch (const std::runtime_error &) {
+        }
+        mutable_dict_exception_test::throw_on_construct = false;
+
+        output.set(static_cast<i64>(values->size()));
+    }
+
+    void evaluate() const {}
+};
+
+} // namespace
+
+TEST_CASE("a failed dictionary value replacement leaves storage valid",
+          "[node][state][scalar][dict][feature:scalar-storage][exception:construction]") {
+    const auto source = node<failed_dictionary_update_node>();
+
+    CHECK(hg::run_graph([&] { return source(); }).equals<i64>({0}));
+    CHECK(mutable_dict_exception_test::Storage::destructor_count == 1);
 }
 
 namespace {

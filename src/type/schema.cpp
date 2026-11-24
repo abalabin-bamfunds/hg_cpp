@@ -201,12 +201,27 @@ void normalize_schema_bindings(std::vector<SchemaBinding> &bindings) {
     bindings.erase(std::unique(bindings.begin(), bindings.end()), bindings.end());
 }
 
-util::symbol concrete_schema_qualified_name(util::symbol declaration_name, std::span<const SchemaBinding> bindings) {
-    if (!declaration_name.has_value() || bindings.empty()) {
+util::symbol concrete_schema_qualified_name(util::symbol declaration_name, const SchemaIdentity &identity,
+                                            std::span<const SchemaBinding> bindings) {
+    if (!declaration_name.has_value()) {
         return declaration_name;
     }
 
     auto result = std::string{declaration_name.text()};
+    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+        result += '<';
+        for (const auto *argument : template_identity->arguments) {
+            if (result.back() != '<') {
+                result += ',';
+            }
+            argument->format_qualified_name(result);
+        }
+        result += '>';
+    }
+    if (bindings.empty()) {
+        return util::symbol{result};
+    }
+
     result += '[';
     for (const auto &binding : bindings) {
         if (result.back() != '[') {
@@ -431,8 +446,23 @@ struct SchemaKeyHash {
                                          return 0;
                                      } else if constexpr (std::same_as<Identity, std::type_index>) {
                                          return std::hash<std::type_index>{}(identity);
-                                     } else {
+                                     } else if constexpr (std::same_as<Identity, RuntimeSchemaId>) {
                                          return std::hash<std::uint64_t>{}(identity.value());
+                                     } else {
+                                         auto hash = std::visit(
+                                             [](const auto &primary) {
+                                                 using Primary = std::remove_cvref_t<decltype(primary)>;
+                                                 if constexpr (std::same_as<Primary, std::type_index>) {
+                                                     return std::hash<std::type_index>{}(primary);
+                                                 } else {
+                                                     return std::hash<std::uint64_t>{}(primary.value());
+                                                 }
+                                             },
+                                             identity.primary);
+                                         for (const auto *argument : identity.arguments) {
+                                             combine_hash(hash, std::hash<const Type *>{}(argument));
+                                         }
+                                         return hash;
                                      }
                                  },
                                  key.identity));
@@ -566,6 +596,11 @@ void Schema::finalize(std::span<const SchemaField> fields) {
         }
         infer_declared_variables_ = false;
     }
+    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity_)) {
+        for (const auto *argument : template_identity->arguments) {
+            collect_declared_variables(*argument, declared_variables_);
+        }
+    }
     normalize_declared_variables(declared_variables_);
     direct_fields_ = std::move(direct_fields);
     fields_ = std::move(resolved_fields);
@@ -586,7 +621,7 @@ void Schema::bind_qualified_name(util::symbol qualified_name) const {
         }
         return;
     }
-    auto concrete_name = concrete_schema_qualified_name(qualified_name, bindings_);
+    auto concrete_name = concrete_schema_qualified_name(qualified_name, identity_, bindings_);
     TypeRegistry::instance().bind_scalar_schema_name(*this, concrete_name);
     declaration_qualified_name_ = qualified_name;
     concrete_qualified_name_ = concrete_name;
@@ -611,7 +646,16 @@ bool Schema::derives_from(const Schema &schema) const noexcept {
 
 bool Schema::is_resolved() const noexcept {
     return finalized_ && (base_ == nullptr || base_->is_resolved()) &&
-           std::ranges::all_of(direct_fields_, [](const auto &field) { return field.type->is_resolved(); });
+           std::ranges::all_of(direct_fields_, [](const auto &field) { return field.type->is_resolved(); }) &&
+           std::visit([](const auto &identity) {
+               using Identity = std::remove_cvref_t<decltype(identity)>;
+               if constexpr (std::same_as<Identity, TemplateSchemaIdentity>) {
+                   return std::ranges::all_of(identity.arguments, [](const Type *argument) {
+                       return argument->is_resolved();
+                   });
+               }
+               return true;
+           }, identity_);
 }
 
 const Schema &Schema::resolve(const TypeMap &type_map) const {
@@ -632,20 +676,85 @@ const Schema &Schema::resolve(const TypeMap &type_map) const {
     }
 
     const auto *resolved_base = base_ == nullptr ? nullptr : &base_->resolve(type_map);
+    auto resolved_identity = identity_;
+    auto template_argument_variables = std::vector<const Variable *>{};
+    if (auto *template_identity = std::get_if<TemplateSchemaIdentity>(&resolved_identity)) {
+        for (auto *&argument : template_identity->arguments) {
+            collect_declared_variables(*argument, template_argument_variables);
+            argument = &argument->resolve(type_map);
+        }
+    }
+
     auto bindings = std::vector<SchemaBinding>{};
     if (resolved_base != nullptr) {
         bindings.assign(resolved_base->bindings().begin(), resolved_base->bindings().end());
     }
     bindings.reserve(bindings.size() + declared_variables_.size());
     for (const auto *variable : declared_variables_) {
+        if (std::ranges::contains(template_argument_variables, variable)) {
+            continue;
+        }
         auto value = mapped_value(*variable, type_map);
         if (const auto *type = std::get_if<const Type *>(&value)) {
             value = &(*type)->resolve(type_map);
         }
         bindings.push_back({variable->name(), std::move(value)});
     }
-    return hg::schema(name_, identity_, resolved_base, fields, direct_metadata_, declaration_qualified_name_,
+    return hg::schema(name_, std::move(resolved_identity), resolved_base, fields, direct_metadata_,
+                      declaration_qualified_name_,
                       std::vector<const Variable *>{}, bindings, local_cpp_type_);
+}
+
+bool Schema::do_match(const Type &supplied, TypeMap &type_map) const {
+    return do_match(supplied, type_map, std::nullopt);
+}
+
+bool Schema::do_match(const Type &supplied, TypeMap &type_map,
+                      std::optional<TimeSeriesGuarantee> reference_limit) const {
+    if (this == &supplied && !reference_limit) {
+        return true;
+    }
+
+    const auto *schema = dynamic_cast<const Schema *>(&supplied);
+    if (schema == nullptr) {
+        return false;
+    }
+
+    const auto *parameter_identity = std::get_if<TemplateSchemaIdentity>(&identity_);
+    const auto *supplied_identity = std::get_if<TemplateSchemaIdentity>(&schema->identity());
+    if (parameter_identity == nullptr || supplied_identity == nullptr ||
+        parameter_identity->primary != supplied_identity->primary ||
+        parameter_identity->arguments.size() != supplied_identity->arguments.size() ||
+        fields().size() != schema->fields().size()) {
+        return false;
+    }
+
+    auto trial = type_map.overlay();
+    for (auto index = std::size_t{}; index < parameter_identity->arguments.size(); ++index) {
+        const auto *parameter = parameter_identity->arguments[index];
+        const auto *argument = supplied_identity->arguments[index];
+        if (parameter->is_resolved()) {
+            if (parameter != argument) {
+                return false;
+            }
+            continue;
+        }
+        if (!parameter->match(*argument, trial) || &parameter->resolve(trial) != argument) {
+            return false;
+        }
+    }
+
+    for (auto index = std::size_t{}; index < fields().size(); ++index) {
+        const auto &parameter = fields()[index];
+        const auto &argument = schema->fields()[index];
+        if (parameter.name != argument.name || parameter.optional != argument.optional ||
+            !parameter.type->match(*argument.type, trial, reference_limit)) {
+            return false;
+        }
+    }
+
+    type_map.apply(std::move(trial));
+    return true;
 }
 
 RuntimeSchemaId new_runtime_schema_id() {
@@ -672,6 +781,11 @@ const Schema &schema(util::symbol name, SchemaIdentity identity, const Schema *b
             if (field.type != nullptr) {
                 collect_declared_variables(*field.type, declared_variable_list);
             }
+        }
+    }
+    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+        for (const auto *argument : template_identity->arguments) {
+            collect_declared_variables(*argument, declared_variable_list);
         }
     }
     normalize_declared_variables(declared_variable_list);

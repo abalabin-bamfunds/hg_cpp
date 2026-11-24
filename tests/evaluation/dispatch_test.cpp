@@ -404,8 +404,7 @@ TEST_CASE("dispatch adapts a covariant scalar-value output to its declared type"
     const auto publish = node([](In<TS<i64>>, Scalar<Bundle<DispatchBase>> value,
                                  Out<TS<Bundle<DispatchBase>>> output) { output.set(value); });
     const auto read_name = node([](In<TS<Bundle<DispatchBase>>> input) {
-        const auto base = scalar_cast<Bundle<DispatchBase>>(input.value());
-        return scalar_cast<symbol>(base[0]).value() == symbol{"item"};
+        return scalar_cast<symbol>(input.value()[0]).value() == symbol{"item"};
     });
     const auto tested = [&](wp<TS<i64>> trigger) {
         const auto source = publish(trigger, bundle<DispatchBase>(memory, symbol{"source"}));

@@ -167,7 +167,7 @@ class AlternateHierarchicalRuntimeType final : public HierarchicalScalarRuntimeT
 
 static_assert(sizeof(Scalar<Bundle<Instrument>>) == 2 * sizeof(void *));
 static_assert(sizeof(ScalarValue<Bundle<Instrument>>) == 2 * sizeof(void *));
-static_assert(sizeof(Bundle<Instrument>) == sizeof(void *));
+static_assert(sizeof(Bundle<Instrument>) == sizeof(ScalarData));
 static_assert(std::constructible_from<ScalarValue<Bundle<Instrument>>, Scalar<Bundle<Equity>>>);
 static_assert(std::constructible_from<ScalarValue<Bundle<Instrument>>, const ScalarValue<Bundle<Equity>> &>);
 static_assert(!std::constructible_from<ScalarValue<Bundle<Instrument>>, const ScalarValue<Bundle<Instrument>> &>);
@@ -750,6 +750,22 @@ TEST_CASE("a hierarchical field preserves a derived value stored through its bas
     const auto instrument = scalar_cast<Bundle<Instrument>>(position.view()[0]);
     CHECK(&instrument.type() == &equity.type());
     CHECK(scalar_cast<symbol>(instrument[0]).value().text() == "ABC");
+}
+
+TEST_CASE("a concrete bundle scalar returns a borrowed view with its actual schema",
+          "[value][feature:scalar-api][scalar:hierarchical][schema:named][binding:covariant]") {
+    const auto equity = bundle<Equity>(bundle_allocator, symbol{"ABC"}, 12.5, i64{100});
+    const auto equity_scalar = equity.view();
+    const auto instrument = Scalar<Bundle<Instrument>>::from(equity_scalar);
+    const auto view = instrument.value();
+
+    CHECK(&view.type() == &equity.type());
+    CHECK(view.field_count() == 3);
+    CHECK(scalar_cast<i64>(view[2]).value() == 100);
+
+    const auto copied = ScalarValue<Bundle<Instrument>>{instrument};
+    CHECK(&copied.view().value().type() == &equity.type());
+    CHECK(scalar_cast<i64>(copied.view().value()[2]).value() == 100);
 }
 
 TEST_CASE("hierarchical construction converts covariant collection representations",

@@ -207,11 +207,33 @@ runtime declaration uses a unique `RuntimeSchemaId` allocated by
 Separate declarations remain distinct when their fields match.
 See the [schema alias identity decision](../decisions/0091-schema-alias-identity.md).
 
+A C++ schema template declared as `RequestSchema<Field, PAYLOAD>` uses its
+primary template and scalar type arguments as its declaration identity. This
+applies to templates with a leading field-template parameter followed by one
+or more supported scalar type parameters. Aliases retain that identity.
+Resolution resolves every argument, including arguments absent from the fields.
+Resolving `RequestSchema<Field, VALUE>` with `VALUE=bytes` produces the same
+canonical schema as `RequestSchema<Field, bytes>`.
+
+Matching these schema templates requires the same primary template, compatible
+arguments, and matching ordered fields. Different concrete arguments remain
+distinct. Other C++ schema declarations keep their concrete-instantiation
+identity. See the [schema template identity decision](../decisions/0110-schema-template-identity.md).
+
+Python generic schemas use the same template identity with a runtime declaration
+ID as the primary template. Explicit specialization and graph type inference
+resolve the ordered arguments through the same type map. See
+[Python schemas](python.md#time-series-types).
+
 ### Unique schema names
 
 Use a schema's qualified declaration name and resolved generic bindings to name
 its concrete form across processes. Display names and process-local declaration
 identities retain their existing roles in diagnostics and compatibility.
+
+Schema templates with automatic template identity format their resolved
+arguments in the qualified name, for example `transport::RequestSchema<bytes>`.
+Generic resolution and direct concrete declarations produce the same name.
 
 C++ declarations derive their qualified name from the underlying schema
 instantiation. Aliases retain the original declaration's name. Reflected template

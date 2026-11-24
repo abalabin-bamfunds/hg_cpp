@@ -69,6 +69,17 @@ TEST_CASE("a scalar set owns variable-size items",
     CHECK_FALSE(set.contains("changed"));
 }
 
+TEST_CASE("copying a borrowed string set retains its item storage",
+          "[value][scalar][set][scalar:string][feature:scalar-storage][storage:variable]") {
+    const auto copy = [] {
+        const auto source = ScalarValue<Set<string>>{std::vector<std::string_view>{"first", "second"}};
+        return ScalarValue<Set<string>>{source.view().value()};
+    }();
+
+    REQUIRE(copy.view().contains("first"));
+    CHECK(copy.view().contains("second"));
+}
+
 TEST_CASE("a scalar set owns and compares hierarchical items",
           "[value][scalar][set][scalar:set][scalar:hierarchical][feature:scalar-collection]") {
     auto allocator = hg::allocator{};

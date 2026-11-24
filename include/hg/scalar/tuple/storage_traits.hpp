@@ -84,7 +84,7 @@ concept tuple_source_for =
 
 template <typename... Items> struct scalar_storage_traits<Tuple<Items...>> {
     using stored_type = std::uintptr_t;
-    using value_type = Scalar<Tuple<Items...>>;
+    using value_type = Tuple<Items...>;
 
     static constexpr bool supports_equality = details::scalar_handle_traits<Tuple<Items...>>::supports_equality;
     static constexpr bool supports_hash = details::scalar_handle_traits<Tuple<Items...>>::supports_hash;
@@ -96,6 +96,7 @@ template <typename... Items> struct scalar_storage_traits<Tuple<Items...>> {
 
     static value_type read(const stored_type &value);
     static value_type read_value(const ScalarData &value);
+    static ScalarData borrow_value(const value_type &value) noexcept { return value.data(); }
     static std::size_t hash(value_type value);
     static bool equals(value_type left, value_type right);
     static void construct(stored_type *destination, value_type value, allocator &memory);

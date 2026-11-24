@@ -28,6 +28,21 @@ TEST_CASE("a scalar set propagates through a value time series",
     CHECK(hg::run_graph(graph).equals<i64>({3}));
 }
 
+TEST_CASE("plain callable set parameters read scalar and time-series values",
+          "[node][time_series][scalar][set][feature:node-api][feature:scalar-api]") {
+    const auto sum = node([](Set<i64> values) {
+        auto result = i64{};
+        for (const auto value : values) {
+            result += value;
+        }
+        return result;
+    });
+    const auto scalar = ScalarValue<Set<i64>>{std::array<i64, 3>{2, 3, 5}};
+
+    CHECK(hg::run_graph(sum, scalar).equals<i64>({10}));
+    CHECK(hg::run_graph(sum, input<TS<Set<i64>>>({{1, 2}, {3, 4}})).equals<i64>({3, 7}));
+}
+
 TEST_CASE("a scalar set output accepts a C++ range",
           "[node][time_series][scalar][set][scalar:set][feature:state]") {
     const auto source = node([](Out<TS<Set<i64>>> output) { output.set(std::array<i64, 3>{1, 1, 2}); });
