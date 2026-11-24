@@ -1,5 +1,7 @@
 #include "wiring_argument.hpp"
 
+#include <nanobind/stl/string.h>
+
 #include <hg/graph/details/variadic_wiring_record.hpp>
 #include <hg/graph/graph_argument.hpp>
 #include <hg/graph/graph_wiring.hpp>
