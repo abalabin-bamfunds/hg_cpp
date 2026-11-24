@@ -32,29 +32,34 @@ std::vector<SchemaField> direct_bundle_fields(GuaranteeParameter guarantee, std:
 template <typename Scope, TimeSeriesTypeRole Role,
           template <template <typename, auto...> typename> typename Schema>
 const hg::Schema &cpp_bundle_schema(GuaranteeParameter guarantee) {
-    const hg::Schema *base = nullptr;
-    if constexpr (bundle_has_base<Schema>) {
-        using Base = bundle_base_t<Schema>;
-        base = &cpp_bundle_schema<Scope, Role, Base::template apply>(guarantee);
-    }
-
-    const auto fields = direct_bundle_fields<Scope, Role, Schema>(
-        guarantee, std::make_index_sequence<direct_bundle_field_count<Schema>>{});
-    auto metadata = declared_schema_metadata<Schema, bundle_schema_field>();
-    const auto qualified_name = util::symbol{cpp_schema_qualified_name<Schema, bundle_schema_field>()};
-    auto identity = schema_identity<Schema<schema_identity_field>>();
-    auto declared_variables = std::vector<const Variable *>{};
-    for_each_declaration_variable<TSB<Schema>>([&]<typename>(const Variable &variable) {
-        if (!std::ranges::contains(declared_variables, &variable)) {
-            declared_variables.push_back(&variable);
+    using Provider = bundle_schema_provider<Schema<schema_identity_field>>;
+    if constexpr (requires { Provider::template schema<Scope, Role>(guarantee); }) {
+        return Provider::template schema<Scope, Role>(guarantee);
+    } else {
+        const hg::Schema *base = nullptr;
+        if constexpr (bundle_has_base<Schema>) {
+            using Base = bundle_base_t<Schema>;
+            base = &cpp_bundle_schema<Scope, Role, Base::template apply>(guarantee);
         }
-    });
-    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
-        template_identity->remove_argument_variables(declared_variables);
+
+        const auto fields = direct_bundle_fields<Scope, Role, Schema>(
+            guarantee, std::make_index_sequence<direct_bundle_field_count<Schema>>{});
+        auto metadata = declared_schema_metadata<Schema, bundle_schema_field>();
+        const auto qualified_name = util::symbol{cpp_schema_qualified_name<Schema, bundle_schema_field>()};
+        auto identity = schema_identity<Schema<schema_identity_field>>();
+        auto declared_variables = std::vector<const Variable *>{};
+        for_each_declaration_variable<TSB<Schema>>([&]<typename>(const Variable &variable) {
+            if (!std::ranges::contains(declared_variables, &variable)) {
+                declared_variables.push_back(&variable);
+            }
+        });
+        if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+            template_identity->remove_argument_variables(declared_variables);
+        }
+        return hg::schema(util::symbol{util::unqualified_type_name<Schema<bundle_schema_field>>()},
+                          std::move(identity), base, fields, std::move(metadata),
+                          qualified_name, std::move(declared_variables), {}, cpp_schema_is_local<Schema>());
     }
-    return hg::schema(util::symbol{util::unqualified_type_name<Schema<bundle_schema_field>>()},
-                      std::move(identity), base, fields, std::move(metadata),
-                      qualified_name, std::move(declared_variables), {}, cpp_schema_is_local<Schema>());
 }
 
 template <template <template <typename, auto...> typename> typename Schema, bool HasBase>

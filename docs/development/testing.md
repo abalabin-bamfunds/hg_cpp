@@ -26,7 +26,7 @@ Use `[dimension:value]` for each applicable dimension:
   `time-series-storage`, `time-series-view`, `time-series-provider`, `collection-change`, `reference`, `sampling`, `feedback`,
   `item-id-remapping`, `service`, `remote-service`, `protocol`, `getitem`, `getattr`, `nested-graph`, `mesh`,
   `multiservice`, `reduce`, `late-bound-wiring`, `http`, `websocket`,
-  `variadic-wiring`, or `wiring-materialisation`
+  `variadic-wiring`, `pivot`, or `wiring-materialisation`
 - `series`: `value`, `fixed-tsl`, `sparse-tsl`, `tss`, `tsd`, `tsb`, `tsw`, `reference`, or `generic`
 - `schema`: `named`, `unnamed`, `generic`, or `local`
 - `representation`: `native`, `free`, or `covariant`
@@ -874,6 +874,14 @@ For each reusable node and graph, test:
   expressions, rejection of native truth conversion, and explicit output-presence checks
 
 ### Frame extension
+
+- `pivot`: horizontal source identity and grouped row levels, independent nullable
+  category hierarchies, source-weighted aggregates, sparse combinations, empty
+  totals, stable identities, category pruning, reference remapping, shared
+  operands, captured scalars, and bounded batch publication
+- grouped scalar/live literals, structural changes without rows, native retained
+  capture and expectations, exact leaf deltas, recursive formatting, malformed
+  payloads, invalidation, and revalidation
 
 - multi-table matching, missing and null matching components, maximal inner/outer contributor tuples,
   input-order independence, anchored probes and fallback restoration, cached scalar ownership,

@@ -700,6 +700,11 @@ arrow::Result<std::shared_ptr<arrow::Table>> export_runtime_frame(const FrameVie
     auto fields = std::vector<std::shared_ptr<arrow::Field>>{};
     auto columns = std::vector<std::shared_ptr<arrow::ChunkedArray>>{};
     const auto &schema = frame.schema();
+    try {
+        details::require_flat_frame_schema(schema, "Arrow frame export");
+    } catch (const std::invalid_argument &error) {
+        return arrow::Status::TypeError(error.what());
+    }
     fields.reserve(schema.field_count());
     columns.reserve(schema.field_count());
     for (auto index = std::size_t{}; index != schema.field_count(); ++index) {
@@ -778,6 +783,7 @@ class ArrowRuntimeFrameStorage {
     ArrowRuntimeFrameStorage(std::shared_ptr<arrow::Table> input, const hg::Schema &input_schema)
         : table{std::move(input)}, schema{std::addressof(input_schema)},
           size{static_cast<std::size_t>(table->num_rows())} {
+        details::require_flat_frame_schema(input_schema, "Arrow frame import");
         columns.reserve(schema->field_count());
         for (auto index = std::size_t{}; index != schema->field_count(); ++index) {
             const auto &field = schema->field(index);
@@ -829,6 +835,11 @@ inline arrow::Status validate_frame(const std::shared_ptr<arrow::Table> &table, 
         return arrow::Status::Invalid("Arrow table is null");
     if (!schema.is_resolved())
         return arrow::Status::Invalid("Arrow frame import requires a resolved schema");
+    try {
+        details::require_flat_frame_schema(schema, "Arrow frame import");
+    } catch (const std::invalid_argument &error) {
+        return arrow::Status::TypeError(error.what());
+    }
     if (table->num_columns() != static_cast<int>(schema.field_count()) ||
         table->columns().size() != schema.field_count())
         return arrow::Status::Invalid("Arrow table column count does not match the frame schema");

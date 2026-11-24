@@ -5,6 +5,7 @@
 #include <hg/util/index.hpp>
 #include <hg/util/sparse_bunch.hpp>
 
+#include <memory>
 #include <type_traits>
 
 namespace hg::frame {
@@ -18,11 +19,11 @@ template <numeric_cell_type ARG, bool MEAN> class NumericAggregation {
     };
 
   public:
-    explicit NumericAggregation(allocator memory) : memory_{memory} {}
+    static constexpr auto input_retention = AggregationInputRetention::values;
+
+    NumericAggregation(allocator memory, AggregationInput<ARG> input) : memory_{memory}, input_{input} {}
     ~NumericAggregation() {
         auto &memory = memory_.memory_resource();
-        contributions_.release(valid_rows_, memory);
-        valid_rows_.release(memory);
         groups_.release(group_positions_, memory);
         group_positions_.release(memory);
         recompute_groups_.release(memory);
@@ -42,15 +43,15 @@ template <numeric_cell_type ARG, bool MEAN> class NumericAggregation {
     }
     void remove(std::span<const row_id_t> rows, std::span<const std::uint32_t> groups) {
         for (auto index = std::size_t{}; index != rows.size(); ++index)
-            erase(rows[index], groups[index]);
+            remove_contribution(rows[index], groups[index]);
     }
     void move(std::span<const row_id_t> rows, std::span<const std::uint32_t> previous_groups,
               std::span<const std::uint32_t> groups) {
         for (auto index = std::size_t{}; index != rows.size(); ++index) {
             const auto id = rows[index];
-            if (!valid_rows_.contains(id))
+            if (!input_.is_valid(id))
                 continue;
-            const auto value = contributions_[id];
+            const auto value = input_.value(id);
             auto &previous = groups_[previous_groups[index]].sum;
             previous.remove(value);
             mark_recompute_if_overflowed(previous_groups[index]);
@@ -61,16 +62,13 @@ template <numeric_cell_type ARG, bool MEAN> class NumericAggregation {
     }
     void update(std::span<const row_id_t> rows, std::span<const std::uint32_t> groups,
                 const ColumnBatch<ARG> &values) {
-        for (auto index = std::size_t{}; index != rows.size(); ++index) {
-            const auto id = rows[index];
-            const auto group = groups[index];
-            erase(id, group);
-            if (!values.is_valid(index))
+        for (auto position = std::size_t{}; position != rows.size(); ++position) {
+            const auto id = rows[position];
+            const auto group = groups[position];
+            remove_contribution(id, group);
+            if (!values.is_valid(position))
                 continue;
-            const auto value = values.value_at(index);
-            contributions_.emplace_at(id, memory_.memory_resource(), value);
-            valid_rows_.set(id, memory_.memory_resource());
-            groups_[group].sum.add(value);
+            groups_[group].sum.add(values.value_at(position));
             mark_recompute_if_overflowed(group);
         }
     }
@@ -104,25 +102,22 @@ template <numeric_cell_type ARG, bool MEAN> class NumericAggregation {
                 groups_[group].sum.reset_finite_accumulator();
             membership.rows.each([&](row_id_t id) {
                 const auto group = membership.group(id);
-                if (recompute_groups_.contains(group) && valid_rows_.contains(id))
-                    groups_[group].sum.add_finite_contribution(contributions_[id]);
+                if (recompute_groups_.contains(group) && input_.is_valid(id))
+                    groups_[group].sum.add_finite_contribution(input_.value(id));
             });
             recompute_groups_.clear();
             recompute_group_count_ = 0;
         }
     }
-    void erase(row_id_t id, std::uint32_t group) {
-        if (!valid_rows_.contains(id))
+    void remove_contribution(row_id_t id, std::uint32_t group) {
+        if (!input_.is_valid(id))
             return;
-        groups_[group].sum.remove(contributions_[id]);
+        groups_[group].sum.remove(input_.value(id));
         mark_recompute_if_overflowed(group);
-        contributions_.erase_at(id, memory_.memory_resource());
-        valid_rows_.reset(id);
     }
 
     allocator memory_;
-    util::sparse_bunch<ARG> contributions_;
-    util::index<> valid_rows_;
+    AggregationInput<ARG> input_;
     util::sparse_bunch<Group> groups_;
     util::index<> group_positions_;
     util::index<> recompute_groups_;

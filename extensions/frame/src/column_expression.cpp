@@ -256,6 +256,9 @@ class ExpressionCompiler {
     std::span<const WiringPoint> leaves() const noexcept { return leaves_; }
     std::span<const WiringPoint> parameters() const noexcept { return parameters_; }
     std::shared_ptr<const CompiledExpression> finish(Operand result, std::size_t first_column) && {
+        if (result.source == Operand::Source::parameter)
+            expression_.parameter_result_type = &static_cast<const TimeSeriesValueType &>(
+                parameters_[result.index].type().dereferenced_type()).value_type();
         expression_.result = result;
         expression_.columns = std::move(column_bindings_);
         for (auto &binding : expression_.columns)
@@ -531,8 +534,6 @@ hg::frame::details::ExpressionNodeInputs hg::frame::details::compile_column_expr
     auto &wiring = point.record()->wiring();
     auto compiler = ExpressionCompiler{wiring, &input_column_binding};
     const auto result = compiler.compile(point);
-    if (compiler.leaves().empty())
-        throw WiringError{"aggregation expression requires at least one column operand"};
     return prepare_expression_node_inputs(wiring, std::move(compiler), result, first_column);
 }
 

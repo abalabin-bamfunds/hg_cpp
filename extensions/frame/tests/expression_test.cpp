@@ -1211,6 +1211,15 @@ void test_scalar_capture_and_named_string_parameter() {
             "a scalar string capture or named string parameter did not survive expression binding");
 }
 
+void test_scalar_only_expression_binding() {
+    const auto constant = [] { return bind_expression(capture(std::string{"owned scalar expression"})); };
+    require(hg::run_graph(constant).equals<string>({"owned scalar expression"}),
+            "a scalar-only expression did not become a constant time series");
+    const auto parameter = [](wp<TS<i64>> value) { return bind_expression(param("value"), "value"_n = value); };
+    require(hg::run_graph(parameter, std::array<i64, 2>{3, 7}).equals<i64>({3, 7}),
+            "a parameter-only expression did not retain its scalar time series");
+}
+
 } // namespace
 
 int main() {
@@ -1251,6 +1260,7 @@ int main() {
         test_expression_bindings_are_per_call_and_owned();
         test_expression_binding_errors_name_the_binding();
         test_scalar_capture_and_named_string_parameter();
+        test_scalar_only_expression_binding();
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

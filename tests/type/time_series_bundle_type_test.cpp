@@ -25,6 +25,55 @@
 
 using namespace hg;
 
+namespace bundle_projection_test {
+template <template <typename, auto...> typename Field> struct Base {
+    Field<TS<i64>> first;
+};
+template <template <typename, auto...> typename Field> struct Source : schema_extends<Base, Field> {
+    Field<TS<double>> second;
+};
+template <template <typename, auto...> typename Field> struct Projected : Source<Field> {
+    explicit Projected(Source<Field> fields) : Source<Field>{std::move(fields)} {}
+};
+struct Reflection : hg::details::schema_reflection<Source, hg::details::bundle_schema_field> {
+    template <template <typename, auto...> typename Field, typename Factory>
+    static auto make(Factory &factory) {
+        return Projected<Field>{hg::details::schema_reflection<Source, hg::details::bundle_schema_field>
+                                    ::template make<Field>(factory)};
+    }
+};
+template <typename, auto...> using IndexField = std::size_t;
+struct IndexFactory {
+    template <typename> auto make(std::size_t index) { return index; }
+};
+}
+
+namespace hg::details {
+template <> struct bundle_schema_provider<bundle_projection_test::Projected<schema_identity_field>> {
+    using reflection = bundle_projection_test::Reflection;
+    template <typename Scope, TimeSeriesTypeRole Role> static const Schema &schema(GuaranteeParameter guarantee) {
+        return cpp_bundle_schema<Scope, Role, bundle_projection_test::Source>(guarantee);
+    }
+};
+}
+
+TEST_CASE("bundle schema providers retain normal field construction and inheritance",
+          "[feature:type-system][series:tsb][schema:named][declaration:concrete]") {
+    using namespace bundle_projection_test;
+    const auto &source = TSB<Source>::type();
+    const auto &projected = TSB<Projected>::type();
+    CHECK(&source == &projected);
+    CHECK(projected.schema().base() == &TSB<Base>::type().schema());
+    using Reflection = hg::details::bundle_schema_reflection<Projected>;
+    STATIC_CHECK(Reflection::field_count == 2);
+    STATIC_CHECK(Reflection::template field_name<0>() == "first");
+    STATIC_CHECK(Reflection::template field_name<1>() == "second");
+    auto factory = IndexFactory{};
+    const auto fields = hg::details::make_bundle_fields<Projected, IndexField>(factory);
+    CHECK(fields.first == 0);
+    CHECK(fields.second == 1);
+}
+
 namespace {
 
 template <template <typename, auto...> typename Field> struct BaseBundle {

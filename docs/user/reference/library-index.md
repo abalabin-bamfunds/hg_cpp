@@ -56,6 +56,7 @@ specify imports and headers.
 | `ge` | [Reference](library-numeric.md#arithmetic) |
 | `getattr` | [Collections](library-collections.md#getitem-and-getattr), [temporal fields](library-temporal.md#calendar-and-duration-fields) |
 | `getitem` | [Reference](library-collections.md#getitem-and-getattr) |
+| `pivot` (frame, C++) | [Reference](../extensions/frame-pivot.md) |
 | `group_by` (frame, C++) | [Reference](../extensions/frame-grouping.md) |
 | `gt` | [Reference](library-numeric.md#arithmetic) |
 | `if_` | [Reference](library-selection.md#if_) |

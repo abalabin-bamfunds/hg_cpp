@@ -567,7 +567,8 @@ void run_overflow_recovery() {
     for (const auto group_count : std::array<std::size_t, 3>{32, 256, 2'048}) {
         const auto row_count = group_count * 2;
         const auto memory = allocator{};
-        auto state = kernel->create(memory);
+        auto input = kernel->create_input(kernel->input_retention, memory);
+        auto state = kernel->create(memory, input.get());
         auto membership = OverflowMembership{row_count};
         auto membership_rows = AggregationRows{overflow_row_set(membership), std::addressof(membership),
                                                &overflow_group_at};
@@ -592,8 +593,10 @@ void run_overflow_recovery() {
             const auto batch = ColumnBatch<>{0, group_count, changed_values.data(), 0, sizeof(double) * 8,
                                               ColumnBatchValidity::all_valid()};
             state->update(changed_rows, changed_groups, batch);
+            input->update(changed_rows, batch);
         };
         state->update(row_ids, groups, all_rows);
+        input->update(row_ids, all_rows);
         std::ranges::fill(changed_values, -maximum);
         update_changed_rows();
 

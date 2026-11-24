@@ -1457,6 +1457,24 @@ void test_index_validity_first_invalid_is_bounded_to_the_batch() {
     require(validity.first_invalid(40, 0) == 0, "empty index validity range was not empty");
 }
 
+void test_bitmap_validity_first_invalid_preserves_offsets_and_partial_bytes() {
+    using namespace hg::frame;
+
+    for (auto null = std::size_t{}; null <= 32; ++null) {
+        auto bits = std::array<std::uint8_t, 4>{0xff, 0xff, 0xff, 0xff};
+        if (null != 32)
+            bits[null / 8] &= static_cast<std::uint8_t>(~(std::uint8_t{1} << (null % 8)));
+        for (auto first = std::size_t{}; first <= 32; ++first) {
+            const auto validity = ColumnBatchValidity::from_bitmap(bits.data(), 0).subspan(first);
+            for (auto count = std::size_t{}; count <= 32 - first; ++count) {
+                const auto expected = null >= first && null < first + count ? null - first : count;
+                require(validity.first_invalid(42 + first, count) == expected,
+                        "bitmap validity did not preserve the subspan offset or partial-byte bound");
+            }
+        }
+    }
+}
+
 void test_aligned_batches_gather_distinct_mappings_and_validate_before_callback() {
     using namespace hg;
     using namespace hg::frame;
@@ -1755,6 +1773,7 @@ int main() {
         test_aligned_batches_stop_at_shared_id_and_cell_block_boundaries();
         test_column_batch_subspan_advances_value_and_validity_offsets();
         test_index_validity_first_invalid_is_bounded_to_the_batch();
+        test_bitmap_validity_first_invalid_preserves_offsets_and_partial_bytes();
         test_aligned_batches_gather_distinct_mappings_and_validate_before_callback();
         test_aligned_batches_gather_more_than_two_scratch_batches();
         test_aligned_batches_keep_null_only_blocks_unreadable();

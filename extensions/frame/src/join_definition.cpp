@@ -35,6 +35,7 @@ const Schema &resolved_frame_schema(WiringPoint source, std::string_view context
     const auto *schema = dynamic_cast<const Schema *>(std::addressof(frame_type->schema_type()));
     if (schema == nullptr || !schema->is_resolved())
         throw WiringError{std::string{context} + " requires resolved input schemas"};
+    require_flat_frame_schema(*schema, "frame::join");
     return *schema;
 }
 

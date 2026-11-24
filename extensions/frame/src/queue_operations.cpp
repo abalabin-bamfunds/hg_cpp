@@ -104,6 +104,7 @@ std::span<const literal::ScalarLiteral> column_queue_literal_values(const litera
 
 void project_frame_queue_literal(const literal::TimeSeriesLiteral &literal, const NativeFrameLayout &layout,
                                  ScalarBufferProjectionContext &projection) {
+    layout.require_flat("TSF queue encoding");
     const auto entries = frame_queue_literal_entries(literal);
     if (entries.size() > std::numeric_limits<std::uint32_t>::max())
         throw std::length_error{"TSF queue literal has too many row changes"};
@@ -126,6 +127,7 @@ void project_frame_queue_literal(const literal::TimeSeriesLiteral &literal, cons
 
 void write_frame_queue_literal(const literal::TimeSeriesLiteral &literal, const NativeFrameLayout &layout,
                                ScalarBufferWriteContext &writer, allocator &memory) {
+    layout.require_flat("TSF queue encoding");
     const auto entries = frame_queue_literal_entries(literal);
     if (entries.size() > std::numeric_limits<std::uint32_t>::max())
         throw std::length_error{"TSF queue literal has too many row changes"};
@@ -161,6 +163,7 @@ FrameQueueChange read_frame_queue_change(util::buffer_reader &reader, const Nati
 }
 
 void discard_frame_queue_payload(util::buffer_reader &reader, const NativeFrameLayout &layout) {
+    layout.require_flat("TSF queue decoding");
     const auto count = reader.read_raw<std::uint32_t>();
     for (auto position = std::uint32_t{}; position != count; ++position) {
         static_cast<void>(reader.read_raw<std::uint8_t>());
@@ -196,6 +199,7 @@ bool has_non_key_patch(const FrameQueueChange &change, const NativeFrameLayout &
 }
 
 void apply_frame_queue_payload(util::buffer_reader &reader, OutputState &output, const NativeFrameLayout &layout) {
+    layout.require_flat("TSF queue decoding");
     auto discard = util::scope_exit{[&]() noexcept {
         try {
             discard_frame_queue_payload(reader, layout);
@@ -314,6 +318,7 @@ bool frame_queue_conflicts(const TimeSeriesRuntimeType::ConstItem &item, Evaluat
                            util::buffer_reader &reader, const NativeFrameLayout &layout) {
     if (!incoming_valid)
         return item.last_updated.valid() && item.last_updated.time() == now;
+    layout.require_flat("TSF queue decoding");
 
     const auto *storage = static_cast<const NativeFrameStorage *>(item.value);
     const auto revalidates_this_cycle = !item.last_updated.valid() && item.last_updated.time() == now;

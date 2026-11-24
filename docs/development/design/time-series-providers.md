@@ -11,6 +11,15 @@ The [scalar provider contract](scalar-api.md#scalar-providers) defines scalar
 values exposed by a time series provider. The two providers can belong to the
 same library.
 
+## Bundle schema projection
+
+Extensions can project an existing schema into a TSB by specializing
+`hg::details::bundle_schema_provider<Schema<hg::details::schema_identity_field>>`.
+The provider supplies `reflection`, with the standard bundle reflection operations,
+and `schema<Scope, Role>(GuaranteeParameter)`, which returns the projected semantic
+schema. `Scope` and `Role` identify the declaration context for component types.
+TSB inputs and wiring use this same provider.
+
 ## Declarations
 
 A provider specializes `time_series_type_traits<Declaration>` to describe the

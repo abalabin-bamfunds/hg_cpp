@@ -1,6 +1,7 @@
 #include <hg/scalar/format_operations.hpp>
 #include <hg/time_series/tick_format_operations.hpp>
 #include "tick_codec.hpp"
+#include "grouped_tick.hpp"
 
 #include <hg/frame/frame.hpp>
 #include <hg/frame/tsc.hpp>
@@ -82,17 +83,52 @@ FrameColumn bind_column_series(const FrameReadStorage &storage, std::size_t inde
     });
 }
 
+void format_frame_field(FrameFieldView field, fmt::format_context &context) {
+    if (const auto *bundle = type_cast<TimeSeriesBundleType>(&field.type())) {
+        write(context, "{{");
+        for (auto index = std::size_t{}; index != bundle->item_count(); ++index) {
+            if (index != 0)
+                write(context, ", ");
+            write(context, "{:?}: ", bundle->item_name(index).text());
+            format_frame_field(field.field(index), context);
+        }
+        write(context, "}}");
+    } else if (type_cast<TimeSeriesDictionaryType>(&field.type()) != nullptr) {
+        write(context, "{{");
+        auto first = true;
+        field.for_each_key([&](const ScalarData &key) {
+            if (!first)
+                write(context, ", ");
+            first = false;
+            format_scalar(Scalar<>::from(key), context);
+            write(context, ": ");
+            format_frame_field(field.at(key), context);
+        });
+        write(context, "}}");
+    } else {
+        const auto &column = static_cast<const ColumnSeriesType &>(field.type());
+        visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+            format_column_scalar(field.column<Cell>(), context);
+        });
+    }
+}
+
 void format_frame(const FrameReadStorage &storage, fmt::format_context &context) {
     write(context, "Frame(rows={}, columns={{", storage.size);
     for (auto index = std::size_t{}; index != storage.schema->field_count(); ++index) {
         if (index != 0)
             write(context, ", ");
         write(context, "{:?}: ", storage.schema->field(index).name.text());
-        const auto binding = storage.column(index);
-        const auto column = storage.generic_column(index);
-        visit_cell_type(*binding.cell_type, [&]<typename Cell>(std::type_identity<Cell>) {
-            format_column_scalar(column.view<Cell>(), context);
-        });
+        if (type_cast<DictScalarType>(storage.schema->field(index).type) != nullptr ||
+            type_cast<HierarchicalScalarType>(storage.schema->field(index).type) != nullptr) {
+            format_frame_field(storage.field(index), context);
+        } else {
+            const auto binding = storage.column(index);
+            const auto column = storage.generic_column(index);
+            visit_cell_type(*binding.cell_type, [&]<typename Cell>(std::type_identity<Cell>) {
+                format_column_scalar(column.view<Cell>(), context);
+            });
+        }
     }
     write(context, "}})");
 }
@@ -157,11 +193,115 @@ void format_live_frame_cell(const std::vector<FrameColumn> &columns, std::size_t
     std::visit([&](const auto &column) { format_cell(column.cell(id), context); }, columns[index]);
 }
 
+bool grouped_row_field_present(const GroupedFieldTick &field, const tick_codec::FrameChange &row) {
+    if (field.removed)
+        return false;
+    if (field.leaf != std::numeric_limits<std::size_t>::max())
+        return !std::holds_alternative<std::monostate>(row.cells[field.leaf]);
+    return std::ranges::any_of(field.children, [&](const auto &child) { return grouped_row_field_present(child, row); });
+}
+
+void format_grouped_row_field(const GroupedFieldTick &field, const tick_codec::FrameChange &row,
+                              fmt::format_context &context) {
+    if (field.leaf != std::numeric_limits<std::size_t>::max()) {
+        std::visit([&](const auto &cell) {
+            if constexpr (!std::same_as<std::remove_cvref_t<decltype(cell)>, std::monostate>)
+                format_cell(cell, context);
+        }, row.cells[field.leaf]);
+        return;
+    }
+    const auto *bundle = type_cast<HierarchicalScalarType>(field.type);
+    write(context, "{{");
+    auto first = true;
+    for (auto index = std::size_t{}; index != field.children.size(); ++index) {
+        const auto &child = field.children[index];
+        if (!grouped_row_field_present(child, row))
+            continue;
+        if (!first)
+            write(context, ", ");
+        first = false;
+        if (bundle != nullptr)
+            write(context, "{:?}", static_cast<const Schema &>(bundle->schema_type()).field(index).name.text());
+        else
+            format_scalar(child.key->view(), context);
+        write(context, ": ");
+        format_grouped_row_field(child, row, context);
+    }
+    write(context, "}}");
+}
+
+void format_grouped_structure(const GroupedFieldTick &field, fmt::format_context &context) {
+    if (field.removed) {
+        write(context, "REMOVED");
+        return;
+    }
+    const auto *bundle = type_cast<HierarchicalScalarType>(field.type);
+    write(context, "{{");
+    auto first = true;
+    for (auto index = std::size_t{}; index != field.children.size(); ++index) {
+        const auto &child = field.children[index];
+        if (!child.structural_change())
+            continue;
+        if (!first)
+            write(context, ", ");
+        first = false;
+        if (bundle != nullptr)
+            write(context, "{:?}", static_cast<const Schema &>(bundle->schema_type()).field(index).name.text());
+        else
+            format_scalar(child.key->view(), context);
+        write(context, ": ");
+        format_grouped_structure(child, context);
+    }
+    write(context, "}}");
+}
+
+void format_grouped_tick(const GroupedFrameTick &tick, fmt::format_context &context) {
+    write(context, "GROUPED(rows={{");
+    for (auto row = std::size_t{}; row != tick.rows.size(); ++row) {
+        const auto &change = tick.rows[row];
+        if (row != 0)
+            write(context, ", ");
+        write(context, "{}: ", change.id);
+        if (change.operation == hg::details::TickOperation::remove) {
+            write(context, "REMOVE");
+            continue;
+        }
+        write(context, "{{");
+        auto first = true;
+        for (auto index = std::size_t{}; index != tick.fields.size(); ++index) {
+            if (!grouped_row_field_present(tick.fields[index], change))
+                continue;
+            if (!first)
+                write(context, ", ");
+            first = false;
+            write(context, "{:?}: ", tick.schema->field(index).name.text());
+            format_grouped_row_field(tick.fields[index], change, context);
+        }
+        write(context, "}}");
+    }
+    write(context, "}}, groups={{");
+    auto first = true;
+    for (auto index = std::size_t{}; index != tick.fields.size(); ++index) {
+        if (!tick.fields[index].structural_change())
+            continue;
+        if (!first)
+            write(context, ", ");
+        first = false;
+        write(context, "{:?}: ", tick.schema->field(index).name.text());
+        format_grouped_structure(tick.fields[index], context);
+    }
+    write(context, "}})");
+}
+
 void format_live_frame_tick(const In<TS_T> &input, EvaluationTime, fmt::format_context &context) {
     const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(input.runtime_type());
     auto storage = runtime.input_storage(input.input_data().data());
     storage.last_updated = input.last_updated();
     storage.modified = input.modified();
+    if (grouped_schema(*storage.schema)) {
+        format_grouped_tick(GroupedFrameTick::capture(storage, input.last_updated(), allocator{}), context);
+        return;
+    }
     if (storage.change_time != input.last_updated()) {
         write(context, "{{}}");
         return;
@@ -310,8 +450,15 @@ void format_serialized_column(const TimeSeriesType &type, util::buffer_reader &r
     write(context, "}}");
 }
 
-void format_serialized_frame(const TimeSeriesType &, util::buffer_reader &reader,
+void format_serialized_frame(const TimeSeriesType &type, util::buffer_reader &reader,
                              fmt::format_context &context) {
+    const auto &schema_type = static_cast<const Schema &>(static_cast<const FrameSeriesType &>(type).schema_type());
+    if (grouped_schema(schema_type)) {
+        const auto captured = Scalar<Opaque<std::shared_ptr<GroupedFrameTick>>>::from(reader.peek<ScalarValue<>>()).value();
+        reader.consume<ScalarValue<>>();
+        format_grouped_tick(*captured, context);
+        return;
+    }
     const auto *schema = reader.read_raw<const hg::Schema *>();
     static_cast<void>(reader.read_raw<std::uintptr_t>());
     tick_codec::skip_row_id_remappings(reader);

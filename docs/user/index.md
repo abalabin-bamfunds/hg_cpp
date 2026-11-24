@@ -246,6 +246,7 @@ extensions/websocket
 extensions/frame
 extensions/frame-expressions
 extensions/frame-grouping
+extensions/frame-pivot
 extensions/frame-joins
 extensions/frame-nodes
 ```

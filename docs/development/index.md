@@ -31,7 +31,7 @@ history and are marked `superseded`.
 | Nested graphs | [Boundaries and lifecycle](design/nested-graphs.md), [map](design/map.md), [reduce](design/reduce.md), [mesh](design/mesh.md), [switch](design/switch.md) |
 | Shared state and services | [Global state](design/global-state.md), [services](design/services.md), [protocol framing](design/protocol-framing.md) |
 | Authoring integration | [Python](design/python.md), [library contracts](design/library.md) |
-| Extensions | [Grouped frame aggregation](design/frame-group-by.md), [frame storage and operations](../../extensions/frame/docs/design/index.md) |
+| Extensions | [Grouped frame aggregation](design/frame-group-by.md), [pivots](design/frame-pivot.md), [frame storage and operations](../../extensions/frame/docs/design/index.md) |
 
 ## Contributor guidance
 

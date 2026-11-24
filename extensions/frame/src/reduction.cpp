@@ -27,11 +27,15 @@ class ReductionState {
     ReductionState(AggregationFunctionAdapter function, allocator memory)
         : function_{function}, memory_{memory} {}
 
-    void clear() { state_.reset(); }
+    void clear() noexcept {
+        state_.reset();
+        input_.reset();
+    }
 
     template <cell_type CELL> void rebuild(const In<TSC<CELL>> &input, std::pmr::memory_resource &scratch) {
-        state_.reset();
-        state_ = function_.create(memory_);
+        clear();
+        input_ = function_.create_input(function_.input_retention, memory_);
+        state_ = function_.create(memory_, input_.get());
         state_->add_group(0);
         const auto storage = input.extension_descriptor().storage;
         const auto column = ErasedColumnSeriesView{storage};
@@ -51,6 +55,8 @@ class ReductionState {
         if (!removed.empty()) {
             auto groups = std::pmr::vector<std::uint32_t>{removed.size(), 0, &scratch};
             state_->remove(removed, groups);
+            if (input_ != nullptr)
+                input_->remove(removed);
         }
 
         const auto storage = input.extension_descriptor().storage;
@@ -90,10 +96,13 @@ class ReductionState {
                 std::pmr::memory_resource &scratch) {
         auto groups = std::pmr::vector<std::uint32_t>{rows.size(), 0, &scratch};
         state_->update(rows, groups, values);
+        if (input_ != nullptr)
+            input_->update(rows, values);
     }
 
     AggregationFunctionAdapter function_;
     allocator memory_;
+    std::unique_ptr<details::AggregationInputCache> input_;
     std::unique_ptr<details::AggregationState> state_;
 };
 
@@ -110,6 +119,7 @@ template <cell_type ARG, cell_type RESULT> struct aggregation_reduction_node {
 
     void evaluate(EvaluationContext *context) const {
         auto &cache = **state;
+        auto reset = util::scope_exit{[&]() noexcept { cache.clear(); }};
         auto scratch = details::ScratchResource{context->scratch()};
         if (!cache.initialized())
             cache.rebuild(values, scratch);
@@ -120,6 +130,7 @@ template <cell_type ARG, cell_type RESULT> struct aggregation_reduction_node {
             output.set(*result);
         else if (output.valid())
             output.invalidate();
+        reset.release();
     }
 
     void on_invalidation() const {

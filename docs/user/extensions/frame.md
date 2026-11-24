@@ -10,11 +10,16 @@ currently provides a C++ API; see the [build requirements](index.md#frame).
 | `TS<Column<T>>` | One nullable column | Complete replacement |
 | `TS<Frame<Schema>>` | Named columns with equal lengths | Complete replacement |
 | `TSC<T>` | Nullable cells with row identities | Row additions, modifications, and removals |
-| `TSF<Schema>` | Named `TSC` columns sharing rows | Row additions, field patches, and removals |
+| `TSF<Schema>` | Columns and column groups sharing rows | Row additions, field patches, and group changes |
 
 Cell types are `bool`, `i64`, `double`, `string`, and `symbol`. Every column permits
 null cells. Null means a present cell without a value; it differs from a removed row
 and from an invalid time series. An empty string is a valid value.
+
+For column names that change during evaluation, a schema can contain `Dict<K, V>`
+fields and nested `Bundle<S>` fields. Their leaves remain columns with the same
+rows. See [column groups](frame-nodes.md#dictionary-and-bundle-column-groups) for
+native node access and the current integration limits.
 
 ## Scalar values
 
@@ -206,3 +211,50 @@ For row calculations and table transformations, see
 other key, use [grouped aggregation](frame-grouping.md). To combine matching rows
 from two tables, use [frame joins](frame-joins.md). For custom row processing and
 aggregate implementations, see [frame nodes and interchange](frame-nodes.md).
+
+## Grouped literals and expectations
+
+To construct a scalar frame containing groups, keep the named-column syntax and
+supply ordinary Dict and Bundle literals. Every leaf supplies a column array of
+the same length. Required Bundle fields must be present:
+
+```cpp
+template <template <typename, auto...> typename Field> struct Measures {
+    Field<i64> amount;
+    Field<string> text;
+};
+template <template <typename, auto...> typename Field> struct Accounts {
+    Field<i64> id;
+    Field<Dict<string, Bundle<Measures>>> groups;
+    static SchemaMetadata metadata() { return key_metadata<"id">(); }
+};
+
+auto value = ScalarValue<Frame<Accounts>>::from_literal({
+    {"id", {i64{1}}},
+    {"groups", {{"X", {{"amount", {i64{3}}}, {"text", {"owned text"}}}}}}});
+```
+
+For live grouped frames, use `GROUPED` to separate row changes from category
+membership changes. This permits category insertion or removal even when the
+frame has no rows:
+
+```cpp
+GROUPED({{"groups", {{"groups", {{"X", {}}}}}},
+         {"rows", {{{"id", i64{1}},
+                    {"groups", {{"X", {{"amount", i64{3}}, {"text", NULL_VALUE}}}}}}}}})
+```
+
+The outer `groups` entry supplies named group fields with recursive Bundle/Dict
+structure. Empty leaf payloads change only membership. `{key, literal::REMOVE}`
+removes a dictionary entry. The outer `rows` entry uses the existing keyed row
+syntax; grouped cells recursively name the categories and leaf patches.
+Omitted patch leaves remain unchanged. Row insertion initializes omitted cells
+to null. `GROUPED({})` creates a valid empty frame when invalid and otherwise
+leaves it unchanged. `literal::INVALID` invalidates the frame.
+
+Native `run_graph` expectations use the same envelope. Structural removals use
+`literal::REMOVED`; keyed row removals retain `literal::REMOVE({key fields})`.
+Unkeyed expected rows use capture names inside `rows`. Those names are separate
+from schema field names. Native retained ticks own category keys and scalar cell
+values; live and retained formatting print `GROUPED(rows=..., groups=...)`.
+Grouped wire encoding and queue replay are unavailable.

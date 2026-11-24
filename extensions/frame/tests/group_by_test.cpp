@@ -313,13 +313,173 @@ class AggregationMemoryResource final : public std::pmr::memory_resource {
     std::size_t retained_bytes_{};
 };
 
+TEST_CASE("numeric and count aggregation batches preserve sparse contribution lifetimes",
+          "[feature:operator][scalar:integer][scalar:floating-point][feature:state]"
+          "[transition:addition][transition:update][transition:removal][transition:resurrection]") {
+    const auto verify = []<typename ARG>() {
+        auto memory = AggregationMemoryResource{};
+        const auto *sum_kernel = sum_aggregation_kernels().find(cpp_scalar_type<ARG>());
+        auto input = sum_kernel->create_input(AggregationInputRetention::values, allocator{memory});
+        auto sum = sum_kernel->create(allocator{memory}, input.get());
+        auto mean = mean_aggregation_kernels().find(cpp_scalar_type<ARG>())->create(allocator{memory}, input.get());
+        auto count = count_non_null_aggregation_kernels().find(cpp_scalar_type<ARG>())->create(allocator{memory},
+                                                                                             input.get());
+        const auto *count_kernel = count_non_null_aggregation_kernels().find(cpp_scalar_type<ARG>());
+        auto validity_input = count_kernel->create_input(AggregationInputRetention::validity, allocator{memory});
+        auto validity_count = count_kernel->create(allocator{memory}, validity_input.get());
+        for (auto group = std::uint32_t{}; group != 3; ++group) {
+            sum->add_group(group);
+            mean->add_group(group);
+            count->add_group(group);
+            validity_count->add_group(group);
+        }
+
+        auto expected = std::unordered_map<row_id_t, std::pair<std::uint32_t, ARG>>{};
+        const auto check = [&] {
+            auto totals = std::array<long double, 3>{};
+            auto counts = std::array<i64, 3>{};
+            for (const auto &[id, contribution] : expected) {
+                static_cast<void>(id);
+                totals[contribution.first] += contribution.second;
+                ++counts[contribution.first];
+            }
+            for (auto group = std::uint32_t{}; group != 3; ++group) {
+                const auto actual_sum = sum->result(group, AggregationRows{});
+                const auto actual_mean = mean->result(group, AggregationRows{});
+                const auto actual_count = count->result(group, AggregationRows{});
+                REQUIRE(actual_sum);
+                REQUIRE(actual_count);
+                CHECK(Scalar<ARG>::from(*actual_sum).value() == static_cast<ARG>(totals[group]));
+                CHECK(Scalar<i64>::from(*actual_count).value() == counts[group]);
+                const auto actual_validity_count = validity_count->result(group, AggregationRows{});
+                REQUIRE(actual_validity_count);
+                CHECK(Scalar<i64>::from(*actual_validity_count).value() == counts[group]);
+                REQUIRE(actual_mean.has_value() == (counts[group] != 0));
+                if (actual_mean)
+                    CHECK(Scalar<double>::from(*actual_mean).value() ==
+                          static_cast<double>(totals[group]) / static_cast<double>(counts[group]));
+            }
+        };
+        const auto update = [&](std::span<const row_id_t> rows, std::span<const std::uint32_t> groups,
+                                std::span<const ARG> values, ColumnBatchValidity validity) {
+            const auto batch = ColumnBatch<>{42, rows.size(), values.data(), 0, sizeof(ARG) * 8, validity};
+            sum->update(rows, groups, batch);
+            mean->update(rows, groups, batch);
+            count->update(rows, groups, batch);
+            validity_count->update(rows, groups, batch);
+            input->update(rows, batch);
+            validity_input->update(rows, batch);
+            for (auto position = std::size_t{}; position != rows.size(); ++position) {
+                expected.erase(rows[position]);
+                if (batch.is_valid(position))
+                    expected.emplace(rows[position], std::pair{groups[position], values[position]});
+            }
+            check();
+        };
+
+        const auto seeds = std::array<row_id_t, 2>{9, 32761};
+        const auto seed_groups = std::array<std::uint32_t, 2>{0, 1};
+        const auto seed_values = std::array<ARG, 2>{1000, -1000};
+        update(seeds, seed_groups, seed_values, ColumnBatchValidity::all_valid());
+
+        auto rows = std::vector<row_id_t>(65541);
+        auto groups = std::vector<std::uint32_t>(rows.size());
+        auto values = std::vector<ARG>(rows.size());
+        for (auto position = std::size_t{}; position != rows.size(); ++position) {
+            rows[position] = static_cast<row_id_t>(position);
+            groups[position] = static_cast<std::uint32_t>(position % 3);
+            values[position] = static_cast<ARG>(static_cast<i64>(position % 7) - 3);
+        }
+        update(rows, groups, values, ColumnBatchValidity::all_valid());
+
+        const auto changed_rows = std::array<row_id_t, 10>{65541, 65542, 500000, 8, 65543, 1, 2, 3, 32760, 32761};
+        const auto changed_groups = std::array<std::uint32_t, 10>{0, 1, 2, 2, 1, 1, 2, 0, 0, 1};
+        const auto changed_values = std::array<ARG, 10>{10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
+        auto valid = util::index<>{};
+        for (auto position = row_id_t{}; position != changed_rows.size(); ++position)
+            if (position != 1 && position != 4 && position != 6)
+                valid.set(42 + position, memory);
+        update(changed_rows, changed_groups, changed_values, ColumnBatchValidity::from_index(valid));
+        valid.release(memory);
+        update(changed_rows, changed_groups, {}, ColumnBatchValidity::all_invalid());
+
+        const auto adjacent_rows = std::array<row_id_t, 9>{0, 1, 2, 3, 4, 5, 6, 7, 8};
+        const auto adjacent_groups = std::array<std::uint32_t, 9>{0, 1, 2, 0, 1, 2, 0, 1, 2};
+        const auto adjacent_values = std::array<ARG, 9>{1, 2, 3, 4, 5, 6, 7, 8, 9};
+        const auto alternating = std::array<std::uint8_t, 2>{0b01010111, 0b11110101};
+        update(adjacent_rows, adjacent_groups, adjacent_values, ColumnBatchValidity::from_bitmap(alternating.data(), 3));
+        update(adjacent_rows, adjacent_groups, {}, ColumnBatchValidity::all_invalid());
+        update(std::array<row_id_t, 2>{0, 2}, std::array<std::uint32_t, 2>{0, 2},
+               std::array<ARG, 2>{10, 20}, ColumnBatchValidity::all_valid());
+        update(adjacent_rows, adjacent_groups, adjacent_values, ColumnBatchValidity::all_valid());
+        update(std::array<row_id_t, 4>{0, 2, 1, 3}, std::array<std::uint32_t, 4>{0, 2, 1, 0},
+               std::array<ARG, 4>{11, 12, 13, 14}, ColumnBatchValidity::all_valid());
+
+        const auto moved_rows = std::array<row_id_t, 4>{5, 500000, 32759, 65540};
+        const auto previous_groups = std::array<std::uint32_t, 4>{2, 2, 2, 2};
+        const auto next_groups = std::array<std::uint32_t, 4>{1, 0, 0, 1};
+        sum->move(moved_rows, previous_groups, next_groups);
+        mean->move(moved_rows, previous_groups, next_groups);
+        count->move(moved_rows, previous_groups, next_groups);
+        validity_count->move(moved_rows, previous_groups, next_groups);
+        for (auto position = std::size_t{}; position != moved_rows.size(); ++position)
+            if (const auto found = expected.find(moved_rows[position]); found != expected.end())
+                found->second.first = next_groups[position];
+        check();
+
+        const auto removed_rows = std::array<row_id_t, 6>{7, 6, 5, 32767, 32768, 65535};
+        const auto removed_groups = std::array<std::uint32_t, 6>{1, 0, 1, 1, 2, 0};
+        sum->remove(removed_rows, removed_groups);
+        mean->remove(removed_rows, removed_groups);
+        count->remove(removed_rows, removed_groups);
+        validity_count->remove(removed_rows, removed_groups);
+        input->remove(removed_rows);
+        validity_input->remove(removed_rows);
+        for (const auto id : removed_rows)
+            expected.erase(id);
+        check();
+        const auto recycled_values = std::array<ARG, 6>{4, 5, 6, 7, 8, 9};
+        update(removed_rows, removed_groups, recycled_values, ColumnBatchValidity::all_valid());
+
+        rows.clear();
+        groups.clear();
+        for (const auto &[id, contribution] : expected) {
+            rows.push_back(id);
+            groups.push_back(contribution.first);
+        }
+        sum->remove(rows, groups);
+        mean->remove(rows, groups);
+        count->remove(rows, groups);
+        validity_count->remove(rows, groups);
+        input->remove(rows);
+        validity_input->remove(rows);
+        expected.clear();
+        check();
+        const auto restarted_rows = std::array<row_id_t, 4>{6, 7, 8, 9};
+        const auto restarted_groups = std::array<std::uint32_t, 4>{0, 0, 0, 0};
+        const auto restarted_values = std::array<ARG, 4>{1, 2, 3, 4};
+        update(restarted_rows, restarted_groups, restarted_values, ColumnBatchValidity::all_valid());
+
+        sum.reset();
+        mean.reset();
+        count.reset();
+        validity_count.reset();
+        input.reset();
+        validity_input.reset();
+        CHECK(memory.retained_bytes() == 0);
+    };
+
+    SECTION("integer contributions") { verify.operator()<i64>(); }
+    SECTION("floating-point contributions") { verify.operator()<double>(); }
+}
+
 TEST_CASE("grouped extrema update heap entries in place and release empty heap storage",
           "[feature:operator][feature:group-by][transition:update][transition:removal][feature:state]") {
     const auto verify_kernel = [](const ScalarDispatch<AggregationFunctionAdapter> &kernels, bool minimum) {
         auto memory = AggregationMemoryResource{};
         const auto *kernel = kernels.find(cpp_scalar_type<i64>());
         REQUIRE(kernel != nullptr);
-        auto state = kernel->create(allocator{memory});
+        auto state = kernel->create(allocator{memory}, nullptr);
         state->add_group(0);
 
         const auto rows = std::array<row_id_t, 8>{0, 1, 2, 3, 4, 5, 6, 7};
@@ -380,7 +540,7 @@ TEST_CASE("grouped double extrema preserve NaN and null transitions",
     const auto verify_kernel = [](const ScalarDispatch<AggregationFunctionAdapter> &kernels, bool minimum) {
         const auto *kernel = kernels.find(cpp_scalar_type<double>());
         REQUIRE(kernel != nullptr);
-        auto state = kernel->create(allocator{});
+        auto state = kernel->create(allocator{}, nullptr);
         state->add_group(0);
 
         const auto rows = std::array<row_id_t, 3>{0, 1, 2};
@@ -664,6 +824,29 @@ TEST_CASE("grouped sums bind expression operands and captured scalar time series
           {"mean_notional", 40.0}}},
         {{{"venue", symbol{"X"}}, {"total", i64{20}}, {"notional", 60.0}, {"mean_size", 10.0},
           {"mean_notional", 60.0}, {"low_price", 3.0}, {"high_price", 3.0}}},
+    }));
+}
+
+TEST_CASE("grouped sums broadcast scalar-only operands over source rows",
+          "[feature:operator][transition:update][transition:removal]") {
+    const auto graph = [](wp<TSF<Trades>> trades, wp<TS<i64>> factor) {
+        return frame::group_by(trades, "venue").agg(
+            "ones"_n = operators::sum_(capture(i64{1})),
+            "total"_n = operators::sum_(capture(i64{0}) + factor));
+    };
+    CHECK(run_graph(graph, input<TSF<Trades>>({
+        {{{"id", i64{1}}, {"venue", symbol{"X"}}}, {{"id", i64{2}}, {"venue", symbol{"X"}}}},
+        literal::SKIP,
+        {literal::REMOVE({{"id", i64{1}}})},
+        {{{"id", i64{3}}, {"venue", symbol{"X"}}}},
+        {{{"id", i64{3}}, {"venue", symbol{"Y"}}}},
+    }), input<TS<i64>>({i64{2}, i64{3}, literal::SKIP, i64{4}, literal::SKIP})).equals({
+        {{{"venue", symbol{"X"}}, {"ones", i64{2}}, {"total", i64{4}}}},
+        {{{"venue", symbol{"X"}}, {"total", i64{6}}}},
+        {{{"venue", symbol{"X"}}, {"ones", i64{1}}, {"total", i64{3}}}},
+        {{{"venue", symbol{"X"}}, {"ones", i64{2}}, {"total", i64{8}}}},
+        {{{"venue", symbol{"X"}}, {"ones", i64{1}}, {"total", i64{4}}},
+         {{"venue", symbol{"Y"}}, {"ones", i64{1}}, {"total", i64{4}}}},
     }));
 }
 
@@ -1082,7 +1265,9 @@ TEST_CASE("grouped sums accept wiring-time aggregation names and independent gra
 // A separately supplied aggregation exercises the extension contract with a nonnumeric operand.
 class NonNullAggregation {
   public:
-    explicit NonNullAggregation(allocator) {}
+    static constexpr auto input_retention = AggregationInputRetention::validity;
+
+    NonNullAggregation(allocator, AggregationInput<string> input) : input_{input} {}
 
     static inline std::size_t updated_rows{};
     static inline std::size_t moved_rows{};
@@ -1091,14 +1276,14 @@ class NonNullAggregation {
     void erase_group(std::uint32_t group) { counts_.erase(group); }
     void remove(std::span<const row_id_t> rows, std::span<const std::uint32_t> groups) {
         for (auto position = std::size_t{}; position != rows.size(); ++position)
-            if (valid_.erase(rows[position]))
+            if (input_.is_valid(rows[position]))
                 --counts_.at(groups[position]);
     }
     void move(std::span<const row_id_t> rows, std::span<const std::uint32_t> previous,
               std::span<const std::uint32_t> groups) {
         moved_rows += rows.size();
         for (auto position = std::size_t{}; position != rows.size(); ++position) {
-            if (!valid_.contains(rows[position]))
+            if (!input_.is_valid(rows[position]))
                 continue;
             --counts_.at(previous[position]);
             ++counts_.at(groups[position]);
@@ -1111,7 +1296,6 @@ class NonNullAggregation {
         for (auto position = std::size_t{}; position != rows.size(); ++position) {
             if (!values.is_valid(position))
                 continue;
-            valid_.insert(rows[position]);
             ++counts_.at(groups[position]);
         }
     }
@@ -1120,7 +1304,7 @@ class NonNullAggregation {
     }
 
   private:
-    std::unordered_set<row_id_t> valid_;
+    AggregationInput<string> input_;
     std::unordered_map<std::uint32_t, i64> counts_;
 };
 

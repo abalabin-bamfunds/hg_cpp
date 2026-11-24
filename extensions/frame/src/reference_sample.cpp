@@ -286,6 +286,7 @@ struct SampledFrame final : hg::details::ReferenceSample {
                                         FrameReadStorage::changed_column_visitor visit);
     static const util::index<> *modified_column(const void *context, std::size_t index) noexcept;
     static FrameColumnReadBinding column_binding(const void *context, std::size_t index);
+    static FrameFieldView field_binding(const void *context, std::size_t index);
 
     const SampledFrameRuntimeType *runtime_type;
     std::size_t reference_count{1};
@@ -299,6 +300,7 @@ struct SampledFrame final : hg::details::ReferenceSample {
     std::pmr::vector<RowIdRemapping> remappings;
     util::index<> baseline_ids;
     std::pmr::vector<SampledFrameColumnStorage> columns;
+    mutable std::pmr::vector<hg::details::SampledReferenceChange> groups;
     util::index<> added;
     util::index<> removed;
     util::index<> common_modified;
@@ -311,11 +313,16 @@ class SampledFrameRuntimeType final : public FrameSeriesRuntimeType {
   public:
     SampledFrameRuntimeType(const TimeSeriesType &type, const SchemaType &actual_schema)
         : FrameSeriesRuntimeType{type, 0, 1, false, false, false} {
+        const auto &layout = native_frame_layout(actual_schema);
+        has_groups = layout.has_groups;
         const auto &sampled_actual_type = frame_series_type(actual_schema, type.guarantee());
-        item_runtimes_.reserve(sampled_actual_type.item_count());
-        for (auto id = item_id_t{}; id < sampled_actual_type.item_count(); ++id)
-            item_runtimes_.push_back(
-                std::addressof(column_view_time_series_runtime_type(sampled_actual_type.item_type(id))));
+        items.reserve(sampled_actual_type.item_count());
+        for (auto id = item_id_t{}; id < sampled_actual_type.item_count(); ++id) {
+            const auto &field = layout.fields[id];
+            items.push_back({field.structure == nullptr
+                ? &column_view_time_series_runtime_type(sampled_actual_type.item_type(id)) : field.column_runtime,
+                field.structure != nullptr});
+        }
     }
 
     static const SampledFrameRuntimeType &for_type(const TimeSeriesType &type, const SchemaType &actual_schema) {
@@ -339,7 +346,7 @@ class SampledFrameRuntimeType final : public FrameSeriesRuntimeType {
     }
 
     const TimeSeriesRuntimeType &item_runtime_type(item_id_t id) const override {
-        return *item_runtimes_.at(id);
+        return *items.at(id).runtime;
     }
     std::size_t item_count(const void *value) const override {
         return static_cast<const SampledFrame *>(value)->columns.size();
@@ -375,7 +382,7 @@ class SampledFrameRuntimeType final : public FrameSeriesRuntimeType {
         const auto &sample = *static_cast<const SampledFrame *>(value);
         for (auto id = item_id_t{}; id < sample.columns.size(); ++id) {
             const auto item = sample.item(id);
-            function(context, {id, &item_runtime_type(id), &sample.sampled_last_updated, item.value});
+            function(context, {id, &item.runtime_type, &sample.sampled_last_updated, item.value});
         }
     }
     bool collection_valid(const void *value) const noexcept override {
@@ -389,8 +396,12 @@ class SampledFrameRuntimeType final : public FrameSeriesRuntimeType {
     void construct_initial_value(void *) const noexcept override { std::terminate(); }
     void destroy_value(void *, allocator &) const noexcept override { std::terminate(); }
 
-  private:
-    std::vector<const TimeSeriesRuntimeType *> item_runtimes_;
+    struct Item {
+        const TimeSeriesRuntimeType *runtime;
+        bool group;
+    };
+    std::vector<Item> items;
+    bool has_groups{};
 };
 
 const SchemaType &sampled_actual_schema(ResolvedTimeSeries current, ResolvedTimeSeries previous) {
@@ -473,7 +484,8 @@ SampledFrame::SampledFrame(const TimeSeriesType &type, ResolvedTimeSeries previo
       evaluation_time{time},
       sampled_last_updated{TimeSeriesState::from_validity_transition(
           time, previous.last_updated.valid_before(time), current.last_updated.valid())},
-      remappings{&memory.memory_resource()}, columns{&memory.memory_resource()}, memory{memory} {
+      remappings{&memory.memory_resource()}, columns{&memory.memory_resource()}, groups{&memory.memory_resource()},
+      memory{memory} {
     auto rollback = util::scope_exit{[&]() noexcept {
         added.release(memory.memory_resource());
         removed.release(memory.memory_resource());
@@ -486,8 +498,11 @@ SampledFrame::SampledFrame(const TimeSeriesType &type, ResolvedTimeSeries previo
     const auto current_frame = frame_storage(current, current.last_updated.valid());
     source_frame = current_frame.schema == nullptr ? previous_frame : current_frame;
     sampled_rows = current.last_updated.valid() ? current_frame.rows : RowSet{};
-    if (source_frame.schema != nullptr)
+    if (source_frame.schema != nullptr) {
         columns.resize(source_frame.schema->field_count());
+        if (runtime_type->has_groups)
+            groups.resize(columns.size());
+    }
 
     const auto baseline = baseline_rows(previous_frame.rows, previous_frame.added, previous_frame.removed,
                                         previous_frame.cycle_start_domain, previous_frame.change_time,
@@ -506,6 +521,8 @@ SampledFrame::SampledFrame(const TimeSeriesType &type, ResolvedTimeSeries previo
 
     for (auto id = item_id_t{}; id < columns.size(); ++id) {
         const auto &field_runtime = runtime_type->item_runtime_type(id);
+        if (runtime_type->items[id].group)
+            continue;
         const auto binding = current_frame.schema != nullptr && current_frame.column_binding != nullptr &&
                                      id < current_frame.schema->field_count()
                                  ? current_frame.column(id)
@@ -517,6 +534,8 @@ SampledFrame::SampledFrame(const TimeSeriesType &type, ResolvedTimeSeries previo
 }
 
 SampledFrame::~SampledFrame() {
+    for (const auto sample : groups)
+        sample.release();
     added.release(memory.memory_resource());
     removed.release(memory.memory_resource());
     common_modified.release(memory.memory_resource());
@@ -542,6 +561,21 @@ void SampledFrame::for_each_changed_column(const void *context, void *target,
 TimeSeriesRuntimeType::ConstItem SampledFrame::item(item_id_t id) const {
     if (id >= columns.size())
         throw std::out_of_range{"sampled frame column index"};
+    const auto &expected = runtime_type->item_runtime_type(id);
+    if (runtime_type->items[id].group) {
+        if (!groups[id]) {
+            const auto child = [&](ResolvedTimeSeries source) {
+                const auto item = source.runtime_type == nullptr || source.storage == nullptr
+                    ? TimeSeriesRuntimeType::ConstItem{expected, source.last_updated, nullptr}
+                    : source.runtime_type->item(source.storage, id);
+                return ResolvedTimeSeries{item.last_updated, item.value, &item.runtime_type};
+            };
+            auto sample_memory = memory;
+            groups[id] = hg::details::SampledReferenceChange::create(expected, child(previous_source),
+                child(current_source), evaluation_time, sample_memory);
+        }
+        return groups[id].input();
+    }
     const auto &storage = columns[id];
     const auto *payload = std::visit([]<typename Cell>(const ColumnStorage<Cell> &column) -> const void * {
         return std::addressof(column);
@@ -558,11 +592,18 @@ FrameColumnReadBinding SampledFrame::column_binding(const void *context, std::si
     const auto &sample = *static_cast<const SampledFrame *>(context);
     if (index >= sample.columns.size())
         return {};
+    if (sample.runtime_type->items[index].group)
+        throw std::invalid_argument{"frame field is a column group"};
     return std::visit(
         []<typename Cell>(const ColumnStorage<Cell> &column) {
             return frame_column_read_binding<Cell>(std::addressof(column));
         },
         sample.columns[index]);
+}
+
+FrameFieldView SampledFrame::field_binding(const void *context, std::size_t index) {
+    const auto item = static_cast<const SampledFrame *>(context)->item(static_cast<item_id_t>(index));
+    return {item.runtime_type, item.value, item.last_updated};
 }
 
 FrameReadStorage SampledFrame::input_storage() const noexcept {
@@ -583,6 +624,7 @@ FrameReadStorage SampledFrame::input_storage() const noexcept {
     result.last_updated = evaluation_time;
     result.columns_context = this;
     result.column_binding = &column_binding;
+    result.field_binding = &field_binding;
     result.changed_columns_context = this;
     result.column_changed = &column_changed;
     result.for_each_changed_column = &for_each_changed_column;

@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <concepts>
@@ -456,7 +457,20 @@ class ColumnBatchValidity {
             return count;
         case Kind::all_invalid:
             return 0;
-        case Kind::bitmap:
+        case Kind::bitmap: {
+            auto position = std::size_t{};
+            while (position != count) {
+                const auto bit = bit_offset_ + position;
+                const auto offset = bit % 8;
+                const auto available = std::min<std::size_t>(count - position, 8 - offset);
+                const auto bits = static_cast<std::uint8_t>(bits_[bit / 8] >> offset);
+                const auto valid = static_cast<std::size_t>(std::countr_one(bits));
+                if (valid < available)
+                    return position + valid;
+                position += available;
+            }
+            return count;
+        }
         case Kind::callback:
             for (auto position = std::size_t{}; position != count; ++position)
                 if (!contains(first_slot, position))
@@ -1366,6 +1380,14 @@ template <cell_type T> class ColumnValueStorage {
             },
             [&](stored_type *stored) noexcept { scalar_storage_traits<T>::destroy(stored, memory); });
     }
+    // Assigns existing cells within one storage block; constructed counts stay unchanged.
+    template <typename Source>
+    void assign_run(row_id_t first, std::uint32_t count, const Source &source,
+                    std::size_t position, allocator memory) {
+        auto *stored = &values_[first];
+        for (auto offset = std::uint32_t{}; offset != count; ++offset)
+            source.assign_at(stored[offset], position + offset, memory);
+    }
     void assign(row_id_t slot, value_type value, allocator memory) {
         scalar_storage_traits<T>::assign(values_[slot], value, memory);
     }
@@ -1432,6 +1454,21 @@ template <> class ColumnValueStorage<bool> {
     template <typename Source>
     void assign_from(row_id_t slot, const Source &source, std::size_t position, allocator) {
         assign(slot, source.value_at(position));
+    }
+    // Assigns constructed cells within one storage block and preserves surrounding bits.
+    template <typename Source>
+    void assign_run(row_id_t first, std::uint32_t count, const Source &source,
+                    std::size_t position, allocator) {
+        auto *bytes = &bytes_[first / 8];
+        for (auto offset = std::uint32_t{}; offset != count; ++offset) {
+            const auto bit = first % 8 + offset;
+            auto &byte = bytes[bit / 8];
+            const auto mask = std::uint8_t{1} << (bit % 8);
+            if (source.value_at(position + offset))
+                byte |= mask;
+            else
+                byte &= static_cast<std::uint8_t>(~mask);
+        }
     }
     void assign(row_id_t slot, bool value) noexcept {
         auto &byte = bytes_[slot / 8];

@@ -43,8 +43,8 @@ compiler as column arithmetic and filtering. A materialised intermediate becomes
 a leaf column; other expression operations execute inside the aggregation node.
 Each aggregation retains its leaf-column and scalar-parameter dependencies.
 
-Reused operands share expression compilation and batch evaluation. Each aggregate
-owns independent state. The [expression-node design](../../../extensions/frame/docs/design/expression-nodes.md#aggregation-execution)
+Reused operands share expression compilation, batch evaluation, and retained input.
+Each aggregate owns independent group state. The [expression-node design](../../../extensions/frame/docs/design/expression-nodes.md#aggregation-execution)
 defines operand identity and batch publication.
 
 The node consumes the source frame and bundles of leaf columns and parameter
@@ -57,16 +57,18 @@ The extension-facing API is in `hg/frame/aggregation.hpp`. An
 `AggregationExpression` retains an operand and an `AggregationOperation` scalar.
 The operation identifies a `ScalarDispatch<AggregationFunctionAdapter>` registry.
 Wiring looks up the resolved operand cell type. The selected adapter supplies the
-result scalar type and constructs one aggregation state. Registries must remain
+result scalar type, input-retention requirement, and typed factories for retained
+input and aggregation state. Registries must remain
 alive until wiring finishes.
 
 Registration follows the column block function interface: implementations use
 typed batches, registration generates an erased adapter, and wiring selects the
 adapter before evaluation. Register a typed implementation with
 `register_aggregation_function<RESULT, ARG, STATE>(registry)`. The state constructor
-receives an `allocator`. Registration returns `false` when the registry already
-has a handler for `ARG`; it preserves that handler. Its block operations receive
-row IDs and aligned group positions:
+receives an `allocator` and an `AggregationInput<ARG>` view. The state declares
+`input_retention` as `none`, `validity`, or `values`. Registration returns `false`
+when the registry already has a handler for `ARG`; it preserves that handler.
+Its block operations receive row IDs and aligned group positions:
 
 - `update(rows, groups, const ColumnBatch<ARG>&)` replaces the contributions of
   the supplied rows.
@@ -78,9 +80,10 @@ row IDs and aligned group positions:
   `AggregationRows` provides node-owned membership and a group-size callback.
   Grouped kernels obtain maintained row counts without scanning membership.
 
-Implementations own group state and cached row contributions; they do not derive
-from the erased interface. Input batches and membership views are borrowed for
-their calls. Column block functions write a result batch into caller storage;
+Implementations own group state and operation-specific data; the node owns shared
+retained input. Implementations do not derive from the erased interface. Input
+batches and membership views are borrowed for their calls. Column block functions
+write a result batch into caller storage;
 aggregation implementations retain state across blocks and publish one scalar
 per group. Both interfaces use `ColumnBatch<T>` and BG's scalar storage traits.
 
@@ -99,9 +102,28 @@ initialized. Source invalidation clears the cache; revalidation rebuilds it.
 
 ## Retained aggregation state
 
-Row counts use the membership owner's maintained group size. Non-null counts
-retain a validity bitmap by row ID and one count per group. They read batch
-validity without reading cell values.
+Wiring combines input-retention requirements once per compiled operand using
+`none < validity < values`. Each node owns one cache per retained operand and
+constructs all receiving states with typed read-only views. The adapter's `ARG`
+defines cache cell storage independently of its result type. Value caches use
+`ColumnValueStorage<ARG>` and a validity index; validity-only caches own only an
+index. Cache mutation dispatches once per batch. Kernels read validity and values
+directly through `AggregationInput<ARG>`.
+
+Sum and mean kernels request values and retain group accumulators. Non-null count
+kernels request validity and retain one count per group. Row counts request no
+retained input and use the membership owner's maintained group size. Extrema
+request no shared input because their heaps retain operation-specific values.
+Custom kernels declare their required shared input and may own operation-specific
+state. Nodes destroy receiving kernels before their caches.
+
+A failed evaluation discards private membership, kernels, and caches while
+preserving any output changes already made. This is required to keep
+[private state usable after a captured exception](../../user/reference/nodes.md#node-definitions).
+The next invocation rebuilds from current source rows. Grouped outputs clear
+before rebuilding; a preserved-row horizontal output invalidates its old view
+before rebinding, which clears computed fields. This also covers initialization,
+cache update, result, and publication failures.
 
 Integer means convert contributions to `double` and retain a compensated finite
 sum and count. Double means use the double sum accumulator, including its
@@ -125,7 +147,7 @@ See the [aggregate result rules](../../user/extensions/frame-grouping.md#counts-
 
 ## Row changes
 
-The node retains each source row's group. Each kernel retains its contributions.
+The node retains each source row's group and each requested operand cache.
 `In<TSF>::changes()` and `In<TSC>::changes()` expose the input's current change
 bitmaps. Framework input state determines whether those bitmaps are observable.
 Nodes do not compare storage binding addresses or update timestamps.
@@ -145,6 +167,13 @@ Sampling marks all surviving cells modified, so this also reconstructs membershi
 for remapped rows without adding a remapping operation to aggregation kernels.
 Unkeyed source replacement uses removals and additions. Removed source cells are
 not read.
+
+IDs are unique within each kernel call. All receiving kernels remove previous
+contributions before the node clears removed cache IDs. Moves read previous
+contributions. Each changed operand batch reaches all receiving kernels before
+the node replaces that cache batch once. Results and overflow recovery observe
+fully current caches. This order also applies to standalone reductions and
+independent pivot levels and hierarchies.
 
 Each nonempty group has one output row. Its row ID remains stable while the
 group exists. Groups that are empty after applying the invocation's changes

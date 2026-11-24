@@ -48,7 +48,9 @@ class RuntimeSchemaFrameScalarRuntime final : public FrameScalarRuntimeType {
   public:
     explicit RuntimeSchemaFrameScalarRuntime(const FrameType &type)
         : FrameScalarRuntimeType{type, sizeof(ArrowRuntimeFrameStorage), alignof(ArrowRuntimeFrameStorage), false,
-                                 true, false} {}
+                                 true, false} {
+        details::require_flat_frame_schema(type.schema_type(), "Arrow frame runtime");
+    }
 
     FrameReadStorage read_storage(const ScalarData &source) const override {
         return frame_read_storage(*static_cast<const ArrowRuntimeFrameStorage *>(source.data()), this);

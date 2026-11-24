@@ -11,6 +11,8 @@
 namespace hg::frame {
 
 extern HG_FRAME_EXPORT const literal::Sentinel NULL_VALUE;
+// Separates row changes from column-group membership changes, including changes on an empty frame.
+extern HG_FRAME_EXPORT const literal::Sentinel GROUPED;
 
 namespace details {
 HG_FRAME_EXPORT void apply_series_literal(const literal::TimeSeriesLiteral &literal, OutputState &output);

@@ -8,8 +8,22 @@
 
 namespace hg::details {
 
+// A schema projection may supply reflection and semantic schema construction while retaining standard TSB views.
+template <typename Identity> struct bundle_schema_provider {};
+
+template <template <template <typename, auto...> typename> typename Schema, typename = void>
+struct bundle_schema_reflection_type {
+    using type = schema_reflection<Schema, bundle_schema_field>;
+};
+
 template <template <template <typename, auto...> typename> typename Schema>
-using bundle_schema_reflection = schema_reflection<Schema, bundle_schema_field>;
+struct bundle_schema_reflection_type<Schema,
+    std::void_t<typename bundle_schema_provider<Schema<schema_identity_field>>::reflection>> {
+    using type = typename bundle_schema_provider<Schema<schema_identity_field>>::reflection;
+};
+
+template <template <template <typename, auto...> typename> typename Schema>
+using bundle_schema_reflection = typename bundle_schema_reflection_type<Schema>::type;
 
 template <template <template <typename, auto...> typename> typename Schema>
 using bundle_base_t = typename bundle_schema_reflection<Schema>::base_schema;

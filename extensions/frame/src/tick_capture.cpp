@@ -9,6 +9,7 @@
 #include "literal_helpers.hpp"
 #include "tick_codec.hpp"
 #include "series_operations.hpp"
+#include "grouped_tick.hpp"
 
 #include <algorithm>
 #include <array>
@@ -252,12 +253,22 @@ void write_live_key(Context &writer, const std::vector<FrameColumnView> &columns
 }
 
 template <typename Encoding, typename Context>
-void write_frame_tick(const hg::details::TimeSeriesInputData &input, Context &writer) {
+void write_frame_tick(const hg::details::TimeSeriesInputData &input, Context &writer, allocator memory) {
     const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(input.runtime_type());
     auto storage = runtime.input_storage(input.data());
     storage.last_updated = input.last_updated();
     storage.modified = input.modified();
     const auto &layout = native_frame_layout(*storage.schema);
+    if (grouped_schema(*storage.schema)) {
+        if constexpr (std::same_as<Encoding, hg::details::NativeTickEncoding>) {
+            auto value = std::make_shared<GroupedFrameTick>(
+                GroupedFrameTick::capture(storage, input.last_updated(), memory));
+            writer.template write_scalar<Opaque<std::shared_ptr<GroupedFrameTick>>>(std::move(value));
+            return;
+        } else {
+            throw std::invalid_argument{"TSF wire encoding does not support frame column groups"};
+        }
+    }
     const auto current = storage.change_time == input.last_updated();
 
     if constexpr (std::same_as<Encoding, hg::details::NativeTickEncoding>) {
@@ -696,6 +707,228 @@ template <cell_type T> class ColumnHistoryComparison final : public testing::Tic
     RowHistoryMatcher history_;
 };
 
+std::vector<const literal::ScalarLiteral *> group_bundle_fields(const literal::ScalarLiteral *literal,
+                                                                const Schema &schema) {
+    auto fields = std::vector<const literal::ScalarLiteral *>(schema.field_count());
+    if (literal == nullptr)
+        return fields;
+    for (const auto &entry : hg::details::scalar_literal::sequence(*literal)) {
+        const auto pair = hg::details::scalar_literal::pair(entry, "a group Bundle requires named fields");
+        const auto *field = schema.find(symbol{read_literal_field_name(*pair.first)});
+        if (field == nullptr)
+            throw std::invalid_argument{"a group Bundle names an unknown field"};
+        const auto index = static_cast<std::size_t>(field - schema.fields().data());
+        if (fields[index] != nullptr)
+            throw std::invalid_argument{"a group Bundle repeats a field"};
+        fields[index] = pair.second;
+    }
+    return fields;
+}
+
+std::vector<const literal::ScalarLiteral *> group_dictionary_fields(const GroupedFieldTick &field,
+                                                                    const literal::ScalarLiteral *literal) {
+    auto fields = std::vector<const literal::ScalarLiteral *>(field.children.size());
+    if (literal == nullptr)
+        return fields;
+    const auto &dictionary = static_cast<const DictScalarType &>(*field.type);
+    const auto &runtime = resolve_scalar_runtime_type(dictionary.key_type(), {});
+    auto memory = allocator{};
+    for (const auto &entry : hg::details::scalar_literal::sequence(*literal)) {
+        const auto pair = hg::details::scalar_literal::pair(entry, "a group Dict requires key and value pairs");
+        const auto key = ScalarValue<>::from_literal(runtime, *pair.first, memory);
+        auto found = false;
+        for (auto index = std::size_t{}; index != field.children.size(); ++index) {
+            if (!field.children[index].key->view().equals(key.view()))
+                continue;
+            if (fields[index] != nullptr)
+                throw std::invalid_argument{"a group Dict repeats a key"};
+            fields[index] = pair.second;
+            found = true;
+            break;
+        }
+        if (!found)
+            throw std::invalid_argument{"a group expectation names an absent category"};
+    }
+    return fields;
+}
+
+bool compare_group_structure(const GroupedFieldTick &field, const literal::ScalarLiteral *literal) {
+    if (field.removed) {
+        const auto *sentinel = literal == nullptr ? nullptr : literal::Sentinel::from(*literal);
+        return sentinel != nullptr && *sentinel == literal::REMOVED;
+    }
+    if (field.added && literal == nullptr)
+        return false;
+    if (const auto *bundle = type_cast<HierarchicalScalarType>(field.type)) {
+        const auto fields = group_bundle_fields(literal, static_cast<const Schema &>(bundle->schema_type()));
+        for (auto index = std::size_t{}; index != field.children.size(); ++index)
+            if (!compare_group_structure(field.children[index], fields[index]))
+                return false;
+    } else if (type_cast<DictScalarType>(field.type) != nullptr) {
+        const auto fields = group_dictionary_fields(field, literal);
+        for (auto index = std::size_t{}; index != field.children.size(); ++index)
+            if (!compare_group_structure(field.children[index], fields[index]))
+                return false;
+    } else if (literal != nullptr && !hg::details::scalar_literal::sequence(*literal).empty()) {
+        throw std::invalid_argument{"a groups expectation may change only group membership"};
+    }
+    return true;
+}
+
+void read_group_row_cells(const GroupedFieldTick &field, const literal::ScalarLiteral *literal,
+                          bool addition, std::vector<Cell> &cells) {
+    if (field.removed) {
+        if (literal != nullptr)
+            throw std::invalid_argument{"a row expectation names a removed group"};
+        return;
+    }
+    if (const auto *bundle = type_cast<HierarchicalScalarType>(field.type)) {
+        const auto fields = group_bundle_fields(literal, static_cast<const Schema &>(bundle->schema_type()));
+        for (auto index = std::size_t{}; index != field.children.size(); ++index)
+            read_group_row_cells(field.children[index], fields[index], addition, cells);
+    } else if (type_cast<DictScalarType>(field.type) != nullptr) {
+        const auto fields = group_dictionary_fields(field, literal);
+        for (auto index = std::size_t{}; index != field.children.size(); ++index)
+            read_group_row_cells(field.children[index], fields[index], addition, cells);
+    } else {
+        cells[field.leaf] = read_named_frame_cell(literal, *field.type, addition);
+    }
+}
+
+class GroupedFrameHistoryComparison final : public testing::TickLiteralComparisonState {
+  public:
+    bool compare(util::buffer_reader &reader, const TimeSeriesType &,
+                 const literal::TimeSeriesLiteral &expected, std::size_t tick_index) override {
+        const auto captured = Scalar<Opaque<std::shared_ptr<GroupedFrameTick>>>::from(reader.peek<ScalarValue<>>()).value();
+        reader.consume<ScalarValue<>>();
+        const auto &tick = *captured;
+        const auto envelope = grouped_literal(expected);
+        const auto &layout = native_frame_layout(*tick.schema);
+        const auto groups = envelope.groups == nullptr ? std::vector<const literal::ScalarLiteral *>(tick.fields.size()) :
+            read_named_frame_fields(*envelope.groups, *tick.schema, layout, false, false);
+        for (auto index = std::size_t{}; index != tick.fields.size(); ++index)
+            if (!compare_group_structure(tick.fields[index], groups[index]))
+                return false;
+        const auto rows = envelope.rows == nullptr ? std::span<const literal::ScalarLiteral>{} :
+            hg::details::scalar_literal::sequence(*envelope.rows);
+        if (!layout.key_fields.empty())
+            return compare_keyed(tick, rows);
+        for (const auto &entry : rows) {
+            const auto pair = hg::details::scalar_literal::pair(entry, "unkeyed TSF changes require a row name and value");
+            const auto name = std::string{read_literal_field_name(*pair.first)};
+            if (const auto *sentinel = literal::Sentinel::from(*pair.second); sentinel != nullptr && *sentinel == literal::REMOVED) {
+                history_.expect_remove(name, tick_index);
+                continue;
+            }
+            const auto addition = !history_.expected_seen(name);
+            auto cells = expected_cells(tick, *pair.second, addition);
+            if (addition)
+                history_.expect_add(name, std::move(cells), tick_index);
+            else
+                history_.expect_modify(name, std::move(cells), tick_index);
+        }
+        auto remapped = false;
+        for (const auto &row : tick.rows) {
+            if (row.operation != hg::details::TickOperation::remove && !remapped) {
+                history_.remap_actual(tick.remappings);
+                remapped = true;
+            }
+            if (row.operation == hg::details::TickOperation::add)
+                history_.add_actual(row.id, row.cells, tick_index);
+            else if (row.operation == hg::details::TickOperation::tick)
+                history_.modify_actual(row.id, row.cells, tick_index);
+            else
+                history_.remove_actual(row.id, tick_index);
+        }
+        return history_.finish_tick();
+    }
+    void invalidate(std::size_t tick) override { history_.invalidate(tick); keys_.clear(); }
+    bool finish() override { return history_.finish(); }
+
+  private:
+    static std::vector<Cell> expected_cells(const GroupedFrameTick &tick, const literal::ScalarLiteral &literal,
+                                            bool addition) {
+        const auto &layout = native_frame_layout(*tick.schema);
+        const auto fields = read_named_frame_fields(literal, *tick.schema, layout, false);
+        auto cells = std::vector<Cell>(tick.leaves.size());
+        for (auto index = std::size_t{}; index != fields.size(); ++index)
+            read_group_row_cells(tick.fields[index], fields[index], addition, cells);
+        return cells;
+    }
+    bool compare_keyed(const GroupedFrameTick &tick, std::span<const literal::ScalarLiteral> rows) {
+        const auto &layout = native_frame_layout(*tick.schema);
+        auto expected = std::vector<ExpectedFrameChange>{};
+        for (const auto &literal : rows) {
+            if (const auto tagged = literal::TaggedLiteral::from(literal)) {
+                if (tagged->sentinel != literal::REMOVE)
+                    throw std::invalid_argument{"a keyed TSF removal expectation requires REMOVE"};
+                const auto fields = read_named_frame_fields(tagged->argument, *tick.schema, layout, true);
+                expected.push_back({true, read_literal_key(fields, layout), {}});
+                continue;
+            }
+            const auto fields = read_named_frame_fields(literal, *tick.schema, layout, false);
+            auto key = read_literal_key(fields, layout);
+            const auto addition = std::ranges::any_of(tick.rows, [&](const auto &row) {
+                return row.operation == hg::details::TickOperation::add && key_values_equal(row.key, key);
+            });
+            expected.push_back({false, std::move(key), expected_cells(tick, literal, addition)});
+        }
+        auto matched = std::vector<bool>(expected.size());
+        auto remapped = false;
+        for (const auto &row : tick.rows) {
+            if (row.operation != hg::details::TickOperation::remove && !remapped) {
+                auto extracted = std::vector<decltype(keys_)::node_type>{};
+                for (const auto [old_id, new_id] : tick.remappings) {
+                    auto node = keys_.extract(old_id);
+                    node.key() = new_id;
+                    extracted.push_back(std::move(node));
+                }
+                for (auto &node : extracted)
+                    keys_.insert(std::move(node));
+                remapped = true;
+            }
+            const auto removal = row.operation == hg::details::TickOperation::remove;
+            const auto &key = removal ? keys_.at(row.id) : row.key;
+            auto found = false;
+            for (auto index = std::size_t{}; index != expected.size(); ++index) {
+                if (matched[index] || expected[index].removal != removal || !key_values_equal(expected[index].key, key))
+                    continue;
+                if (!removal) {
+                    auto actual = row.cells;
+                    auto wanted = expected[index].cells;
+                    for (const auto field : layout.key_fields) {
+                        actual[tick.fields[field].leaf] = std::monostate{};
+                        wanted[tick.fields[field].leaf] = std::monostate{};
+                    }
+                    if (actual != wanted)
+                        continue;
+                }
+                matched[index] = true;
+                found = true;
+                break;
+            }
+            if (!found)
+                return false;
+            if (removal)
+                keys_.erase(row.id);
+            else {
+                auto copied = std::vector<KeyValue>{};
+                for (const auto &cell : row.key)
+                    std::visit([&](const auto &value) {
+                        if constexpr (std::same_as<std::remove_cvref_t<decltype(value)>, ScalarValue<string>>)
+                            copied.emplace_back(ScalarValue<string>{value.view()});
+                        else
+                            copied.emplace_back(value);
+                    }, cell);
+                keys_.insert_or_assign(row.id, std::move(copied));
+            }
+        }
+        return std::ranges::all_of(matched, [](bool value) { return value; });
+    }
+    RowHistoryMatcher history_;
+    std::unordered_map<row_id_t, std::vector<KeyValue>> keys_;
+};
+
 template <cell_type T> void discard_column_tick(util::buffer_reader &reader) {
     static_cast<void>(reader.read_raw<std::uintptr_t>());
     tick_codec::skip_row_id_remappings(reader);
@@ -715,19 +948,29 @@ template <cell_type T> void discard_column_tick(util::buffer_reader &reader) {
 
 const auto registered_tick_operations = [] {
     auto frame_operations = TimeSeriesTickOperations::for_discard(
-        [](const TimeSeriesType &, NativeTickReadContext &reader) { discard_frame_tick(reader.reader()); });
+        [](const TimeSeriesType &type, NativeTickReadContext &reader) {
+            const auto &schema = static_cast<const Schema &>(static_cast<const FrameSeriesType &>(type).schema_type());
+            if (grouped_schema(schema))
+                reader.reader().skip<ScalarValue<>>();
+            else
+                discard_frame_tick(reader.reader());
+        });
     static_cast<void>(frame_operations.set_write<TS_T>(
-        [](const In<TS_T> &input, auto &writer, allocator &) {
+        [](const In<TS_T> &input, auto &writer, allocator &memory) {
             using Context = std::remove_cvref_t<decltype(writer)>;
             if constexpr (std::same_as<Context, NativeTickWriteContext>)
-                write_frame_tick<hg::details::NativeTickEncoding>(input.input_data(), writer);
+                write_frame_tick<hg::details::NativeTickEncoding>(input.input_data(), writer, memory);
             else
-                write_frame_tick<hg::details::WireTickEncoding>(input.input_data(), writer);
+                write_frame_tick<hg::details::WireTickEncoding>(input.input_data(), writer, memory);
         }));
     static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add<FrameSeriesType>(
         std::move(frame_operations)));
     static_cast<void>(TimeSeriesDispatch<testing::TickLiteralComparison>::instance().add<FrameSeriesType>(
-        testing::TickLiteralComparison{.create_state = [](const TimeSeriesType &) {
+        testing::TickLiteralComparison{.create_state = [](const TimeSeriesType &type)
+                                            -> std::unique_ptr<testing::TickLiteralComparisonState> {
+            const auto &schema = static_cast<const Schema &>(static_cast<const FrameSeriesType &>(type).schema_type());
+            if (grouped_schema(schema))
+                return std::make_unique<GroupedFrameHistoryComparison>();
             return std::make_unique<FrameHistoryComparison>();
         }}));
 

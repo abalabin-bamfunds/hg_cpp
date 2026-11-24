@@ -6,12 +6,13 @@
 namespace hg::frame {
 namespace {
 
-class CountNonNullAggregation {
+template <cell_type ARG> class CountNonNullAggregation {
   public:
-    explicit CountNonNullAggregation(allocator memory) : memory_{memory} {}
+    static constexpr auto input_retention = AggregationInputRetention::validity;
+
+    CountNonNullAggregation(allocator memory, AggregationInput<ARG> input) : memory_{memory}, input_{input} {}
     ~CountNonNullAggregation() {
         auto &memory = memory_.memory_resource();
-        valid_rows_.release(memory);
         groups_.release(group_positions_, memory);
         group_positions_.release(memory);
     }
@@ -26,47 +27,49 @@ class CountNonNullAggregation {
     }
     void remove(std::span<const row_id_t> rows, std::span<const std::uint32_t> groups) {
         for (auto index = std::size_t{}; index != rows.size(); ++index)
-            erase(rows[index], groups[index]);
+            remove_contribution(rows[index], groups[index]);
     }
     void move(std::span<const row_id_t> rows, std::span<const std::uint32_t> previous_groups,
               std::span<const std::uint32_t> groups) {
         for (auto index = std::size_t{}; index != rows.size(); ++index) {
-            if (!valid_rows_.contains(rows[index]))
+            if (!input_.is_valid(rows[index]))
                 continue;
             --groups_[previous_groups[index]];
             ++groups_[groups[index]];
         }
     }
-    template <cell_type CELL>
     void update(std::span<const row_id_t> rows, std::span<const std::uint32_t> groups,
-                const ColumnBatch<CELL> &values) {
-        for (auto index = std::size_t{}; index != rows.size(); ++index) {
-            const auto id = rows[index];
-            erase(id, groups[index]);
-            if (!values.is_valid(index))
+                const ColumnBatch<ARG> &values) {
+        for (auto position = std::size_t{}; position != rows.size(); ++position) {
+            const auto previous_valid = input_.is_valid(rows[position]);
+            const auto next_valid = values.is_valid(position);
+            if (previous_valid == next_valid)
                 continue;
-            valid_rows_.set(id, memory_.memory_resource());
-            ++groups_[groups[index]];
+            if (next_valid)
+                ++groups_[groups[position]];
+            else
+                --groups_[groups[position]];
         }
     }
     i64 result(std::uint32_t group, const AggregationRows &) const { return groups_[group]; }
 
   private:
-    void erase(row_id_t id, std::uint32_t group) {
-        if (!valid_rows_.contains(id))
+    void remove_contribution(row_id_t id, std::uint32_t group) {
+        if (!input_.is_valid(id))
             return;
-        valid_rows_.reset(id);
         --groups_[group];
     }
 
     allocator memory_;
-    util::index<> valid_rows_;
+    AggregationInput<ARG> input_;
     util::sparse_bunch<i64> groups_;
     util::index<> group_positions_;
 };
 
 struct RowCountAggregation {
-    explicit RowCountAggregation(allocator) {}
+    static constexpr auto input_retention = AggregationInputRetention::none;
+
+    template <cell_type ARG> RowCountAggregation(allocator, AggregationInput<ARG>) {}
     void add_group(std::uint32_t) {}
     void erase_group(std::uint32_t) {}
     void remove(std::span<const row_id_t>, std::span<const std::uint32_t>) {}
@@ -83,11 +86,11 @@ struct RowCountAggregation {
 const ScalarDispatch<AggregationFunctionAdapter> &count_non_null_aggregation_kernels() {
     static auto kernels = ScalarDispatch<AggregationFunctionAdapter>{};
     static const auto registered = [&] {
-        static_cast<void>(register_aggregation_function<i64, bool, CountNonNullAggregation>(kernels));
-        static_cast<void>(register_aggregation_function<i64, i64, CountNonNullAggregation>(kernels));
-        static_cast<void>(register_aggregation_function<i64, double, CountNonNullAggregation>(kernels));
-        static_cast<void>(register_aggregation_function<i64, string, CountNonNullAggregation>(kernels));
-        static_cast<void>(register_aggregation_function<i64, symbol, CountNonNullAggregation>(kernels));
+        static_cast<void>(register_aggregation_function<i64, bool, CountNonNullAggregation<bool>>(kernels));
+        static_cast<void>(register_aggregation_function<i64, i64, CountNonNullAggregation<i64>>(kernels));
+        static_cast<void>(register_aggregation_function<i64, double, CountNonNullAggregation<double>>(kernels));
+        static_cast<void>(register_aggregation_function<i64, string, CountNonNullAggregation<string>>(kernels));
+        static_cast<void>(register_aggregation_function<i64, symbol, CountNonNullAggregation<symbol>>(kernels));
         return true;
     }();
     static_cast<void>(registered);

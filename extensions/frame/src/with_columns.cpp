@@ -413,7 +413,7 @@ auto frame_column_accessor(std::initializer_list<WiringParameter> parameter_name
             return frame_column_type(arguments, frame_column_name<Name>(arguments));
         },
         [](wp<TSF<SOURCE_SCHEMA>> frame, Name name) {
-            return wp<OUT>{select_column<SCALAR>(frame, frame_column_symbol(name))};
+            return wp<OUT>{select_frame_field(frame, frame_column_symbol(name))};
         });
 }
 
@@ -450,7 +450,7 @@ WiringPoint select(WiringPoint source, std::span<const WiringArgument> selection
     auto source_columns = std::vector<WiringPoint>{};
     source_columns.reserve(source_schema.field_count());
     for (const auto &field : source_schema.fields())
-        source_columns.emplace_back(select_column<SCALAR>(typed_source, field.name));
+        source_columns.emplace_back(select_frame_field(source, field.name));
 
     auto borrowed_fields = std::vector<SchemaField>{};
     auto borrowed_indices = std::vector<std::size_t>{};
@@ -471,12 +471,10 @@ WiringPoint select(WiringPoint source, std::span<const WiringArgument> selection
         auto borrowed_index = std::optional<std::size_t>{};
         if (selected_point) {
             const auto point = *selected_point;
-            if (dynamic_cast<const ColumnSeriesType *>(std::addressof(point.type().dereferenced_type())) != nullptr) {
-                for (auto index = std::size_t{}; index != source_columns.size(); ++index) {
-                    if (point.record() == source_columns[index].record()) {
-                        borrowed_index = index;
-                        break;
-                    }
+            for (auto index = std::size_t{}; index != source_columns.size(); ++index) {
+                if (point.record() == source_columns[index].record()) {
+                    borrowed_index = index;
+                    break;
                 }
             }
         }
@@ -596,6 +594,18 @@ WiringPoint drop(WiringPoint source, std::span<const util::symbol> names, const 
 }
 
 } // namespace
+
+WiringPoint select_frame_field(WiringPoint source, util::symbol name) {
+    const auto &frame_type = static_cast<const FrameSeriesType &>(source.type().dereferenced_type());
+    const auto &schema = static_cast<const Schema &>(frame_type.schema_type());
+    const auto *field = schema.find(name);
+    if (field == nullptr)
+        throw WiringError{"frame field selection names an unknown field"};
+    const auto index = static_cast<std::size_t>(field - schema.fields().data());
+    if (type_cast<TimeSeriesReferenceType>(&source.type()) != nullptr)
+        return select_frame_column_reference(source, index);
+    return WiringContext::current().wiring().output_item(source, static_cast<item_id_t>(index), frame_type.item_type(index));
+}
 
 } // namespace hg::frame::details
 

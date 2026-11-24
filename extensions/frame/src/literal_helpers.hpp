@@ -21,6 +21,8 @@ using FrameLiteralCell = std::variant<std::optional<bool>, std::optional<i64>, s
 inline void initialize_frame_literal_cells(const NativeFrameLayout &layout, std::vector<FrameLiteralCell> &cells) {
     cells.resize(layout.fields.size());
     for (auto index = std::size_t{}; index != layout.fields.size(); ++index) {
+        if (layout.fields[index].structure != nullptr)
+            continue;
         visit_cell_type(*layout.fields[index].cell_type, [&]<typename Cell>(std::type_identity<Cell>) {
             cells[index].emplace<std::optional<cell_value_t<Cell>>>();
         });
@@ -102,7 +104,7 @@ inline void read_frame_literal_cell(const literal::ScalarLiteral &literal, const
 
 inline std::vector<const literal::ScalarLiteral *>
 read_named_frame_fields(const literal::ScalarLiteral &value, const hg::Schema &schema,
-                        const NativeFrameLayout &layout, bool key_fields_only) {
+                        const NativeFrameLayout &layout, bool key_fields_only, bool require_keys = true) {
     const auto entries = value.visit(
         [](const literal::ScalarLiteralItem &) -> std::span<const literal::ScalarLiteral> {
             throw std::invalid_argument{"frame row literal must contain named fields"};
@@ -125,9 +127,10 @@ read_named_frame_fields(const literal::ScalarLiteral &value, const hg::Schema &s
         fields[index] = pair.second;
     }
 
-    for (const auto index : layout.key_fields)
-        if (fields[index] == nullptr)
-            throw std::invalid_argument{"frame literal omits a required key column"};
+    if (require_keys)
+        for (const auto index : layout.key_fields)
+            if (fields[index] == nullptr)
+                throw std::invalid_argument{"frame literal omits a required key column"};
     return fields;
 }
 
@@ -148,5 +151,29 @@ inline std::vector<KeyValue> read_literal_key(std::span<const literal::ScalarLit
     }
     return key;
 }
+
+struct GroupedLiteral {
+    const literal::ScalarLiteral *rows{};
+    const literal::ScalarLiteral *groups{};
+};
+
+inline GroupedLiteral grouped_literal(const literal::ScalarLiteral &value) {
+    const auto tagged = literal::TaggedLiteral::from(value);
+    if (!tagged || tagged->sentinel != GROUPED)
+        throw std::invalid_argument{"a grouped TSF literal requires GROUPED with rows and groups"};
+    auto result = GroupedLiteral{};
+    for (const auto &entry : hg::details::scalar_literal::sequence(tagged->argument)) {
+        const auto pair = hg::details::scalar_literal::pair(entry, "GROUPED entries require a name and value");
+        const auto name = read_literal_field_name(*pair.first);
+        auto **destination = name == "rows" ? &result.rows : name == "groups" ? &result.groups : nullptr;
+        if (destination == nullptr)
+            throw std::invalid_argument{"GROUPED accepts only rows and groups"};
+        if (*destination != nullptr)
+            throw std::invalid_argument{"GROUPED contains a duplicate entry"};
+        *destination = pair.second;
+    }
+    return result;
+}
+
 
 } // namespace hg::frame::details

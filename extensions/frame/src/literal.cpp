@@ -16,8 +16,110 @@
 namespace hg::frame {
 
 const literal::Sentinel NULL_VALUE{symbol{"frame.null"}};
+const literal::Sentinel GROUPED{symbol{"frame.grouped"}};
 
 namespace {
+
+using details::GroupedLiteral;
+using details::grouped_literal;
+
+// Applies a recursive field literal through the frame owner. A missing row selects structure-only changes.
+class GroupLiteralApplication {
+  public:
+    NativeFrameStorage &storage;
+    std::size_t root;
+    EvaluationTime time;
+    allocator memory;
+    std::vector<item_id_t> path;
+    bool changed{};
+    std::optional<std::span<const row_id_t>> column_rows;
+
+    void apply(const ScalarType &type, const literal::ScalarLiteral &literal, std::optional<row_id_t> row) {
+        if (const auto *bundle = type_cast<HierarchicalScalarType>(&type)) {
+            const auto &schema = static_cast<const Schema &>(bundle->schema_type());
+            auto seen = std::vector<bool>(schema.field_count());
+            for (const auto &entry : hg::details::scalar_literal::sequence(literal)) {
+                const auto pair = hg::details::scalar_literal::pair(entry, "a group Bundle requires named fields");
+                const auto *field = schema.find(symbol{details::read_literal_field_name(*pair.first)});
+                if (field == nullptr)
+                    throw std::invalid_argument{"a group Bundle names an unknown field"};
+                const auto index = static_cast<std::size_t>(field - schema.fields().data());
+                if (seen[index])
+                    throw std::invalid_argument{"a group Bundle repeats a field"};
+                seen[index] = true;
+                path.push_back(static_cast<item_id_t>(index));
+                apply(static_cast<const ScalarType &>(*field->type), *pair.second, row);
+                path.pop_back();
+            }
+            if (column_rows)
+                for (auto index = std::size_t{}; index != seen.size(); ++index)
+                    if (!seen[index] && !schema.field(index).optional)
+                        throw std::invalid_argument{"a group Bundle omits a required field"};
+            return;
+        }
+        if (const auto *dictionary = type_cast<DictScalarType>(&type)) {
+            const auto &key_runtime = resolve_scalar_runtime_type(dictionary->key_type(), {});
+            for (const auto &entry : hg::details::scalar_literal::sequence(literal)) {
+                const auto pair = hg::details::scalar_literal::pair(entry, "a group Dict requires key and value pairs");
+                const auto key = ScalarValue<>::from_literal(key_runtime, *pair.first, memory);
+                const auto *sentinel = literal::Sentinel::from(*pair.second);
+                if (sentinel != nullptr && *sentinel == literal::REMOVE) {
+                    if (row)
+                        throw std::invalid_argument{"group removals belong in the groups entry"};
+                    changed = storage.erase_field_key(root, path, hg::details::scalar_data(key), time, memory) || changed;
+                    continue;
+                }
+                const auto [id, inserted] = storage.insert_field_key(root, path, hg::details::scalar_data(key), time, memory);
+                changed = changed || inserted;
+                path.push_back(id);
+                apply(dictionary->mapped_type(), *pair.second, row);
+                path.pop_back();
+            }
+            return;
+        }
+        if (column_rows) {
+            const auto cells = hg::details::scalar_literal::sequence(literal);
+            if (cells.size() != column_rows->size())
+                throw std::invalid_argument{"frame columns have different lengths"};
+            for (auto index = std::size_t{}; index != cells.size(); ++index) {
+                visit_cell_type(type, [&]<typename Cell>(std::type_identity<Cell>) {
+                    const auto cell = details::read_literal_cell<Cell>(cells[index]);
+                    const auto value = cell ? hg::details::make_scalar_source<Cell>(*cell) : ScalarData{};
+                    storage.set_field(root, path, (*column_rows)[index], value, time, memory);
+                });
+            }
+            return;
+        }
+        if (!row) {
+            if (!hg::details::scalar_literal::sequence(literal).empty())
+                throw std::invalid_argument{"a groups entry may change only group membership"};
+            return;
+        }
+        visit_cell_type(type, [&]<typename Cell>(std::type_identity<Cell>) {
+            const auto value = details::read_literal_cell<Cell>(literal);
+            const auto scalar = value ? hg::details::make_scalar_source<Cell>(*value) : ScalarData{};
+            storage.set_field(root, path, *row, scalar, time, memory);
+        });
+        changed = true;
+    }
+};
+
+bool apply_group_fields(NativeFrameStorage &storage, const literal::ScalarLiteral &literal,
+                        EvaluationTime time, allocator memory) {
+    const auto &schema = *storage.layout().schema;
+    const auto fields = details::read_named_frame_fields(literal, schema, storage.layout(), false, false);
+    auto changed = false;
+    for (auto index = std::size_t{}; index != fields.size(); ++index) {
+        if (fields[index] == nullptr)
+            continue;
+        if (storage.layout().fields[index].structure == nullptr)
+            throw std::invalid_argument{"the groups entry may contain only column groups"};
+        auto application = GroupLiteralApplication{storage, index, time, memory};
+        application.apply(static_cast<const ScalarType &>(*schema.field(index).type), *fields[index], std::nullopt);
+        changed = changed || application.changed;
+    }
+    return changed;
+}
 
 template <cell_type T>
 void construct_column_literal(const literal::ScalarLiteral &literal, const ScalarRuntimeType &runtime,
@@ -49,6 +151,80 @@ void construct_column_literal(const literal::ScalarLiteral &literal, const Scala
     visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
         construct_column_literal<Cell>(literal, runtime, destination, memory);
     });
+}
+
+void frame_literal_column_size(const ScalarType &type, const literal::ScalarLiteral &literal,
+                                std::optional<std::size_t> &size) {
+    const auto entries = hg::details::scalar_literal::sequence(literal);
+    if (const auto *bundle = type_cast<HierarchicalScalarType>(&type)) {
+        const auto &schema = static_cast<const Schema &>(bundle->schema_type());
+        for (const auto &entry : entries) {
+            const auto pair = hg::details::scalar_literal::pair(entry, "a group Bundle requires named fields");
+            const auto *field = schema.find(symbol{details::read_literal_field_name(*pair.first)});
+            if (field == nullptr)
+                throw std::invalid_argument{"a group Bundle names an unknown field"};
+            frame_literal_column_size(static_cast<const ScalarType &>(*field->type), *pair.second, size);
+        }
+        return;
+    }
+    if (const auto *dictionary = type_cast<DictScalarType>(&type)) {
+        for (const auto &entry : entries) {
+            const auto pair = hg::details::scalar_literal::pair(entry, "a group Dict requires key and value pairs");
+            frame_literal_column_size(dictionary->mapped_type(), *pair.second, size);
+        }
+        return;
+    }
+    if (size && *size != entries.size())
+        throw std::invalid_argument{"frame columns have different lengths"};
+    size = entries.size();
+}
+
+void construct_grouped_frame_literal(const Schema &schema,
+                                     std::span<const literal::ScalarLiteral *const> columns,
+                                     const ScalarRuntimeType &runtime, void *destination, allocator memory) {
+    auto count = std::optional<std::size_t>{};
+    for (auto index = std::size_t{}; index != columns.size(); ++index)
+        frame_literal_column_size(static_cast<const ScalarType &>(*schema.field(index).type), *columns[index], count);
+    const auto &layout = details::native_frame_layout(schema);
+    auto *allocation = memory.allocate_bytes(layout.size, layout.alignment);
+    auto *storage = std::construct_at(static_cast<NativeFrameStorage *>(allocation));
+    storage->initialize(layout);
+    auto cleanup = util::scope_exit{[&]() noexcept {
+        storage->release(memory);
+        std::destroy_at(storage);
+        memory.deallocate_bytes(allocation, layout.size, layout.alignment);
+    }};
+    const auto time = EvaluationTime{};
+    storage->clear(time, memory);
+    auto cells = std::vector<details::FrameLiteralCell>{};
+    details::initialize_frame_literal_cells(layout, cells);
+    auto values = std::vector<const void *>(columns.size(), nullptr);
+    for (auto index = std::size_t{}; index != columns.size(); ++index)
+        if (layout.fields[index].structure == nullptr)
+            values[index] = details::frame_literal_cell_pointer(cells[index]);
+    auto ids = std::vector<row_id_t>{};
+    for (auto index = std::size_t{}; index != count.value_or(0); ++index) {
+        for (auto field = std::size_t{}; field != columns.size(); ++field) {
+            if (layout.fields[field].structure != nullptr)
+                continue;
+            const auto entries = hg::details::scalar_literal::sequence(*columns[field]);
+            details::read_frame_literal_cell(entries[index], *layout.fields[field].cell_type, cells[field]);
+        }
+        ids.push_back(storage->add(values, time, memory));
+    }
+    for (auto index = std::size_t{}; index != columns.size(); ++index) {
+        if (layout.fields[index].structure == nullptr)
+            continue;
+        auto application = GroupLiteralApplication{*storage, index, time, memory};
+        application.column_rows = ids;
+        application.apply(static_cast<const ScalarType &>(*schema.field(index).type), *columns[index], std::nullopt);
+    }
+    const auto source = details::frame_read_storage(*storage, storage, nullptr, true);
+    details::validate_frame_key_uniqueness(source);
+    auto staged = FrameSnapshotStorage{};
+    details::copy_frame_snapshot_storage(staged, layout, source, memory);
+    auto release_staged = util::scope_exit{[&]() noexcept { staged.owner->release(); }};
+    runtime.construct_from_input(destination, runtime.borrow(&staged), memory);
 }
 
 void construct_frame_literal(const literal::ScalarLiteral &literal, const ScalarRuntimeType &runtime,
@@ -95,6 +271,12 @@ void construct_frame_literal(const literal::ScalarLiteral &literal, const Scalar
 
             if (std::ranges::find(column_literals, nullptr) != column_literals.end())
                 throw std::invalid_argument{"frame literal omits a required column"};
+
+            if (std::ranges::any_of(details::native_frame_layout(schema).fields,
+                                   [](const auto &field) { return field.structure != nullptr; })) {
+                construct_grouped_frame_literal(schema, column_literals, runtime, destination, memory);
+                return;
+            }
 
             auto values = std::vector<ScalarValue<>>{};
             values.reserve(column_literals.size());
@@ -166,8 +348,23 @@ void apply_native_frame_series_literal(const literal::TimeSeriesLiteral &literal
     const auto &schema = *layout.schema;
     const auto time = output.context().evaluation_time();
     auto &memory = output.allocator();
-
-    const auto entries = literal.visit(
+    const auto grouped = std::ranges::any_of(layout.fields, [](const auto &field) { return field.structure != nullptr; });
+    auto envelope = GroupedLiteral{};
+    if (grouped) {
+        envelope = grouped_literal(literal);
+        if (!output.valid()) {
+            storage.clear(time, memory);
+            output.publish();
+        }
+        if (envelope.groups != nullptr) {
+            if (apply_group_fields(storage, *envelope.groups, time, memory))
+                output.publish();
+        }
+        if (envelope.rows == nullptr)
+            return;
+    }
+    const auto &rows = grouped ? *envelope.rows : literal;
+    const auto entries = rows.visit(
         [](const literal::ScalarLiteralItem &) -> std::span<const literal::ScalarLiteral> {
             throw std::invalid_argument{"TSF literal must contain a sequence of row changes"};
         },
@@ -198,30 +395,43 @@ void apply_native_frame_series_literal(const literal::TimeSeriesLiteral &literal
         auto cells = std::vector<details::FrameLiteralCell>{};
         details::initialize_frame_literal_cells(layout, cells);
         for (auto index = std::size_t{}; index != fields.size(); ++index) {
-            if (fields[index] != nullptr)
+            if (fields[index] != nullptr && layout.fields[index].structure == nullptr)
                 details::read_frame_literal_cell(*fields[index], *layout.fields[index].cell_type, cells[index]);
         }
+        const auto apply_row_groups = [&](row_id_t id) {
+            for (auto index = std::size_t{}; index != fields.size(); ++index) {
+                if (fields[index] == nullptr || layout.fields[index].structure == nullptr)
+                    continue;
+                auto application = GroupLiteralApplication{storage, index, time, memory};
+                application.apply(static_cast<const ScalarType &>(*schema.field(index).type), *fields[index], id);
+                if (application.changed)
+                    output.publish();
+            }
+        };
 
         if (!layout.key_fields.empty()) {
             const auto key = details::read_frame_literal_key(cells, layout);
             if (const auto id = storage.find_key(key)) {
                 auto patches = std::vector<details::NativeFrameCellPatch>(schema.field_count());
                 for (auto index = std::size_t{}; index != fields.size(); ++index) {
-                    if (fields[index] != nullptr &&
+                    if (fields[index] != nullptr && layout.fields[index].structure == nullptr &&
                         std::ranges::find(layout.key_fields, index) == layout.key_fields.end())
                         patches[index] = {true, details::frame_literal_cell_pointer(cells[index])};
                 }
                 if (storage.set(*id, patches, time, memory))
                     output.publish();
+                apply_row_groups(*id);
                 continue;
             }
         }
 
         auto values = std::vector<const void *>{};
         values.reserve(cells.size());
-        for (const auto &cell : cells)
-            values.push_back(details::frame_literal_cell_pointer(cell));
-        static_cast<void>(storage.add(values, time, memory));
+        for (auto index = std::size_t{}; index != cells.size(); ++index)
+            values.push_back(layout.fields[index].structure == nullptr ?
+                details::frame_literal_cell_pointer(cells[index]) : nullptr);
+        const auto id = storage.add(values, time, memory);
+        apply_row_groups(id);
         output.publish();
     }
 }

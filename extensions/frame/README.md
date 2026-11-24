@@ -10,7 +10,8 @@ HG's public type, node, and runtime extension points.
   selected by `scalar_storage_traits`.
 - `hg::frame::TSC<T>` and `TSF<Schema>` are incremental time series. They share
   row identity and report current-cycle row changes. `TSF` exposes fixed-schema
-  columns as child `TSC` values.
+  columns as child `TSC` values. Dictionary and bundle schema fields expose
+  nested column groups through ordinary `TSD` and `TSB` inputs.
 
 The current cell types are `bool`, `i64`, `double`, `string`, and `symbol`. `TSC` and `TSF` use
 ordinary outputs by default. Both support borrowed views; `TSC` and `TSF` also
@@ -34,6 +35,58 @@ interpret the option, and built-in time series outputs do not support it.
 Guarantee variables use HG's type matching and resolution. Unsupported
 resolved guarantees are rejected explicitly. Provider initialization registers
 the default runtime with HG.
+
+## Dictionary and bundle column groups
+
+A schema can combine fixed columns with several independent dictionary
+hierarchies. A dictionary entry adds a column or a bundle of columns; it does
+not add rows. Every leaf column uses the containing frame's row membership.
+
+```cpp
+template <template <typename, auto...> typename Field> struct Measures {
+    Field<i64> quantity;
+    Field<double> price;
+};
+template <template <typename, auto...> typename Field> struct Accounts {
+    Field<i64> account;
+    Field<Dict<symbol, Bundle<Measures>>> venues;
+    Field<Dict<symbol, Dict<symbol, double>>> scenarios;
+};
+```
+
+For `In<TSF<Accounts>> input`, `input.field<1>()` is an ordinary TSD input.
+`input.field<1>()[symbol{"X"}]->quantity` reads a `TSC<i64>`. Dictionary keys
+can change during evaluation; the outer schema remains fixed. Finite nested
+hierarchies are supported. Recursive schema declarations are rejected.
+
+Owned outputs modify groups through `field()`:
+
+```cpp
+// Inside a node with Out<TSF<Accounts>> output and a live row ID:
+auto venue = output.field("venues").insert(symbol{"X"});
+venue.field("quantity").set<i64>(row_id, 10);
+output.field("venues").erase(symbol{"X"});
+```
+
+`insert` returns the existing entry when its key is already present. A new
+entry has null cells for all current rows. `erase` removes the column group.
+Leaf writers support `set_batch` and cannot add or remove rows. Writers and
+borrowed views remain valid only during their node invocation.
+
+Native row mutation, owning scalar snapshots, `copy`, `copy_tick`, and child
+selection support these schemas. `FrameView::field()` provides recursive
+scalar access through `field`, `at`, and `column<T>`. Programmatic schemas use
+the same descriptors and storage as C++ declarations. See the
+[schema design](docs/design/schemas.md#column-groups) for lifecycle behavior.
+
+`with_columns`, `select`, `rename`, `drop`, and `filter` preserve whole groups
+and apply row selection to every borrowed leaf. `group_by` accepts grouped
+sources with supported top-level leaf keys and operands. See
+[column-group operator scope](docs/design/schemas.md#column-groups) for assignment
+and aggregation limits. Native literals, expectations, formatting, and retained tick
+capture support groups. Wire encoding, queues, Arrow adapters, and joins require
+flat schemas. [Pivot](../../docs/user/extensions/frame-pivot.md) maintains independent
+row and column hierarchies through the registered `pivot` operator.
 
 ## Values and rows
 

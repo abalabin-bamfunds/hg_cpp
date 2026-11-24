@@ -63,6 +63,7 @@ struct Instruction {
 
 struct CompiledExpression {
     Operand result;
+    const ScalarType *parameter_result_type{};
     std::vector<Instruction> instructions;
     std::vector<ColumnBinding> columns;
     std::vector<ParameterBinding> parameters;
@@ -74,6 +75,40 @@ struct CompiledExpression {
                                std::span<const void *const> parameters, const RowSet &rows,
                                std::pmr::memory_resource &memory, Function &&function) const {
         constexpr auto max_rows = expression_batch_rows;
+        if (result.source == Operand::Source::parameter) {
+            visit_cell_type(*parameter_result_type, [&]<typename Cell>(std::type_identity<Cell>) {
+                auto scalar_memory = allocator{};
+                auto scalar = cell_stored_t<Cell>{};
+                scalar_storage_traits<Cell>::construct(&scalar,
+                    *static_cast<const cell_value_t<Cell> *>(parameters[result.index]), scalar_memory);
+                auto release_scalar = util::scope_exit{[&]() noexcept {
+                    scalar_storage_traits<Cell>::destroy(&scalar, scalar_memory);
+                }};
+                using Stored = std::conditional_t<packed_column_value<Cell>, std::uint8_t, cell_stored_t<Cell>>;
+                auto values = std::array<Stored, max_rows>{};
+                if constexpr (packed_column_value<Cell>)
+                    values.fill(scalar ? std::uint8_t{255} : std::uint8_t{});
+                else
+                    values.fill(scalar);
+                auto ids = std::array<row_id_t, max_rows>{};
+                auto count = std::size_t{};
+                const auto publish = [&] {
+                    const auto bits = packed_column_value<Cell> ? std::size_t{1} : sizeof(Stored) * 8;
+                    function(std::span{ids}.first(count), ColumnBatch<>{
+                        0, count, values.data(), 0, bits, ColumnBatchValidity::all_valid()});
+                };
+                rows.each([&](row_id_t id) {
+                    ids[count++] = id;
+                    if (count == ids.size()) {
+                        publish();
+                        count = 0;
+                    }
+                });
+                if (count != 0)
+                    publish();
+            });
+            return;
+        }
         const auto validity_capacity = (max_rows + 7) / 8;
         const auto value_bytes = instruction_storage_size;
         auto *operation_values = value_bytes == 0 ? nullptr : memory.allocate(value_bytes, alignof(std::max_align_t));
@@ -85,64 +120,77 @@ struct CompiledExpression {
             std::pmr::vector<std::uint8_t>{instructions.size() * validity_capacity, 0, &memory};
         auto operation_batches = std::pmr::vector<ColumnBatch<>>{instructions.size(), &memory};
 
-        for_each_aligned_column_batch(
-            views, rows, memory,
-            [&](std::span<const row_id_t> ids, std::span<const ColumnBatch<>> batches) {
-                for (auto offset = std::size_t{}; offset < ids.size(); offset += max_rows) {
-                    const auto count = std::min(max_rows, ids.size() - offset);
-                    const auto batch_ids = ids.subspan(offset, count);
-                    const auto validity_bytes = (count + 7) / 8;
-                    for (auto operation = std::size_t{}; operation != instructions.size(); ++operation) {
-                        const auto &instruction = instructions[operation];
-                        auto operands = std::array<ColumnOperandBatch<>, 2>{};
-                        for (auto operand_index = std::size_t{}; operand_index != instruction.operand_count;
-                             ++operand_index) {
-                            const auto operand = instruction.operands[operand_index];
-                            switch (operand.source) {
-                            case Operand::Source::column: {
-                                const auto &batch = batches[operand.index];
-                                operands[operand_index] =
-                                    ColumnOperandBatch<>{batch.subspan(offset, count)};
-                                break;
-                            }
-                            case Operand::Source::parameter:
-                                operands[operand_index] = ColumnOperandBatch<>{parameters[operand.index]};
-                                break;
-                            case Operand::Source::instruction: {
-                                const auto &batch = operation_batches[operand.index];
-                                operands[operand_index] = ColumnOperandBatch<>{batch};
-                                break;
-                            }
-                            }
+        const auto evaluate = [&](std::span<const row_id_t> ids, std::span<const ColumnBatch<>> batches) {
+            for (auto offset = std::size_t{}; offset < ids.size(); offset += max_rows) {
+                const auto count = std::min(max_rows, ids.size() - offset);
+                const auto batch_ids = ids.subspan(offset, count);
+                const auto validity_bytes = (count + 7) / 8;
+                for (auto operation = std::size_t{}; operation != instructions.size(); ++operation) {
+                    const auto &instruction = instructions[operation];
+                    auto operands = std::array<ColumnOperandBatch<>, 2>{};
+                    for (auto operand_index = std::size_t{}; operand_index != instruction.operand_count;
+                         ++operand_index) {
+                        const auto operand = instruction.operands[operand_index];
+                        switch (operand.source) {
+                        case Operand::Source::column: {
+                            const auto &batch = batches[operand.index];
+                            operands[operand_index] =
+                                ColumnOperandBatch<>{batch.subspan(offset, count)};
+                            break;
                         }
-
-                        auto *values = static_cast<std::byte *>(operation_values) + instruction.result_offset;
-                        auto *validity = operation_validity.data() + operation * validity_capacity;
-                        instruction.adapter->call(
-                            instruction.callback.view(), batch_ids,
-                            std::span<const ColumnOperandBatch<>>{operands.data(), instruction.operand_count},
-                            MutableColumnBatch<>{values, count,
-                                                 std::span<std::uint8_t>{validity, validity_bytes}});
-                        operation_batches[operation] = ColumnBatch<>{
-                            0, count, values, 0,
-                            instruction.adapter->packed_result ? 1 : instruction.adapter->result_size * 8,
-                            ColumnBatchValidity::from_bitmap(validity, 0)};
+                        case Operand::Source::parameter:
+                            operands[operand_index] = ColumnOperandBatch<>{parameters[operand.index]};
+                            break;
+                        case Operand::Source::instruction: {
+                            const auto &batch = operation_batches[operand.index];
+                            operands[operand_index] = ColumnOperandBatch<>{batch};
+                            break;
+                        }
+                        }
                     }
 
-                    const auto result_batch = [&] {
-                        switch (result.source) {
-                        case Operand::Source::column:
-                            return batches[result.index].subspan(offset, count);
-                        case Operand::Source::instruction:
-                            return operation_batches[result.index];
-                        case Operand::Source::parameter:
-                            std::unreachable();
-                        }
-                        std::unreachable();
-                    }();
-                    function(batch_ids, result_batch);
+                    auto *values = static_cast<std::byte *>(operation_values) + instruction.result_offset;
+                    auto *validity = operation_validity.data() + operation * validity_capacity;
+                    instruction.adapter->call(
+                        instruction.callback.view(), batch_ids,
+                        std::span<const ColumnOperandBatch<>>{operands.data(), instruction.operand_count},
+                        MutableColumnBatch<>{values, count,
+                                             std::span<std::uint8_t>{validity, validity_bytes}});
+                    operation_batches[operation] = ColumnBatch<>{
+                        0, count, values, 0,
+                        instruction.adapter->packed_result ? 1 : instruction.adapter->result_size * 8,
+                        ColumnBatchValidity::from_bitmap(validity, 0)};
                 }
-            });
+
+                const auto result_batch = [&] {
+                    switch (result.source) {
+                    case Operand::Source::column:
+                        return batches[result.index].subspan(offset, count);
+                    case Operand::Source::instruction:
+                        return operation_batches[result.index];
+                    case Operand::Source::parameter:
+                        std::unreachable();
+                    }
+                    std::unreachable();
+                }();
+                function(batch_ids, result_batch);
+            }
+        };
+        if (!views.empty()) {
+            for_each_aligned_column_batch(views, rows, memory, evaluate);
+            return;
+        }
+        auto ids = std::array<row_id_t, max_rows>{};
+        auto count = std::size_t{};
+        rows.each([&](row_id_t id) {
+            ids[count++] = id;
+            if (count == ids.size()) {
+                evaluate(std::span{ids}.first(count), {});
+                count = 0;
+            }
+        });
+        if (count != 0)
+            evaluate(std::span{ids}.first(count), {});
     }
 };
 
@@ -157,6 +205,8 @@ struct PreparedColumns {
             views.push_back(binding.adapter.read(data));
             changes.push_back(binding.adapter.changes(data));
         }
+        if (views.empty())
+            return;
         const auto &rows = views.front().visible_rows();
         for (auto index = std::size_t{1}; index != views.size(); ++index)
             if (views[index].visible_rows() != rows)

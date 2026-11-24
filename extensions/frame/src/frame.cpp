@@ -3,6 +3,7 @@
 #include <hg/util/static_storage.hpp>
 #include <hg/frame/tsc.hpp>
 #include <hg/time_series/ref/ref_input.hpp>
+#include <hg/time_series/tsd/tsd_runtime_type.hpp>
 #include <hg/frame/literal.hpp>
 #include <hg/type/type_registry.hpp>
 #include "tick_codec.hpp"
@@ -146,7 +147,13 @@ bool frame_schema_matches(const SchemaType &parameter, const SchemaType &argumen
 
         for (const auto &field : parameter_schema->fields()) {
             const auto *argument_field = argument_schema->find(field.name);
-            if (argument_field == nullptr || !field.type->match(*argument_field->type, trial))
+            if (argument_field == nullptr)
+                return false;
+            const auto &parameter_series = details::frame_field_series_type(
+                static_cast<const ScalarType &>(*field.type), TimeSeriesGuarantee::ordinary);
+            const auto &argument_series = details::frame_field_series_type(
+                static_cast<const ScalarType &>(*argument_field->type), TimeSeriesGuarantee::ordinary);
+            if (!parameter_series.match(argument_series, trial))
                 return false;
         }
     } else if (!parameter.match(argument, trial)) {
@@ -256,6 +263,9 @@ bool NativeFrameStorage::copy_from(const FrameReadStorage &input, EvaluationTime
                 throw std::invalid_argument{"frame copy requires matching inherited field types"};
         }
     }
+
+    if (layout_->has_groups)
+        return copy_structured(input, time, memory, full_copy);
 
     const auto add_rows = [&](const details::FrameCopyPlan &copy, auto &&visit_source_ids) {
         std::array<row_id_t, 256> source_ids;
@@ -451,6 +461,7 @@ bool NativeFrameStorage::copy_from(const FrameReadStorage &input, EvaluationTime
 
 template <typename Encoding, typename Context>
 void NativeFrameStorage::replay_copy_tick_impl(Context &reader, EvaluationTime time, allocator memory) {
+    layout_->require_flat("TSF tick decoding");
     auto source_domain = static_cast<const void *>(nullptr);
     if constexpr (std::same_as<Context, NativeTickReadContext>) {
         const hg::Schema *schema{};
@@ -578,7 +589,10 @@ const details::NativeFrameLayout &details::native_frame_layout(const SchemaType 
         const auto *cell_type = type_cast<ScalarType>(schema_field.type);
         if (cell_type == nullptr)
             throw std::invalid_argument{"frame schema fields must have scalar types"};
-        auto field = native_frame_field_layout(*cell_type);
+        auto field = (type_cast<DictScalarType>(cell_type) != nullptr ||
+                      type_cast<HierarchicalScalarType>(cell_type) != nullptr)
+                         ? native_frame_group_layout(*cell_type)
+                         : native_frame_field_layout(*cell_type);
         const auto align = [&](std::size_t alignment) {
             layout->alignment = std::max(layout->alignment, alignment);
             offset = (offset + alignment - 1) / alignment * alignment;
@@ -592,6 +606,7 @@ const details::NativeFrameLayout &details::native_frame_layout(const SchemaType 
         align(field.column_storage_alignment);
         field.column_storage_offset = offset;
         offset += field.column_storage_size;
+        layout->has_groups = layout->has_groups || field.structure != nullptr;
         layout->fields.push_back(field);
     }
     if (!layout->key_fields.empty()) {
@@ -698,7 +713,7 @@ FrameSeriesType::FrameSeriesType(const SchemaType &schema, GuaranteeParameter gu
         const auto *cell_type = type_cast<ScalarType>(field.type);
         if (cell_type == nullptr)
             throw std::invalid_argument{"frame schema fields must have scalar cell types"};
-        item_types_.push_back(std::addressof(column_series_type(*cell_type, this->guarantee())));
+        item_types_.push_back(std::addressof(details::frame_field_series_type(*cell_type, this->guarantee())));
     }
 }
 
@@ -803,6 +818,34 @@ bool FrameScalarRuntimeType::equals(const void *value, const ScalarData &other) 
     return equals(ScalarDataMode::stored_view, reinterpret_cast<std::uintptr_t>(value), other);
 }
 
+namespace {
+bool frame_fields_equal(FrameFieldView left, FrameFieldView right) {
+    if (type_cast<TimeSeriesDictionaryType>(&left.type()) != nullptr) {
+        if (left.size() != right.size())
+            return false;
+        const auto &runtime = static_cast<const hg::details::TimeSeriesDictionaryRuntimeType &>(right.runtime_type());
+        auto equal = true;
+        left.for_each_key([&](const ScalarData &key) {
+            if (!equal)
+                return;
+            equal = runtime.find_item(right.data(), key) != util::occupancy_index::npos &&
+                    frame_fields_equal(left.at(key), right.at(key));
+        });
+        return equal;
+    }
+    if (type_cast<TimeSeriesBundleType>(&left.type()) != nullptr) {
+        for (auto index = std::size_t{}; index != left.size(); ++index)
+            if (!frame_fields_equal(left.field(index), right.field(index)))
+                return false;
+        return true;
+    }
+    return visit_cell_type(static_cast<const ColumnSeriesType &>(left.type()).cell_type(),
+        [&]<typename T>(std::type_identity<T>) {
+            return column_values_equal(ColumnView<>{left.column<T>()}, ColumnView<>{right.column<T>()});
+        });
+}
+}
+
 bool FrameScalarRuntimeType::equals(ScalarDataMode mode, std::uintptr_t data, const ScalarData &other) const {
     if (typeid(other.type()) != typeid(FrameType))
         return false;
@@ -815,7 +858,10 @@ bool FrameScalarRuntimeType::equals(ScalarDataMode mode, std::uintptr_t data, co
         return false;
 
     for (auto index = std::size_t{}; index != left.schema->field_count(); ++index) {
-        if (!column_values_equal(left.generic_column(index), right.generic_column(index)))
+        const auto *scalar = type_cast<ScalarType>(left.schema->field(index).type);
+        if ((type_cast<DictScalarType>(scalar) != nullptr || type_cast<HierarchicalScalarType>(scalar) != nullptr)
+                ? !frame_fields_equal(left.field(index), right.field(index))
+                : !column_values_equal(left.generic_column(index), right.generic_column(index)))
             return false;
     }
     return true;
@@ -833,14 +879,14 @@ namespace {
 struct FrameColumnReference {
     In<REF<TSF<SCHEMA>>, optional> source;
     i64 index;
-    In<REF<TSC<SCALAR>>, dynamic_binding, optional> selected;
-    Out<REF<TSC<SCALAR>>> output;
+    In<REF<TS_T>, dynamic_binding, optional> selected;
+    Out<REF<TS_T>> output;
 
-    static const Type *resolve(SCALAR, const WiringArguments &arguments) {
+    static const Type *resolve(TS_T, const WiringArguments &arguments) {
         const auto &frame = static_cast<const FrameSeriesType &>(
             type_cast<TimeSeriesType>(arguments.resolved_type("source")).dereferenced_type());
         const auto field = scalar_cast<i64>(arguments.scalar("index").value()).value();
-        return &static_cast<const ColumnSeriesType &>(frame.item_type(static_cast<std::size_t>(field))).cell_type();
+        return &frame.item_type(static_cast<std::size_t>(field));
     }
 
     void evaluate() const {
@@ -850,7 +896,7 @@ struct FrameColumnReference {
             return;
         }
         const auto item = hg::details::fixed_item_reference_input(source.value(), static_cast<item_id_t>(index));
-        const auto input = In<REF<TSC<SCALAR>>>{*item.last_updated, item.binding, *item.runtime_type, item.modified};
+        const auto input = In<REF<TS_T>>{*item.last_updated, item.binding, *item.runtime_type, item.modified};
         selected.bind(input);
         output.copy(selected);
     }

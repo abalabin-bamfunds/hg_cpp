@@ -285,8 +285,10 @@ WiringPoint bind_expression_tree(const Expression &expression, std::span<const W
     };
 
     auto result = resolve(resolve, *expression.node_, references);
-    if (!result.is_time_series())
-        throw WiringError{"a bound expression must produce a time series"};
+    if (result.is_scalar()) {
+        const auto arguments = std::array{WiringArgument{result}};
+        return *wiring.invoke(operators::const_, arguments);
+    }
     if (std::addressof(result.time_series().graph()) != std::addressof(wiring))
         throw WiringError{"a WiringPoint belongs to another GraphWiring"};
     return result.time_series();

@@ -1,7 +1,6 @@
 #include <hg/frame/frame.hpp>
 #include <hg/frame/expression.hpp>
 #include <hg/frame/literal.hpp>
-#include <hg/hg.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/details/allocation_pool.hpp>

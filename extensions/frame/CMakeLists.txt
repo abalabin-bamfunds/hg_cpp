@@ -25,7 +25,9 @@ add_library(
     src/comparison.cpp
     src/expression.cpp
     src/frame.cpp
+    src/schema_storage.cpp
     src/group_by.cpp
+    src/pivot.cpp
     src/join.cpp
     src/join_definition.cpp
     src/join_multi.cpp
@@ -189,6 +191,9 @@ if(BUILD_TESTING)
     add_test(NAME hg_frame_expression_test COMMAND hg_frame_expression_test)
 
     find_package(Catch2 3 CONFIG REQUIRED)
+    add_executable(hg_frame_schema_storage_test tests/schema_storage_test.cpp)
+    target_link_libraries(hg_frame_schema_storage_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_schema_storage_test COMMAND hg_frame_schema_storage_test)
     add_executable(hg_frame_batch_storage_test tests/batch_storage_test.cpp)
     target_link_libraries(hg_frame_batch_storage_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_batch_storage_test COMMAND hg_frame_batch_storage_test)
@@ -204,6 +209,14 @@ if(BUILD_TESTING)
     add_executable(hg_frame_with_columns_test tests/with_columns_test.cpp)
     target_link_libraries(hg_frame_with_columns_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_with_columns_test COMMAND hg_frame_with_columns_test)
+
+    add_executable(hg_frame_pivot_test tests/pivot_test.cpp)
+    target_link_libraries(hg_frame_pivot_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_pivot_test COMMAND hg_frame_pivot_test)
+
+    add_executable(hg_frame_grouped_literal_test tests/grouped_literal_test.cpp)
+    target_link_libraries(hg_frame_grouped_literal_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_grouped_literal_test COMMAND hg_frame_grouped_literal_test)
 
     add_executable(hg_frame_group_by_test tests/group_by_test.cpp)
     target_link_libraries(hg_frame_group_by_test PRIVATE hg::frame Catch2::Catch2WithMain)

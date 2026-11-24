@@ -158,6 +158,34 @@ one cell. Pass a `std::optional<Scalar<>>` with the column's scalar type, or
 `std::nullopt` to set a null cell. The operation preserves row membership and
 enforces the same key immutability rule as a row patch.
 
+## Dictionary and bundle column groups
+
+Use dictionary fields when column names must change during evaluation. A schema
+field `Dict<K, V>` exposes an ordinary `TSD` input; `Bundle<S>` exposes an ordinary
+`TSB` input. Scalar leaves expose `TSC<T>`. Dictionary and bundle fields can nest,
+and every leaf shares the containing frame's row membership and row identity.
+The outer schema remains fixed.
+
+For a schema field named `values` with type `Dict<symbol, i64>`,
+`input.field<Index>()` reads its TSD.
+`output.field("values").insert(symbol{"X"}).set<i64>(row_id, 10)` creates or
+selects entry `X` and writes one cell. New entries contain null cells for current
+rows. `output.field("values").erase(symbol{"X"})` removes the entry without
+removing rows. Select bundle children with the writer's `field(name)` and write
+blocks with `set_batch`. Writers borrow the output for the current invocation.
+
+Native mutation, owning snapshots, copying, and child selection support these
+groups with C++ and wiring-time schemas. `with_columns`, `select`, `rename`,
+`drop`, and `filter` preserve complete groups and apply row selection to every
+borrowed leaf. `group_by` accepts supported top-level leaf keys and operands
+from grouped sources. Assignments produce leaf columns and can replace a
+group-named field. Whole-group assignment and nested expression paths are not
+supported. `group_by` does not aggregate whole groups or infer grouped output schemas.
+Recursive schemas are rejected.
+[Grouped literals](frame.md#grouped-literals-and-expectations), formatting, and native
+tick capture support groups. Wire encoding, queues, Arrow adapters, and joins
+require flat schemas. [Pivot](frame-pivot.md) produces grouped output.
+
 ## Copying and sampling
 
 If a consumer needs a snapshot after a gap or must rebuild its state, use
@@ -218,7 +246,8 @@ output.set_batch(columns, ids);
 If a grouped calculation needs an application-specific operation, register an
 aggregation implementation with `register_aggregation_function<RESULT, ARG, STATE>`
 from `<hg/frame/aggregation.hpp>`. The frame extension manages grouping and row
-membership; your state retains the contributions needed to update each result.
+membership and retains each shared operand once. Your state declares whether it
+needs previous validity, previous values, or only its own operation-specific state.
 This example implements non-null text counts to demonstrate the registration API.
 Graph code can use `frame::count_non_null` for the built-in implementation:
 
@@ -241,7 +270,6 @@ Graph code can use `frame::count_non_null` for the built-in implementation:
 #include <iostream>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
 
 using namespace hg;
 using namespace hg::frame;
@@ -249,17 +277,18 @@ using namespace hg::literals;
 using namespace literal;
 
 struct NonNullCount {
-    std::unordered_set<row_id_t> valid;
+    static constexpr auto input_retention = AggregationInputRetention::validity;
+    AggregationInput<string> input;
     std::unordered_map<std::uint32_t, i64> counts;
 
-    explicit NonNullCount(allocator) {}
+    NonNullCount(allocator, AggregationInput<string> input) : input{input} {}
 
     void add_group(std::uint32_t group) { counts.emplace(group, 0); }
     void erase_group(std::uint32_t group) { counts.erase(group); }
 
     void remove(std::span<const row_id_t> rows, std::span<const std::uint32_t> groups) {
         for (auto i = std::size_t{}; i != rows.size(); ++i) {
-            if (valid.erase(rows[i])) {
+            if (input.is_valid(rows[i])) {
                 --counts.at(groups[i]);
             }
         }
@@ -268,7 +297,7 @@ struct NonNullCount {
     void move(std::span<const row_id_t> rows, std::span<const std::uint32_t> previous,
               std::span<const std::uint32_t> groups) {
         for (auto i = std::size_t{}; i != rows.size(); ++i) {
-            if (!valid.contains(rows[i])) {
+            if (!input.is_valid(rows[i])) {
                 continue;
             }
             --counts.at(previous[i]);
@@ -278,11 +307,16 @@ struct NonNullCount {
 
     void update(std::span<const row_id_t> rows, std::span<const std::uint32_t> groups,
                 const ColumnBatch<string> &values) {
-        remove(rows, groups);
         for (auto i = std::size_t{}; i != rows.size(); ++i) {
-            if (values.is_valid(i)) {
-                valid.insert(rows[i]);
+            const auto previous = input.is_valid(rows[i]);
+            const auto next = values.is_valid(i);
+            if (previous == next) {
+                continue;
+            }
+            if (next) {
                 ++counts.at(groups[i]);
+            } else {
+                --counts.at(groups[i]);
             }
         }
     }
@@ -341,19 +375,29 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 :::::
 ::::::
 
-The state is constructed with an `allocator`. It receives typed batches through
-these operations:
+The state declares `static constexpr input_retention` as
+`AggregationInputRetention::none`, `validity`, or `values`. The node combines these
+requirements for each shared operand. It constructs each state with an `allocator`
+and an `AggregationInput<ARG>`. Validity retention permits `input.is_valid(id)`;
+value retention also permits `input.value(id)` for valid IDs. Use `none` when the
+state needs no shared input, including when it retains operation-specific data.
+The input cell type is `ARG`, even when the result cell type differs.
+
+The state receives typed batches through these operations:
 
 | Operation | Responsibility |
 | --- | --- |
 | `add_group(group)` / `erase_group(group)` | Create or discard group state |
-| `update(rows, groups, values)` | Replace cached row contributions from an aligned `ColumnBatch<ARG>` |
-| `remove(rows, groups)` | Remove cached contributions without reading deleted cells |
-| `move(rows, previous_groups, groups)` | Transfer cached contributions between groups |
+| `update(rows, groups, values)` | Apply an aligned `ColumnBatch<ARG>` using previous retained input |
+| `remove(rows, groups)` | Remove previous contributions without reading deleted source cells |
+| `move(rows, previous_groups, groups)` | Transfer previous contributions between groups |
 | `result(group, membership)` | Return `cell_value_t<RESULT>` or its optional form |
 
 Row IDs and group positions are independent. Row and group spans have equal lengths,
-and batch positions align with them. `AggregationRows` supplies current rows and
+IDs are unique within each call, and batch positions align with them. The node keeps
+retained input unchanged until every receiving state has completed a removal or
+update batch. Moves read previous contributions. Results see current retained input.
+The retained input outlives the receiving states. `AggregationRows` supplies current rows and
 `group(id)` for operations that need a rescan while producing a result. Input batches
 and membership views are borrowed for their calls. The returned scalar storage is
 owned by the adapter until its next result call or destruction.

@@ -28,7 +28,9 @@ template <numeric_cell_type CELL, bool Minimum> class ExtremaAggregation {
     };
 
   public:
-    explicit ExtremaAggregation(allocator memory) : memory_{memory} {}
+    static constexpr auto input_retention = AggregationInputRetention::none;
+
+    ExtremaAggregation(allocator memory, AggregationInput<CELL>) : memory_{memory} {}
     ~ExtremaAggregation() {
         auto &memory = memory_.memory_resource();
         row_positions_.release(present_rows_, memory);

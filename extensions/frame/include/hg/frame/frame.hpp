@@ -30,6 +30,7 @@
 #include <hg/runtime_type_registry.hpp>
 #include <hg/schema/reflection.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
+#include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/details/allocation_pool.hpp>
@@ -120,6 +121,7 @@ template <util::compile_time_string... Names> hg::SchemaMetadata key_metadata() 
 
 template <typename T> class Cell {
   public:
+    using scalar_type = T;
     using value_type = std::conditional_t<hg::details::scalar_variable<T>, Scalar<>,
                                           std::conditional_t<cell_type<T>, cell_value_t<T>, T>>;
 
@@ -136,6 +138,7 @@ template <typename T> class Cell {
 
 template <typename T> class PatchCell {
   public:
+    using scalar_type = T;
     using value_type = std::conditional_t<hg::details::scalar_variable<T>, Scalar<>,
                                           std::conditional_t<cell_type<T>, cell_value_t<T>, T>>;
 
@@ -290,9 +293,18 @@ template <template <template <typename, auto...> typename> typename Schema> clas
 template <template <template <typename, auto...> typename> typename Schema> class FrameView;
 template <template <template <typename, auto...> typename> typename Schema> class NativeFrame;
 class NativeFrameStorage;
+class FrameFieldWriter;
+class FrameFieldView;
+class RuntimeFrameViewOutputStorage;
+struct FrameReadStorage;
 struct FrameColumnReadBinding;
 namespace details {
 struct NativeFrameLayout;
+struct FrameFieldStorage;
+struct FrameFieldLayout;
+struct FrameViewBinding;
+const TimeSeriesType &frame_field_series_type(const ScalarType &, GuaranteeParameter);
+void require_flat_frame_schema(const SchemaType &, std::string_view operation);
 struct FrameSnapshotOwner;
 struct FrameCopyRoute;
 struct FrameCopyOwner;
@@ -418,7 +430,40 @@ struct NativeFrameFieldLayout {
     append_row_key_function append_row_key{};
     hash_erased_key_function hash_erased_key{};
     equal_erased_row_key_function equal_erased_row_key{};
+    const FrameFieldLayout *structure{};
 };
+
+struct FrameFieldStorage {
+    const FrameFieldLayout *layout{};
+    // Compiled graph initialization byte-copies storage; values and their row owners move with this header.
+    std::ptrdiff_t value_offset{};
+    std::ptrdiff_t rows_offset{};
+    std::ptrdiff_t identity_offset{};
+    util::index<> modified;
+
+    void *value() const noexcept {
+        return const_cast<std::byte *>(reinterpret_cast<const std::byte *>(this)) + value_offset;
+    }
+    const NativeRows &rows() const noexcept {
+        return *reinterpret_cast<const NativeRows *>(reinterpret_cast<const std::byte *>(this) + rows_offset);
+    }
+    const RowIdentity &identity() const noexcept {
+        return *reinterpret_cast<const RowIdentity *>(reinterpret_cast<const std::byte *>(this) + identity_offset);
+    }
+    void initialize(const FrameFieldLayout &, void *, const NativeRows &, const RowIdentity &) noexcept;
+    void initialize_valid(EvaluationTime, allocator);
+    void reset(const TimeSeriesState &, EvaluationTime, allocator);
+    void copy_snapshot(FrameFieldView, std::size_t, allocator);
+    void initialize_view(const FrameFieldLayout &, void *) noexcept;
+    void bind_computed(RuntimeFrameViewOutputStorage &) const noexcept;
+    void validate_view(FrameFieldView, const FrameReadStorage &, RuntimeFrameViewOutputStorage &, bool) const;
+    bool bind_view(FrameFieldView, const FrameReadStorage &, RuntimeFrameViewOutputStorage &,
+                   const FrameViewBinding &, util::index<> &, bool, bool, EvaluationTime, allocator);
+    void invalidate_view(RuntimeFrameViewOutputStorage &, EvaluationTime, allocator);
+};
+
+NativeFrameFieldLayout native_frame_group_layout(const ScalarType &);
+NativeFrameFieldLayout native_frame_group_view_layout(const ScalarType &);
 
 struct NativeFrameCellPatch {
     bool changed{};
@@ -432,6 +477,12 @@ struct NativeFrameLayout {
     std::vector<NativeFrameFieldLayout> fields;
     std::vector<std::size_t> key_fields;
     std::size_t key_state_offset{std::numeric_limits<std::size_t>::max()};
+    bool has_groups{};
+
+    void require_flat(std::string_view operation) const {
+        if (has_groups)
+            throw std::invalid_argument{std::string{operation} + " does not support frame column groups"};
+    }
 };
 
 struct NativeFrameKeyState {
@@ -639,6 +690,58 @@ template <cell_type Cell> class FrameCopyReader {
 
 class FrameCopy;
 
+// Borrows one frame column or column group. The containing frame owns its lifetime.
+class FrameFieldView {
+  public:
+    FrameFieldView() = default;
+    FrameFieldView(hg::details::FieldProbe &probe) noexcept { probe.record(this); }
+    FrameFieldView(const TimeSeriesRuntimeType &runtime, const void *value, TimeSeriesState state = {}) noexcept
+        : runtime_{&runtime}, value_{value}, state_{state} {}
+    const TimeSeriesType &type() const { return runtime_->type(); }
+    const TimeSeriesRuntimeType &runtime_type() const { return *runtime_; }
+    const void *data() const noexcept { return value_; }
+    const TimeSeriesState &last_updated() const noexcept { return state_; }
+    std::size_t size() const {
+        if (type_cast<TimeSeriesBundleType>(&type()) == nullptr &&
+            type_cast<TimeSeriesDictionaryType>(&type()) == nullptr)
+            throw std::invalid_argument{"frame leaf size requires column<T>().size()"};
+        return runtime_->item_count(value_);
+    }
+    FrameFieldView field(std::size_t index) const;
+    FrameFieldView field(util::symbol name) const;
+    FrameFieldView field(std::string_view name) const { return field(util::symbol{name}); }
+    FrameFieldView at(const ScalarData &key) const;
+    template <typename K> FrameFieldView at(const K &key) const {
+        using Type = hg::details::canonical_scalar_type_t<K>;
+        const auto value = scalar_source_value<Type>(key);
+        return at(hg::details::make_scalar_source<Type>(value));
+    }
+    template <typename K> FrameFieldView at(const Scalar<K> &key) const { return at(hg::details::scalar_data(key)); }
+    std::vector<Scalar<>> keys() const;
+    void each_key(void *context, void (*visit)(void *, const ScalarData &)) const;
+    template <typename Function> void for_each_key(Function &&function) const {
+        auto callback = std::ref(function);
+        each_key(&callback, [](void *context, const ScalarData &key) {
+            std::invoke(*static_cast<decltype(callback) *>(context), key);
+        });
+    }
+    template <cell_type T> ColumnView<T> column() const {
+        if (type_cast<TimeSeriesBundleType>(&type()) != nullptr ||
+            type_cast<TimeSeriesDictionaryType>(&type()) != nullptr)
+            throw std::invalid_argument{"frame field is a column group"};
+        const auto &column = static_cast<const ColumnSeriesType &>(type());
+        if (&column.cell_type() != &cpp_scalar_type<T>())
+            throw std::invalid_argument{"frame field is not a column of the requested type"};
+        const auto view = static_cast<const ColumnSeriesRuntimeType<T> &>(*runtime_).input_view(value_);
+        return scalar_storage_traits<Column<T>>::read(view.scalar_storage());
+    }
+
+  private:
+    const TimeSeriesRuntimeType *runtime_{};
+    const void *value_{};
+    TimeSeriesState state_;
+};
+
 // Extension-facing borrowed descriptor. Copies retain no owner; the source owner controls its lifetime. Descriptors
 // obtained from node inputs are valid only for that invocation.
 struct FrameReadStorage {
@@ -662,6 +765,7 @@ struct FrameReadStorage {
     EvaluationTime last_updated{MIN_DT};
     const void *columns_context{};
     column_binding_function column_binding{};
+    FrameFieldView (*field_binding)(const void *, std::size_t){};
     const void *changed_columns_context{};
     bool (*column_changed)(const void *, std::size_t) noexcept{};
     void (*for_each_changed_column)(const void *, void *, changed_column_visitor){};
@@ -673,6 +777,12 @@ struct FrameReadStorage {
     auto field_ordinals() const;
     const util::index<> *modified_at(util::symbol name) const { return modified_at(field_index(name)); }
     FrameColumnReadBinding column(std::size_t index) const;
+    FrameFieldView field(std::size_t index) const {
+        if (field_binding == nullptr)
+            throw std::invalid_argument{"frame representation does not expose column groups"};
+        return field_binding(columns_context, index);
+    }
+    FrameFieldView field(util::symbol name) const { return field(field_index(name)); }
     ColumnView<> generic_column(std::size_t index) const {
         const auto binding = column(index);
         if (binding.cell_type == nullptr || binding.bind_column_view == nullptr)
@@ -796,6 +906,13 @@ template <typename T, bool Generic = hg::details::scalar_variable<T>> struct Fra
 template <typename T> struct FrameViewColumnType<T, true> {
     using type = ColumnView<>;
 };
+template <typename K, typename V> struct FrameViewColumnType<Dict<K, V>, false> {
+    using type = FrameFieldView;
+};
+template <template <template <typename, auto...> typename> typename Schema>
+struct FrameViewColumnType<Bundle<Schema>, false> {
+    using type = FrameFieldView;
+};
 template <typename T, auto... Parameters>
 using FrameViewColumn = typename FrameViewColumnType<T>::type;
 
@@ -812,15 +929,121 @@ struct FrameViewColumnsType<Schema, true> {
 template <std::size_t Index, template <template <typename, auto...> typename> typename Schema>
 using frame_schema_cell_t = typename frame_schema_reflection<Schema>::template field<Index>::scalar_type;
 
+template <typename T, typename Stack = hg::details::hierarchical_scalar_schema_stack<>>
+struct FrameFieldSupported : std::bool_constant<cell_type<T> || hg::details::scalar_variable<T>> {};
+
+template <typename K, typename V, typename Stack>
+struct FrameFieldSupported<Dict<K, V>, Stack> : FrameFieldSupported<V, Stack> {};
+
+template <template <template <typename, auto...> typename> typename Schema, typename Stack, std::size_t... I>
+consteval bool frame_bundle_fields_supported(std::index_sequence<I...>) {
+    return (FrameFieldSupported<frame_schema_cell_t<I, Schema>, Stack>::value && ...);
+}
+
+template <template <template <typename, auto...> typename> typename Schema, typename... Seen>
+struct FrameFieldSupported<Bundle<Schema>, hg::details::hierarchical_scalar_schema_stack<Seen...>> {
+    static constexpr auto value = [] {
+        if constexpr ((std::same_as<Bundle<Schema>, Seen> || ...))
+            return false;
+        else if constexpr (hg::details::schema_variable_template<Schema>)
+            return false;
+        else
+            return frame_bundle_fields_supported<Schema,
+                hg::details::hierarchical_scalar_schema_stack<Seen..., Bundle<Schema>>>(
+                    std::make_index_sequence<frame_schema_reflection<Schema>::field_count>{});
+    }();
+};
+
+template <typename T> struct FrameFieldDeclaration {
+    using series_type = TSC<T>;
+    static constexpr auto supported = FrameFieldSupported<T>::value;
+};
+
+template <template <typename, auto...> typename Field> struct FrameBundleFields {
+    template <typename T, auto... P> using apply = Field<typename FrameFieldDeclaration<T>::series_type, P...>;
+};
+
+template <template <template <typename, auto...> typename> typename Source,
+          template <typename, auto...> typename Field>
+struct FrameBundleSchema : Source<FrameBundleFields<Field>::template apply> {
+    using Fields = Source<FrameBundleFields<Field>::template apply>;
+    explicit FrameBundleSchema(Fields fields) : Fields{std::move(fields)} {}
+};
+
+template <typename K, typename V> struct FrameFieldDeclaration<Dict<K, V>> {
+    using series_type = TSD<K, typename FrameFieldDeclaration<V>::series_type>;
+    static constexpr auto supported = FrameFieldSupported<Dict<K, V>>::value;
+};
+
+template <template <template <typename, auto...> typename> typename Schema>
+struct FrameFieldDeclaration<Bundle<Schema>> {
+    template <template <typename, auto...> typename Field>
+    using SeriesSchema = FrameBundleSchema<Schema, Field>;
+    using series_type = TSB<SeriesSchema>;
+    static constexpr auto supported = FrameFieldSupported<Bundle<Schema>>::value;
+};
+
+template <typename SourceField> struct FrameBundleField {
+    using time_series_type = typename FrameFieldDeclaration<typename SourceField::scalar_type>::series_type;
+    template <template <typename, auto...> typename Field>
+    using rebind = typename SourceField::template rebind<FrameBundleFields<Field>::template apply>;
+};
+
+template <typename Base> struct FrameBundleBase { using type = Base; };
+template <template <template <typename, auto...> typename> typename Base>
+struct FrameBundleBase<hg::details::schema_template<Base>> {
+    struct type {
+        template <template <typename, auto...> typename Field> using apply = FrameBundleSchema<Base, Field>;
+    };
+};
+
+template <template <template <typename, auto...> typename> typename Source>
+struct FrameBundleReflection : frame_schema_reflection<Source> {
+    using SourceReflection = frame_schema_reflection<Source>;
+    using base_schema = typename FrameBundleBase<typename SourceReflection::base_schema>::type;
+    template <std::size_t Index>
+    using direct_field = FrameBundleField<typename SourceReflection::template direct_field<Index>>;
+    template <std::size_t Index>
+    using field = FrameBundleField<typename SourceReflection::template field<Index>>;
+    template <util::compile_time_string Name>
+    using field_type = FrameBundleField<typename SourceReflection::template field_type<Name>>;
+
+    template <typename Factory> struct MappedFactory {
+        Factory &factory;
+        template <typename Field> auto make(std::size_t index) {
+            return factory.template make<FrameBundleField<Field>>(index);
+        }
+    };
+    template <template <typename, auto...> typename Field, typename Factory>
+    static auto make(Factory &factory) {
+        auto mapped = MappedFactory<Factory>{factory};
+        auto fields = SourceReflection::template make<FrameBundleFields<Field>::template apply>(mapped);
+        return FrameBundleSchema<Source, Field>{std::move(fields)};
+    }
+    template <template <typename, auto...> typename Field>
+    static auto fields(FrameBundleSchema<Source, Field> &schema) {
+        return SourceReflection::template fields<FrameBundleFields<Field>::template apply>(schema);
+    }
+    template <template <typename, auto...> typename Field>
+    static auto fields(const FrameBundleSchema<Source, Field> &schema) {
+        return SourceReflection::template fields<FrameBundleFields<Field>::template apply>(schema);
+    }
+};
+
 template <template <template <typename, auto...> typename> typename Schema, std::size_t... Index>
 consteval bool frame_schema_fields_generic(std::index_sequence<Index...>) {
-    return (false || ... || hg::details::scalar_variable<frame_schema_cell_t<Index, Schema>>);
+    return (false || ... || scalar_declaration_traits<frame_schema_cell_t<Index, Schema>>::generic);
 }
 
 template <template <template <typename, auto...> typename> typename Schema, std::size_t... Index>
 consteval bool frame_schema_fields_supported(std::index_sequence<Index...>) {
-    return (true && ... && (cell_type<frame_schema_cell_t<Index, Schema>> ||
-                            hg::details::scalar_variable<frame_schema_cell_t<Index, Schema>>));
+    return (true && ... && FrameFieldDeclaration<frame_schema_cell_t<Index, Schema>>::supported);
+}
+
+template <template <template <typename, auto...> typename> typename Schema, std::size_t... Index>
+consteval bool frame_schema_fields_structural(std::index_sequence<Index...>) {
+    return ((!cell_type<frame_schema_cell_t<Index, Schema>> &&
+             !hg::details::scalar_variable<frame_schema_cell_t<Index, Schema>>) || ...);
 }
 
 template <template <template <typename, auto...> typename> typename Schema, typename Visitor, std::size_t... Index>
@@ -844,6 +1067,12 @@ struct frame_schema_declaration_traits {
             return true;
         else
             return frame_schema_fields_supported<Schema>(std::make_index_sequence<Reflection::field_count>{});
+    }();
+    static constexpr auto has_structural_fields = [] {
+        if constexpr (is_schema_variable)
+            return false;
+        else
+            return frame_schema_fields_structural<Schema>(std::make_index_sequence<Reflection::field_count>{});
     }();
 
     template <typename Visitor> static void for_each(Visitor &&visitor) {
@@ -913,16 +1142,23 @@ template <cell_type Cell> FrameColumnReadBinding frame_column_read_binding(const
             column.rows, column.snapshot, column.visible_rows, column.coverage, column.physical_rows};
 }
 
-struct FrameViewColumnInput {
-    using Storage = std::variant<ColumnStorage<bool>, ColumnStorage<i64>, ColumnStorage<double>,
-                                 ColumnStorage<string>, ColumnStorage<symbol>>;
-
-    Storage storage;
+struct FrameViewColumnSource {
     FrameColumnReadBinding binding;
     const util::index<> *modified_rows{};
     bool modified{};
     EvaluationTime last_updated{MIN_DT};
     EvaluationTime change_time{MIN_DT};
+};
+
+struct FrameViewBinding {
+    RowSet rows;
+    bool membership_changed;
+};
+
+struct FrameViewColumnInput : FrameViewColumnSource {
+    using Storage = std::variant<ColumnStorage<bool>, ColumnStorage<i64>, ColumnStorage<double>,
+                                 ColumnStorage<string>, ColumnStorage<symbol>>;
+    Storage storage;
 };
 
 using FrameViewColumnReadFunction = void (*)(const TimeSeriesInputData &, FrameViewColumnInput &);
@@ -1245,6 +1481,19 @@ template <template <template <typename, auto...> typename> typename Schema> clas
     ColumnView<> column(std::size_t index) const;
     ColumnView<> column(util::symbol name) const;
     ColumnView<> column(std::string_view name) const { return column(util::symbol{name}); }
+    FrameFieldView field(std::size_t index) const {
+        if (source_.empty())
+            throw std::logic_error{"frame field access requires a retained runtime descriptor"};
+        const auto &runtime = static_cast<const FrameScalarRuntimeType &>(source_.runtime_type());
+        return runtime.read_storage(source_).field(index);
+    }
+    FrameFieldView field(util::symbol name) const {
+        if (source_.empty())
+            throw std::logic_error{"frame field access requires a retained runtime descriptor"};
+        const auto &runtime = static_cast<const FrameScalarRuntimeType &>(source_.runtime_type());
+        return runtime.read_storage(source_).field(name);
+    }
+    FrameFieldView field(std::string_view name) const { return field(util::symbol{name}); }
 
   private:
     columns_type columns_;
@@ -1481,13 +1730,16 @@ FrameView<Schema> frame_view(const FrameReadStorage &storage, const ScalarData &
         [&]<std::size_t... Index>(std::index_sequence<Index...>) {
             (([&] {
                  using Cell = frame_schema_cell_t<Index, Schema>;
-                 const auto binding = storage.column(ordinals[Index]);
-                 if constexpr (hg::details::scalar_variable<Cell>) {
+                 if constexpr (!cell_type<Cell> && !hg::details::scalar_variable<Cell>) {
+                     std::get<Index>(destination) = storage.field(ordinals[Index]);
+                 } else if constexpr (hg::details::scalar_variable<Cell>) {
+                     const auto binding = storage.column(ordinals[Index]);
                      if (storage.schema == nullptr || binding.cell_type == nullptr ||
                          binding.cell_type != storage.schema->field(ordinals[Index]).type)
                          throw std::invalid_argument{"frame column type does not match the requested schema"};
                      std::get<Index>(destination) = storage.generic_column(ordinals[Index]);
                  } else {
+                     const auto binding = storage.column(ordinals[Index]);
                      if (binding.cell_type != std::addressof(cpp_scalar_type<Cell>()) ||
                          binding.bind_column_view == nullptr)
                          throw std::invalid_argument{"frame column type does not match the requested schema"};
@@ -1549,7 +1801,11 @@ class NativeFrameStorage {
         for (const auto &field : layout.fields) {
             field.construct(bytes + field.native_offset);
             std::construct_at(reinterpret_cast<TimeSeriesState *>(bytes + field.child_state_offset));
-            field.construct_storage(bytes + field.column_storage_offset);
+            if (field.structure != nullptr)
+                reinterpret_cast<details::FrameFieldStorage *>(bytes + field.native_offset)->initialize(
+                    *field.structure, bytes + field.column_storage_offset, rows_, row_identity_);
+            else
+                field.construct_storage(bytes + field.column_storage_offset);
         }
     }
 
@@ -1566,12 +1822,22 @@ class NativeFrameStorage {
     const NativeRows &rows() const noexcept { return rows_; }
     const util::index<> &changed_columns() const noexcept { return changed_columns_; }
     const util::index<> &changed() const noexcept { return changed_; }
+    void set_field(std::size_t root, std::span<const item_id_t> path, row_id_t id, const ScalarData &value,
+                   EvaluationTime time, allocator memory);
+    void set_field_batch(std::size_t root, std::span<const item_id_t> path, std::span<const row_id_t> ids,
+                         const ScalarType &cell_type, const void *batch, EvaluationTime time, allocator memory);
+    std::pair<item_id_t, bool> insert_field_key(std::size_t root, std::span<const item_id_t> path, const ScalarData &key,
+                               EvaluationTime time, allocator memory);
+    bool erase_field_key(std::size_t root, std::span<const item_id_t> path, const ScalarData &key,
+                          EvaluationTime time, allocator memory);
+    std::size_t field_index(std::size_t root, std::span<const item_id_t> path, util::symbol name) const;
     bool needs_full_copy(const FrameReadStorage &input) const noexcept {
         return !valid_ || copy_source_domain_ != input.rows.identity;
     }
 
     HG_FRAME_EXPORT bool copy_from(const FrameReadStorage &input, EvaluationTime time, allocator memory,
                                    ScratchPad &scratch, bool full_copy);
+    bool copy_structured(const FrameReadStorage &input, EvaluationTime time, allocator memory, bool full_copy);
     void replay_copy_tick(NativeTickReadContext &reader, EvaluationTime time, allocator memory);
     void replay_copy_tick(WireTickReadContext &reader, EvaluationTime time, allocator memory);
 
@@ -1669,6 +1935,14 @@ class NativeFrameStorage {
             const auto &field = layout_->fields[index];
             if (batch.size != size)
                 throw std::invalid_argument{"frame batch columns have different lengths"};
+            if (field.structure != nullptr) {
+                if (batch.value_bits_per_cell != 0 || batch.has_values())
+                    throw std::invalid_argument{"frame group addition batches must contain only null cells"};
+                for (auto position = std::size_t{}; position != size; ++position)
+                    if (batch.is_valid(position))
+                        throw std::invalid_argument{"frame group addition batches must contain only null cells"};
+                continue;
+            }
             const auto expected_bits = column_value_bits(*field.cell_type);
             if (batch.value_bits_per_cell != expected_bits)
                 throw std::invalid_argument{"frame batch cell width does not match its schema"};
@@ -2302,8 +2576,14 @@ class NativeFrameStorage {
         }
         if (!rows_.reset_changes(time))
             return;
-        for (const auto index : changed_columns_)
-            layout_->fields[index].reset(native_field(index));
+        for (const auto index : changed_columns_) {
+            if (layout_->fields[index].structure != nullptr)
+                static_cast<details::FrameFieldStorage *>(native_field(index))->reset(
+                    *reinterpret_cast<const TimeSeriesState *>(reinterpret_cast<const std::byte *>(this) +
+                        layout_->fields[index].child_state_offset), time, memory);
+            else
+                layout_->fields[index].reset(native_field(index));
+        }
         changed_.clear();
         changed_columns_.clear();
     }
@@ -2316,8 +2596,14 @@ class NativeFrameStorage {
     }
 
     void publish_all_columns(EvaluationTime time, allocator memory) {
-        for (std::size_t index = 0; index != layout_->fields.size(); ++index)
+        for (std::size_t index = 0; index != layout_->fields.size(); ++index) {
+            const auto &field = layout_->fields[index];
+            if (field.structure != nullptr &&
+                !reinterpret_cast<const TimeSeriesState *>(reinterpret_cast<const std::byte *>(this) +
+                    field.child_state_offset)->valid())
+                static_cast<details::FrameFieldStorage *>(native_field(index))->initialize_valid(time, memory);
             publish_column(index, time, memory);
+        }
     }
 
     void mark_valid() noexcept {
@@ -2380,7 +2666,17 @@ inline FrameSnapshotOwner *frame_snapshot_owner(const ScalarData &source) noexce
 inline FrameColumnReadBinding native_frame_column_binding(const void *context, std::size_t index) {
     const auto &frame = *static_cast<const NativeFrameStorage *>(context);
     const auto &field = frame.layout().fields.at(index);
+    if (field.structure != nullptr)
+        throw std::invalid_argument{"frame field is a column group"};
     return field.read_binding(frame.column_storage(index));
+}
+
+inline FrameFieldView native_frame_field_binding(const void *context, std::size_t index) {
+    const auto &frame = *static_cast<const NativeFrameStorage *>(context);
+    const auto &field = frame.layout().fields.at(index);
+    const auto &state = *reinterpret_cast<const TimeSeriesState *>(
+        static_cast<const std::byte *>(context) + field.child_state_offset);
+    return {*field.column_runtime, frame.column_storage(index), state};
 }
 
 inline const util::index<> *native_frame_modified_column(const void *context, std::size_t index) noexcept {
@@ -2404,6 +2700,7 @@ inline FrameReadStorage frame_read_storage(const NativeFrameStorage &frame, cons
     result.change_time = frame.change_time();
     result.columns_context = std::addressof(frame);
     result.column_binding = &native_frame_column_binding;
+    result.field_binding = &native_frame_field_binding;
     result.changed_columns_context = std::addressof(frame.changed_columns());
     result.column_changed = &frame_column_changed;
     result.for_each_changed_column = &frame_for_each_changed_column;
@@ -2420,6 +2717,7 @@ inline FrameReadStorage frame_snapshot_read_storage(const NativeFrameStorage &fr
     result.size = size;
     result.columns_context = std::addressof(frame);
     result.column_binding = &native_frame_column_binding;
+    result.field_binding = &native_frame_field_binding;
     result.source_owner = owner == nullptr ? std::addressof(frame) : owner;
     result.source_runtime = runtime;
     return result;
@@ -2428,7 +2726,8 @@ inline FrameReadStorage frame_snapshot_read_storage(const NativeFrameStorage &fr
 inline void release_frame_snapshot_columns(NativeFrameStorage &frame, allocator memory) noexcept {
     for (std::size_t index = 0; index != frame.layout().fields.size(); ++index) {
         const auto &field = frame.layout().fields[index];
-        field.release_snapshot_storage(frame.column_storage(index), memory);
+        if (field.structure == nullptr)
+            field.release_snapshot_storage(frame.column_storage(index), memory);
     }
 }
 
@@ -2443,11 +2742,20 @@ inline void copy_frame_snapshot_columns(NativeFrameStorage &destination, const F
             if (snapshots[index] != nullptr)
                 layout.fields[index].release_snapshot_column(snapshots[index]);
     }};
-    for (std::size_t index = 0; index != layout.fields.size(); ++index)
-        snapshots[index] = layout.fields[index].copy_snapshot_column(source.column(index), source.size, memory);
+    for (std::size_t index = 0; index != layout.fields.size(); ++index) {
+        const auto &field = layout.fields[index];
+        if (field.structure != nullptr) {
+            static_cast<FrameFieldStorage *>(destination.native_field(index))->copy_snapshot(
+                source.field(index), source.size, memory);
+        } else {
+            snapshots[index] = field.copy_snapshot_column(source.column(index), source.size, memory);
+        }
+    }
 
     for (std::size_t index = 0; index != layout.fields.size(); ++index) {
         const auto &field = layout.fields[index];
+        if (field.structure != nullptr)
+            continue;
         field.release_snapshot_storage(destination.column_storage(index), memory);
         field.install_snapshot_column(destination.column_storage(index), snapshots[index]);
         snapshots[index] = nullptr;
@@ -2661,13 +2969,15 @@ class NativeFrame {
     }
 
     row_id_t add(const row_type &row, EvaluationTime time, allocator memory) {
-        const auto values = add_values(row, std::make_index_sequence<field_count>{});
+        auto structural_values = std::array<ScalarData, field_count>{};
+        const auto values = add_values(row, structural_values, std::make_index_sequence<field_count>{});
         return storage_->add(values, time, memory);
     }
 
     bool set(row_id_t id, const patch_type &patch, EvaluationTime time, allocator memory) {
         const auto fields = details::frame_schema_reflection<Schema>::fields(patch);
-        const auto values = patch_values(fields, std::make_index_sequence<field_count>{});
+        auto structural_values = std::array<ScalarData, field_count>{};
+        const auto values = patch_values(fields, structural_values, std::make_index_sequence<field_count>{});
         return storage_->set(id, values, time, memory);
     }
 
@@ -2687,17 +2997,31 @@ class NativeFrame {
     }
 
   private:
-    template <std::size_t... Index> auto add_values(const row_type &row, std::index_sequence<Index...>) const {
+    template <std::size_t Index, typename Field>
+    static const void *value_pointer(const Field &field, std::array<ScalarData, field_count> &values) {
+        using T = details::frame_schema_cell_t<Index, Schema>;
+        if constexpr (cell_type<T>) {
+            return &field.value();
+        } else {
+            values[Index] = field.value() ? hg::details::make_scalar_source<T>(*field.value()) : ScalarData{};
+            return &values[Index];
+        }
+    }
+
+    template <std::size_t... Index>
+    auto add_values(const row_type &row, std::array<ScalarData, field_count> &values,
+                    std::index_sequence<Index...>) const {
         const auto fields = details::frame_schema_reflection<Schema>::fields(row);
         return std::array<const void *, sizeof...(Index)>{
-            static_cast<const void *>(std::addressof(std::get<Index>(fields).value()))...};
+            value_pointer<Index>(std::get<Index>(fields), values)...};
     }
 
     template <typename Fields, std::size_t... Index>
-    static auto patch_values(const Fields &fields, std::index_sequence<Index...>) {
+    static auto patch_values(const Fields &fields, std::array<ScalarData, field_count> &values,
+                              std::index_sequence<Index...>) {
         return std::array<details::NativeFrameCellPatch, sizeof...(Index)>{
             details::NativeFrameCellPatch{std::get<Index>(fields).changed(),
-                                          std::addressof(std::get<Index>(fields).value())}...};
+                                          value_pointer<Index>(std::get<Index>(fields), values)}...};
     }
 
     template <std::size_t... Index> FrameStorage<Schema> scalar_storage(std::index_sequence<Index...>) const {
@@ -3037,19 +3361,24 @@ class RuntimeFrameViewOutputStorage {
         }
     }
 
-    void begin_cycle(EvaluationTime time) {
+    void begin_cycle(EvaluationTime time, allocator memory) {
         if (cycle_started && delta_time == time)
             return;
         for (const auto index : changed_columns) {
             field_state(this, index).modified_rows.clear();
-            if (is_computed(index))
+            if (is_computed(index) && layout->fields[index].column.structure == nullptr)
                 layout->fields[index].column.reset(native_field(this, index));
+            else if (layout->fields[index].column.structure != nullptr)
+                static_cast<details::FrameFieldStorage *>(native_field(this, index))->reset(
+                    child_state(this, index), time, memory);
         }
         added_rows.clear();
         removed_rows.clear();
         changed_rows.clear();
         changed_columns.clear();
         delta_time = time;
+        if (layout->has_computed_fields)
+            computed_rows(this)->reset_changes(time);
         cycle_start_domain = valid ? source_rows.identity : nullptr;
         row_identity.cycle_start_keys = valid ? row_identity.keys : RowKeySource{};
         cycle_started = true;
@@ -3060,11 +3389,24 @@ class RuntimeFrameViewOutputStorage {
         if (layout->has_computed_fields)
             std::construct_at(computed_rows(this));
         for (std::size_t index = 0; index != layout->fields.size(); ++index)
-            if (layout->fields[index].computed)
+            if (layout->fields[index].computed || layout->fields[index].column.structure != nullptr)
                 layout->fields[index].column.construct(native_field(this, index));
     }
 
     bool is_computed(std::size_t index) const noexcept { return layout->fields[index].computed; }
+
+    void set_field(std::size_t, std::span<const item_id_t>, row_id_t, const ScalarData &, EvaluationTime, allocator);
+    void set_field_batch(std::size_t, std::span<const item_id_t>, std::span<const row_id_t>,
+                         const ScalarType &, const void *, EvaluationTime, allocator);
+    std::pair<item_id_t, bool> insert_field_key(std::size_t, std::span<const item_id_t>, const ScalarData &,
+                                               EvaluationTime, allocator);
+    bool erase_field_key(std::size_t, std::span<const item_id_t>, const ScalarData &, EvaluationTime, allocator);
+    std::size_t field_index(std::size_t, std::span<const item_id_t>, util::symbol) const;
+    void publish_field(std::size_t root, EvaluationTime time, allocator memory) {
+        changed_columns.set(root, memory.memory_resource());
+        child_state(this, root).publish(time);
+    }
+
 
     void validate_key_mapping(const FrameReadStorage &input, std::span<const std::size_t> source_indices) {
         if (layout->key_fields.empty())
@@ -3243,6 +3585,10 @@ class RuntimeFrameViewOutputStorage {
         auto *bytes = static_cast<std::byte *>(base);
         return *reinterpret_cast<TimeSeriesState *>(bytes + layout->fields[index].state_offset);
     }
+    const TimeSeriesState &child_state(const void *base, std::size_t index) const noexcept {
+        const auto *bytes = static_cast<const std::byte *>(base);
+        return *reinterpret_cast<const TimeSeriesState *>(bytes + layout->fields[index].state_offset);
+    }
     void *column_storage(void *base, std::size_t index) const noexcept {
         return static_cast<std::byte *>(base) + layout->fields[index].column_storage_offset;
     }
@@ -3256,18 +3602,18 @@ class RuntimeFrameViewOutputStorage {
     const void *native_field(const void *base, std::size_t index) const noexcept {
         return static_cast<const std::byte *>(base) + layout->fields[index].native_offset;
     }
-    NativeRowSlots *computed_rows(void *base) const noexcept {
-        return reinterpret_cast<NativeRowSlots *>(static_cast<std::byte *>(base) + layout->computed_rows_offset);
+    NativeRows *computed_rows(void *base) const noexcept {
+        return reinterpret_cast<NativeRows *>(static_cast<std::byte *>(base) + layout->computed_rows_offset);
     }
-    const NativeRowSlots *computed_rows(const void *base) const noexcept {
-        return reinterpret_cast<const NativeRowSlots *>(static_cast<const std::byte *>(base) +
+    const NativeRows *computed_rows(const void *base) const noexcept {
+        return reinterpret_cast<const NativeRows *>(static_cast<const std::byte *>(base) +
                                                         layout->computed_rows_offset);
     }
 
     void compact(allocator memory) {
         if (!layout->has_computed_fields)
             return;
-        auto &rows = *computed_rows(this);
+        auto &rows = computed_rows(this)->slots();
         rows.compact(
             memory,
             [&](row_id_t slot) {
@@ -3298,7 +3644,7 @@ class RuntimeFrameViewOutputStorage {
             throw std::out_of_range{"computed frame cell row ID"};
         if (value == nullptr)
             throw std::invalid_argument{"computed frame cell value is absent"};
-        begin_cycle(time);
+        begin_cycle(time, memory);
         const auto changed = write_computed(index, id, value, memory);
         finish_computed_updates(index, time, changed);
         return changed;
@@ -3306,7 +3652,7 @@ class RuntimeFrameViewOutputStorage {
 
     bool write_computed(std::size_t index, row_id_t id, const void *value, allocator memory) {
         const auto changed = layout->fields[index].column.set_slots(
-            native_field(this, index), *computed_rows(this), added_rows, id, value, memory);
+            native_field(this, index), computed_rows(this)->slots(), added_rows, id, value, memory);
         if (!changed)
             return false;
         changed_rows.set(id, memory.memory_resource());
@@ -3405,7 +3751,7 @@ class RuntimeFrameViewOutputStorage {
         for (auto position = std::size_t{}; position != ids.size(); ++position)
             slots[position] = computed_rows(this)->slot_of(ids[position]);
 
-        begin_cycle(time);
+        begin_cycle(time, memory);
         auto changed = false;
         {
             auto maximum_completed = std::size_t{};
@@ -3527,6 +3873,97 @@ class RuntimeFrameViewOutputStorage {
         assigned_bundle_schema = std::addressof(bundle_schema);
     }
 
+    void validate_column_binding(const details::NativeFrameFieldLayout &field, const FieldState &state,
+                                  const FrameColumnReadBinding &binding, const FrameReadStorage &input,
+                                  bool assigned, bool refresh_all_bindings) const {
+        if (binding.cell_type != field.cell_type || binding.payload == nullptr ||
+            binding.copy_column_storage == nullptr || binding.native == nullptr ||
+            binding.physical_rows == nullptr || binding.visible_rows.identity != input.rows.identity ||
+            (binding.rows != nullptr && binding.rows->identity() != input.rows.identity))
+            throw std::invalid_argument{"frame view column does not match the resolved schema or row domain"};
+        if (assigned) {
+            if (binding.visible_rows != input.rows || binding.coverage != input.rows)
+                throw std::invalid_argument{"frame binding assigned column must use the source row set"};
+            return;
+        }
+        const auto exact_native_coverage = binding.rows != nullptr &&
+                                           std::addressof(binding.rows->slots()) == binding.physical_rows &&
+                                           binding.coverage.context == input.rows.context &&
+                                           binding.coverage.identity == input.rows.identity;
+        if (exact_native_coverage)
+            return;
+        const auto mapping = column_mapping(binding);
+        const auto mapping_changed = !valid || state.mapping != mapping;
+        const auto exact_coverage = binding.coverage.context == input.rows.context &&
+                                    binding.coverage.identity == input.rows.identity;
+        const auto input_delta_current = input.modified && input.change_time == input.last_updated;
+        const auto validate_row = [&](row_id_t id) {
+            if (!binding.coverage.has(id) || !binding.physical_rows->contains(id))
+                throw std::invalid_argument{"frame view column does not cover every source row"};
+        };
+        if (!exact_coverage || mapping_changed || refresh_all_bindings ||
+            (input.modified && (!input_delta_current || input.added == nullptr))) {
+            input.rows.each(validate_row);
+        } else if (input_delta_current) {
+            for (auto id : *input.added)
+                if (input.rows.has(id))
+                    validate_row(id);
+        }
+    }
+
+    static ColumnMapping column_mapping(const FrameColumnReadBinding &binding) noexcept {
+        return {binding.native, binding.rows, binding.physical_rows, binding.snapshot,
+                binding.visible_rows.context, binding.visible_rows.identity,
+                binding.coverage.context, binding.coverage.identity};
+    }
+
+    template <bool Grouped = false>
+    bool bind_column_view(const details::NativeFrameFieldLayout &field, FieldState &state, void *destination,
+                          const details::FrameViewColumnSource *source, const details::FrameViewBinding &binding,
+                          bool force_copy, allocator memory,
+                          util::index<> *group_modified = nullptr) {
+        auto &output_modified = state.modified_rows;
+        auto mapping_changed = false;
+        if (source != nullptr) {
+            const auto mapping = column_mapping(source->binding);
+            mapping_changed = !valid || state.mapping != mapping;
+            state.mapping = mapping;
+            if (mapping_changed || (source->modified && source->change_time != source->last_updated)) {
+                binding.rows.each([&](row_id_t id) {
+                    if (!added_rows.contains(id))
+                        output_modified.set(id, memory.memory_resource());
+                });
+            } else if (source->modified && source->change_time == source->last_updated &&
+                       source->modified_rows != nullptr) {
+                for (auto id : *source->modified_rows)
+                    if (binding.rows.has(id) && !added_rows.contains(id))
+                        output_modified.set(id, memory.memory_resource());
+            }
+        }
+        for (const auto id : output_modified) {
+            if constexpr (Grouped) {
+                if (!binding.rows.has(id)) {
+                    output_modified.reset(id);
+                    continue;
+                }
+            }
+            if (!changed_rows.contains(id))
+                changed_rows.set(id, memory.memory_resource());
+            if constexpr (Grouped) {
+                if (!group_modified->contains(id))
+                    group_modified->set(id, memory.memory_resource());
+            }
+        }
+        if (source != nullptr && (force_copy || mapping_changed)) {
+            source->binding.copy_column_storage(destination, source->binding.payload);
+            field.bind_identity(destination, row_identity);
+        }
+        field.update_view_metadata(destination, binding.rows, std::addressof(added_rows),
+                                   std::addressof(output_modified), std::addressof(removed_rows), delta_time,
+                                   cycle_start_domain);
+        return mapping_changed || !output_modified.empty() || binding.membership_changed;
+    }
+
     struct ProjectionOperation {};
 
     bool bind_projection(const FrameReadStorage &input, std::span<const std::size_t> source_indices,
@@ -3630,53 +4067,24 @@ class RuntimeFrameViewOutputStorage {
             if (!refresh_binding(index, source_column, assigned_column))
                 continue;
             const auto assigned = assigned_column != AssignedFieldMapping::no_index;
-            const auto binding = assigned ? assigned_inputs[assigned_column].binding : input.column(source_column);
             const auto &field = layout->fields[index].column;
-            if (binding.cell_type != field.cell_type || binding.payload == nullptr ||
-                binding.copy_column_storage == nullptr || binding.native == nullptr ||
-                binding.physical_rows == nullptr || binding.visible_rows.identity != input.rows.identity ||
-                (binding.rows != nullptr && binding.rows->identity() != input.rows.identity))
-                throw std::invalid_argument{"frame view column does not match the resolved schema or row domain"};
-            if (assigned) {
-                if (binding.visible_rows != input.rows || binding.coverage != input.rows)
-                    throw std::invalid_argument{"frame binding assigned column must use the source row set"};
+            if (field.structure != nullptr) {
+                static_cast<details::FrameFieldStorage *>(native_field(this, index))->validate_view(
+                    input.field(source_column), input, *this, refresh_all_bindings || input_rows_changed);
                 continue;
             }
-            const auto exact_native_coverage = binding.rows != nullptr &&
-                                               std::addressof(binding.rows->slots()) == binding.physical_rows &&
-                                               binding.coverage.context == input.rows.context &&
-                                               binding.coverage.identity == input.rows.identity;
-            const auto mapping = ColumnMapping{binding.native, binding.rows, binding.physical_rows, binding.snapshot,
-                                               binding.visible_rows.context, binding.visible_rows.identity,
-                                               binding.coverage.context, binding.coverage.identity};
+            const auto binding = assigned ? assigned_inputs[assigned_column].binding : input.column(source_column);
             const auto &state = field_state(this, index);
-            const auto mapping_changed = !valid || state.mapping != mapping || state.source_index != source_column ||
-                                         state.assigned_index != assigned_column;
-            const auto exact_coverage = binding.coverage.context == input.rows.context &&
-                                        binding.coverage.identity == input.rows.identity;
-            if (!exact_native_coverage) {
-                const auto validate_row = [&](row_id_t id) {
-                    if (!binding.coverage.has(id) || !binding.physical_rows->contains(id))
-                        throw std::invalid_argument{"frame view column does not cover every source row"};
-                };
-                const auto full_validation = !exact_coverage || mapping_changed || refresh_all_bindings ||
-                                             row_domain_changed || row_set_rebound ||
-                                             (input.modified && (!input_delta_current || input.added == nullptr));
-                if (full_validation) {
-                    input.rows.each(validate_row);
-                } else if (input_delta_current) {
-                    for (auto id : *input.added)
-                        if (input.rows.has(id))
-                            validate_row(id);
-                }
-            }
+            validate_column_binding(field, state, binding, input, assigned,
+                                    refresh_all_bindings || state.source_index != source_column ||
+                                        state.assigned_index != assigned_column);
         }
         if (row_domain_changed)
             clear_computed_fields(memory);
 
         const auto new_cycle = !cycle_started || delta_time != time;
         if (new_cycle)
-            begin_cycle(time);
+            begin_cycle(time, memory);
         row_identity.keys = layout->key_fields.empty() || input.row_identity == nullptr
                                 ? RowKeySource{} : input.row_identity->keys;
         if (row_identity.keys.owner != nullptr)
@@ -3801,18 +4209,33 @@ class RuntimeFrameViewOutputStorage {
         }
         previous_rows.bind(input.rows);
         source_rows = input.rows;
+        this->filtering = filtering;
 
-        const auto output_rows = filtering ? filter_rows() : input.rows;
-        const auto membership_changed = !added_rows.empty() || !removed_rows.empty();
-        auto any_change = !valid || row_domain_changed || membership_changed;
+        const auto row_binding = details::FrameViewBinding{
+            .rows = filtering ? filter_rows() : input.rows,
+            .membership_changed = !added_rows.empty() || !removed_rows.empty()};
+        auto any_change = !valid || row_domain_changed || row_binding.membership_changed;
         for (std::size_t index = 0; index != layout->fields.size(); ++index) {
             auto &state = field_state(this, index);
             auto &output_modified = state.modified_rows;
             if (is_computed(index)) {
+                if (layout->fields[index].column.structure != nullptr) {
+                    auto &group = *static_cast<details::FrameFieldStorage *>(native_field(this, index));
+                    if (!valid)
+                        group.initialize_valid(time, memory);
+                    if (!valid || row_domain_changed || row_set_rebound || row_binding.membership_changed)
+                        group.bind_computed(*this);
+                    if (!valid || row_domain_changed || row_binding.membership_changed) {
+                        changed_columns.set(index, memory.memory_resource());
+                        child_state(this, index).publish(time);
+                        any_change = true;
+                    }
+                    continue;
+                }
                 const auto *native_modified = layout->fields[index].column.modified(native_field(this, index));
                 if (!valid) {
                     layout->fields[index].column.bind_computed_storage(
-                        column_storage(this, index), native_field(this, index), *computed_rows(this), output_rows,
+                        column_storage(this, index), native_field(this, index), computed_rows(this)->slots(), row_binding.rows,
                         std::addressof(added_rows), native_modified, std::addressof(removed_rows), time,
                         cycle_start_domain);
                     layout->fields[index].column.bind_identity(column_storage(this, index), row_identity);
@@ -3822,15 +4245,15 @@ class RuntimeFrameViewOutputStorage {
                         if (!changed_rows.contains(id))
                             changed_rows.set(id, memory.memory_resource());
                 if (!valid || row_domain_changed || (!new_cycle && !native_modified->empty()) ||
-                    membership_changed) {
+                    row_binding.membership_changed) {
                     changed_columns.set(index, memory.memory_resource());
                     child_state(this, index).publish(time);
                     any_change = true;
                 }
-                if (!valid || row_domain_changed || row_set_rebound || membership_changed ||
+                if (!valid || row_domain_changed || row_set_rebound || row_binding.membership_changed ||
                     !native_modified->empty())
                     layout->fields[index].column.update_view_metadata(
-                        column_storage(this, index), output_rows, std::addressof(added_rows), native_modified,
+                        column_storage(this, index), row_binding.rows, std::addressof(added_rows), native_modified,
                         std::addressof(removed_rows), time, cycle_start_domain);
                 continue;
             }
@@ -3839,70 +4262,47 @@ class RuntimeFrameViewOutputStorage {
             const auto mapping_index_changed = state.source_index != source_column ||
                                                state.assigned_index != assigned_column;
             const auto should_refresh_binding = refresh_binding(index, source_column, assigned_column);
-            if (!should_refresh_binding && !membership_changed)
+            if (!should_refresh_binding && !row_binding.membership_changed)
                 continue;
+            if (layout->fields[index].column.structure != nullptr) {
+                const auto changed = static_cast<details::FrameFieldStorage *>(native_field(this, index))->bind_view(
+                    input.field(source_column), input, *this, row_binding, output_modified,
+                    refresh_all_bindings || mapping_index_changed,
+                    row_binding.membership_changed || input_rows_changed, time, memory);
+                state.source_index = source_column;
+                state.assigned_index = assigned_column;
+                if (changed) {
+                    changed_columns.set(index, memory.memory_resource());
+                    child_state(this, index).publish(time);
+                    any_change = true;
+                }
+                continue;
+            }
             const auto assigned = assigned_column != AssignedFieldMapping::no_index;
             const auto binding = should_refresh_binding
                                      ? (assigned ? assigned_inputs[assigned_column].binding : input.column(source_column))
                                      : FrameColumnReadBinding{};
-            auto mapping_changed = false;
-            if (should_refresh_binding) {
-                const auto mapping = ColumnMapping{binding.native, binding.rows, binding.physical_rows,
-                                                   binding.snapshot, binding.visible_rows.context,
-                                                   binding.visible_rows.identity, binding.coverage.context,
-                                                   binding.coverage.identity};
-                mapping_changed = !valid || state.mapping != mapping;
-                state.mapping = mapping;
-                state.source_index = source_column;
-                state.assigned_index = assigned_column;
-
-                const auto *source_modified = assigned
-                                                  ? assigned_inputs[assigned_column].modified_rows
-                                                  : (input_delta_current ? input.modified_at(source_column)
-                                                                         : nullptr);
-                const auto source_modified_tick = assigned ? assigned_inputs[assigned_column].modified
-                                                           : input.modified;
-                const auto source_delta_time = assigned ? assigned_inputs[assigned_column].change_time
-                                                        : input.change_time;
-                const auto source_last_updated = assigned ? assigned_inputs[assigned_column].last_updated
-                                                          : input.last_updated;
-                const auto source_changes_current = assigned
-                                                        ? source_modified_tick &&
-                                                              source_delta_time == source_last_updated
-                                                        : input_delta_current;
-                const auto source_column_changed = assigned || !source_has_changed_column_metadata ||
-                                                   input.has_changed_column(source_column);
-                if (mapping_changed || (source_modified_tick && !source_changes_current)) {
-                    output_rows.each([&](row_id_t id) {
-                        if (!added_rows.contains(id))
-                            output_modified.set(id, memory.memory_resource());
-                    });
-                } else if (source_changes_current && source_modified != nullptr && source_column_changed) {
-                    for (auto id : *source_modified)
-                        if (output_rows.has(id) && !added_rows.contains(id))
-                            output_modified.set(id, memory.memory_resource());
-                }
-            }
-            for (auto id : output_modified)
-                if (!changed_rows.contains(id))
-                    changed_rows.set(id, memory.memory_resource());
-            if (mapping_changed || !output_modified.empty() || membership_changed) {
+            const auto *source_modified = assigned ? assigned_inputs[assigned_column].modified_rows
+                                                   : (input_delta_current ? input.modified_at(source_column) : nullptr);
+            const auto source_modified_tick = assigned ? assigned_inputs[assigned_column].modified : input.modified;
+            const auto source_delta_time = assigned ? assigned_inputs[assigned_column].change_time : input.change_time;
+            const auto source_last_updated = assigned ? assigned_inputs[assigned_column].last_updated : input.last_updated;
+            const auto source_column_changed = assigned || !source_has_changed_column_metadata ||
+                                               input.has_changed_column(source_column);
+            const auto source = details::FrameViewColumnSource{
+                .binding = binding, .modified_rows = source_column_changed ? source_modified : nullptr,
+                .modified = source_modified_tick, .last_updated = source_last_updated, .change_time = source_delta_time};
+            if (bind_column_view(layout->fields[index].column, state, column_storage(this, index),
+                                 should_refresh_binding ? &source : nullptr, row_binding,
+                                 refresh_all_bindings || mapping_index_changed, memory)) {
                 changed_columns.set(index, memory.memory_resource());
-                auto *bytes = reinterpret_cast<std::byte *>(this);
-                reinterpret_cast<TimeSeriesState *>(bytes + layout->fields[index].state_offset)->publish(time);
+                child_state(this, index).publish(time);
                 any_change = true;
             }
-            if (should_refresh_binding &&
-                (refresh_all_bindings || mapping_index_changed || mapping_changed)) {
-                binding.copy_column_storage(column_storage(this, index), binding.payload);
-                layout->fields[index].column.bind_identity(column_storage(this, index), row_identity);
-            }
-            layout->fields[index].column.update_view_metadata(
-                column_storage(this, index), output_rows, std::addressof(added_rows),
-                std::addressof(output_modified), std::addressof(removed_rows), time, cycle_start_domain);
+            state.source_index = source_column;
+            state.assigned_index = assigned_column;
         }
 
-        this->filtering = filtering;
         valid = true;
         bound_source_schema = input.schema;
         bound_source_runtime = input.source_runtime;
@@ -3922,7 +4322,7 @@ class RuntimeFrameViewOutputStorage {
                 removed_rows.grow(extent, memory.memory_resource());
             }
         }
-        begin_cycle(time);
+        begin_cycle(time, memory);
         if (valid) {
             if (source_rows.identity == cycle_start_domain) {
                 const auto &output_rows = filtering ? selected_rows : previous_rows;
@@ -3951,16 +4351,25 @@ class RuntimeFrameViewOutputStorage {
             field.mapping = {};
             field.source_index = std::numeric_limits<std::size_t>::max();
             field.assigned_index = AssignedFieldMapping::no_index;
-            if (is_computed(index)) {
+            if (is_computed(index) && layout->fields[index].column.structure != nullptr) {
+                auto &group = *static_cast<details::FrameFieldStorage *>(native_field(this, index));
+                group.reset(child_state(this, index), time, memory);
+                group.bind_computed(*this);
+            } else if (is_computed(index)) {
                 layout->fields[index].column.reset(native_field(this, index));
                 layout->fields[index].column.update_view_metadata(
                     column_storage(this, index), {}, std::addressof(added_rows),
                     layout->fields[index].column.modified(native_field(this, index)),
                     std::addressof(removed_rows), time, cycle_start_domain);
             } else {
-                layout->fields[index].column.invalidate_view_storage(
-                    column_storage(this, index), std::addressof(added_rows), std::addressof(field.modified_rows),
-                    std::addressof(removed_rows), time, cycle_start_domain);
+                const auto &column = layout->fields[index].column;
+                if (column.structure != nullptr)
+                    static_cast<details::FrameFieldStorage *>(native_field(this, index))->invalidate_view(
+                        *this, time, memory);
+                else
+                    column.invalidate_view_storage(
+                        column_storage(this, index), std::addressof(added_rows), std::addressof(field.modified_rows),
+                        std::addressof(removed_rows), time, cycle_start_domain);
             }
         }
         bound_source_schema = nullptr;
@@ -3986,7 +4395,7 @@ class RuntimeFrameViewOutputStorage {
             field.mapping = {};
             field.source_index = std::numeric_limits<std::size_t>::max();
             field.assigned_index = AssignedFieldMapping::no_index;
-            if (is_computed(index))
+            if (is_computed(index) && layout->fields[index].column.structure == nullptr)
                 layout->fields[index].column.release(native_field(this, index), memory);
         }
         if (layout->has_computed_fields)
@@ -4004,7 +4413,7 @@ class RuntimeFrameViewOutputStorage {
     void clear_computed_fields(allocator memory) noexcept {
         if (!layout->has_computed_fields)
             return;
-        auto &rows = *computed_rows(this);
+        auto &rows = computed_rows(this)->slots();
         auto slot_iterator = rows.live_slots().begin();
         while (slot_iterator != rows.live_slots().end()) {
             const auto slot = *slot_iterator;
@@ -4020,7 +4429,7 @@ class RuntimeFrameViewOutputStorage {
     void remove_computed_row(row_id_t id, allocator memory) {
         if (!layout->has_computed_fields)
             return;
-        auto &rows = *computed_rows(this);
+        auto &rows = computed_rows(this)->slots();
         if (!rows.contains(id))
             return;
         const auto slot = rows.slot_of(id);
@@ -4033,7 +4442,7 @@ class RuntimeFrameViewOutputStorage {
     void add_computed_row(row_id_t id, allocator memory) {
         if (!layout->has_computed_fields)
             return;
-        auto &rows = *computed_rows(this);
+        auto &rows = computed_rows(this)->slots();
         if (!rows.contains(id))
             rows.insert(id, memory);
     }
@@ -4410,7 +4819,7 @@ inline bool RuntimeFrameViewOutputStorage::set_computed_copy_batch(const details
     changed_columns.grow(field_extent, memory.memory_resource());
 
     auto local_slots = std::array<row_id_t, 256>{};
-    begin_cycle(time);
+    begin_cycle(time, memory);
     auto changed = false;
     try {
         for (auto first = std::size_t{}; first != ids.size();) {
@@ -4476,6 +4885,8 @@ FrameCopyPlan make_frame_copy_plan(ScratchPad &scratch, bool computed, std::span
     auto column_index = std::size_t{};
     for (const auto &column : specifications) {
         assert(column.column < output_field_count);
+        if (std::invoke(get_field, static_cast<std::size_t>(column.column)).structure != nullptr)
+            throw std::invalid_argument{"frame column copy does not support column groups"};
         assert(std::invoke(is_writable, static_cast<std::size_t>(column.column)));
         for (auto previous = std::size_t{}; previous != column_index; ++previous)
             assert(specifications[previous].column != column.column);
@@ -4643,29 +5054,13 @@ inline FrameCopy prepare_frame_copy(OutputState &output, std::span<const FrameRe
 
 namespace details {
 WiringPoint select_frame_column_reference(WiringPoint source, std::size_t index);
+WiringPoint select_frame_field(WiringPoint source, util::symbol name);
 } // namespace details
 
 template <typename Cell, template <template <typename, auto...> typename> typename Schema, auto... Properties>
 auto select_column(wp<TSF<Schema, Properties...>> source, util::symbol name) {
-    const auto *frame_type = dynamic_cast<const frame::FrameSeriesType *>(std::addressof(source.type().dereferenced_type()));
-    if (frame_type == nullptr)
-        throw std::invalid_argument{"frame column selection requires a frame time series"};
-
-    const auto *schema = dynamic_cast<const hg::Schema *>(std::addressof(frame_type->schema_type()));
-    if (schema == nullptr)
-        throw std::invalid_argument{"frame column selection requires a resolved frame schema"};
-    const auto *field = schema->find(name);
-    if (field == nullptr)
-        throw WiringError{"frame column selection names an unknown field"};
-    const auto fields = schema->fields();
-    const auto index = static_cast<std::size_t>(field - fields.data());
-
-    if (type_cast<TimeSeriesReferenceType>(&source.type()) != nullptr)
-        return details::select_frame_column_reference(source, index).template as<TSC<Cell>>();
-
-    const auto child = WiringContext::current().wiring().output_item(
-        static_cast<WiringPoint>(source), static_cast<item_id_t>(index), frame_type->item_type(index));
-    return child.template as<TSC<Cell>>();
+    return details::select_frame_field(source, name)
+        .template as<typename details::FrameFieldDeclaration<Cell>::series_type>();
 }
 
 template <typename Cell, template <template <typename, auto...> typename> typename Schema, auto... Properties>
@@ -4694,7 +5089,7 @@ wp<> bind_expression(wp<TSF<Schema, Properties...>> source, const Expression &ex
                      Arguments &&...arguments) {
     auto bindings = hg::details::make_wiring_arguments(std::forward<Arguments>(arguments)...);
     const auto column_resolver = [source](util::symbol name) {
-        return WiringArgument{select_column<SCALAR>(source, name)};
+        return WiringArgument{details::select_frame_field(source, name)};
     };
     return wp<>{details::bind_expression(expression, bindings, column_resolver)};
 }
@@ -4705,7 +5100,7 @@ template <template <template <typename, auto...> typename> typename Schema, auto
 wp<> bind_expression(wp<TSF<Schema, Properties...>> source, wp<> expression, Bindings &&...bindings) {
     auto arguments = hg::details::make_wiring_arguments(std::forward<Bindings>(bindings)...);
     const auto column_resolver = [source](util::symbol name) {
-        return WiringArgument{select_column<SCALAR>(source, name)};
+        return WiringArgument{details::select_frame_field(source, name)};
     };
     return wp<>{details::bind_expression(static_cast<WiringPoint>(expression), arguments, column_resolver)};
 }
@@ -4844,8 +5239,7 @@ auto select(wp<TSF<Schema, Properties...>> source, std::span<const util::symbol>
     auto selections = std::vector<WiringArgument>{};
     selections.reserve(names.size());
     for (const auto name : names) {
-        auto expression = col(name);
-        selections.emplace_back(name, ScalarValue<>{ScalarValue<Expression>{std::move(expression)}});
+        selections.emplace_back(name, details::select_frame_field(source, name));
     }
     const auto packed = bundle(std::span<const WiringArgument>{selections});
     return wp<TSF<RESULT>>{operators::select(source, packed)};
@@ -4876,8 +5270,7 @@ auto select(wp<TSF<Schema, Properties...>> source, Arguments &&...arguments) {
     const auto append = [&](auto &&argument) {
         if constexpr (details::frame_column_name_argument<decltype(argument)>) {
             const auto name = details::frame_column_symbol(std::forward<decltype(argument)>(argument));
-            auto expression = col(name);
-            selections.emplace_back(name, ScalarValue<>{ScalarValue<Expression>{std::move(expression)}});
+            selections.emplace_back(name, details::select_frame_field(source, name));
         } else {
             selections.emplace_back(std::forward<decltype(argument)>(argument));
         }
@@ -5224,6 +5617,7 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
         result.last_updated = storage.delta_time;
         result.columns_context = value;
         result.column_binding = &column_binding;
+        result.field_binding = &field_binding;
         result.changed_columns_context = std::addressof(storage.changed_columns);
         result.column_changed = &frame_column_changed;
         result.for_each_changed_column = &frame_for_each_changed_column;
@@ -5239,7 +5633,18 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
             auto *bytes = static_cast<std::byte *>(destination);
             std::construct_at(reinterpret_cast<Storage::FieldState *>(bytes + layout_.fields[index].bookkeeping_offset));
             std::construct_at(reinterpret_cast<TimeSeriesState *>(bytes + layout_.fields[index].state_offset));
-            field.construct_storage(bytes + layout_.fields[index].column_storage_offset);
+            if (field.structure != nullptr) {
+                auto &group = *static_cast<FrameFieldStorage *>(storage->native_field(destination, index));
+                if (storage->is_computed(index))
+                    group.initialize(*field.structure, bytes + layout_.fields[index].column_storage_offset,
+                                     *storage->computed_rows(destination), storage->row_identity);
+                else {
+                    field.column_runtime->construct_initial_value(bytes + layout_.fields[index].column_storage_offset);
+                    group.initialize_view(*field.structure, bytes + layout_.fields[index].column_storage_offset);
+                }
+            } else {
+                field.construct_storage(bytes + layout_.fields[index].column_storage_offset);
+            }
         }
     }
     void destroy_value(void *value, allocator &memory) const noexcept override {
@@ -5248,7 +5653,14 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
         auto *bytes = static_cast<std::byte *>(value);
         for (std::size_t index = layout_.fields.size(); index != 0; --index) {
             const auto &field = layout_.fields[index - 1];
-            field.column.destroy_storage(bytes + field.column_storage_offset);
+            if (field.column.structure != nullptr) {
+                field.column.column_runtime->destroy_value(bytes + field.column_storage_offset, memory);
+                static_cast<FrameFieldStorage *>(storage.native_field(value, index - 1))->modified.release(
+                    memory.memory_resource());
+                field.column.destroy(storage.native_field(value, index - 1));
+            } else {
+                field.column.destroy_storage(bytes + field.column_storage_offset);
+            }
             std::destroy_at(reinterpret_cast<TimeSeriesState *>(bytes + field.state_offset));
             std::destroy_at(reinterpret_cast<Storage::FieldState *>(bytes + field.bookkeeping_offset));
         }
@@ -5277,15 +5689,16 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
         auto offset = sizeof(Storage);
         result.has_computed_fields = !computed_fields.empty();
         if (result.has_computed_fields) {
-            result.alignment = std::max(result.alignment, alignof(NativeRowSlots));
-            offset = (offset + alignof(NativeRowSlots) - 1) / alignof(NativeRowSlots) * alignof(NativeRowSlots);
+            result.alignment = std::max(result.alignment, alignof(NativeRows));
+            offset = (offset + alignof(NativeRows) - 1) / alignof(NativeRows) * alignof(NativeRows);
             result.computed_rows_offset = offset;
-            offset += sizeof(NativeRowSlots);
+            offset += sizeof(NativeRows);
         }
         result.fields.reserve(native.fields.size());
         for (std::size_t index = 0; index != native.fields.size(); ++index) {
-            const auto &column = native.fields[index];
             const auto is_computed = std::ranges::find(computed_fields, index) != computed_fields.end();
+            const auto column = is_computed || native.fields[index].structure == nullptr ? native.fields[index]
+                : native_frame_group_view_layout(static_cast<const ScalarType &>(*native.schema->field(index).type));
             if (is_computed && std::ranges::find(native.key_fields, index) != native.key_fields.end())
                 throw WiringError{"a computed TSF output cannot own a key field"};
             const auto align = [&](std::size_t alignment) {
@@ -5293,7 +5706,7 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
                 offset = (offset + alignment - 1) / alignment * alignment;
             };
             auto native_offset = std::size_t{};
-            if (is_computed) {
+            if (is_computed || column.structure != nullptr) {
                 align(column.native_alignment);
                 native_offset = offset;
                 offset += column.native_size;
@@ -5319,6 +5732,8 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
         if (index >= storage.layout->fields.size())
             return nullptr;
         const auto &field = storage.layout->fields[index];
+        if (field.column.structure != nullptr)
+            return nullptr;
         if (field.computed)
             return field.column.modified(storage.native_field(context, index));
         return std::addressof(storage.field_state(context, index).modified_rows);
@@ -5327,7 +5742,15 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
         const auto &storage = *static_cast<const Storage *>(context);
         const auto &field = storage.layout->fields.at(index).column;
         const auto *bytes = static_cast<const std::byte *>(context);
+        if (field.structure != nullptr)
+            throw std::invalid_argument{"frame field is a column group"};
         return field.read_binding(storage.column_storage(bytes, index));
+    }
+
+    static FrameFieldView field_binding(const void *context, std::size_t index) {
+        const auto &storage = *static_cast<const Storage *>(context);
+        const auto &field = storage.layout->fields.at(index);
+        return {*field.column.column_runtime, storage.column_storage(context, index), storage.child_state(context, index)};
     }
 
     RuntimeFrameViewLayout layout_;
@@ -5569,6 +5992,18 @@ template <util::compile_time_string... Names> struct ComputedFrameRuntime<comput
 
 namespace hg {
 
+namespace details {
+template <template <template <typename, auto...> typename> typename Source>
+struct bundle_schema_provider<frame::details::FrameBundleSchema<Source, schema_identity_field>> {
+    using reflection = frame::details::FrameBundleReflection<Source>;
+    template <typename Scope, TimeSeriesTypeRole Role>
+    static const Schema &schema(GuaranteeParameter guarantee) {
+        const auto &series = frame::details::frame_field_series_type(cpp_scalar_type<Bundle<Source>>(), guarantee);
+        return static_cast<const TimeSeriesBundleType &>(series).schema();
+    }
+};
+} // namespace details
+
 template <template <template <typename, auto...> typename> typename Schema, auto... SeriesProperties,
           auto... Properties>
 class In<frame::TSF<Schema, SeriesProperties...>, Properties...>
@@ -5601,7 +6036,18 @@ class In<frame::TSF<Schema, SeriesProperties...>, Properties...>
         if (index >= resolved_schema.field_count() ||
             index > static_cast<std::size_t>(std::numeric_limits<item_id_t>::max()))
             throw std::out_of_range{"frame column index"};
+        if (type_cast<DictScalarType>(resolved_schema.field(index).type) != nullptr ||
+            type_cast<HierarchicalScalarType>(resolved_schema.field(index).type) != nullptr)
+            throw std::invalid_argument{"frame field is a column group"};
         return In<frame::TSC<SCALAR>>{data_.item(static_cast<item_id_t>(index))};
+    }
+    In<TS_T> field(std::size_t index) const { return In<TS_T>{data_.item(static_cast<item_id_t>(index))}; }
+    In<TS_T> field(util::symbol name) const { return field(extension_descriptor().field_index(name)); }
+    In<TS_T> field(std::string_view name) const { return field(util::symbol{name}); }
+    template <std::size_t Index> auto field() const {
+        using Field = typename frame::details::FrameFieldDeclaration<
+            frame::details::frame_schema_cell_t<Index, Schema>>::series_type;
+        return In<Field>{data_.item(static_cast<item_id_t>(field_ordinals_[Index]))};
     }
     In<frame::TSC<SCALAR>> column(util::symbol name) const {
         return column(extension_descriptor().field_index(name));
@@ -5721,10 +6167,125 @@ class In<frame::TSF<Schema, SeriesProperties...>, Properties...>
     std::array<std::size_t, frame::details::frame_schema_reflection<Schema>::field_count> field_ordinals_;
 };
 
+} // namespace hg
+
+namespace hg::frame {
+
+// A frame-owned mutation path. Leaf writes cannot change row membership.
+class FrameFieldWriter {
+  public:
+    FrameFieldWriter(OutputState &output, std::size_t root) noexcept
+        : FrameFieldWriter{output, root, *static_cast<NativeFrameStorage *>(output.mutable_data())} {}
+    template <typename Storage>
+    FrameFieldWriter(OutputState &output, std::size_t root, Storage &storage) noexcept
+        : output_{&output}, owner_{&storage}, operations_{&operations<Storage>()}, root_{root} {}
+    std::span<const item_id_t> path() const noexcept { return path_; }
+    FrameFieldWriter field(std::size_t index) const {
+        auto result = *this;
+        result.path_.push_back(static_cast<item_id_t>(index));
+        return result;
+    }
+    FrameFieldWriter field(util::symbol name) const { return field(operations_->field_index(owner_, root_, path_, name)); }
+    FrameFieldWriter field(std::string_view name) const { return field(util::symbol{name}); }
+    FrameFieldWriter insert(const ScalarData &key) const {
+        const auto [id, inserted] = operations_->insert(owner_, root_, path_, key, output_->evaluation_time(),
+                                                               output_->allocator());
+        if (inserted)
+            output_->publish();
+        return field(id);
+    }
+    template <typename K> FrameFieldWriter insert(const K &key) const {
+        using Type = hg::details::canonical_scalar_type_t<K>;
+        const auto value = scalar_source_value<Type>(key);
+        return insert(hg::details::make_scalar_source<Type>(value));
+    }
+    template <typename K> FrameFieldWriter insert(const Scalar<K> &key) const {
+        return insert(hg::details::scalar_data(key));
+    }
+    bool erase(const ScalarData &key) const {
+        const auto erased = operations_->erase(owner_, root_, path_, key, output_->evaluation_time(),
+                                                       output_->allocator());
+        if (erased)
+            output_->publish();
+        return erased;
+    }
+    template <typename K> bool erase(const K &key) const {
+        using Type = hg::details::canonical_scalar_type_t<K>;
+        const auto value = scalar_source_value<Type>(key);
+        return erase(hg::details::make_scalar_source<Type>(value));
+    }
+    template <typename K> bool erase(const Scalar<K> &key) const { return erase(hg::details::scalar_data(key)); }
+    void set(row_id_t id, const ScalarData &value) const {
+        operations_->set(owner_, root_, path_, id, value, output_->evaluation_time(), output_->allocator());
+        output_->publish();
+    }
+    void set(row_id_t id, const std::optional<Scalar<>> &value) const {
+        set(id, value ? hg::details::scalar_data(*value) : ScalarData{});
+    }
+    template <cell_type T> void set(row_id_t id, std::optional<cell_value_t<T>> value) const {
+        const auto source = value ? hg::details::make_scalar_source<T>(*value) : ScalarData{};
+        set(id, source);
+    }
+    template <cell_type T>
+    void set_batch(std::span<const row_id_t> ids, const ColumnBatch<T> &batch) const {
+        operations_->set_batch(owner_, root_, path_, ids, cpp_scalar_type<T>(), &batch, output_->evaluation_time(),
+                                   output_->allocator());
+        if (!ids.empty())
+            output_->publish();
+    }
+
+  private:
+    struct Operations {
+        void (*set)(void *, std::size_t, std::span<const item_id_t>, row_id_t, const ScalarData &, EvaluationTime, allocator);
+        void (*set_batch)(void *, std::size_t, std::span<const item_id_t>, std::span<const row_id_t>,
+                          const ScalarType &, const void *, EvaluationTime, allocator);
+        std::pair<item_id_t, bool> (*insert)(void *, std::size_t, std::span<const item_id_t>, const ScalarData &,
+                                            EvaluationTime, allocator);
+        bool (*erase)(void *, std::size_t, std::span<const item_id_t>, const ScalarData &, EvaluationTime, allocator);
+        std::size_t (*field_index)(void *, std::size_t, std::span<const item_id_t>, util::symbol);
+    };
+    template <typename Storage> static const Operations &operations() {
+        static const auto value = Operations{
+            [](void *owner, std::size_t root, auto path, row_id_t id, const ScalarData &value, auto time, auto memory) {
+                static_cast<Storage *>(owner)->set_field(root, path, id, value, time, memory);
+            },
+            [](void *owner, std::size_t root, auto path, auto ids, const ScalarType &type,
+               const void *batch, auto time, auto memory) {
+                static_cast<Storage *>(owner)->set_field_batch(root, path, ids, type, batch, time, memory);
+            },
+            [](void *owner, std::size_t root, auto path, const ScalarData &key, auto time, auto memory) {
+                return static_cast<Storage *>(owner)->insert_field_key(root, path, key, time, memory);
+            },
+            [](void *owner, std::size_t root, auto path, const ScalarData &key, auto time, auto memory) {
+                return static_cast<Storage *>(owner)->erase_field_key(root, path, key, time, memory);
+            },
+            [](void *owner, std::size_t root, auto path, util::symbol name) {
+                return static_cast<Storage *>(owner)->field_index(root, path, name);
+            }};
+        return value;
+    }
+    OutputState *output_;
+    void *owner_;
+    const Operations *operations_;
+    std::size_t root_;
+    std::vector<item_id_t> path_;
+};
+
+} // namespace hg::frame
+
+namespace hg {
+
 template <template <template <typename, auto...> typename> typename Schema, auto... Properties>
 class Out<frame::TSF<Schema, Properties...>> {
   public:
     explicit Out(TimeSeriesOutputBinding binding) noexcept : binding_{std::move(binding)} {}
+    frame::FrameFieldWriter field(std::size_t index) const {
+        if (index >= schema().field_count())
+            throw std::out_of_range{"frame field index"};
+        return {binding_.get(), index};
+    }
+    frame::FrameFieldWriter field(util::symbol name) const { return field(schema_field_index(schema(), name)); }
+    frame::FrameFieldWriter field(std::string_view name) const { return field(util::symbol{name}); }
 
     // Extension-facing lookup in an owned frame's keyed index.
     std::optional<frame::row_id_t> find_key(std::span<const frame::KeyValue> key) const {
@@ -5772,7 +6333,8 @@ class Out<frame::TSF<Schema, Properties...>> {
                  frame::details::frame_schema_declaration_traits<Schema>::fields_supported)
     {
         const auto id = [&] {
-            if constexpr (frame::details::frame_schema_declaration_traits<Schema>::has_generic_fields)
+            if constexpr (frame::details::frame_schema_declaration_traits<Schema>::has_generic_fields ||
+                          frame::details::frame_schema_declaration_traits<Schema>::has_structural_fields)
                 return add_typed_row<Schema>(row);
             else
                 return storage().add(row, binding_->context().evaluation_time(), binding_->allocator());
@@ -5817,6 +6379,7 @@ class Out<frame::TSF<Schema, Properties...>> {
     frame::row_id_t add(const frame::RowPatch<SourceSchema> &row) const {
         const auto id = [&] {
             if constexpr (!frame::details::frame_schema_declaration_traits<SourceSchema>::has_generic_fields &&
+                          !frame::details::frame_schema_declaration_traits<SourceSchema>::has_structural_fields &&
                           std::is_same_v<frame::RowPatch<SourceSchema>, frame::RowPatch<Schema>>) {
                 const auto fields = frame::details::frame_schema_reflection<SourceSchema>::fields(row);
                 constexpr auto field_count = frame::details::frame_schema_reflection<SourceSchema>::field_count;
@@ -5835,7 +6398,8 @@ class Out<frame::TSF<Schema, Properties...>> {
                  frame::details::frame_schema_declaration_traits<Schema>::fields_supported)
     {
         const auto changed = [&] {
-            if constexpr (frame::details::frame_schema_declaration_traits<Schema>::has_generic_fields)
+            if constexpr (frame::details::frame_schema_declaration_traits<Schema>::has_generic_fields ||
+                          frame::details::frame_schema_declaration_traits<Schema>::has_structural_fields)
                 return set_typed_patch<Schema>(id, patch);
             else
                 return storage().set(id, patch, binding_->context().evaluation_time(), binding_->allocator());
@@ -5927,10 +6491,16 @@ class Out<frame::TSF<Schema, Properties...>> {
 
   private:
     using CellValue = std::variant<std::optional<bool>, std::optional<i64>, std::optional<double>,
-                                   std::optional<std::string_view>, std::optional<symbol>>;
+                                   std::optional<std::string_view>, std::optional<symbol>, ScalarData>;
 
     static const void *decode_cell(const std::optional<Scalar<>> &source, const Type &cell_type,
                                    CellValue &destination) {
+        if (type_cast<DictScalarType>(&cell_type) != nullptr ||
+            type_cast<HierarchicalScalarType>(&cell_type) != nullptr) {
+            if (source && &source->type() != &cell_type)
+                throw std::invalid_argument{"frame group value type does not match its schema"};
+            return &destination.emplace<ScalarData>(source ? hg::details::scalar_data(*source) : ScalarData{});
+        }
         return frame::visit_cell_type(cell_type, [&]<typename Cell>(std::type_identity<Cell>) -> const void * {
             auto &value = destination.emplace<std::optional<frame::cell_value_t<Cell>>>();
             if (source) {
@@ -5957,7 +6527,8 @@ class Out<frame::TSF<Schema, Properties...>> {
             const auto target_index = schema_field_index(target_schema, source_field.name);
             const auto &target_field = target_schema.field(target_index);
             auto matches = false;
-            if constexpr (frame::details::frame_schema_declaration_traits<SourceSchema>::has_generic_fields)
+            if constexpr (frame::details::frame_schema_declaration_traits<SourceSchema>::has_generic_fields ||
+                          frame::details::frame_schema_declaration_traits<SourceSchema>::has_structural_fields)
                 matches = source_field.type->match(*target_field.type, type_map);
             else
                 matches = source_field.type == target_field.type;
@@ -5977,6 +6548,9 @@ class Out<frame::TSF<Schema, Properties...>> {
         if constexpr (hg::details::scalar_variable<SourceCell>) {
             const auto target = target_indices[Index];
             return decode_cell(source, *schema().field(target).type, cell_values[Index]);
+        } else if constexpr (!frame::cell_type<SourceCell>) {
+            return &cell_values[Index].template emplace<ScalarData>(
+                source ? hg::details::make_scalar_source<SourceCell>(*source) : ScalarData{});
         } else {
             return std::addressof(source);
         }
@@ -5995,7 +6569,8 @@ class Out<frame::TSF<Schema, Properties...>> {
     frame::row_id_t add_typed_row(const RowType &row) const {
         constexpr auto field_count = frame::details::frame_schema_reflection<SourceSchema>::field_count;
         const auto fields = frame::details::frame_schema_reflection<SourceSchema>::fields(row);
-        if constexpr (frame::details::frame_schema_declaration_traits<SourceSchema>::has_generic_fields) {
+        if constexpr (frame::details::frame_schema_declaration_traits<SourceSchema>::has_generic_fields ||
+                          frame::details::frame_schema_declaration_traits<SourceSchema>::has_structural_fields) {
             const auto target_indices = typed_schema_mapping<SourceSchema>();
             auto cell_values = std::array<CellValue, field_count>{};
             const auto source_values = typed_row_values<SourceSchema>(
@@ -6039,7 +6614,8 @@ class Out<frame::TSF<Schema, Properties...>> {
         constexpr auto field_count = frame::details::frame_schema_reflection<SourceSchema>::field_count;
         const auto target_indices = typed_schema_mapping<SourceSchema>();
         const auto fields = frame::details::frame_schema_reflection<SourceSchema>::fields(patch);
-        if constexpr (frame::details::frame_schema_declaration_traits<SourceSchema>::has_generic_fields) {
+        if constexpr (frame::details::frame_schema_declaration_traits<SourceSchema>::has_generic_fields ||
+                          frame::details::frame_schema_declaration_traits<SourceSchema>::has_structural_fields) {
             auto cell_values = std::array<CellValue, field_count>{};
             const auto source_patches = typed_patch_values<SourceSchema>(
                 fields, target_indices, cell_values, std::make_index_sequence<field_count>{});
@@ -6411,6 +6987,14 @@ class Out<frame::TSF<Schema, Properties...>, Option>
     using Base = frame::details::FrameViewOutputImplementation;
 
   public:
+    frame::FrameFieldWriter field(std::size_t index) const {
+        return {this->binding_.get(), index, this->runtime_storage()};
+    }
+    frame::FrameFieldWriter field(util::symbol name) const {
+        return field(this->runtime_storage().field_index(name));
+    }
+    frame::FrameFieldWriter field(std::string_view name) const { return field(util::symbol{name}); }
+
     using Base::Base;
     using Base::invalidate;
     using Base::runtime_type;
