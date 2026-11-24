@@ -13,6 +13,7 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <variant>
 
 namespace hg::operators::details {
@@ -519,6 +520,20 @@ struct comparison_overloads {
     overload<ge> ge_double{[](double lhs, double rhs) { return lhs >= rhs; }};
     overload<ge> ge_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs >= rhs; }};
     overload<ge> ge_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs >= rhs; }};
+
+    // Comparison result.
+    static i64 compare(auto lhs, auto rhs) {
+        if (lhs == rhs) {
+            return CmpResult::EQ;
+        }
+        return lhs < rhs ? CmpResult::LT : CmpResult::GT;
+    }
+
+    overload<cmp_> cmp_i64{[](i64 lhs, i64 rhs) { return compare(lhs, rhs); }};
+    overload<cmp_> cmp_double{[](double lhs, double rhs) { return compare(lhs, rhs); }};
+    overload<cmp_> cmp_string{[](std::string_view lhs, std::string_view rhs) { return compare(lhs, rhs); }};
+    overload<cmp_> cmp_date_time{[](date_time_t lhs, date_time_t rhs) { return compare(lhs, rhs); }};
+    overload<cmp_> cmp_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return compare(lhs, rhs); }};
 
 };
 

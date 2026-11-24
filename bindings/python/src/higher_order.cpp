@@ -172,6 +172,31 @@ nb::object wire_map(const PythonGraphDefinition &function, nb::sequence position
         hg::map(static_cast<const WiringTemplate &>(function), std::span<const MapArgument>{arguments})));
 }
 
+nb::object wire_filter_by(const PythonOperator &operation, nb::handle values,
+                          const PythonGraphDefinition &function, nb::sequence positional,
+                          nb::sequence named) {
+    activate_contexts();
+    auto &wiring = WiringContext::current().wiring();
+    auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
+    auto memory = allocator{temporary_memory};
+    auto supplied = PythonArguments{wiring, memory}.map_arguments(positional, named);
+    supplied.insert(supplied.begin(), MapArgument{wiring_argument(values, memory, wiring), false});
+
+    auto select_filter_by_overload = [&operation](std::span<const WiringArgument> prepared) {
+        auto arguments = std::vector<WiringArgument>{};
+        arguments.reserve(prepared.size());
+        arguments.push_back(prepared[1]);
+        arguments.push_back(prepared[0]);
+        for (const auto &argument : prepared.subspan(2)) {
+            arguments.emplace_back(argument);
+        }
+        return operation.invoke(arguments);
+    };
+
+    return hg::details::map_operator_implementation::invoke(
+        TypeMap{}, select_filter_by_overload, function, std::span<const MapArgument>{supplied});
+}
+
 nb::object wire_reduce(nb::handle function, nb::handle values, bool has_default,
                        nb::handle default_value) {
     activate_contexts();
@@ -365,6 +390,7 @@ void bind_higher_order(nb::module_ &module) {
         .def("bind", &PythonFeedback::bind, nb::arg("value"));
     module.def("feedback", &wire_feedback, nb::arg("value"), nb::arg("name") = "");
     module.def("_map", &wire_map);
+    module.def("_filter_by", &wire_filter_by);
     module.def("_reduce", &wire_reduce);
     module.def("_mesh", &wire_mesh);
     module.def("_mesh_dependency", &wire_mesh_dependency);

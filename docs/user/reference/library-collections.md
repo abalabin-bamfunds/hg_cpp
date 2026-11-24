@@ -509,6 +509,19 @@ TSD set results expose ordinary dictionary and item-reference guarantees. Select
 reference targets retain their guarantees. Target updates reach consumers without
 reevaluating the routing node.
 
+For a set-operation fold, use `union`, `intersection`, `difference`, or
+`symmetric_difference` with compatible TSS, `TS<Set<K>>`, or TSD inputs. Pass inputs directly, or
+bind a fixed TSL to the named `values` pack (`union(values=items)` in Python or
+`union_("values"_n = items)` in C++). Each operator folds from left to right; `difference` accepts
+one or two inputs. At least one input is required. Python calls `union`; C++ calls `union_`.
+
+With one input, the fold returns that input unchanged, including its validity. For multiple inputs,
+each TSS fold step follows the corresponding binary operator's validity and guarantee rules. Mark
+each operand with `opt()` when invalid roots should count as empty sets; an optional binary step
+produces an ordinary result. Without `opt()`, an invalid required operand invalidates that step's
+result. The named operators use the same membership-change publication rules as the binary
+operators.
+
 ## Dictionary transforms
 
 If a consumer needs a different key or grouping, use key-routing transforms to

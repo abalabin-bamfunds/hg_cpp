@@ -2,6 +2,15 @@
 
 from ._hg import operators as _native
 
+
+class CmpResult:
+    """Integer comparison results returned by cmp_()."""
+
+    LT = -1
+    EQ = 0
+    GT = 1
+
+
 add = _native.add
 sub = _native.sub
 mul = _native.mul
@@ -52,8 +61,14 @@ sample = _native.sample
 dedup = _native.dedup
 if_ = _native.if_
 filter_ = _native.filter_
+until_true = _native.until_true
+freeze = _native.freeze
 gate = _native.gate
 batch = _native.batch
+union = _native.union
+intersection = _native.intersection
+difference = _native.difference
+symmetric_difference = _native.symmetric_difference
 merge = _native.merge
 race = _native.race
 route_by_index = _native.route_by_index
@@ -63,7 +78,9 @@ drop = _native.drop
 step = _native.step
 slice_ = _native.slice_
 if_then_else = _native.if_then_else
+if_cmp = _native.if_cmp
 lag = _native.lag
+cmp_ = _native.cmp_
 last_modified_time = _native.last_modified_time
 elapsed = _native.elapsed
 diff = _native.diff
@@ -86,6 +103,7 @@ max_ = _native.max_
 mean = _native.mean
 all_ = _native.all_
 any_ = _native.any_
+filter_by = _native.filter_by
 contains_ = _native.contains_
 is_empty = _native.is_empty
 keys_ = _native.keys_
@@ -110,12 +128,17 @@ getattr = _native.getattr
 
 __all__ = [
     "abs",
+    "CmpResult",
     "all_valid",
     "add",
     "and_",
     "clip",
     "const_",
     "contains_",
+    "union",
+    "intersection",
+    "difference",
+    "symmetric_difference",
     "is_empty",
     "keys_",
     "values_",
@@ -149,7 +172,9 @@ __all__ = [
     "ewma",
     "floordiv",
     "feedback",
+    "filter_by",
     "filter_",
+    "freeze",
     "if_",
     "invert",
     "if_true",
@@ -161,6 +186,8 @@ __all__ = [
     "getattr",
     "getitem",
     "if_then_else",
+    "if_cmp",
+    "cmp_",
     "gt",
     "le",
     "lower",
@@ -218,6 +245,7 @@ __all__ = [
     "sums",
     "throttle",
     "timeout",
+    "until_true",
     "upper",
     "valid",
 ]

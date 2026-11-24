@@ -37,28 +37,3 @@ allocations made internally by Arrow. `planned_moves`, `moved_rows`, and
 `value_bytes_moved` describe native row relocation work. Computed rows report
 their compact time and moved-row count. The benchmark checks sums, row order,
 and the unchanged source mapping outside timed regions.
-
-The recorded run in `compaction_benchmark_results.csv` used revision
-`cda84197a509a148f7af3c9b71c6bad425ebadd4`, GCC 14.3.0, Arrow 24.0.0, and
-Release flags `-O3 -DNDEBUG`. It ran on Linux 6.12.68 on an AMD EPYC 7R13
-virtual machine. Timings are environment-specific measurements, not performance
-guarantees.
-
-The [range-relocation comparison](results/2026-10-24/compaction-range/README.md)
-shows range relocation reducing compaction time by 2.4× to 12.8× for scattered
-deletion in the eight-column case, with unchanged movement and allocation
-counts. Its consumer measurements show where the maintenance cost is recovered.
-
-## Constructed-cell bitmap comparison
-
-`compaction_constructed_cells_before.csv` records revision `a52607e2`;
-`compaction_constructed_cells_after.csv` records revision `f43b7859`. Both use
-the same Release benchmark setup described above, with Arrow and benchmarks
-enabled. They produced checksum `345655889045100`. Allocation counts and bytes,
-planned and moved rows and bytes, plan checksums, physical runs, aligned consumer
-batches, and native, Arrow, and gather chunk counts match row by row. Timing
-variation does not isolate the bitmap removal. `compact_ms` includes relocation
-and clearing work that uses the bitmap, and the observed compact timings were
-lower after the change. Other traversal timings also shifted between runs, so the
-paired runs do not establish the bitmap's causal contribution. Row construction
-and final storage release are not timed; their costs remain unmeasured.

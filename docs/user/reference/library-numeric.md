@@ -29,6 +29,7 @@ to match an overload.
 | `bit_and`, `bit_or`, `bit_xor`, `invert` | `i64` |
 | `eq`, `ne` | Compatible values of an equality-comparable scalar type |
 | `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_time_t`, `timedelta_t` |
+| `cmp_` | `i64`, `double`, `string`, `date_time_t`, `timedelta_t`; returns -1, 0, or 1 |
 | `and_`, `or_`, `not_` | `bool` |
 
 Generic `eq` and `ne` overloads accept two time series of the same equality-comparable
@@ -40,6 +41,12 @@ integer return that same minimum value. Floating-point arithmetic uses native C+
 operations. String operations process bytes, including embedded NUL bytes.
 [Timestamp and duration operations](library-temporal.md) describe temporal arithmetic
 and field access.
+
+`cmp_(lhs, rhs)` returns `CmpResult.LT`, `CmpResult.EQ`, or `CmpResult.GT` as `i64` in Python and
+the corresponding `operators::CmpResult` constant in C++. For floating-point NaN, the current
+comparison implementation returns `GT`. Use `if_cmp(cmp, lt, eq, gt)` to select a branch by that
+result. Its three branch types must have a common time series type; the selected branch is observed
+by reference. Pass scalar branches as explicit constants, such as `const_(10)`.
 
 ### Division and powers
 

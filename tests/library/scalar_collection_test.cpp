@@ -286,7 +286,7 @@ TEST_CASE("scalar list and set reductions support numeric values and empty colle
 }
 
 TEST_CASE("scalar list and set reductions support double values",
-          "[feature:operator][series:value][scalar:list][scalar:set][scalar:double]") {
+          "[feature:operator][series:value][scalar:list][scalar:set][scalar:floating-point]") {
     const auto list_sum = [](wp<TS<List<double>>> values) { return operators::sum_(values); };
     const auto list_min = [](wp<TS<List<double>>> values) { return operators::min_(values); };
     const auto list_max = [](wp<TS<List<double>>> values) { return operators::max_(values); };
@@ -367,7 +367,7 @@ TEST_CASE("scalar set operations support string and nested set items",
 }
 
 TEST_CASE("scalar set operations follow reference retargeting",
-          "[feature:operator][series:value][series:reference][scalar:set][transition:retargeting]") {
+          "[feature:operator][series:value][series:reference][scalar:set][transition:update]") {
     const auto graph = [](wp<TS<bool>> select_lhs, wp<TS<Set<i64>>> lhs, wp<TS<Set<i64>>> rhs) {
         return operators::bit_or(lhs, operators::if_then_else(select_lhs, lhs, rhs));
     };

@@ -66,3 +66,6 @@ history and are marked `superseded`.
 - [hgraph dispatch composition sweep, 2026-11-03](reports/hgraph-dispatch-composition-sweep-2026-11-03.md): mapped runtime types, structured outputs, and inherited context.
 - [hgraph structured outputs and mapped timers sweep, 2026-11-04](reports/hgraph-composition-sweep-2026-11-04.md): structured mesh outputs, dispatch collection validity, and mapped periodic sources.
 - [hgraph structured composition sweep, 2026-11-04](reports/hgraph-structured-composition-sweep-2026-11-04.md): scalar Dict mapping, projected collection fields, and structured service replies.
+- [hgraph nested collection transitions sweep, 2026-11-04](reports/hgraph-nested-collection-transitions-sweep-2026-11-04.md): composed dictionary transforms, nested reductions, and collection-valued service replies.
+- [hgraph collection state and lifecycle sweep, 2026-11-04](reports/hgraph-collection-state-lifecycle-sweep-2026-11-04.md): collection feedback lifetimes, nested sampling and filtering, and independent resettable state.
+- [hgraph queued work and history sweep, 2026-11-04](reports/hgraph-queued-work-history-sweep-2026-11-04.md): buffered delivery, emission queues, and event history across branch lifetimes.

@@ -47,6 +47,57 @@ def test_map_maps_scalar_dict_snapshots_with_named_arguments():
     assert hg.run_graph(graph, [1, 2]) == [15, 25]
 
 
+def test_filter_by_wires_a_predicate_map_and_preserves_selected_keys():
+    @hg.graph
+    def above(value: hg.TS[int], threshold: hg.TS[int]) -> hg.TS[bool]:
+        return value > threshold
+
+    @hg.graph
+    def selected_keys(values: hg.TSD[int, hg.TS[int]], threshold: hg.TS[int]) -> hg.TSS[int]:
+        selected = hg.filter_by(values, above, threshold=threshold)
+        return hg.operators.keys_(selected)
+
+    assert hg.run_graph(
+        selected_keys,
+        [{1: 1, 2: 2, 3: 3}, {2: 4, 3: 5, 4: 6}, {2: 4, 3: hg.REMOVE, 4: 7}],
+        [1, 4, 6],
+    ) == [
+        hg.SetDelta(added={2, 3}),
+        hg.SetDelta(added={4}, removed={2}),
+        hg.SetDelta(removed={3}),
+    ]
+
+
+def test_filter_by_propagates_dictionary_invalidation_and_revalidation():
+    @hg.graph
+    def above(value: hg.TS[int], threshold: hg.TS[int]) -> hg.TS[bool]:
+        return value > threshold
+
+    @hg.graph
+    def selected_keys(values: hg.TSD[int, hg.TS[int]], threshold: hg.TS[int]) -> hg.TSS[int]:
+        selected = hg.filter_by(values, above, threshold=threshold)
+        return hg.operators.keys_(selected)
+
+    assert hg.run_graph(
+        selected_keys,
+        [{1: 1, 2: 2}, hg.INVALID, {2: 4, 3: 5, 4: 6}],
+        [1, 4, 4],
+    ) == [hg.SetDelta(added={2}), hg.SetDelta(removed={2}), hg.SetDelta(added={3, 4})]
+
+
+def test_filter_by_composes_over_its_reference_output():
+    @hg.graph
+    def above(value: hg.TS[int], threshold: hg.TS[int]) -> hg.TS[bool]:
+        return value > threshold
+
+    @hg.graph
+    def selected_keys(values: hg.TSD[int, hg.TS[int]], threshold: hg.TS[int]) -> hg.TSS[int]:
+        selected = hg.filter_by(hg.filter_by(values, above, threshold=threshold), above, threshold=threshold)
+        return hg.operators.keys_(selected)
+
+    assert hg.run_graph(selected_keys, [{1: 1, 2: 2, 3: 3, 4: 4}], [2]) == [hg.SetDelta(added={3, 4})]
+
+
 def test_map_uses_the_union_of_mapped_dictionaries():
     @hg.compute_node
     def make_left(trigger: hg.TS[int]) -> hg.TSD[int, hg.TS[int]]:

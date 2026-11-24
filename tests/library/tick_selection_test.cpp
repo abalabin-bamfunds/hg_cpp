@@ -74,6 +74,12 @@ TEST_CASE("take and drop select events by duration without sampling at the bound
     CHECK(hg::run_graph(delayed_drop, {10, literal::SKIP, literal::SKIP, 20})
               .equals<i64>({std::nullopt, std::nullopt, std::nullopt, 20}));
 
+    const auto duration_slice = [](wp<TS<i64>> value) {
+        return operators::slice_(value, timedelta_t{1}, timedelta_t{4}, 2);
+    };
+    CHECK(hg::run_graph(duration_slice, {1, 2, 3, 4, 5})
+              .equals<i64>({std::nullopt, 2, std::nullopt, 4, std::nullopt}));
+
     const auto valid_take = [](wp<TS<i64>> value) {
         return operators::valid(operators::take(value, timedelta_t{3}));
     };
@@ -108,6 +114,13 @@ TEST_CASE("duration take and drop merge to preserve input ticks across the bound
               .equals<i64>({10, 20, std::nullopt, 30}));
 }
 
+TEST_CASE("duration lag uses delay semantics",
+          "[feature:operator][feature:timed-scheduling][series:value][transition:invalidation]") {
+    const auto lag = [](wp<TS<i64>> value) { return operators::lag(value, timedelta_t{2}); };
+    CHECK(hg::run_graph(lag, {10, literal::INVALID, 20, 30})
+              .equals({literal::SKIP, literal::SKIP, 10, literal::INVALID, 20, 30}));
+}
+
 TEST_CASE("slice selects valid root events and does not forward invalidations after stop",
           "[feature:operator][series:value][transition:update][transition:invalidation]") {
     const auto slice = [](wp<TS<i64>> value) { return operators::slice_(value, 1, 5, 2); };
@@ -124,6 +137,62 @@ TEST_CASE("slice selects valid root events and does not forward invalidations af
                     WiringError);
     CHECK_THROWS_AS(hg::run_graph([](wp<TS<i64>> value) { return operators::slice_(value, 0, 1, 0); }, {1}),
                     WiringError);
+    CHECK_THROWS_AS(hg::run_graph(
+                        [](wp<TS<i64>> value) { return operators::slice_(value, i64{0}, timedelta_t{1}); }, {1}),
+                    WiringError);
+}
+
+TEST_CASE("until_true emits the stopping tick and keeps its terminal value",
+          "[feature:operator][series:value][transition:invalidation][transition:revalidation]") {
+    const auto until_true = [](wp<TS<bool>> condition) { return operators::until_true(condition); };
+
+    CHECK(hg::run_graph(until_true, {false, false, true, false})
+              .equals({false, false, true, literal::SKIP}));
+    CHECK(hg::run_graph(until_true, {false, literal::INVALID, true, false})
+              .equals({false, literal::INVALID, true, literal::SKIP}));
+    CHECK(hg::run_graph(until_true, {false, true, literal::INVALID, false})
+              .equals({false, true, literal::SKIP, literal::SKIP}));
+}
+
+TEST_CASE("freeze snapshots its terminating value and preserves it after invalidation",
+          "[feature:operator][series:value][transition:invalidation][transition:revalidation]") {
+    const auto frozen_sample = [](wp<TS<bool>> condition, wp<TS<i64>> value, wp<TS<i64>> signal) {
+        return operators::sample(signal, operators::freeze(condition, value));
+    };
+
+    CHECK(hg::run_graph(frozen_sample, {false, literal::INVALID, false, true, false, false},
+                        {10, 20, 30, 40, 50, literal::INVALID},
+                        {0, literal::SKIP, 2, 3, 4, 5})
+              .equals({10, literal::SKIP, 30, 40, 40, 40}));
+
+    const auto is_valid = [](wp<TS<bool>> condition, wp<TS<i64>> value) {
+        return operators::valid(operators::freeze(condition, value));
+    };
+    CHECK(hg::run_graph(is_valid, {false, literal::INVALID, false, true}, {10, 20, 30, 40})
+              .equals({true, false, true, literal::SKIP}));
+
+    const auto frozen_constant = [](wp<TS<bool>> condition, wp<TS<i64>> signal) {
+        return operators::sample(signal, operators::freeze(condition, operators::const_(i64{10})));
+    };
+    CHECK(hg::run_graph(frozen_constant, {false, literal::INVALID, false, true, false}, {0, 1, 2, 3, 4})
+              .equals<i64>({10, std::nullopt, 10, 10, 10}));
+}
+
+TEST_CASE("freeze snapshots dereferenced collection items",
+          "[feature:operator][feature:reference][series:fixed-tsl][transition:update]") {
+    const auto frozen_sum = [](wp<TS<bool>> condition, wp<TSD<i64, TS<i64>>> dictionary,
+                               wp<TS<i64>> signal) {
+        const auto values = tsl(std::array{operators::getitem(dictionary, i64{1}),
+                                           operators::getitem(dictionary, i64{2})});
+        const auto frozen = operators::freeze(condition, values);
+        return operators::sample(signal, operators::sum_(frozen).as<TS<i64>>()).as<TS<i64>>();
+    };
+
+    CHECK(hg::run_graph(frozen_sum, {false, true, false, false},
+                        {{{1, 10}, {2, 20}}, {{1, 11}, {2, 21}}, {{1, 12}, {2, 22}},
+                         {{1, literal::REMOVE}, {2, literal::REMOVE}}},
+                        {0, 1, 2, 3})
+              .equals({30, 32, 32, 32}));
 }
 
 TEST_CASE("slice samples complete collection state after skipped events",

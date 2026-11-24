@@ -21,6 +21,7 @@ specify imports and headers.
 | `bit_xor` | [Reference](library-numeric.md#integer-bitwise-operators) |
 | `casefold` | [Reference](library-text.md#construction-and-queries) |
 | `clip` | [Reference](library-numeric.md#clip) |
+| `cmp_` | [Reference](library-numeric.md#arithmetic) |
 | `collapse_keys` | [Reference](library-collections.md#dictionary-transforms) |
 | `collect` | [Reference](library-collections.md#construction-and-conversion) |
 | `combine` | [Reference](library-collections.md#construction-and-conversion) |
@@ -33,6 +34,7 @@ specify imports and headers.
 | `default_` | [Reference](library-selection.md#default_) |
 | `delay` | [Reference](library-time.md#delay) |
 | `diff` | [Reference](library-stateful.md#diff) |
+| `difference` | [Reference](library-collections.md#time-series-set-operations) |
 | `dispatch` | [Reference](operators.md#runtime-dispatch) |
 | `div` | [Reference](library-numeric.md#arithmetic) |
 | `divmod` | [Reference](library-numeric.md#quotient-and-remainder) |
@@ -43,9 +45,11 @@ specify imports and headers.
 | `ewma` | [Reference](library-stateful.md#ewma) |
 | `feedback` | [Reference](sources.md#feedback) |
 | `filter_` | [Reference](library-selection.md#filter_) |
+| `filter_by` | [Reference](higher-order.md#filter_by) |
 | `flip` | [Reference](library-collections.md#dictionary-transforms) |
 | `flip_keys` | [Reference](library-collections.md#dictionary-transforms) |
 | `floordiv` | [Reference](library-numeric.md#arithmetic) |
+| `freeze` | [Reference](library-selection.md#freeze) |
 | `format_` | [Reference](library-text.md#formatting-and-printing) |
 | `gate` | [Reference](library-selection.md#gate) |
 | `ge` | [Reference](library-numeric.md#arithmetic) |
@@ -54,10 +58,12 @@ specify imports and headers.
 | `group_by` (frame, C++) | [Reference](../extensions/frame-grouping.md) |
 | `gt` | [Reference](library-numeric.md#arithmetic) |
 | `if_` | [Reference](library-selection.md#if_) |
+| `if_cmp` | [Reference](library-numeric.md#arithmetic) |
 | `if_then_else` | [Reference](library-selection.md#if_then_else) |
 | `if_true` | [Reference](library-selection.md#if_true) |
 | `index_of` | [Reference](library-collections.md#collection-queries) |
 | `invert` | [Reference](library-numeric.md#integer-bitwise-operators) |
+| `intersection` | [Reference](library-collections.md#time-series-set-operations) |
 | `is_empty` | [Reference](library-collections.md#time-series-set-operations) |
 | `join` | [Reference](library-text.md#split-and-join) |
 | `keys_` | [Reference](library-collections.md#collection-queries) |
@@ -116,12 +122,15 @@ specify imports and headers.
 | `sum_` | [Collections](library-collections.md#collection-reductions), [frames](../extensions/frame-grouping.md#numeric-sum-rules) |
 | `sums` | [Reference](library-stateful.md#sums-mins-maxs-means) |
 | `switch_` | [Reference](higher-order.md#switch_) |
+| `symmetric_difference` | [Reference](library-collections.md#time-series-set-operations) |
 | `take` | [Reference](library-selection.md#take-drop-step) |
 | `throttle` | [Reference](library-time.md#throttle) |
 | `timeout` | [Reference](library-time.md#timeout) |
 | `type_` (C++) | {ref}`Reference <concrete-scalar-type>` |
 | `uncollapse_keys` | [Reference](library-collections.md#dictionary-transforms) |
+| `union` (C++ `union_`) | [Reference](library-collections.md#time-series-set-operations) |
 | `unpartition` | [Reference](library-collections.md#dictionary-transforms) |
+| `until_true` | [Reference](library-selection.md#until_true) |
 | `upper` | [Reference](library-text.md#construction-and-queries) |
 | `valid` | [Reference](library-selection.md#valid) |
 | `valid_items` | [Reference](graph-code.md#optional-arguments) |

@@ -322,6 +322,20 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 :::::
 ::::::
 
+## until_true
+
+Use `until_true(condition)` to forward Boolean condition ticks through the first true tick. It
+then becomes passive and retains `true`. Before that tick, condition invalidation invalidates the
+output; revalidation resumes forwarding. Its output is ordinary.
+
+## freeze
+
+Use `freeze(condition, value)` to follow `value` while the valid condition is false, then snapshot
+its complete current value on the first true tick. The snapshot includes current collection items.
+It remains available after later condition or value invalidation. Before the true tick, invalidating
+either input invalidates the output; revalidation copies the current value again. The output guarantee
+is limited to the weakest of the input guarantees and `final`.
+
 ## race
 
 If a selected publisher should stay in use until it becomes unavailable, use
@@ -713,11 +727,13 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 
 For a bounded range of updates with optional spacing, use
 `slice_(value, start, stop, step=1)`. It selects zero-based valid tick positions in
-`[start, stop)`, taking every `step`th position from `start`. Bounds are fixed
-nonnegative integers with `start <= stop`; `step` must be positive. An empty
-range publishes nothing. Invalid arguments fail during wiring.
+`[start, stop)`, taking every `step`th position from `start`. Bounds are either fixed
+nonnegative integers or fixed nonnegative durations; both bounds must use the same form and
+`start <= stop`. Duration bounds are measured from the first valid input tick. `step` must be
+positive. An empty range publishes nothing. Invalid arguments fail during wiring.
 
-Slice composes `step(drop(take(value, stop), start), step)`. Root invalidation
+Slice composes `step(drop(take(value, stop), start), step)`. Duration bounds are input-driven and
+do not schedule an event when a deadline passes. Root invalidation
 does not consume a position. It propagates after forwarding begins and before
 the slice ends; the completed slice retains its output. Collection selections
 sample the complete current value, including changes made between selected

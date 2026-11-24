@@ -419,6 +419,27 @@ TEST_CASE("round uses numeric scaling and ties-to-even",
                     std::overflow_error);
 }
 
+TEST_CASE("cmp_ returns named comparison results and if_cmp selects the matching branch",
+          "[feature:operator][series:value][scalar:integer][scalar:floating-point]") {
+    const auto compare = [](wp<TS<i64>> lhs, wp<TS<i64>> rhs) { return operators::cmp_(lhs, rhs); };
+    CHECK(hg::run_graph(compare, std::array<i64, 3>{1, 2, 3}, std::array<i64, 3>{2, 2, 2})
+              .equals<i64>({operators::CmpResult::LT, operators::CmpResult::EQ, operators::CmpResult::GT}));
+
+    const auto compare_double = [](wp<TS<double>> lhs, wp<TS<double>> rhs) { return operators::cmp_(lhs, rhs); };
+    CHECK(hg::run_graph(compare_double, std::array{std::numeric_limits<double>::quiet_NaN(), 1.0},
+                        std::array{0.0, 2.0})
+              .equals<i64>({operators::CmpResult::GT, operators::CmpResult::LT}));
+
+    const auto select = [](wp<TS<i64>> lhs, wp<TS<i64>> rhs, wp<TS<i64>> less, wp<TS<i64>> equal,
+                           wp<TS<i64>> greater) {
+        return operators::if_cmp(operators::cmp_(lhs, rhs), less, equal, greater).as<TS<i64>>();
+    };
+    CHECK(hg::run_graph(select, std::array<i64, 3>{1, 2, 3}, std::array<i64, 3>{2, 2, 2},
+                        std::array<i64, 3>{10, 10, 10}, std::array<i64, 3>{20, 20, 20},
+                        std::array<i64, 3>{30, 30, 30})
+              .equals<i64>({10, 20, 30}));
+}
+
 TEST_CASE("convert maps a full target type and permits collection overloads",
           "[feature:operator][feature:type-system][series:value][series:fixed-tsl]") {
     const auto to_double = [](wp<TS<i64>> value) { return operators::convert[type<TS<double>>](value); };

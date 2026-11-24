@@ -5,6 +5,10 @@
 
 #include <limits>
 
+namespace hg {
+decltype(filter_by) filter_by{"filter_by", {"values", "graph", "args", "kwargs"}};
+} // namespace hg
+
 namespace hg::operators {
 using namespace hg::literals;
 
@@ -51,6 +55,7 @@ decltype(lt) lt{"lt", {"lhs", "rhs"}};
 decltype(le) le{"le", {"lhs", "rhs"}};
 decltype(gt) gt{"gt", {"lhs", "rhs"}};
 decltype(ge) ge{"ge", {"lhs", "rhs"}};
+decltype(cmp_) cmp_{"cmp_", {"lhs", "rhs"}};
 
 decltype(and_) and_{"and_", {"lhs", "rhs"}};
 decltype(or_) or_{"or_", {"lhs", "rhs"}};
@@ -65,9 +70,15 @@ decltype(sample) sample{"sample", {"signal", "value"}};
 decltype(dedup) dedup{"dedup", {"value"}};
 decltype(if_) if_{"if_", {"condition", "value"}};
 decltype(filter_) filter_{"filter_", {"condition", "value"}};
+decltype(until_true) until_true{"until_true", {"condition"}};
+decltype(freeze) freeze{"freeze", {"condition", "value"}};
 decltype(gate) gate{"gate", {"condition", "value", "buffer_length"_n = std::numeric_limits<i64>::max(), "reset"}};
 decltype(batch)
     batch{"batch", {"condition", "value", "delay", "buffer_length"_n = std::numeric_limits<i64>::max()}};
+decltype(union_) union_{"union", {"values"}};
+decltype(intersection) intersection{"intersection", {"values"}};
+decltype(difference) difference{"difference", {"values"}};
+decltype(symmetric_difference) symmetric_difference{"symmetric_difference", {"values"}};
 decltype(merge) merge{"merge", {"values"}};
 decltype(race) race{"race", {"values"}};
 decltype(route_by_index) route_by_index{"route_by_index", {"index", "value"}};
@@ -77,6 +88,7 @@ decltype(drop) drop{"drop", {"value", "n"}};
 decltype(step) step{"step", {"value", "n"}};
 decltype(slice_) slice_{"slice_", {"value", "start", "stop", "step"_n = i64{1}}};
 decltype(if_then_else) if_then_else{"if_then_else", {"condition", "true_value", "false_value"}};
+decltype(if_cmp) if_cmp{"if_cmp", {"cmp", "lt", "eq", "gt"}};
 decltype(lag) lag{"lag", {"value", "n"_n = i64{1}}};
 decltype(last_modified_time) last_modified_time{"last_modified_time", {"value"}};
 decltype(elapsed) elapsed{"elapsed", {"value"}};
@@ -143,6 +155,7 @@ const auto registered = [] {
     details::register_collection_reduction_operators();
     details::register_tss_operators();
     details::register_tsd_transform_operators();
+    details::register_filter_by_operator();
     return true;
 }();
 

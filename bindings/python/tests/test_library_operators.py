@@ -177,6 +177,145 @@ def test_i64_bitwise_overloads_preserve_tss_set_syntax():
     assert hg.run_graph(symmetric_difference, lhs, rhs) == [hg.SetDelta(added={1, 3})]
 
 
+def test_named_set_operators_fold_inputs_and_reconcile_invalidation():
+    @hg.graph
+    def union(lhs: hg.TSS[int], middle: hg.TSS[int], rhs: hg.TSS[int]) -> hg.TSS[int]:
+        return hg.operators.union(lhs, middle, rhs)
+
+    assert hg.run_graph(
+        union,
+        [{1}, {4}, hg.SetDelta(removed={1})],
+        [{2}, None, hg.SetDelta(removed={2})],
+        [{3}, None, hg.SetDelta(removed={3})],
+    ) == [hg.SetDelta(added={1, 2, 3}), hg.SetDelta(added={4}), hg.SetDelta(removed={1, 2, 3})]
+
+    assert hg.run_graph(
+        union,
+        [{1}, hg.INVALID, {4}],
+        [{2}, {2, 3}, {2}],
+        [{3}, {3}, {3}],
+    ) == [hg.SetDelta(added={1, 2, 3}), None, hg.SetDelta(added={2, 3, 4})]
+
+
+def test_named_difference_accepts_one_or_two_inputs_only():
+    @hg.graph
+    def difference(lhs: hg.TSS[int], rhs: hg.TSS[int]) -> hg.TSS[int]:
+        return hg.operators.difference(lhs, rhs)
+
+    assert hg.run_graph(difference, [{1, 2}], [{2, 3}]) == [hg.SetDelta(added={1})]
+
+    @hg.graph
+    def invalid_difference(lhs: hg.TSS[int], rhs: hg.TSS[int], third: hg.TSS[int]) -> hg.TSS[int]:
+        return hg.operators.difference(lhs, rhs, third)
+
+    with pytest.raises(ValueError, match="difference accepts at most two inputs"):
+        hg.run_graph(invalid_difference, [{1}, {2}, {3}], [{1}, {2}, {3}], [{1}, {2}, {3}])
+
+    @hg.graph
+    def optional_union(lhs: hg.TSS[int], rhs: hg.TSS[int]) -> hg.TSS[int]:
+        return hg.operators.union(hg.opt(lhs), rhs)
+
+    assert hg.run_graph(optional_union, [hg.INVALID, {1, 2}], [{1}, {2}]) == [
+        hg.SetDelta(added={1}),
+        hg.SetDelta(added={2}),
+    ]
+
+
+def test_named_set_operators_accept_scalar_sets_and_tsd_inputs():
+    @hg.graph
+    def scalar_union(
+        lhs: hg.TS[frozenset[int]], middle: hg.TS[frozenset[int]], rhs: hg.TS[frozenset[int]]
+    ) -> hg.TS[frozenset[int]]:
+        return hg.operators.union(lhs, middle, rhs)
+
+    @hg.graph
+    def scalar_identity(values: hg.TS[frozenset[int]]) -> hg.TS[frozenset[int]]:
+        return hg.operators.union(values)
+
+    assert hg.run_graph(scalar_union, [{1}, {4}], [{2}, {5}], [{3}, {6}]) == [
+        frozenset({1, 2, 3}),
+        frozenset({4, 5, 6}),
+    ]
+    assert hg.run_graph(scalar_identity, [{1}, {2}]) == [frozenset({1}), frozenset({2})]
+
+    @hg.graph
+    def dictionary_union(
+        lhs: hg.TSD[int, hg.TS[int]], middle: hg.TSD[int, hg.TS[int]], rhs: hg.TSD[int, hg.TS[int]]
+    ) -> hg.TSS[int]:
+        return hg.operators.keys_(hg.operators.union(lhs, middle, rhs))
+
+    @hg.graph
+    def dictionary_identity(values: hg.TSD[int, hg.TS[int]]) -> hg.TSS[int]:
+        return hg.operators.keys_(hg.operators.union(values))
+
+    assert hg.run_graph(dictionary_union, [{1: 10}, {4: 40}], [{2: 20}, {5: 50}], [{3: 30}, {6: 60}]) == [
+        hg.SetDelta(added={1, 2, 3}),
+        hg.SetDelta(added={4, 5, 6}),
+    ]
+    assert hg.run_graph(dictionary_identity, [{1: 10, 2: 20}, {2: hg.REMOVE, 3: 30}]) == [
+        hg.SetDelta(added={1, 2}),
+        hg.SetDelta(added={3}, removed={2}),
+    ]
+
+
+def test_cmp_returns_named_results_and_if_cmp_selects_a_branch():
+    @hg.graph
+    def compare(lhs: hg.TS[int], rhs: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.cmp_(lhs, rhs)
+
+    assert hg.run_graph(compare, [1, 2, 3], [2, 2, 2]) == [
+        hg.operators.CmpResult.LT,
+        hg.operators.CmpResult.EQ,
+        hg.operators.CmpResult.GT,
+    ]
+
+    @hg.graph
+    def compare_double(lhs: hg.TS[float], rhs: hg.TS[float]) -> hg.TS[int]:
+        return hg.operators.cmp_(lhs, rhs)
+
+    assert hg.run_graph(compare_double, [math.nan, 1.0], [0.0, 2.0]) == [
+        hg.operators.CmpResult.GT,
+        hg.operators.CmpResult.LT,
+    ]
+
+    @hg.graph
+    def compare_constants() -> hg.TS[int]:
+        return hg.operators.cmp_(1, 2)
+
+    @hg.graph
+    def compare_mixed(lhs: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.cmp_(lhs, 2)
+
+    assert hg.run_graph(compare_constants) == [hg.operators.CmpResult.LT]
+    assert hg.run_graph(compare_mixed, [1, 2, 3]) == [
+        hg.operators.CmpResult.LT,
+        hg.operators.CmpResult.EQ,
+        hg.operators.CmpResult.GT,
+    ]
+
+    @hg.graph
+    def select(cmp: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.if_cmp(
+            cmp=cmp,
+            lt=hg.operators.const_(10),
+            eq=hg.operators.const_(20),
+            gt=hg.operators.const_(30),
+        )
+
+    assert hg.run_graph(select, [-2, 0, 7]) == [10, 20, 30]
+
+    @hg.graph
+    def follow_selected(cmp: hg.TS[int], less: hg.TS[int], equal: hg.TS[int], greater: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.if_cmp(cmp=cmp, lt=less, eq=equal, gt=greater)
+
+    assert hg.run_graph(follow_selected, [-2, None, None, None], [10, 11, hg.INVALID, 12], [20], [30]) == [
+        10,
+        11,
+        None,
+        12,
+    ]
+
+
 def test_running_numeric_operators_and_named_reset_input():
     @hg.graph
     def sums(value: hg.TS[int]) -> hg.TS[int]:

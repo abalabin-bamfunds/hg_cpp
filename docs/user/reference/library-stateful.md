@@ -14,9 +14,11 @@ policy](library-numeric.md#arithmetic).
 
 ## lag
 
-If a calculation needs an earlier event, use `lag(value, n=1)`. It accepts `TS<T>` and publishes the
-input event from `n` events earlier whenever the input changes. It retains owning scalar values. `n`
-is a fixed nonnegative integer; zero returns the input unchanged. Invalidation is also an event.
+If a calculation needs an earlier event, use `lag(value, n=1)`. With a fixed nonnegative integer
+`n`, it accepts `TS<SCALAR>` and publishes the scalar event from `n` events earlier whenever the
+input changes; zero returns the input unchanged. A fixed duration selects the same event scheduling
+behavior as [`delay`](library-time.md#delay), which supports other time series types. It retains
+owning values. Invalidation is also an event.
 With `n=1`:
 
 ```text

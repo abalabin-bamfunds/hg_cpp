@@ -40,6 +40,7 @@ from ._hg import (
     _set_scalar_type,
     _tuple_scalar_type,
     _map,
+    _filter_by,
     _mesh,
     _mesh_dependency,
     _reduce,
@@ -878,6 +879,13 @@ class OperatorDefinition:
         self._native_operator._register_overload(implementation)
         self._implementations.append(implementation)
         return implementation
+
+
+def filter_by(values: Any, function: GraphDefinition, *args: Any, **kwargs: Any) -> Any:
+    if not isinstance(function, GraphDefinition):
+        raise TypeError("filter_by expects a decorated @graph predicate")
+    positional, named = _map_arguments(args, kwargs)
+    return _filter_by(operators._native.filter_by, values, function._native_definition, positional, named)
 
 
 def _validate_overload_operator(overloads: Any) -> None:
@@ -1780,6 +1788,7 @@ def run_graph(
 
 
 operators.map = map
+operators.filter_by = filter_by
 operators.reduce = reduce
 operators.feedback = feedback
 operators.mesh = mesh
@@ -1810,6 +1819,7 @@ __all__ = [
     "final",
     "feedback_service_implementation",
     "feedback",
+    "filter_by",
     "GraphDefinition",
     "GraphRunResult",
     "DEFAULT",

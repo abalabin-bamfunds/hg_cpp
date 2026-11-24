@@ -17,6 +17,8 @@
 #include "../utils/counting_memory_resource.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
 #include <array>
@@ -46,6 +48,75 @@ TEST_CASE("keys_where_true follows Boolean dictionary items",
                 {{2, literal::REMOVE}}, {{1, true}}});
 
     CHECK(actual.equals({{1}, {2, literal::REMOVED(1)}, literal::SKIP, {literal::REMOVED(2)}, {1}}));
+}
+
+TEST_CASE("filter_by maps a predicate and keeps matching TSD entries",
+          "[feature:operator][feature:map][series:tsd][series:tss][transition:update][transition:removal]") {
+    const auto graph = [](wp<TSD<i64, TS<i64>>> values, wp<TS<i64>> threshold) {
+        const auto filtered = operators::filter_by(
+            values, [](auto value, auto threshold) { return operators::gt(value, threshold); }, threshold);
+        return operators::keys_(filtered);
+    };
+
+    CHECK(hg::run_graph(graph, {{{1, 1}, {2, 2}, {3, 3}}, {{2, 4}, {3, 5}, {4, 6}},
+                                 {{2, 4}, {3, literal::REMOVE}, {4, 7}}},
+                        {1, 4, 6})
+              .equals({{2, 3}, {4, literal::REMOVED(2)}, {literal::REMOVED(3)}}));
+}
+
+TEST_CASE("filter_by requires a Boolean predicate output",
+          "[feature:operator][feature:map][feature:graph-argument][series:tsd][series:tss][shape:single-node]") {
+    const auto no_output = graph([](wp<TS<i64>>) {});
+    const auto non_boolean = graph([](wp<TS<i64>> value) { return value; });
+
+    const auto reject_no_output = [&](wp<TSD<i64, TS<i64>>> values) {
+        (void)operators::filter_by(values, no_output);
+        return operators::keys_(values);
+    };
+    const auto reject_non_boolean = [&](wp<TSD<i64, TS<i64>>> values) {
+        (void)operators::filter_by(values, non_boolean);
+        return operators::keys_(values);
+    };
+
+    CHECK_THROWS_WITH(hg::run_graph(reject_no_output, {{{1, 10}}}),
+                      Catch::Matchers::ContainsSubstring("filter_by predicate must return TS<bool>"));
+    CHECK_THROWS_WITH(hg::run_graph(reject_non_boolean, {{{1, 10}}}),
+                      Catch::Matchers::ContainsSubstring("filter_by predicate must return TS<bool>"));
+}
+
+TEST_CASE("filter_by accepts reference Boolean predicate outputs",
+          "[feature:operator][feature:map][feature:graph-argument][series:tsd][series:tss][series:reference]") {
+    const auto reference_predicate = graph([](wp<REF<TS<bool>>> value) { return value; });
+    const auto selected_keys = [&](wp<TSD<i64, TS<bool>>> values) {
+        return operators::keys_(operators::filter_by(values, reference_predicate));
+    };
+
+    CHECK(hg::run_graph(selected_keys, {{{1, true}, {2, false}}}).equals({{1}}));
+}
+
+TEST_CASE("filter_by selects a graph-specific operator overload",
+          "[feature:operator][feature:graph-argument][series:tsd][series:tss]") {
+    using FILTER = GRAPH<auto(TS<double>, TS<double>) -> TS<bool>>;
+
+    static const auto implementation = graph(
+        "name"_n = "filter_by_double_predicate",
+        [](wp<TSD<i64, TS<double>>> values, FILTER,
+                    wp<TSB<details::MAP_POSITIONAL>, var_args>,
+                    wp<TSB<details::MAP_NAMED>, var_kwargs>) {
+            return operators::getitem(values, operators::keys_(values));
+        });
+    operators::filter_by.overload(implementation);
+
+    const auto graph = [](wp<TSD<i64, TS<double>>> values, wp<TS<double>> threshold) {
+        const auto filtered = operators::filter_by(
+            values,
+            [](wp<TS<double>> value, wp<TS<double>> threshold) { return operators::gt(value, threshold); },
+            threshold);
+        return operators::keys_(filtered);
+    };
+
+    const auto result = hg::run_graph(graph, {{{1, 1.0}, {2, 2.0}}, {{3, 3.0}}}, {1.5, 2.5});
+    CHECK(result.equals({{1, 2}, {3}}));
 }
 
 TEST_CASE("keys_ projects dictionary membership without copying item updates",
@@ -1560,6 +1631,57 @@ TEST_CASE("TSS set operators publish only changes to their result",
                               hg::input<TSS<i64>>({{2, 3}, {1, literal::REMOVED(2)}, {2, literal::REMOVED(3)},
                                                         literal::SKIP}))
               .equals({{1, 3}, {2, literal::REMOVED(3)}, {3, literal::REMOVED(2)}, {2}}));
+}
+
+TEST_CASE("named TSS set operators fold variadic inputs",
+          "[feature:operator][series:tss][scalar:i64][transition:addition][transition:removal]") {
+    const auto union_sets = [](wp<TSS<i64>> lhs, wp<TSS<i64>> middle, wp<TSS<i64>> rhs) {
+        return operators::union_(lhs, middle, rhs).as<TSS<i64>>();
+    };
+    const auto packed_union = [](wp<TSS<i64>> lhs, wp<TSS<i64>> middle, wp<TSS<i64>> rhs) {
+        return operators::union_("values"_n = tsl(lhs, middle, rhs)).as<TSS<i64>>();
+    };
+    const auto intersect_sets = [](wp<TSS<i64>> lhs, wp<TSS<i64>> middle, wp<TSS<i64>> rhs) {
+        return operators::intersection("values"_n = tsl(lhs, middle, rhs)).as<TSS<i64>>();
+    };
+    const auto symmetric_sets = [](wp<TSS<i64>> lhs, wp<TSS<i64>> middle, wp<TSS<i64>> rhs) {
+        return operators::symmetric_difference("values"_n = tsl(lhs, middle, rhs)).as<TSS<i64>>();
+    };
+    const auto subtract_sets = [](wp<TSS<i64>> lhs, wp<TSS<i64>> rhs) {
+        return operators::difference("values"_n = tsl(lhs, rhs)).as<TSS<i64>>();
+    };
+    const auto optional_union = [](wp<TSS<i64>> lhs, wp<TSS<i64>> rhs) {
+        return operators::union_(opt(lhs), rhs).as<TSS<i64>>();
+    };
+
+    const auto lhs = hg::input<TSS<i64>>({{1, 2}});
+    const auto middle = hg::input<TSS<i64>>({{2, 3}});
+    const auto rhs = hg::input<TSS<i64>>({{3, 4}});
+    CHECK(hg::run_graph(union_sets, lhs, middle, rhs).equals({{1, 2, 3, 4}}));
+    CHECK(hg::run_graph(packed_union, lhs, middle, rhs).equals({{1, 2, 3, 4}}));
+    CHECK(hg::run_graph(intersect_sets, lhs, middle, rhs).equals({{}}));
+    CHECK(hg::run_graph(symmetric_sets, lhs, middle, rhs).equals({{1, 4}}));
+    CHECK(hg::run_graph(subtract_sets, lhs, middle).equals({{1}}));
+
+    const auto invalidating_union = [](wp<TSS<i64>> first, wp<TSS<i64>> second, wp<TSS<i64>> third) {
+        return operators::union_("values"_n = tsl(first, second, third)).as<TSS<i64>>();
+    };
+    CHECK(hg::run_graph(invalidating_union,
+                        hg::input<TSS<i64>>({{1}, literal::INVALID, {4}}),
+                        hg::input<TSS<i64>>({{2}, {2, 3}, {2}}),
+                        hg::input<TSS<i64>>({{3}, {3}, {3}}))
+              .equals({{1, 2, 3}, literal::INVALID, {2, 3, 4}}));
+    CHECK(hg::run_graph(optional_union, hg::input<TSS<i64>>({literal::INVALID, {1, 2}}),
+                        hg::input<TSS<i64>>({{1}, {2}}))
+              .equals({{1}, {2}}));
+
+    CHECK_THROWS_AS(hg::run_graph(
+                        [](wp<TSS<i64>> lhs, wp<TSS<i64>> middle, wp<TSS<i64>> rhs) {
+                            return operators::difference(lhs, middle, rhs);
+                        },
+                        {{1}}, {{2}}, {{3}}),
+                    WiringError);
+    CHECK_THROWS_AS(testing::test_wiring([] { (void)operators::union_("values"_n = tsl<TSS<i64>>()); }), WiringError);
 }
 
 TEST_CASE("TSS set operations handle same-cycle additions, removals, and key moves",

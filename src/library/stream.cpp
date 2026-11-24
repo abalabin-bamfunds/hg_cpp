@@ -309,6 +309,71 @@ struct stream_overloads {
 
     overload<filter_, filter_impl> filter_impl;
 
+    struct until_true_impl {
+        In<TS<bool>, dynamic_activity> condition;
+        Out<TS<bool>> output;
+
+        void evaluate() const {
+            const auto stop = condition.value();
+            output.set(stop);
+            if (stop) {
+                condition.make_passive();
+            }
+        }
+
+        void on_invalidation() const {
+            if (!output.valid() || !output.value()) {
+                output.invalidate();
+            }
+        }
+    };
+
+    overload<until_true, until_true_impl> until_true_impl;
+
+    struct freeze_impl {
+        In<TS<bool>, dynamic_activity> condition;
+        In<TS_T, dynamic_activity> value;
+        Out<OUT> output;
+        State<bool> frozen;
+
+        static const TimeSeriesType *resolve(OUT, const WiringArguments &arguments) {
+            const auto &condition_type = type_cast<TimeSeriesType>(arguments.resolved_type("condition"));
+            const auto &value_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
+            const auto limit = weakest(weakest(*condition_type.guarantee().value(), *value_type.guarantee().value()),
+                                       TimeSeriesGuarantee::final);
+            return &value_type.dereferenced_type().with_guarantee_limit(limit);
+        }
+
+        void evaluate() const {
+            if (*frozen) {
+                return;
+            }
+
+            if (condition.value()) {
+                output.copy(value);
+                *frozen = true;
+                condition.make_passive();
+                value.make_passive();
+                return;
+            }
+
+            if (!output.valid() || condition.became_valid()) {
+                output.copy(value);
+                return;
+            }
+
+            output.copy_tick(value);
+        }
+
+        void on_invalidation() const {
+            if (!*frozen) {
+                output.invalidate();
+            }
+        }
+    };
+
+    overload<freeze, freeze_impl> freeze_impl;
+
     struct take_impl {
         In<TS_T, optional, dynamic_activity> value;
         Scalar<i64> n;
@@ -512,21 +577,31 @@ struct stream_overloads {
 
     overload<step, step_impl> step_impl;
 
-    overload<slice_> slice_impl{graph(
-        {"value"_n, "start"_n, "stop"_n, "step"_n},
-        require = [](const WiringArguments &arguments) {
-            const auto start = scalar_cast<i64>(*arguments.scalar("start")).value();
-            const auto stop = scalar_cast<i64>(*arguments.scalar("stop")).value();
-            const auto step = scalar_cast<i64>(*arguments.scalar("step")).value();
-            return start < 0 || stop < start || step <= 0
-                       ? reject("slice requires 0 <= start <= stop and step > 0")
-                       : accept;
-        },
-        [](wp<TS_T> value, i64 start, i64 stop, i64 step) -> wp<OUT> {
+    template <typename BOUND> struct slice_graph {
+        wp<TS_T> value;
+        BOUND start;
+        BOUND stop;
+        i64 step;
+
+        wp<OUT> wire() const {
+            if (step <= 0) {
+                throw WiringError{"slice step must be positive"};
+            }
+            if (start < BOUND{} || stop < BOUND{}) {
+                throw WiringError{"slice bounds must be nonnegative"};
+            }
+            if (stop < start) {
+                throw WiringError{"slice stop must not be before start"};
+            }
+
             auto selected = operators::take(value, stop);
             selected = operators::drop(selected, start);
-            return wp<OUT>{operators::step(selected, step)};
-        })};
+            return operators::step(selected, step).template as<OUT>();
+        }
+    };
+
+    overload<slice_> slice_count{graph<slice_graph<i64>>()};
+    overload<slice_> slice_duration{graph<slice_graph<timedelta_t>>()};
 
     struct if_then_else_impl {
         In<TS<bool>> condition;
@@ -550,6 +625,34 @@ struct stream_overloads {
     };
 
     overload<if_then_else, if_then_else_impl> if_then_else_impl;
+
+    struct if_cmp_impl {
+        In<TS<i64>> cmp;
+        In<REF<LT_TS>, optional> lt;
+        In<REF<EQ_TS>, optional> eq;
+        In<REF<GT_TS>, optional> gt;
+        Out<REF<OUT>> output;
+
+        static const TimeSeriesType *resolve(OUT, const WiringArguments &arguments) {
+            const auto &less_type = type_cast<TimeSeriesType>(arguments.resolved_type("lt"));
+            const auto &equal_type = type_cast<TimeSeriesType>(arguments.resolved_type("eq"));
+            const auto &greater_type = type_cast<TimeSeriesType>(arguments.resolved_type("gt"));
+            const auto *common_type = less_type.target_type().common_type(equal_type.target_type());
+            return common_type == nullptr ? nullptr : common_type->common_type(greater_type.target_type());
+        }
+
+        void evaluate() const {
+            if (cmp.value() < operators::CmpResult::EQ) {
+                output.copy(lt);
+            } else if (cmp.value() == operators::CmpResult::EQ) {
+                output.copy(eq);
+            } else {
+                output.copy(gt);
+            }
+        }
+    };
+
+    overload<if_cmp, if_cmp_impl> if_cmp_impl;
 
     // Stateful operators.
     struct lag_one_impl {
@@ -634,18 +737,22 @@ struct stream_overloads {
             const auto count = scalar_cast<i64>(*arguments.scalar("n")).value();
             return count < 0 ? reject("n must be nonnegative") : accept;
         },
-        [](wp<TS<SCALAR>> value, i64 n) -> wp<TS<SCALAR>> {
+        [](wp<TS<SCALAR>> value, i64 n) -> wp<OUT> {
             if (n == 0) {
-                return value;
+                return value.template as<OUT>();
             }
             if (n == 1) {
                 static const auto lag_one = node<lag_one_impl>();
-                return lag_one(value);
+                return lag_one(value).template as<OUT>();
             }
 
             static const auto lag_buffered = node<lag_buffered_impl>();
-            return lag_buffered(value, n);
+            return lag_buffered(value, n).template as<OUT>();
         })};
+
+    overload<lag> lag_duration{graph([](wp<TS_T> value, timedelta_t n) -> wp<OUT> {
+        return operators::delay(value, n).template as<OUT>();
+    })};
 };
 
 } // namespace

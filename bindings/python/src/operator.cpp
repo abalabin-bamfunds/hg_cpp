@@ -328,8 +328,14 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "dedup", operators::dedup);
     export_operator(operators_module, "if_", operators::if_);
     export_operator(operators_module, "filter_", operators::filter_);
+    export_operator(operators_module, "until_true", operators::until_true);
+    export_operator(operators_module, "freeze", operators::freeze);
     export_operator(operators_module, "gate", operators::gate);
     export_operator(operators_module, "batch", operators::batch);
+    export_operator(operators_module, "union", operators::union_);
+    export_operator(operators_module, "intersection", operators::intersection);
+    export_operator(operators_module, "difference", operators::difference);
+    export_operator(operators_module, "symmetric_difference", operators::symmetric_difference);
     export_operator(operators_module, "merge", operators::merge);
     export_operator(operators_module, "race", operators::race);
     export_operator(operators_module, "route_by_index", operators::route_by_index);
@@ -339,7 +345,9 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "step", operators::step);
     export_operator(operators_module, "slice_", operators::slice_);
     export_operator(operators_module, "if_then_else", operators::if_then_else);
+    export_operator(operators_module, "if_cmp", operators::if_cmp);
     export_operator(operators_module, "lag", operators::lag);
+    export_operator(operators_module, "cmp_", operators::cmp_);
     export_operator(operators_module, "last_modified_time", operators::last_modified_time);
     export_operator(operators_module, "elapsed", operators::elapsed);
     export_operator(operators_module, "diff", operators::diff);
@@ -362,6 +370,7 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "mean", operators::mean);
     export_operator(operators_module, "all_", operators::all_);
     export_operator(operators_module, "any_", operators::any_);
+    export_operator(operators_module, "filter_by", operators::filter_by);
     export_operator(operators_module, "contains_", operators::contains_);
     export_operator(operators_module, "is_empty", operators::is_empty);
     export_operator(operators_module, "keys_", operators::keys_);

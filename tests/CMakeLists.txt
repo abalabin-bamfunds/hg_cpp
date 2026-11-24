@@ -95,6 +95,7 @@ add_executable(
     evaluation/time_series/feedback_test.cpp
     evaluation/time_series/feedback_patterns_test.cpp
     evaluation/time_series/feedback_alternatives_test.cpp
+    evaluation/time_series/feedback_collection_lifecycle_patterns_test.cpp
     evaluation/validity/input_activity_test.cpp
     evaluation/validity/invalidation_behavior_test.cpp
     evaluation/validity/optional_input_test.cpp
@@ -238,15 +239,20 @@ add_executable(
     library/collect_test.cpp
     library/conversion_test.cpp
     library/emit_test.cpp
+    library/emit_lifecycle_patterns_test.cpp
+    library/history_lifecycle_patterns_test.cpp
     library/operators_test.cpp
     library/scalar_collection_test.cpp
     library/buffering_test.cpp
+    library/buffering_lifecycle_patterns_test.cpp
     library/debounce_test.cpp
+    library/dictionary_transform_composition_patterns_test.cpp
     library/overload_registration_test.cpp
     library/merge_test.cpp
     library/reference_consumer_test.cpp
     library/reference_composition_patterns_test.cpp
     library/reduce_composition_patterns_test.cpp
+    library/reduce_nested_validity_patterns_test.cpp
     library/running_test.cpp
     library/stateful_test.cpp
     library/stream_test.cpp
@@ -258,14 +264,17 @@ add_executable(
     library/map_dict_test.cpp
     library/map_dict_composition_patterns_test.cpp
     library/map_projection_patterns_test.cpp
+    library/per_key_reset_patterns_test.cpp
     value/scalar/test_scalar_provider.cpp
     library/tick_selection_test.cpp
     library/timed_test.cpp
     library/temporal_test.cpp
     library/timed_lifecycle_patterns_test.cpp
     library/mapped_timed_sources_test.cpp
+    library/nested_sampling_patterns_test.cpp
     library/tsd_transform_test.cpp
     library/service_patterns_test.cpp
+    library/service_collection_patterns_test.cpp
     library/service_composition_test.cpp
     library/service_specialization_patterns_test.cpp
     library/service_structured_patterns_test.cpp)

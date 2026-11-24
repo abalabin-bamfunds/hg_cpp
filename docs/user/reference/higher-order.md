@@ -5,9 +5,9 @@ creates runtime graph instances. Each instance owns those resources. Use ordinar
 runtime boundary is not required. C++ graph arguments need a concrete output type. Use
 `.as<TS<T>>()` when a library expression returns an untyped connection.
 
-Python imports `map`, `mesh`, `switch_`, `reduce`, and `pass_through` from `hgraph`. C++ imports
+Python imports `map`, `filter_by`, `mesh`, `switch_`, `reduce`, and `pass_through` from `hgraph`. C++ imports
 `hg` and includes the corresponding `<hg/map.hpp>`, `<hg/mesh.hpp>`, `<hg/switch.hpp>`,
-or `<hg/reduce.hpp>` header.
+`<hg/reduce.hpp>`, or `<hg/library/operators.hpp>` header.
 
 ## map
 
@@ -33,6 +33,17 @@ result. Re-addition creates fresh state. Missing inputs for a key are invalid, s
 required node constraints can prevent branch calculations. A calculation graph returns a
 dictionary of result references. A sink graph returns no output; a source graph uses its
 selected keys to create outputs.
+
+## filter_by
+
+Use `filter_by(values, predicate, arguments...)` to keep entries in a TSD whose predicate graph
+returns true. It applies the predicate with `map`, selects true keys with `keys_where_true`, and
+returns the corresponding entries from `values`. Predicate arguments follow `map` rules, including
+named arguments and `pass_through`. The predicate graph must return `TS<bool>`.
+
+Python calls `hgraph.filter_by` or `hgraph.operators.filter_by`. C++ calls
+`hg::operators::filter_by`. C++ can register graph overloads for the operator. Python-authored
+overloads that require graph-valued parameters are not supported yet.
 
 ## switch_
 

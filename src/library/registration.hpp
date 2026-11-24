@@ -23,5 +23,6 @@ void register_collection_operators();
 void register_collection_reduction_operators();
 void register_tss_operators();
 void register_tsd_transform_operators();
+void register_filter_by_operator();
 
 } // namespace hg::operators::details

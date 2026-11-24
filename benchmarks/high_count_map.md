@@ -141,9 +141,8 @@ required measurements. An engine that cannot separate a timing phase records
 3. Run the smoke profile and its manifest validation before a comparison run.
 4. Run the `250k` profile for 10,000 measured cycles in a release build.
 5. Confirm the output checksum before accepting timing or memory results.
-6. Add the raw JSON result under
-   [`results/high_count_map`](results/high_count_map/README.md), keyed by the
-   engine source commit used to build the runtime.
+6. Retain the raw JSON result outside the source tree, keyed by the engine
+   source commit used to build the runtime.
 
 Do not simplify the graph, combine arithmetic nodes, exclude engine-created
 runtime objects from memory, or replace incremental evaluation with a batch
@@ -156,8 +155,6 @@ The adapters are [HG C++](high_count_map_benchmark.cpp),
 [current hgraph C++](hgraph_current_high_count_map/native.cpp),
 [current hgraph Python](hgraph_latest_high_count_map/run.py), and
 [hgraph 0.5 Python/C++ runtime](hgraph_05_high_count_map/high_count_map.py).
-The [historical 10,000-cycle comparison](results/high_count_map/clean_250k_10k_2026-10-17.md)
-records the measured configurations and their limits.
 
 ## Running HG
 
@@ -184,5 +181,5 @@ instrumentation comparison, not an engine-neutral workload metric.
 
 Use an available CPU instead of CPU 0 when required. Redirect standard output
 to a temporary file only after the process exits successfully. Add the source
-commit and environment metadata required by the results format before moving
-the file under `results/high_count_map`.
+commit and environment metadata required by the results format before retaining
+the file outside the source tree.

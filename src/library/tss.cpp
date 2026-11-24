@@ -9,11 +9,13 @@
 #include <hg/scalar/set/scalar.hpp>
 #include <hg/time_series/item_id.hpp>
 #include <hg/time_series/ref/ref_input.hpp>
+#include <hg/time_series/tsl/tsl.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/util/symbol.hpp>
 
 #include <algorithm>
 #include <cstddef>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -735,6 +737,34 @@ struct tsd_set_overloads {
         })};
 };
 
+struct named_set_overloads {
+    template <auto &BINARY_OPERATOR, std::size_t MAX_INPUTS = std::dynamic_extent> struct fold_graph {
+        wp<TSL<TS_T, SIZE>, "values"_n, var_args, optional> values;
+
+        wp<OUT> wire() const {
+            if (values.size() == 0) {
+                throw WiringError{"set operations require at least one input"};
+            }
+            if constexpr (MAX_INPUTS != std::dynamic_extent) {
+                if (values.size() > MAX_INPUTS) {
+                    throw WiringError{"difference accepts at most two inputs"};
+                }
+            }
+
+            auto result = values[0];
+            for (auto index = std::size_t{1}; index < values.size(); ++index) {
+                result = WiringArgument{BINARY_OPERATOR(result, values[index])};
+            }
+            return result.time_series().template as<OUT>();
+        }
+    };
+
+    overload<union_> union_impl{graph<fold_graph<operators::bit_or>>()};
+    overload<intersection> intersection_impl{graph<fold_graph<operators::bit_and>>()};
+    overload<difference> difference_impl{graph<fold_graph<operators::sub, 2>>()};
+    overload<symmetric_difference> symmetric_difference_impl{graph<fold_graph<operators::bit_xor>>()};
+};
+
 } // namespace
 
 void register_tss_operators() {
@@ -742,6 +772,7 @@ void register_tss_operators() {
     register_overloads<scalar_set_overloads>();
     register_overloads<scalar_dict_overloads>();
     register_overloads<tsd_set_overloads>();
+    register_overloads<named_set_overloads>();
 }
 
 } // namespace hg::operators::details

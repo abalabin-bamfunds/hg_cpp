@@ -49,6 +49,71 @@ def test_take_drop_duration_and_slice_are_available_to_python_graphs():
         None,
         None,
     ]
+    @hg.graph
+    def mixed_slice(value: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.slice_(value, 0, timedelta(microseconds=1))
+
+    with pytest.raises(ValueError, match="Cannot resolve operator slice_"):
+        hg.run_graph(mixed_slice, [1])
+
+
+def test_duration_lag_and_predicate_operators_are_available_to_python_graphs():
+    delay = timedelta(microseconds=2)
+
+    @hg.graph
+    def lag(value: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.lag(value, delay)
+
+    @hg.graph
+    def delayed(value: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.delay(value, delay)
+
+    assert hg.run_graph(lag, [10, 20, hg.INVALID, 30]) == hg.run_graph(delayed, [10, 20, hg.INVALID, 30])
+
+    @hg.graph
+    def until_true(condition: hg.TS[bool]) -> hg.TS[bool]:
+        return hg.operators.until_true(condition)
+
+    assert hg.run_graph(until_true, [False, False, True, False]) == [False, False, True, None]
+    assert hg.run_graph(until_true, [False, hg.INVALID, True, False]) == [False, None, True, None]
+
+
+def test_freeze_snapshots_the_terminating_tick_and_retains_it_after_source_invalidation():
+    @hg.graph
+    def frozen(condition: hg.TS[bool], value: hg.TS[int], signal: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.sample(signal, hg.operators.freeze(condition, value))
+
+    assert hg.run_graph(
+        frozen,
+        [False, hg.INVALID, False, True, False, False],
+        [10, 20, 30, 40, 50, hg.INVALID],
+        [0, 1, 2, 3, 4, 5],
+    ) == [10, None, 30, 40, 40, 40]
+
+
+def test_freeze_rebuilds_a_collection_after_condition_revalidation_and_dereferences_items():
+    @hg.graph
+    def frozen_sum(condition: hg.TS[bool], values: hg.TS[dict[int, int]], signal: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.sample(signal, hg.operators.sum_(hg.operators.freeze(condition, values)))
+
+    assert hg.run_graph(
+        frozen_sum,
+        [False, hg.INVALID, False, True, False, False],
+        [{1: 1}, {1: 2}, {1: 3, 2: 30}, {1: 4, 2: 40}, {1: 5, 2: 50}, hg.INVALID],
+        [0, 1, 2, 3, 4, 5],
+    ) == [1, None, 33, 44, 44, 44]
+
+    @hg.graph
+    def frozen_item(condition: hg.TS[bool], values: hg.TSD[int, hg.TS[int]], signal: hg.TS[int]) -> hg.TS[int]:
+        item = hg.operators.getitem(values, 1)
+        return hg.operators.sample(signal, hg.operators.freeze(condition, item))
+
+    assert hg.run_graph(
+        frozen_item,
+        [False, True, False, False],
+        [{1: 10}, {1: 20}, {1: 30}, {1: hg.REMOVE}],
+        [0, 1, 2, 3],
+    ) == [10, 20, 20, 20]
 
 
 def test_resample_is_available_to_python_graphs():
