@@ -28,6 +28,32 @@
       }
     },
     {
+      "name": "release-lto",
+      "displayName": "Release with LTO",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release-lto",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "HG_BUILD_BENCHMARKS": "ON",
+        "HG_ENABLE_LTO": "ON"
+      }
+    },
+    {
+      "name": "release-pgo",
+      "displayName": "Release with LTO and PGO",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release-pgo",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "HG_BUILD_BENCHMARKS": "ON",
+        "HG_ENABLE_LTO": "ON",
+        "HG_PGO_MODE": "GENERATE",
+        "HG_PGO_PROFILE_DIR": "${sourceDir}/build/release-pgo/pgo-data"
+      }
+    },
+    {
       "name": "benchmark",
       "displayName": "Benchmarks",
       "generator": "Ninja",
@@ -47,6 +73,14 @@
     {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "release-lto",
+      "configurePreset": "release-lto"
+    },
+    {
+      "name": "release-pgo",
+      "configurePreset": "release-pgo"
     },
     {
       "name": "benchmark",

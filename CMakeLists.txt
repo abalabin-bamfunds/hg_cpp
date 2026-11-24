@@ -50,6 +50,14 @@ endif()
 option(HG_BUILD_PYTHON "Build the Python extension module" OFF)
 option(HG_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 option(HG_BUILD_WEB "Build the HTTP extension" OFF)
+option(HG_ENABLE_LTO "Enable interprocedural optimization" OFF)
+option(HG_ENABLE_NATIVE_OPTIMIZATIONS "Tune for the build host CPU" OFF)
+
+set(HG_PGO_MODE "OFF" CACHE STRING "PGO mode: OFF, GENERATE, or USE")
+set_property(CACHE HG_PGO_MODE PROPERTY STRINGS OFF GENERATE USE)
+set(HG_PGO_PROFILE_DIR "${PROJECT_BINARY_DIR}/pgo-data" CACHE PATH "GCC PGO profile directory")
+
+include(cmake/BuildOptimizations.cmake)
 
 set(QUILL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(QUILL_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
