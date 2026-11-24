@@ -10,6 +10,7 @@
 #include <hg/graph/wiring_arguments.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_error.hpp>
+#include <hg/scalar/inference.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
@@ -394,6 +395,11 @@ bool append_argument_key(std::vector<ArgumentKey> &result,
         }
     }
     result.push_back({.type = &argument.type(),
+                      .concrete_scalar_type =
+                          argument.is_scalar() && argument.present() &&
+                                  ScalarInferenceDispatch::instance().has_source(argument.scalar_runtime_type())
+                              ? &argument.concrete_type()
+                              : nullptr,
                       .present = argument.present(),
                       .name = argument.name(),
                       .requires_optional = argument.requires_optional(),
@@ -669,7 +675,7 @@ auto OperatorWiringDefinition::analyze_overloads(
             try {
                 temporary_records.clear();
                 normalized = details::probe_wiring_arguments(signature, arguments, temporary_records, &prototype,
-                                                              candidate_seed_type_map);
+                                                              candidate_seed_type_map, &scalar_reads.cacheable);
             } catch (const std::exception &error) {
                 failures.push_back(failure(*implementation, WiringFailureStage::argument_count, error.what()));
                 continue;

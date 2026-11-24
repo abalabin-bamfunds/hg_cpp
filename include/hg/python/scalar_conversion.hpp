@@ -12,6 +12,7 @@
 #include <hg/type/scalar_type.hpp>
 #include <hg/util/symbol.hpp>
 
+#include <ddv/visitable.h>
 #include <nanobind/nanobind.h>
 
 #include <cstdint>
@@ -42,6 +43,67 @@ using ScalarToPythonView = nanobind::object (*)(Scalar<>, const PythonScalarConv
                                                 const std::shared_ptr<CallbackLifetime> &, std::uint64_t);
 using PythonToScalar = ScalarValue<> (*)(const ScalarType &, nanobind::handle, allocator &,
                                          const PythonScalarConversions &);
+
+struct PythonCollectionSource;
+struct PythonSequenceSource;
+struct PythonHomogeneousSequenceSource;
+struct PythonSetSource;
+struct PythonDictionarySource;
+
+using PythonCollectionSourceVisitor =
+    ddv::mux<PythonCollectionSource, PythonSequenceSource, PythonHomogeneousSequenceSource, PythonSetSource,
+             PythonDictionarySource>;
+
+struct PythonCollectionSource : ddv::visitable<PythonCollectionSource, PythonCollectionSourceVisitor> {
+    VISITOR_SUPPORT()
+
+    explicit PythonCollectionSource(const ScalarType &python_type) noexcept : python_type{&python_type} {}
+    virtual ~PythonCollectionSource() = default;
+
+    const ScalarType *python_type{};
+};
+
+struct PythonSequenceSource final : PythonCollectionSource {
+    VISITOR_SUPPORT()
+
+    PythonSequenceSource(const ScalarType &python_type, std::vector<const ScalarType *> items)
+        : PythonCollectionSource{python_type}, items{std::move(items)} {}
+
+    std::vector<const ScalarType *> items;
+};
+
+struct PythonHomogeneousSequenceSource final : PythonCollectionSource {
+    VISITOR_SUPPORT()
+
+    // item_type is the shared source type of the first 16 items in a longer tuple or list.
+    PythonHomogeneousSequenceSource(const ScalarType &python_type, const ScalarType &item_type)
+        : PythonCollectionSource{python_type}, item_type{&item_type} {}
+
+    const ScalarType *item_type{};
+};
+
+struct PythonSetSource final : PythonCollectionSource {
+    VISITOR_SUPPORT()
+
+    PythonSetSource(const ScalarType &python_type, std::vector<const ScalarType *> items)
+        : PythonCollectionSource{python_type}, items{std::move(items)} {}
+
+    std::vector<const ScalarType *> items;
+};
+
+struct PythonDictionarySource final : PythonCollectionSource {
+    using entry_type = std::pair<const ScalarType *, const ScalarType *>;
+
+    VISITOR_SUPPORT()
+
+    PythonDictionarySource(const ScalarType &python_type, std::vector<entry_type> entries)
+        : PythonCollectionSource{python_type}, entries{std::move(entries)} {}
+
+    std::vector<entry_type> entries;
+};
+
+// Returns the structural source descriptor attached to a wiring-only Python type, if present.
+HG_PYTHON_API const PythonCollectionSource *python_collection_source(const ScalarType &type) noexcept;
 
 struct PythonScalarOperations {
     PythonToScalar from_python{};
@@ -106,6 +168,8 @@ class HG_PYTHON_API PythonScalarConversions {
     bool has_explicit_python_type(nanobind::handle python_type) const;
     [[nodiscard]] ScalarValue<> from_python(nanobind::handle value, allocator &memory) const;
     [[nodiscard]] ScalarValue<> from_python(const ScalarType &type, nanobind::handle value, allocator &memory) const;
+    // Returns the wiring-time source type for a Python value. Requires the GIL.
+    const ScalarType &concrete_source_type(nanobind::handle value) const;
     bool can_from_python(const ScalarType &type) const noexcept;
     // Returns a built-in or descriptor-class handler for this type, if one is registered.
     PythonToScalar from_python_handler(const ScalarType &type) const noexcept;

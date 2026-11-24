@@ -12,6 +12,7 @@
 #include <hg/operators.hpp>
 #include <hg/scalar/runtime_type.hpp>
 #include <hg/scalar/literal.hpp>
+#include <hg/scalar/inference.hpp>
 #include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
@@ -22,6 +23,7 @@
 #include <hg/type/type_variable.hpp>
 
 #include <algorithm>
+#include <vector>
 
 namespace hg::details {
 
@@ -483,7 +485,8 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
 
 NormalizedWiringArguments normalize_prepared(const Signature &signature, PreparedWiringArguments prepared_arguments,
                                              allocator *memory, WiringRecordOverlay *temporary_records,
-                                             const TypeMap *seed_type_map) {
+                                             const TypeMap *seed_type_map,
+                                             bool *scalar_inference_cacheable = nullptr) {
     const auto add_record = [&](std::unique_ptr<WiringRecord> record) {
         if (memory == nullptr && temporary_records != nullptr) {
             return temporary_records->add(std::move(record));
@@ -498,7 +501,26 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
 
     const auto fixed_count = signature.first_variadic_parameter().value_or(signature.parameter_count());
     auto literal_type_map = seed_type_map == nullptr ? TypeMap{} : seed_type_map->copy();
-    if (std::ranges::any_of(prepared_arguments.arguments, &WiringArgument::is_literal)) {
+    const auto has_scalar_inference = [](const WiringArgument &argument) {
+        if (!argument.is_scalar() || !argument.present()) {
+            return false;
+        }
+        return ScalarInferenceDispatch::instance().has_source(argument.scalar_runtime_type());
+    };
+    const auto has_scalar_inference_arguments = std::ranges::any_of(
+        std::span<const WiringArgument>{prepared_arguments.arguments}.first(fixed_count), has_scalar_inference);
+    struct ScalarInferenceResult {
+        const ScalarType *target{};
+        const ScalarInferenceOperations *operations{};
+    };
+    auto scalar_inference_results = std::vector<ScalarInferenceResult>{};
+    auto directly_matched_arguments = std::vector<unsigned char>{};
+    if (has_scalar_inference_arguments) {
+        scalar_inference_results.resize(fixed_count);
+        directly_matched_arguments.resize(fixed_count);
+    }
+    if (has_scalar_inference_arguments ||
+        std::ranges::any_of(prepared_arguments.arguments, &WiringArgument::is_literal)) {
         for (auto index = std::size_t{}; index < fixed_count; ++index) {
             const auto &argument = prepared_arguments.arguments[index];
             if (argument.is_literal() || !argument.present()) {
@@ -524,6 +546,77 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
 
             if (matched) {
                 literal_type_map = std::move(candidate_type_map);
+                if (has_scalar_inference(argument)) {
+                    directly_matched_arguments[index] = 1;
+                }
+            }
+        }
+
+        if (has_scalar_inference_arguments) {
+            for (auto index = std::size_t{}; index < fixed_count; ++index) {
+                const auto &argument = prepared_arguments.arguments[index];
+                if (!argument.is_scalar() || !argument.present() || directly_matched_arguments[index] != 0) {
+                    continue;
+                }
+                if (!has_scalar_inference(argument)) {
+                    continue;
+                }
+
+                auto targets = std::vector<const ScalarType *>{};
+                ScalarInferenceDispatch::append_scalar_destinations(*signature.parameter(index).type,
+                                                                    literal_type_map, targets);
+
+                auto matched = std::optional<TypeMap>{};
+                auto matched_shape = static_cast<const ScalarType *>(nullptr);
+                auto selected_target = static_cast<const ScalarType *>(nullptr);
+                auto selected_operations = static_cast<const ScalarInferenceOperations *>(nullptr);
+                for (const auto *target : targets) {
+                    const auto *operations = ScalarInferenceDispatch::instance().find(
+                        argument.scalar_runtime_type(), *target);
+                    if (operations == nullptr) {
+                        continue;
+                    }
+
+                    auto inferred_type_map = literal_type_map.copy();
+                    auto inferred = operations->infer_type == nullptr
+                                        ? std::optional<bool>{}
+                                        : operations->infer_type(argument.concrete_type(), *target, inferred_type_map);
+                    if (!inferred) {
+                        if (scalar_inference_cacheable != nullptr) {
+                            *scalar_inference_cacheable = false;
+                        }
+                        inferred_type_map = literal_type_map.copy();
+                        inferred = operations->infer(argument.scalar(), *target, inferred_type_map);
+                    }
+                    if (!*inferred) {
+                        continue;
+                    }
+
+                    auto *resolved_target = target;
+                    try {
+                        resolved_target = type_cast<ScalarType>(&target->resolve(inferred_type_map));
+                    } catch (const TypeResolutionError &) {
+                    }
+
+                    if (matched_shape != nullptr && matched_shape != resolved_target) {
+                        throw WiringError{"a scalar argument matches more than one destination type"};
+                    }
+                    selected_target = target;
+                    selected_operations = operations;
+                    matched_shape = resolved_target;
+                    if (matched) {
+                        if (!matched->apply_compatible(std::move(inferred_type_map))) {
+                            throw WiringError{"a scalar argument matches conflicting type mappings"};
+                        }
+                    } else {
+                        matched.emplace(std::move(inferred_type_map));
+                    }
+                }
+
+                if (matched) {
+                    literal_type_map.apply(std::move(*matched));
+                    scalar_inference_results[index] = {selected_target, selected_operations};
+                }
             }
         }
     }
@@ -558,6 +651,31 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
             }
             argument = WiringArgument::from_time_series(add_record(std::move(record)), argument.annotations());
             continue;
+        }
+
+        if (has_scalar_inference_arguments) {
+            const auto [target, operations] = scalar_inference_results[index];
+            if (target != nullptr && operations != nullptr) {
+                const auto *resolved_target = type_cast<ScalarType>(&target->resolve(literal_type_map));
+                if (resolved_target == nullptr) {
+                    throw WiringError{"a contextual scalar conversion requires a resolved destination type"};
+                }
+                auto value = [&] {
+                    try {
+                        if (memory != nullptr) {
+                            return operations->convert(argument.scalar(), *resolved_target, *memory);
+                        }
+                        auto temporary_memory = allocator{};
+                        return operations->convert(argument.scalar(), *resolved_target, temporary_memory);
+                    } catch (...) {
+                        if (scalar_inference_cacheable != nullptr) {
+                            *scalar_inference_cacheable = false;
+                        }
+                        throw;
+                    }
+                }();
+                argument.replace_scalar(std::move(value));
+            }
         }
 
         if (!argument.is_scalar() || !argument.present()) {
@@ -807,9 +925,10 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
 
 NormalizedWiringArguments normalize(const Signature &signature, std::span<const WiringArgument> arguments,
                                     bool import_contexts, allocator *memory, WiringRecordOverlay *temporary_records,
-                                    const Signature *parameter_aliases, const TypeMap *seed_type_map) {
+                                    const Signature *parameter_aliases, const TypeMap *seed_type_map,
+                                    bool *scalar_inference_cacheable = nullptr) {
     return normalize_prepared(signature, prepare_arguments(signature, arguments, import_contexts, parameter_aliases),
-                              memory, temporary_records, seed_type_map);
+                              memory, temporary_records, seed_type_map, scalar_inference_cacheable);
 }
 
 } // namespace
@@ -851,8 +970,10 @@ NormalizedWiringArguments normalize_wiring_arguments(const Signature &signature,
 NormalizedWiringArguments probe_wiring_arguments(const Signature &signature, std::span<const WiringArgument> arguments,
                                                  WiringRecordOverlay &records,
                                                  const Signature *parameter_aliases,
-                                                 const TypeMap *seed_type_map) {
-    return normalize(signature, arguments, false, nullptr, &records, parameter_aliases, seed_type_map);
+                                                 const TypeMap *seed_type_map,
+                                                 bool *scalar_inference_cacheable) {
+    return normalize(signature, arguments, false, nullptr, &records, parameter_aliases, seed_type_map,
+                     scalar_inference_cacheable);
 }
 
 } // namespace hg::details

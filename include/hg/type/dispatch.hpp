@@ -6,6 +6,7 @@
 #include <concepts>
 #include <functional>
 #include <typeindex>
+#include <typeinfo>
 #include <utility>
 
 namespace hg {
@@ -48,8 +49,14 @@ template <typename SemanticType, typename RuntimeType, typename Operations> clas
         requires (std::derived_from<DescriptorClass, SemanticType> ||
                   std::derived_from<DescriptorClass, RuntimeType>) && std::constructible_from<Operations, Source>
     [[nodiscard]] bool add(Source &&operations) {
+        return add(typeid(DescriptorClass), std::forward<Source>(operations));
+    }
+
+    template <typename Source>
+        requires std::constructible_from<Operations, Source>
+    [[nodiscard]] bool add(const std::type_info &descriptor_class, Source &&operations) {
         return class_operations_
-            .try_emplace(std::type_index{typeid(DescriptorClass)}, memory_.memory_resource(),
+            .try_emplace(std::type_index{descriptor_class}, memory_.memory_resource(),
                          std::forward<Source>(operations))
             .second;
     }

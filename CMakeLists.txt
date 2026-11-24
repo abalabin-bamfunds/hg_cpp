@@ -161,6 +161,7 @@ set(hg_sources
     src/scalar/format.cpp
     src/scalar/portable_buffer_codec.cpp
     src/scalar/literal_operations.cpp
+    src/scalar/inference.cpp
     src/scalar/literal_sentinel.cpp
     src/scalar/allocation_pool.cpp
     src/scalar/bundle/runtime_type.cpp

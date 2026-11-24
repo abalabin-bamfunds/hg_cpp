@@ -23,6 +23,7 @@ struct OperatorScalarRead {
 
 struct OperatorArgumentKey {
     const Type *type{};
+    const ScalarType *concrete_scalar_type{};
     std::optional<GraphArgumentStructures> graph_structures;
     bool present;
     std::optional<util::symbol> name;
@@ -34,7 +35,8 @@ struct OperatorArgumentKey {
     std::size_t source_group{static_cast<std::size_t>(-1)};
 
     bool operator==(const OperatorArgumentKey &other) const {
-        if (type != other.type || present != other.present || name != other.name ||
+        if (type != other.type || concrete_scalar_type != other.concrete_scalar_type || present != other.present ||
+            name != other.name ||
             requires_optional != other.requires_optional || requires_valid_items != other.requires_valid_items ||
             variadic_capture_mode != other.variadic_capture_mode ||
             static_cast<bool>(graph_structures) != static_cast<bool>(other.graph_structures) ||

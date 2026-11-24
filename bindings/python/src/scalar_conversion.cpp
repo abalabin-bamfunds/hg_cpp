@@ -28,11 +28,14 @@
 #include <hg/scalar/tuple/runtime_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/scalar/inference.hpp>
 #include <hg/runtime_type_registry.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/type_of.hpp>
 #include <hg/type/time_series_type.hpp>
+#include <hg/type/time_series_value_type.hpp>
+#include <hg/type/type_variable.hpp>
 #include <hg/util/hash_dictionary.hpp>
 #include <hg/util/scope_exit.hpp>
 
@@ -61,6 +64,7 @@ using details::SharedStorageFinalReleaseHook;
 using details::SharedStorageView;
 using PythonDirectScalarConstructor = void (*)(nanobind::handle, const ScalarRuntimeType &, void *, allocator &,
                                                const PythonScalarConversions &);
+constexpr auto python_sequence_inference_sample_size = std::size_t{16};
 
 ScalarValue<> from_python_enum_value(nanobind::handle value, allocator &memory,
                                      const PythonScalarConversions &conversions);
@@ -93,11 +97,13 @@ class PythonObjectScalarType final : public ScalarType {
     PythonObjectScalarType(std::vector<const ScalarType *> bases, bool hashable, util::symbol qualified_name,
                            const PythonObjectScalarType *generic_origin = nullptr,
                            std::vector<const Type *> template_arguments = {},
-                           std::vector<std::vector<const Type *>> template_argument_constraints = {})
+                           std::vector<std::vector<const Type *>> template_argument_constraints = {},
+                           std::unique_ptr<PythonCollectionSource> source_shape = {})
         : bases_{std::move(bases)}, hashable_{hashable}, qualified_name_{qualified_name},
           generic_origin_{generic_origin},
           template_arguments_{std::move(template_arguments)},
-          template_argument_constraints_{std::move(template_argument_constraints)} {}
+          template_argument_constraints_{std::move(template_argument_constraints)},
+          source_shape_{std::move(source_shape)} {}
 
     bool is_resolved() const noexcept override {
         return std::ranges::all_of(template_arguments_, [](const auto *argument) { return argument->is_resolved(); });
@@ -153,6 +159,7 @@ class PythonObjectScalarType final : public ScalarType {
     std::span<const std::vector<const Type *>> template_argument_constraints() const noexcept {
         return template_argument_constraints_;
     }
+    const PythonCollectionSource *source_shape() const noexcept { return source_shape_.get(); }
     std::span<const ScalarType *const> bases() const noexcept { return bases_; }
     const Schema *dataclass_schema() const noexcept { return dataclass_schema_; }
     void set_dataclass_schema(const Schema &schema) const {
@@ -226,6 +233,7 @@ class PythonObjectScalarType final : public ScalarType {
     const PythonObjectScalarType *generic_origin_;
     std::vector<const Type *> template_arguments_;
     std::vector<std::vector<const Type *>> template_argument_constraints_;
+    std::unique_ptr<PythonCollectionSource> source_shape_;
     mutable const Schema *dataclass_schema_{};
 };
 
@@ -417,6 +425,496 @@ class PythonObjectScalarRuntimeType final : public ScalarRuntimeType {
 
     const PythonObjectScalarType &object_type_;
 };
+
+struct PythonCollectionSourceKey {
+    const ScalarType *python_type;
+    std::vector<const ScalarType *> items;
+    std::vector<std::pair<const ScalarType *, const ScalarType *>> dictionary_entries;
+    const ScalarType *homogeneous_item_type{};
+
+    bool operator==(const PythonCollectionSourceKey &) const noexcept = default;
+};
+
+struct PythonCollectionSourceKeyHash {
+    std::size_t operator()(const PythonCollectionSourceKey &key) const noexcept {
+        const auto combine = [](std::size_t seed, std::size_t value) {
+            return seed ^ (value + std::size_t{0x9e3779b9} + (seed << 6) + (seed >> 2));
+        };
+        auto result = std::hash<const ScalarType *>{}(key.python_type);
+        for (const auto *item : key.items) {
+            result = combine(result, std::hash<const ScalarType *>{}(item));
+        }
+        for (const auto &[key_type, value_type] : key.dictionary_entries) {
+            result = combine(result, std::hash<const ScalarType *>{}(key_type));
+            result = combine(result, std::hash<const ScalarType *>{}(value_type));
+        }
+        result = combine(result, std::hash<const ScalarType *>{}(key.homogeneous_item_type));
+        return result;
+    }
+};
+
+struct PythonCollectionInference {
+    static const ScalarInferenceOperations &operations() noexcept;
+    static void register_for_python_type(const ScalarRuntimeType &runtime_type, PyObject *python_type);
+
+    static bool infer_value(nanobind::handle value, const Type &expected, TypeMap &type_map,
+                            const PythonScalarConversions &conversions);
+    static std::optional<bool> infer_source_type(const ScalarType &source_descriptor,
+                                                 const PythonCollectionSource &source, const Type &expected,
+                                                 TypeMap &type_map);
+    static std::optional<bool> infer_scalar_source_type(const ScalarType &source_descriptor,
+                                                        const ScalarType &python_type, const Type &expected,
+                                                        TypeMap &type_map);
+    static std::optional<bool> infer_type(const ScalarType &source, const ScalarType &target, TypeMap &type_map);
+    static bool infer(Scalar<> source, const ScalarType &target, TypeMap &type_map);
+    static ScalarValue<> convert(Scalar<> source, const ScalarType &target, allocator &memory);
+};
+
+bool PythonCollectionInference::infer_value(nanobind::handle value, const Type &expected, TypeMap &type_map,
+                                            const PythonScalarConversions &conversions) {
+    if (const auto *list = type_cast<ListScalarType>(&expected)) {
+        if (PyTuple_Check(value.ptr()) == 0 && PyList_Check(value.ptr()) == 0) {
+            return false;
+        }
+        auto candidate_type_map = type_map.overlay();
+        const auto size = PySequence_Size(value.ptr());
+        if (size < 0) {
+            nanobind::raise_python_error();
+        }
+        const auto sample_size = std::min(size, static_cast<Py_ssize_t>(python_sequence_inference_sample_size));
+        for (auto index = Py_ssize_t{}; index < sample_size; ++index) {
+            auto item = nanobind::steal<nanobind::object>(PySequence_GetItem(value.ptr(), index));
+            if (!item) {
+                nanobind::raise_python_error();
+            }
+            if (!infer_value(item, list->item_type(), candidate_type_map, conversions)) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(candidate_type_map));
+        return true;
+    }
+
+    if (const auto *set = type_cast<SetScalarType>(&expected)) {
+        if (PySet_Check(value.ptr()) == 0 && PyFrozenSet_Check(value.ptr()) == 0) {
+            return false;
+        }
+        auto candidate_type_map = type_map.overlay();
+        for (const auto item : nanobind::borrow<nanobind::iterable>(value)) {
+            if (!infer_value(item, set->item_type(), candidate_type_map, conversions)) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(candidate_type_map));
+        return true;
+    }
+
+    if (const auto *dictionary = type_cast<DictScalarType>(&expected)) {
+        if (PyMapping_Check(value.ptr()) == 0) {
+            return false;
+        }
+        auto candidate_type_map = type_map.overlay();
+        auto items = nanobind::steal<nanobind::object>(PyMapping_Items(value.ptr()));
+        if (!items) {
+            if (PyErr_ExceptionMatches(PyExc_AttributeError) != 0) {
+                PyErr_Clear();
+                return false;
+            }
+            nanobind::raise_python_error();
+        }
+        for (const auto item : nanobind::borrow<nanobind::iterable>(items)) {
+            const auto pair = nanobind::cast<nanobind::tuple>(item);
+            if (!infer_value(pair[0], dictionary->key_type(), candidate_type_map, conversions) ||
+                !infer_value(pair[1], dictionary->mapped_type(), candidate_type_map, conversions)) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(candidate_type_map));
+        return true;
+    }
+
+    if (const auto *tuple = type_cast<TupleScalarType>(&expected)) {
+        if (PyTuple_Check(value.ptr()) == 0 && PyList_Check(value.ptr()) == 0) {
+            return false;
+        }
+        const auto size = PySequence_Size(value.ptr());
+        if (size < 0) {
+            nanobind::raise_python_error();
+        }
+        if (static_cast<std::size_t>(size) != tuple->size()) {
+            return false;
+        }
+        auto candidate_type_map = type_map.overlay();
+        for (auto index = std::size_t{}; index < tuple->size(); ++index) {
+            auto item = nanobind::steal<nanobind::object>(PySequence_GetItem(value.ptr(), static_cast<Py_ssize_t>(index)));
+            if (!item) {
+                nanobind::raise_python_error();
+            }
+            if (!infer_value(item, tuple->item_type(index), candidate_type_map, conversions)) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(candidate_type_map));
+        return true;
+    }
+
+    const auto &actual_type = conversions.type_from_python(value.type());
+    auto direct_type_map = type_map.overlay();
+    if (expected.match(actual_type, direct_type_map)) {
+        type_map.apply(std::move(direct_type_map));
+        return true;
+    }
+
+    auto targets = std::vector<const ScalarType *>{};
+    ScalarInferenceDispatch::append_scalar_destinations(expected, type_map, targets);
+    if (targets.empty()) {
+        return false;
+    }
+
+    const auto &source_runtime_type = resolve_default_scalar_runtime_type(actual_type);
+    auto source_value = std::optional<ScalarValue<>>{};
+    auto matched = std::optional<TypeMap>{};
+    auto matched_shape = static_cast<const ScalarType *>(nullptr);
+    for (const auto *target : targets) {
+        auto candidate_type_map = type_map.overlay();
+        const auto *operations = ScalarInferenceDispatch::instance().find(source_runtime_type, *target);
+        if (operations != nullptr) {
+            if (!source_value) {
+                auto source_memory = allocator{};
+                source_value.emplace(conversions.from_python(value, source_memory));
+            }
+            if (!operations->infer(source_value->view(), *target, candidate_type_map)) {
+                continue;
+            }
+        } else {
+            if (dynamic_cast<const Variable *>(&expected) != nullptr) {
+                continue;
+            }
+
+            auto *resolved_target = target;
+            try {
+                resolved_target = type_cast<ScalarType>(&target->resolve(candidate_type_map));
+            } catch (const TypeResolutionError &) {
+                continue;
+            }
+
+            if (resolved_target == nullptr) {
+                continue;
+            }
+            auto temporary_memory = allocator{};
+            try {
+                auto converted = conversions.from_python(*resolved_target, value, temporary_memory);
+                (void)converted;
+            } catch (const nanobind::python_error &) {
+                PyErr_Clear();
+                continue;
+            } catch (const std::invalid_argument &) {
+                continue;
+            } catch (const std::out_of_range &) {
+                continue;
+            }
+        }
+
+        auto *resolved_target = target;
+        try {
+            resolved_target = type_cast<ScalarType>(&target->resolve(candidate_type_map));
+        } catch (const TypeResolutionError &) {
+        }
+        if (resolved_target == nullptr || !resolved_target->is_resolved() ||
+            !expected.match(*resolved_target, candidate_type_map)) {
+            continue;
+        }
+
+        if (matched_shape != nullptr && matched_shape != resolved_target) {
+            throw WiringError{"a Python collection item matches more than one destination type"};
+        }
+        matched_shape = resolved_target;
+        if (matched) {
+            if (!matched->apply_compatible(std::move(candidate_type_map))) {
+                throw WiringError{"a Python collection item matches conflicting type mappings"};
+            }
+        } else {
+            matched.emplace(std::move(candidate_type_map));
+        }
+    }
+
+    if (!matched) {
+        return false;
+    }
+    type_map.apply(std::move(*matched));
+    return true;
+}
+
+std::optional<bool> PythonCollectionInference::infer_source_type(const ScalarType &source_descriptor,
+                                                                 const PythonCollectionSource &source,
+                                                                 const Type &expected, TypeMap &type_map) {
+    auto direct_type_map = type_map.overlay();
+    if (expected.match(*source.python_type, direct_type_map)) {
+        type_map.apply(std::move(direct_type_map));
+        return true;
+    }
+
+    const auto infer_child = [&](const ScalarType &child_type, const Type &child_expected,
+                                 TypeMap &candidate_type_map) {
+        if (const auto *child_source = python_collection_source(child_type)) {
+            return infer_source_type(child_type, *child_source, child_expected, candidate_type_map);
+        }
+        if (typeid(child_type) == typeid(PythonObjectScalarType) &&
+            (type_cast<ListScalarType>(&child_expected) != nullptr ||
+             type_cast<SetScalarType>(&child_expected) != nullptr ||
+             type_cast<DictScalarType>(&child_expected) != nullptr ||
+             type_cast<TupleScalarType>(&child_expected) != nullptr)) {
+            return std::optional<bool>{};
+        }
+        return infer_scalar_source_type(child_type, child_type, child_expected, candidate_type_map);
+    };
+
+    const auto infer_items = [&](const auto &items, const Type &item_type) -> std::optional<bool> {
+        auto candidate_type_map = type_map.overlay();
+        for (const auto *source_item_type : items) {
+            const auto inferred = infer_child(*source_item_type, item_type, candidate_type_map);
+            if (!inferred) {
+                return std::nullopt;
+            }
+            if (!*inferred) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(candidate_type_map));
+        return true;
+    };
+
+    const auto infer_tuple = [&](const PythonSequenceSource &sequence,
+                                 const TupleScalarType &tuple) -> std::optional<bool> {
+        if (sequence.items.size() != tuple.size()) {
+            return false;
+        }
+        auto candidate_type_map = type_map.overlay();
+        for (auto index = std::size_t{}; index < tuple.size(); ++index) {
+            const auto inferred = infer_child(*sequence.items[index], tuple.item_type(index), candidate_type_map);
+            if (!inferred) {
+                return std::optional<bool>{};
+            }
+            if (!*inferred) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(candidate_type_map));
+        return true;
+    };
+
+    const auto infer_dictionary = [&](const PythonDictionarySource &dictionary,
+                                      const DictScalarType &expected_dictionary) -> std::optional<bool> {
+        auto candidate_type_map = type_map.overlay();
+        for (const auto &[key_type, value_type] : dictionary.entries) {
+            const auto key_inferred = infer_child(*key_type, expected_dictionary.key_type(), candidate_type_map);
+            if (!key_inferred) {
+                return std::nullopt;
+            }
+            if (!*key_inferred) {
+                return false;
+            }
+            const auto value_inferred =
+                infer_child(*value_type, expected_dictionary.mapped_type(), candidate_type_map);
+            if (!value_inferred) {
+                return std::nullopt;
+            }
+            if (!*value_inferred) {
+                return false;
+            }
+        }
+        type_map.apply(std::move(candidate_type_map));
+        return true;
+    };
+
+    return source.visit(
+        [&](const PythonSequenceSource *sequence) -> std::optional<bool> {
+            if (const auto *list = type_cast<ListScalarType>(&expected)) {
+                return infer_items(sequence->items, list->item_type());
+            }
+            if (const auto *tuple = type_cast<TupleScalarType>(&expected)) {
+                return infer_tuple(*sequence, *tuple);
+            }
+            if (type_cast<SetScalarType>(&expected) != nullptr || type_cast<DictScalarType>(&expected) != nullptr) {
+                return false;
+            }
+            return infer_scalar_source_type(source_descriptor, *source.python_type, expected, type_map);
+        },
+        [](const PythonHomogeneousSequenceSource *) -> std::optional<bool> { return std::nullopt; },
+        [&](const PythonSetSource *set) -> std::optional<bool> {
+            if (const auto *expected_set = type_cast<SetScalarType>(&expected)) {
+                return infer_items(set->items, expected_set->item_type());
+            }
+            if (type_cast<ListScalarType>(&expected) != nullptr || type_cast<TupleScalarType>(&expected) != nullptr ||
+                type_cast<DictScalarType>(&expected) != nullptr) {
+                return false;
+            }
+            return infer_scalar_source_type(source_descriptor, *source.python_type, expected, type_map);
+        },
+        [&](const PythonDictionarySource *dictionary) -> std::optional<bool> {
+            if (const auto *expected_dictionary = type_cast<DictScalarType>(&expected)) {
+                return infer_dictionary(*dictionary, *expected_dictionary);
+            }
+            if (type_cast<ListScalarType>(&expected) != nullptr || type_cast<SetScalarType>(&expected) != nullptr ||
+                type_cast<TupleScalarType>(&expected) != nullptr) {
+                return false;
+            }
+            return infer_scalar_source_type(source_descriptor, *source.python_type, expected, type_map);
+        },
+        [](const PythonCollectionSource *) -> std::optional<bool> { return std::nullopt; });
+}
+
+std::optional<bool> PythonCollectionInference::infer_scalar_source_type(const ScalarType &source_descriptor,
+                                                                        const ScalarType &python_type,
+                                                                        const Type &expected, TypeMap &type_map) {
+    auto direct_type_map = type_map.overlay();
+    if (expected.match(python_type, direct_type_map)) {
+        type_map.apply(std::move(direct_type_map));
+        return true;
+    }
+    auto targets = std::vector<const ScalarType *>{};
+    ScalarInferenceDispatch::append_scalar_destinations(expected, type_map, targets);
+    if (targets.empty()) {
+        return false;
+    }
+
+    const auto &source_runtime_type = resolve_default_scalar_runtime_type(python_type);
+    auto uncertain = false;
+    auto matched = std::optional<TypeMap>{};
+    auto matched_shape = static_cast<const ScalarType *>(nullptr);
+    for (const auto *target : targets) {
+        const auto *operations = ScalarInferenceDispatch::instance().find(source_runtime_type, *target);
+        if (operations == nullptr) {
+            if ((&python_type == &int64_type() && target == &string_type()) ||
+                (&python_type == &string_type() && target == &int64_type())) {
+                continue;
+            }
+            uncertain = true;
+            continue;
+        }
+        if (operations->infer_type == nullptr) {
+            uncertain = true;
+            continue;
+        }
+
+        auto candidate_type_map = type_map.overlay();
+        const auto inferred = operations->infer_type(source_descriptor, *target, candidate_type_map);
+        if (!inferred) {
+            uncertain = true;
+            continue;
+        }
+        if (!*inferred) {
+            continue;
+        }
+
+        auto *resolved_target = target;
+        try {
+            resolved_target = type_cast<ScalarType>(&target->resolve(candidate_type_map));
+        } catch (const TypeResolutionError &) {
+        }
+        if (resolved_target == nullptr || !resolved_target->is_resolved() ||
+            !expected.match(*resolved_target, candidate_type_map)) {
+            continue;
+        }
+
+        if (matched_shape != nullptr && matched_shape != resolved_target) {
+            throw WiringError{"a Python collection item matches more than one destination type"};
+        }
+        matched_shape = resolved_target;
+        if (matched) {
+            if (!matched->apply_compatible(std::move(candidate_type_map))) {
+                throw WiringError{"a Python collection item matches conflicting type mappings"};
+            }
+        } else {
+            matched.emplace(std::move(candidate_type_map));
+        }
+    }
+
+    if (uncertain) {
+        return std::nullopt;
+    }
+    if (!matched) {
+        return false;
+    }
+    type_map.apply(std::move(*matched));
+    return true;
+}
+
+std::optional<bool> PythonCollectionInference::infer_type(const ScalarType &source, const ScalarType &target,
+                                                           TypeMap &type_map) {
+    const auto *source_shape = python_collection_source(source);
+    if (source_shape == nullptr) {
+        return std::nullopt;
+    }
+    return infer_source_type(source, *source_shape, target, type_map);
+}
+
+bool PythonCollectionInference::infer(Scalar<> source, const ScalarType &target, TypeMap &type_map) {
+    auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(source.runtime_type());
+    auto *object = runtime_type.python_object(details::scalar_data(source));
+    if (object == nullptr) {
+        return false;
+    }
+
+    auto gil = nanobind::gil_scoped_acquire{};
+    return infer_value(nanobind::handle{object}, target, type_map, scalar_conversions());
+}
+
+ScalarValue<> PythonCollectionInference::convert(Scalar<> source, const ScalarType &target, allocator &memory) {
+    const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(source.runtime_type());
+    auto *object = runtime_type.python_object(details::scalar_data(source));
+    if (object == nullptr) {
+        throw WiringError{"an empty Python collection cannot be converted to a scalar value"};
+    }
+
+    auto gil = nanobind::gil_scoped_acquire{};
+    try {
+        return scalar_conversions().from_python(target, nanobind::handle{object}, memory);
+    } catch (const nanobind::python_error &) {
+        throw;
+    } catch (const std::exception &error) {
+        auto message = std::string{"cannot convert Python value to scalar type "};
+        message += target.format_name();
+        message += ": ";
+        message += error.what();
+        throw std::invalid_argument{std::move(message)};
+    }
+}
+
+const ScalarInferenceOperations &PythonCollectionInference::operations() noexcept {
+    static const auto operations =
+        ScalarInferenceOperations{.infer = &infer, .convert = &convert, .infer_type = &infer_type};
+    return operations;
+}
+
+void PythonCollectionInference::register_for_python_type(const ScalarRuntimeType &runtime_type,
+                                                         PyObject *python_type) {
+    auto &dispatch = ScalarInferenceDispatch::instance();
+    const auto register_target = [&](const std::type_info &destination_class) {
+        if (!dispatch.add(runtime_type, destination_class, operations())) {
+            throw std::logic_error{"Python scalar inference operations were registered twice"};
+        }
+    };
+
+    if (python_type == reinterpret_cast<PyObject *>(&PyTuple_Type) ||
+        python_type == reinterpret_cast<PyObject *>(&PyList_Type)) {
+        const auto &generic_scalar = SCALAR::type();
+        const auto &integer_scalar = int64_type();
+        const auto generic_tuple_items = std::array<const ScalarType *, 1>{&generic_scalar};
+        const auto integer_tuple_items = std::array<const ScalarType *, 1>{&integer_scalar};
+        register_target(typeid(list_scalar_type(generic_scalar)));
+        register_target(typeid(list_scalar_type(integer_scalar)));
+        register_target(typeid(tuple_scalar_type(generic_tuple_items)));
+        register_target(typeid(tuple_scalar_type(integer_tuple_items)));
+    } else if (python_type == reinterpret_cast<PyObject *>(&PySet_Type) ||
+               python_type == reinterpret_cast<PyObject *>(&PyFrozenSet_Type)) {
+        register_target(typeid(set_scalar_type(SCALAR::type())));
+        register_target(typeid(set_scalar_type(int64_type())));
+    } else if (python_type == reinterpret_cast<PyObject *>(&PyDict_Type)) {
+        register_target(typeid(dict_scalar_type(symbol_type(), SCALAR::type())));
+        register_target(typeid(dict_scalar_type(symbol_type(), int64_type())));
+    }
+}
 
 class PythonEnumScalarRuntimeType final : public EnumScalarRuntimeType {
   public:
@@ -1454,6 +1952,13 @@ nanobind::object to_python_buffer(Scalar<> value, const PythonScalarConversions 
 
 } // namespace
 
+const PythonCollectionSource *python_collection_source(const ScalarType &type) noexcept {
+    if (typeid(type) != typeid(PythonObjectScalarType)) {
+        return nullptr;
+    }
+    return static_cast<const PythonObjectScalarType &>(type).source_shape();
+}
+
 void bind_bytes_exporter(nanobind::module_ &module) {
     nanobind::class_<BytesExporter>(module, "_BytesExporter", nanobind::type_slots{bytes_exporter_slots});
 }
@@ -1503,6 +2008,8 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
     std::unordered_map<PyObject *, PythonType> python_types;
     std::unordered_map<const EnumScalarType *, Object> python_enum_classes;
     std::unordered_map<PythonGenericScalarKey, const ScalarType *, PythonGenericScalarKeyHash> python_generic_types;
+    std::unordered_map<PythonCollectionSourceKey, const PythonObjectScalarType *, PythonCollectionSourceKeyHash>
+        python_collection_source_types;
     std::unordered_map<const ScalarType *, const PythonObjectScalarRuntimeType *> python_object_types;
     std::unordered_map<const ScalarType *, Object> python_object_classes;
     std::unordered_map<const ScalarType *, Object> python_type_by_scalar_type;
@@ -2512,12 +3019,13 @@ const ScalarType &PythonScalarConversions::add_python_type(nanobind::handle pyth
         qualified_name.push_back('.');
     }
     qualified_name += nanobind::cast<std::string>(nanobind::getattr(python_type, "__qualname__"));
-    auto scalar_type = std::make_unique<PythonObjectScalarType>(
-        std::move(bases), !hash.is_none(), util::symbol{qualified_name});
+    auto scalar_type = std::make_unique<PythonObjectScalarType>(std::move(bases), !hash.is_none(),
+                                                                util::symbol{qualified_name});
     scalar_type->set_default_runtime_type_factory(&python_object_runtime_type_for_type);
     const auto &registered_type = TypeRegistry::instance().register_owned(std::move(scalar_type));
     const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(
         python_object_runtime_type_for_type(registered_type));
+    PythonCollectionInference::register_for_python_type(runtime_type, python_type_key);
     impl_->python_object_types.emplace(&registered_type, &runtime_type);
     impl_->python_types.emplace(python_type_key, Impl::PythonType{Object{python_type}, &registered_type, false});
     impl_->python_object_classes.emplace(&registered_type, Object{python_type});
@@ -2703,6 +3211,128 @@ const ScalarType &PythonScalarConversions::type_from_python(nanobind::handle pyt
     return const_cast<PythonScalarConversions *>(this)->add_python_type(python_type);
 }
 
+const ScalarType &PythonScalarConversions::concrete_source_type(nanobind::handle value) const {
+    struct SourceTypeResult {
+        const ScalarType *type;
+        bool cycle_detected;
+    };
+    auto active_values = std::vector<PyObject *>{};
+    const auto source_type = [&](auto &&self, nanobind::handle source_value) -> SourceTypeResult {
+        const auto &origin = type_from_python(source_value.type());
+        if (has_explicit_python_type(source_value.type())) {
+            return {&origin, false};
+        }
+
+        auto *object = source_value.ptr();
+        const auto *python_class = Py_TYPE(object);
+        const auto sequence = python_class == &PyTuple_Type || python_class == &PyList_Type;
+        const auto set = python_class == &PySet_Type || python_class == &PyFrozenSet_Type;
+        const auto dictionary = python_class == &PyDict_Type;
+        if (!sequence && !set && !dictionary) {
+            return {&origin, false};
+        }
+        if (std::ranges::find(active_values, object) != active_values.end()) {
+            return {&origin, true};
+        }
+
+        active_values.push_back(object);
+        auto release_active_value = util::scope_exit{[&]() noexcept { active_values.pop_back(); }};
+        auto key = PythonCollectionSourceKey{.python_type = &origin};
+        auto cycle_detected = false;
+        const auto append_item = [&](nanobind::handle item) {
+            const auto child = self(self, item);
+            cycle_detected = cycle_detected || child.cycle_detected;
+            key.items.push_back(child.type);
+        };
+
+        if (sequence) {
+            const auto size = PySequence_Size(object);
+            if (size < 0) {
+                nanobind::raise_python_error();
+            }
+            const auto sample_size = std::min(size, static_cast<Py_ssize_t>(python_sequence_inference_sample_size));
+            key.items.reserve(static_cast<std::size_t>(sample_size));
+            for (auto index = Py_ssize_t{}; index < sample_size; ++index) {
+                auto item = nanobind::steal<nanobind::object>(PySequence_GetItem(object, index));
+                if (!item) {
+                    nanobind::raise_python_error();
+                }
+                append_item(item);
+            }
+            if (size > sample_size) {
+                if (std::ranges::all_of(key.items, [&](const auto *item_type) {
+                        return item_type == key.items.front();
+                    })) {
+                    key.homogeneous_item_type = key.items.front();
+                    key.items = std::vector<const ScalarType *>{};
+                } else {
+                    return {&origin, cycle_detected};
+                }
+            }
+        } else if (set) {
+            for (const auto item : nanobind::borrow<nanobind::iterable>(source_value)) {
+                append_item(item);
+            }
+            std::ranges::sort(key.items, std::less<const ScalarType *>{});
+            key.items.erase(std::unique(key.items.begin(), key.items.end()), key.items.end());
+        } else {
+            auto position = Py_ssize_t{};
+            auto *python_key = static_cast<PyObject *>(nullptr);
+            auto *value = static_cast<PyObject *>(nullptr);
+            while (PyDict_Next(object, &position, &python_key, &value) != 0) {
+                const auto key_type = self(self, nanobind::handle{python_key});
+                const auto value_type = self(self, nanobind::handle{value});
+                cycle_detected = cycle_detected || key_type.cycle_detected || value_type.cycle_detected;
+                key.dictionary_entries.emplace_back(key_type.type, value_type.type);
+            }
+            std::ranges::sort(key.dictionary_entries, [](const auto &lhs, const auto &rhs) {
+                const auto less = std::less<const ScalarType *>{};
+                return lhs.first != rhs.first ? less(lhs.first, rhs.first) : less(lhs.second, rhs.second);
+            });
+            key.dictionary_entries.erase(
+                std::unique(key.dictionary_entries.begin(), key.dictionary_entries.end()),
+                key.dictionary_entries.end());
+        }
+
+        if (cycle_detected) {
+            return {&origin, true};
+        }
+        if (const auto found = impl_->python_collection_source_types.find(key);
+            found != impl_->python_collection_source_types.end()) {
+            return {found->second, false};
+        }
+
+        auto collection_source = std::unique_ptr<PythonCollectionSource>{};
+        if (sequence) {
+            if (key.homogeneous_item_type != nullptr) {
+                collection_source =
+                    std::make_unique<PythonHomogeneousSequenceSource>(origin, *key.homogeneous_item_type);
+            } else {
+                collection_source = std::make_unique<PythonSequenceSource>(origin, key.items);
+            }
+        } else if (set) {
+            collection_source = std::make_unique<PythonSetSource>(origin, key.items);
+        } else {
+            collection_source = std::make_unique<PythonDictionarySource>(origin, key.dictionary_entries);
+        }
+        auto bases = std::vector<const ScalarType *>{&origin};
+        if (typeid(origin) == typeid(PythonObjectScalarType)) {
+            const auto &python_object_type = static_cast<const PythonObjectScalarType &>(origin);
+            bases.insert(bases.end(), python_object_type.bases().begin(), python_object_type.bases().end());
+        }
+        auto descriptor = std::make_unique<PythonObjectScalarType>(
+            std::move(bases), origin.supports_hash(), util::symbol{origin.format_qualified_name()}, nullptr,
+            std::vector<const Type *>{}, std::vector<std::vector<const Type *>>{}, std::move(collection_source));
+        const auto &registered = static_cast<const PythonObjectScalarType &>(
+            TypeRegistry::instance().register_owned(std::move(descriptor)));
+        impl_->python_collection_source_types.emplace(std::move(key), &registered);
+        return {&registered, false};
+    };
+
+    const auto result = source_type(source_type, value);
+    return *result.type;
+}
+
 ScalarValue<> PythonScalarConversions::from_python(nanobind::handle value, allocator &memory) const {
     if (value.ptr() == nullptr) {
         throw std::invalid_argument{"a Python scalar value cannot be null"};
@@ -2807,6 +3437,23 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
         return from_python_tuple(*tuple, value, memory, *this);
     }
 
+    const auto &source_type = type_from_python(value.type());
+    const auto &source_runtime_type = resolve_default_scalar_runtime_type(source_type);
+    const auto *operations = ScalarInferenceDispatch::instance().find(source_runtime_type, type);
+    if (operations != nullptr) {
+        auto source = from_python(source_type, value, memory);
+        auto type_map = TypeMap{};
+        if (operations->infer(source.view(), type, type_map)) {
+            try {
+                const auto *resolved_type = type_cast<ScalarType>(&type.resolve(type_map));
+                if (resolved_type != nullptr) {
+                    return operations->convert(source.view(), *resolved_type, memory);
+                }
+            } catch (const TypeResolutionError &) {
+            }
+        }
+    }
+
     throw std::invalid_argument{"no Python-to-scalar conversion is registered for this scalar type"};
 }
 
@@ -2836,7 +3483,7 @@ bool PythonScalarConversions::can_from_python(const ScalarType &type) const noex
     if (const auto *tuple = type_cast<TupleScalarType>(&type)) {
         return std::ranges::all_of(tuple->item_types(), [&](const auto *item) { return can_from_python(*item); });
     }
-    return false;
+    return ScalarInferenceDispatch::instance().has_destination(type);
 }
 
 PythonToScalar PythonScalarConversions::from_python_handler(const ScalarType &type) const noexcept {

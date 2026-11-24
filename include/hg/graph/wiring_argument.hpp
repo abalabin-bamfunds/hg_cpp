@@ -132,6 +132,7 @@ class WiringArgument {
 
         std::optional<ScalarValue<>> owned;
         const ScalarType *type{};
+        const ScalarType *concrete_type{};
         details::ScalarData source;
     };
 
@@ -323,6 +324,27 @@ class WiringArgument {
         return graph().exact_type();
     }
 
+    const ScalarType &concrete_type() const {
+        if (!is_scalar() || !scalar_has_value()) {
+            throw std::logic_error{"a concrete scalar type requires a present scalar argument"};
+        }
+        const auto &concrete_type = scalar_argument().concrete_type;
+        return concrete_type != nullptr ? *concrete_type : scalar().concrete_type();
+    }
+
+    void set_concrete_type(const ScalarType &type) {
+        if (!is_scalar() || !scalar_has_value()) {
+            throw std::logic_error{"a concrete scalar type requires a present scalar argument"};
+        }
+        scalar_argument().concrete_type = &type;
+    }
+
+    void reset_concrete_type() noexcept {
+        if (is_scalar()) {
+            scalar_argument().concrete_type = nullptr;
+        }
+    }
+
     WiringPoint time_series() const {
         if (!is_time_series()) {
             throw std::logic_error{"a wiring argument does not contain a time series"};
@@ -336,6 +358,13 @@ class WiringArgument {
         }
 
         return Scalar<>::from(scalar_view());
+    }
+
+    void replace_scalar(ScalarValue<> value) {
+        if (!is_scalar()) {
+            throw std::logic_error{"only a scalar wiring argument can be replaced with a scalar value"};
+        }
+        value_ = ScalarArgument{std::move(value)};
     }
 
     const GraphArgument &graph() const {
@@ -413,6 +442,7 @@ class WiringArgument {
         result.variadic_capture_mode_ = variadic_capture_mode_;
         result.match_fixed_parameter_by_name_ = match_fixed_parameter_by_name_;
         result.annotations_ = annotations_;
+        result.scalar_argument().concrete_type = scalar_argument().concrete_type;
         return result;
     }
 
@@ -457,6 +487,7 @@ class WiringArgument {
             return std::get<GraphArgument>(other.value_);
         }
         auto scalar = ScalarArgument{other.scalar_type(), other.scalar_view()};
+        scalar.concrete_type = other.scalar_argument().concrete_type;
         if (other.is_opaque_candidate()) {
             return OpaqueScalarCandidate{std::move(scalar)};
         }

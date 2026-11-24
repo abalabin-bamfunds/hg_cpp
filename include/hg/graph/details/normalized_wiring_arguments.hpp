@@ -41,6 +41,7 @@ struct NormalizedWiringArguments {
                                                                std::span<const WiringArgument> arguments,
                                                                WiringRecordOverlay &records,
                                                                const Signature *parameter_aliases = nullptr,
-                                                               const TypeMap *seed_type_map = nullptr);
+                                                               const TypeMap *seed_type_map = nullptr,
+                                                               bool *scalar_inference_cacheable = nullptr);
 
 } // namespace hg::details

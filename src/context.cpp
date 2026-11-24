@@ -53,7 +53,9 @@ std::optional<WiringArgument> ContextBindingState::find(util::symbol name) {
 }
 
 ContextScope::ContextScope(util::symbol name, WiringArgument argument)
-    : binding_{name, std::move(argument)}, state_{binding_} {}
+    : binding_{name, std::move(argument)}, state_{binding_} {
+    binding_.argument.reset_concrete_type();
+}
 
 ContextScope::~ContextScope() = default;
 

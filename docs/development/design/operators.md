@@ -542,8 +542,10 @@ that operator in every root.
 
 Cache keys include supplied argument types, presence, `opt` and `valid_items`
 annotations, explicit type mappings, and only the wiring-time scalar values
-read by a resolver or requirement function. Free TSB fields contribute their
-original argument categories and annotations. Annotations inside forwarded
+read by a resolver or requirement function. Scalar arguments contribute their
+concrete source types when scalar inference applies, including Python collection
+structure. Free TSB fields contribute their original argument categories and
+annotations. Annotations inside forwarded
 variadic records also contribute to the key. Reads
 made by rejected candidates are part of the key when they can affect the selected
 result. The key also includes the presence, type, and annotations of every implicit
@@ -557,7 +559,9 @@ payload. A graph structure that contains a value without equality or hashing
 bypasses the cache.
 
 Resolution is not cached when a read scalar does not provide equality and
-hashing, or when an overload uses `with_signature`. Forwarded target preparation
+hashing, a candidate attempts value-based scalar inference or fails scalar
+conversion, or an overload uses `with_signature`. Type-only inference uses the
+source type already present in the cache key. Forwarded target preparation
 can read scalars and context values outside the public argument view. Cache
 entries retain the selected operator-owned implementation and the completed type
 map.

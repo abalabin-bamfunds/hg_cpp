@@ -1044,8 +1044,13 @@ def describe(value: tuple[str, int]) -> str:
 ```
 
 List and fixed tuple values materialize as immutable Python tuples in node
-arguments and graph results. When the expected scalar type is known, conversion
-accepts Python tuples and lists, converts each item through its scalar
+arguments and graph results. The receiving collection declaration determines
+whether a Python tuple or list supplies a homogeneous List or a fixed Tuple.
+Wiring infers unresolved item types from the supplied values before conversion.
+This applies to node, graph, and operator arguments, including collections
+forwarded through graph parameters. Empty collections require their item types
+to resolve from the declaration, explicit type arguments, or other arguments.
+Conversion accepts Python tuples and lists, converts each item through its scalar
 conversion, and owns the engine storage. Later mutations of the source Python
 list do not change the stored value.
 
@@ -1267,6 +1272,50 @@ hg::In<hg::TS<PYOBJECT>> input;
 Python-to-scalar conversion during wiring receives a temporary allocator. A
 conversion whose result can retain shared storage beyond wiring must allocate
 that storage from a longer-lived owner or the current runtime allocation context.
+
+For exact, unmapped built-in Python collection arguments, the bindings record the
+structural source type and retain the Python value for conversion. Tuples and
+lists with at most 16 items preserve each position's type. For longer sequences,
+the bindings inspect the first 16 items. When those items have the same source
+type, the descriptor records one item type, independent of sequence length.
+Otherwise, inference uses the receiving declaration and the Python value.
+The same rule applies to nested sequences. Empty collections use the receiving
+declaration or other arguments to determine missing item types. Each wiring
+call inspects the current value, including after mutation.
+
+Homogeneous List inference inspects at most 16 items per sequence. Conversion
+constructs every item using the resolved destination type and rejects values
+its converter cannot accept. Fixed Tuple declarations check the complete arity
+and each positional type. Sampled source types require value-based inference
+when uninspected items can affect resolution, which excludes that resolution
+from caching. Complete structural source types contribute to operator
+resolution cache keys. Collection subclasses, custom mappings, and cyclic
+collections also use value-based inference when their types provide
+insufficient information.
+
+Use the engine's [scalar inference registry](scalar-api.md#scalar-inference)
+when a Python value needs a receiving declaration to infer its native type.
+Register the pair of the source's Python-object scalar runtime descriptor and the
+extension's destination scalar descriptor class. The extension's Python bindings
+own these callbacks and acquire the GIL before accessing Python objects. The same
+registration supports extension values nested in built-in scalar collections.
+Dispatch uses the original Python value's runtime type. Register before wiring
+values that require the conversion. Provide type-only inference
+when the source type contains every fact needed to resolve the destination;
+use value-based inference when values such as column names determine its type.
+
+Type-only callbacks use `python_collection_source(source_type)` from
+`<hg/python/scalar_conversion.hpp>` to inspect collection structure. The returned
+`PythonCollectionSource` identifies the original Python class through
+`python_type`. Its `visit()` selects `PythonSequenceSource`, `PythonSetSource`,
+`PythonHomogeneousSequenceSource`, or `PythonDictionarySource`. Sequence `items`
+retain positional types; homogeneous sequence `item_type` records the common
+type of the first 16 items in a longer sequence. Set `items` retain distinct
+item types; dictionary `entries` retain distinct key/value type pairs. Child
+types can carry nested collection structure. A callback must return
+`std::nullopt` when a homogeneous sample leaves facts required for resolution
+unknown. A null descriptor means the source has no collection structure
+recorded, so the callback can request value-based inference.
 
 Python wiring points are temporary proxies used while a graph is being
 constructed. They expire when graph construction returns.

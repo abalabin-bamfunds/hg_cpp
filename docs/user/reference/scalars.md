@@ -30,6 +30,14 @@ Python mutable `list[T]` annotations are unsupported. Use `tuple[T, ...]`; conve
 accepts tuples and lists when the expected type is known, owns the stored value, and
 returns immutable tuples. Optional tuple items are unsupported.
 
+Python node, graph, and operator calls use the receiving collection declaration
+to resolve collection arguments. For example, `(1, 2)` supplies a homogeneous
+list to `TS[tuple[int, ...]]` and resolves `ITEM` in `TS[tuple[ITEM, ...]]` to `int`.
+The same rules apply to nested collections, fixed tuples, sets, and dictionaries.
+An empty collection requires its types from the declaration, explicit type
+arguments, or another argument. Without a collection declaration, a raw tuple
+does not select between a homogeneous list and a fixed tuple.
+
 Use `Buffer(data)` to copy a contiguous bytes-like value into native buffer storage,
 or `Buffer()` for an empty value. Passing a `Buffer` through a graph retains its
 storage. `bytes(value)` copies its contents into Python bytes, joining chained

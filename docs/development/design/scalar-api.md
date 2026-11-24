@@ -270,6 +270,46 @@ of the pointed-to object remains with the caller.
 Opaque scalars support equality and hashing when their `scalar_storage_traits`
 specialization provides those capabilities. Both are unsupported by default.
 
+## Scalar inference
+
+An integration module registers `ScalarInferenceOperations` from
+`<hg/scalar/inference.hpp>` through
+`ScalarInferenceDispatch::instance().add<DestinationClass>(source_runtime_type, operations)`.
+Lookup uses the exact source runtime descriptor instance and destination scalar
+descriptor class. One destination-class registration handles both concrete and
+generic declarations of that class. Duplicate pair registration returns `false`.
+Use `add(source_runtime_type, typeid(destination_descriptor), operations)` when
+the destination's C++ class is private to its implementation.
+
+Wiring checks ordinary compatibility before attempting a registered conversion.
+It considers the scalar declarations allowed by the receiving parameter and
+looks up each source/destination pair. `infer` contributes candidate-local type
+mappings and reports whether the conversion applies. A destination can remain
+generic until other fixed arguments supply its missing mappings.
+
+An operation record can provide `infer_type(source_type, destination, type_map)`
+to infer from the source's concrete type. A Boolean result reports a conclusive
+match or mismatch. An empty result requests the value-based `infer` operation.
+Type-only inference must leave the supplied type map unchanged on a mismatch or
+an empty result. Wiring caches resolutions that depend only on types. Calling
+value-based inference prevents caching that resolution, including when the
+candidate is rejected.
+
+A scalar can refer to mutable data managed by an integration module. Context
+bindings discard concrete source-type overrides when retaining scalar arguments,
+so later inference uses the current value.
+
+After inference, wiring resolves the selected declaration and calls the selected
+record's `convert` with the concrete scalar type and allocator. Inference and
+conversion use the same operation record. Nested inference and conversion also
+use registered operations. Normal signature matching and constant lifting apply
+to the converted value.
+
+The integration module that understands both representations registers the pair.
+For example, the Python bindings register tuple-to-List conversion. An extension's
+Python bindings can register tuple-to-extension conversion independently. Core
+owns the registry and invocation; integration modules own their callbacks.
+
 ## Literals
 
 `<hg/literal/scalar_literal.hpp>` defines `literal::ScalarLiteral` as
@@ -813,6 +853,8 @@ registry's semantic or runtime type base. Registration matches its exact dynamic
 C++ class and covers every descriptor of that class, including different schemas.
 It does not match derived C++ classes. Keep registration outside individual type
 construction. `add(descriptor, operations)` remains available for exact instances.
+`add(typeid(descriptor), operations)` registers the descriptor's C++ class when
+the caller cannot name that class.
 
 `find(runtime_type, selector)` selects the first record that supports the requested
 action, in this order:

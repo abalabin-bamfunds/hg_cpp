@@ -29,6 +29,7 @@
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/scalar/inference.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
@@ -63,6 +64,8 @@
 enum class NativeDirection : std::int16_t { UP = -3, DOWN = 8 };
 
 template <> struct hg::enum_traits<NativeDirection> : hg::enum_members<NativeDirection::UP, NativeDirection::DOWN> {};
+
+struct TestScalarFamilyDeclaration {};
 
 namespace {
 
@@ -207,6 +210,20 @@ const TestScalarFamilyType &test_scalar_family_unresolved_type() {
     return type.get();
 }
 
+} // namespace
+
+namespace hg {
+
+template <> struct scalar_type_traits<::TestScalarFamilyDeclaration> {
+    static const ScalarType &type() { return test_scalar_family_integer_type(); }
+};
+
+} // namespace hg
+
+namespace {
+
+using TEST_FAMILY = hg::ScalarVariable<"TEST_FAMILY", TestScalarFamilyDeclaration>;
+
 const hg::ScalarRuntimeType &test_scalar_family_boxed_integer_runtime() {
     using Storage = std::array<std::int64_t, 2>;
     static const auto runtime = TestScalarFamilyRuntime<Storage, std::int64_t>{test_scalar_family_integer_type()};
@@ -267,6 +284,139 @@ nanobind::object test_scalar_family_to_python_view(
         throw std::logic_error{"the scalar family view callback requires an active callback lifetime"};
     }
     return nanobind::make_tuple("view", test_scalar_family_to_python(value, conversions), true);
+}
+
+bool test_scalar_family_from_tuple_infer(hg::Scalar<> source, const hg::ScalarType &target,
+                                         hg::TypeMap &type_map) {
+    auto gil = nanobind::gil_scoped_acquire{};
+    auto &conversions = hg::python::scalar_conversions();
+    auto value = conversions.to_python(source);
+    if (PyTuple_Check(value.ptr()) == 0 || PyTuple_Size(value.ptr()) != 1) {
+        return false;
+    }
+
+    auto item = nanobind::borrow<nanobind::tuple>(value)[0];
+    auto memory = hg::allocator{};
+    try {
+        auto converted = test_scalar_family_from_python(target, item, memory, conversions);
+        return target.resolve(type_map).accepts(converted.type());
+    } catch (const nanobind::python_error &) {
+        PyErr_Clear();
+        return false;
+    } catch (const std::invalid_argument &) {
+        return false;
+    } catch (const std::out_of_range &) {
+        return false;
+    }
+}
+
+std::atomic<std::size_t> test_scalar_family_type_inference_calls{};
+
+std::optional<bool> test_scalar_family_from_tuple_infer_type(const hg::ScalarType &source,
+                                                             const hg::ScalarType &, hg::TypeMap &) {
+    const auto *collection = hg::python::python_collection_source(source);
+    if (collection == nullptr) {
+        return std::nullopt;
+    }
+    ++test_scalar_family_type_inference_calls;
+    auto &conversions = hg::python::scalar_conversions();
+    const auto tuple_type = &conversions.type_from_python(
+        nanobind::handle{reinterpret_cast<PyObject *>(&PyTuple_Type)});
+    auto item_type = static_cast<const hg::ScalarType *>(nullptr);
+    auto sampled = false;
+    collection->visit(
+        [&](const hg::python::PythonSequenceSource *sequence) {
+            if (sequence->items.size() == 1) {
+                item_type = sequence->items.front();
+            }
+        },
+        [&](const hg::python::PythonHomogeneousSequenceSource *) { sampled = true; },
+        ddv::noop);
+    if (sampled) {
+        return std::nullopt;
+    }
+    if (collection->python_type != tuple_type || item_type == nullptr) {
+        return false;
+    }
+    if (hg::python::python_collection_source(*item_type) != nullptr) {
+        return false;
+    }
+    return std::nullopt;
+}
+
+hg::ScalarValue<> test_scalar_family_from_tuple_convert(hg::Scalar<> source, const hg::ScalarType &target,
+                                                        hg::allocator &memory) {
+    auto gil = nanobind::gil_scoped_acquire{};
+    if (!target.is_resolved()) {
+        throw std::logic_error{"the test scalar family converter requires a resolved destination"};
+    }
+
+    auto &conversions = hg::python::scalar_conversions();
+    auto value = conversions.to_python(source);
+    if (PyTuple_Check(value.ptr()) == 0 || PyTuple_Size(value.ptr()) != 1) {
+        throw std::invalid_argument{"a test scalar family tuple requires one item"};
+    }
+
+    auto item = nanobind::borrow<nanobind::tuple>(value)[0];
+    return test_scalar_family_from_python(target, item, memory, conversions);
+}
+
+const hg::ScalarInferenceOperations &test_scalar_family_tuple_inference() {
+    static const auto operations = hg::ScalarInferenceOperations{
+        .infer = &test_scalar_family_from_tuple_infer,
+        .convert = &test_scalar_family_from_tuple_convert,
+        .infer_type = &test_scalar_family_from_tuple_infer_type,
+    };
+    return operations;
+}
+
+void register_test_scalar_family_inference() {
+    auto &conversions = hg::python::scalar_conversions();
+    const auto family_operations = hg::python::PythonScalarOperations{
+        .to_python = &test_scalar_family_to_python,
+        .to_python_view = &test_scalar_family_to_python_view,
+    };
+    if (!conversions.add<TestScalarFamilyType>(family_operations)) {
+        throw std::logic_error{"test scalar family Python conversion was registered twice"};
+    }
+
+    auto builtins = nanobind::module_::import_("builtins");
+    const auto &tuple_type = conversions.type_from_python(builtins.attr("tuple"));
+    const auto &tuple_runtime = hg::resolve_default_scalar_runtime_type(tuple_type);
+    if (!hg::ScalarInferenceDispatch::instance().add<TestScalarFamilyType>(
+            tuple_runtime, test_scalar_family_tuple_inference())) {
+        throw std::logic_error{"test scalar family tuple conversion was registered twice"};
+    }
+}
+
+struct test_scalar_family_name_node {
+    hg::In<hg::TS<TEST_FAMILY>> value;
+    hg::Out<hg::TS<hg::string>> output;
+
+    void evaluate() const { output.set(value.value_view().concrete_type().format_name()); }
+};
+
+hg::Operator &test_scalar_family_name_operator() {
+    static auto operation = hg::operator_<auto(hg::TS<TEST_FAMILY>) -> hg::string>{
+        "test_scalar_family_name", {"value"}};
+    static const auto &implementation = operation.overload(hg::node<test_scalar_family_name_node>());
+    (void)implementation;
+    return operation;
+}
+
+struct test_scalar_family_list_size_node {
+    hg::In<hg::TS<hg::List<TEST_FAMILY>>> values;
+    hg::Out<hg::TS<hg::i64>> output;
+
+    void evaluate() const { output.set(static_cast<hg::i64>(values.value_view().size())); }
+};
+
+hg::Operator &test_scalar_family_list_size_operator() {
+    static auto operation = hg::operator_<auto(hg::TS<hg::List<TEST_FAMILY>>) -> hg::i64>{
+        "test_scalar_family_list_size", {"values"}};
+    static const auto &implementation = operation.overload(hg::node<test_scalar_family_list_size_node>());
+    (void)implementation;
+    return operation;
 }
 
 struct ConflictingNativeSchemaIdentity {};
@@ -739,6 +889,8 @@ template <typename T> bool python_collection_reuses_storage(nanobind::handle inp
 } // namespace
 
 NB_MODULE(_hg_test_extension, module) {
+    register_test_scalar_family_inference();
+
     module.def("python_dataclass_schema_info",
                [](const hg::python::TypeDescriptor &descriptor) -> nanobind::object {
         const auto *scalar_type = hg::type_cast<hg::ScalarType>(&descriptor.type());
@@ -850,6 +1002,8 @@ NB_MODULE(_hg_test_extension, module) {
     hg::python::export_operator(module, "native_continuous_timer", native_continuous_timer_operator());
     hg::python::export_operator(module, "native_python_object_property", native_python_object_property_operator());
     hg::python::export_operator(module, "native_concrete_type_name", native_concrete_type_name_operator());
+    hg::python::export_operator(module, "test_scalar_family_name", test_scalar_family_name_operator());
+    hg::python::export_operator(module, "test_scalar_family_list_size", test_scalar_family_list_size_operator());
     hg::python::export_operator(module, "native_apply_graph", native_apply_graph_operator());
     hg::python::register_wiring_method(hg::TS<hg::SCALAR>::type(), "plus", hg::operators::add);
     hg::python::register_wiring_method(hg::TS<hg::i64>::type(), "plus", hg::operators::add);
@@ -974,6 +1128,45 @@ NB_MODULE(_hg_test_extension, module) {
             fields[key] = conversions.to_python(scalar_field);
         }
         return fields;
+    });
+    module.def("test_scalar_family_tuple_from_python", [](nanobind::handle value) {
+        auto memory = hg::allocator{};
+        auto converted = hg::python::scalar_conversions().from_python(test_scalar_family_unresolved_type(), value,
+                                                                       memory);
+        return hg::python::scalar_conversions().to_python(converted.view());
+    });
+    module.def("test_scalar_family_type_inference_calls", [] {
+        return test_scalar_family_type_inference_calls.exchange(0);
+    });
+    module.def("python_sequence_source_info", [](nanobind::handle value) -> nanobind::object {
+        auto &conversions = hg::python::scalar_conversions();
+        const auto &source_type = conversions.concrete_source_type(value);
+        const auto *source = hg::python::python_collection_source(source_type);
+        if (source == nullptr) {
+            return nanobind::none();
+        }
+
+        auto homogeneous = false;
+        auto item_count = std::size_t{};
+        auto item_type = static_cast<const hg::ScalarType *>(nullptr);
+        source->visit(
+            [&](const hg::python::PythonSequenceSource *sequence) {
+                item_count = sequence->items.size();
+                if (!sequence->items.empty()) {
+                    item_type = sequence->items.front();
+                }
+            },
+            [&](const hg::python::PythonHomogeneousSequenceSource *sequence) {
+                homogeneous = true;
+                item_count = 1;
+                item_type = sequence->item_type;
+            },
+            ddv::noop);
+        if (item_type == nullptr) {
+            return nanobind::none();
+        }
+        return nanobind::make_tuple(hg::python::TypeDescriptor{source_type}, homogeneous, item_count,
+                                    hg::python::TypeDescriptor{*item_type});
     });
     module.def("scalar_family_conversions", [] {
         auto conversions = hg::python::PythonScalarConversions{};

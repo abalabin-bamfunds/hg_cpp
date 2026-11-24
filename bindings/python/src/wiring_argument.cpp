@@ -26,6 +26,16 @@
 
 namespace nb = nanobind;
 
+namespace {
+
+bool is_builtin_python_collection(nb::handle value) noexcept {
+    auto *type = Py_TYPE(value.ptr());
+    return type == &PyTuple_Type || type == &PyList_Type || type == &PySet_Type || type == &PyFrozenSet_Type ||
+           type == &PyDict_Type;
+}
+
+} // namespace
+
 namespace hg::python::details {
 
 namespace {
@@ -64,6 +74,15 @@ WiringArgument wiring_argument(const Type &expected, nb::handle value, allocator
 
     if (const auto *type_scalar = type_cast<TypeScalarType>(&expected)) {
         return wiring_type_argument(value, &type_scalar->type());
+    }
+    if (is_builtin_python_collection(value)) {
+        auto *expected_scalar = type_cast<ScalarType>(&expected);
+        if (const auto *expected_series = type_cast<TimeSeriesValueType>(&expected); expected_series != nullptr) {
+            expected_scalar = &expected_series->value_type();
+        }
+        if (expected_scalar == nullptr || !expected_scalar->is_resolved()) {
+            return wiring_argument(value, memory, wiring);
+        }
     }
     if (dynamic_cast<const TypeVariableType<Type> *>(&expected) != nullptr) {
         return wiring_argument(value, memory, wiring);
@@ -120,7 +139,11 @@ WiringArgument wiring_argument(nb::handle value, allocator &memory, GraphWiring 
         return wiring_type_argument(value, nullptr);
     }
     if (!PyCallable_Check(value.ptr())) {
-        return WiringArgument{scalar_conversions().from_python(value, memory)};
+        auto result = WiringArgument{scalar_conversions().from_python(value, memory)};
+        if (is_builtin_python_collection(value) && !scalar_conversions().has_explicit_python_type(value.type())) {
+            result.set_concrete_type(scalar_conversions().concrete_source_type(value));
+        }
+        return result;
     }
 
     const auto hgraph = nb::module_::import_("hgraph");
@@ -235,6 +258,16 @@ WiringArgument PythonWiringPoint::argument(const GraphWiring &wiring) const {
     }
 
     auto result = WiringArgument{point};
+    if (result.is_scalar() && result.present()) {
+        auto &conversions = scalar_conversions();
+        if (conversions.python_object_class(result.scalar().type())) {
+            auto value = conversions.to_python(result.scalar());
+            if (is_builtin_python_collection(value) && !conversions.has_explicit_python_type(value.type())) {
+                const auto &source_type = conversions.concrete_source_type(value);
+                result.set_concrete_type(source_type);
+            }
+        }
+    }
     if (requires_optional_) {
         result.require_optional();
     }

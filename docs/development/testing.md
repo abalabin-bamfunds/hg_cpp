@@ -946,6 +946,20 @@ For each reusable node and graph, test:
 - homogeneous scalar tuple annotations, nested and generic items, immutable
   Python materialization, expected-type sequence conversion and ownership,
   and rejection of mutable sequence annotations
+- Python collection arguments resolved from node, graph, and operator declarations:
+  generic and nested List, Tuple, Set, and Dict types, empty values resolved by
+  specialization or sibling arguments, graph forwarding and reuse, declared item
+  compatibility, overload specificity and ambiguity, collection-kind checks,
+  structural source types, cache reuse for equal source types, and fresh types
+  after collection mutation
+- bounded Python sequence inference at 16 items, one homogeneous source item
+  type independent of long-sequence length, full fixed-Tuple validation,
+  conversion failures beyond the sample, and cache exclusion when uninspected
+  items can affect resolution
+- scalar-inference registration by source runtime and destination descriptor
+  class, extension-owned destinations, nested extension conversions, and use of
+  the same operation record for inference and conversion; type-only inference
+  and cache exclusion for value-dependent inference and failed conversions
 - scalar frozenset annotations, nested and generic items, immutable results,
   expected-type set conversion and snapshot ownership, invalid item diagnostics,
   and conversion between scalar sets and TSS without changing TSS deltas
