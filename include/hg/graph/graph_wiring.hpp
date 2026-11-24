@@ -292,6 +292,7 @@ class GraphWiring {
         const details::WiringRecord *result;
     };
     std::vector<MaterializedWiring> materialized_wiring_points_;
+    util::linear_hash_table materialized_wiring_points_index_;
     struct SelectedMaterialisationForm {
         const details::WiringRecord *source;
         const TimeSeriesType *type;
@@ -323,7 +324,9 @@ class GraphWiring {
         std::vector<details::MaterialisationDependency> dependencies;
     };
     std::vector<MaterialisationRequirement> materialisation_requirements_;
+    util::linear_hash_table materialisation_requirements_index_;
     std::vector<PreparedMaterialisation> prepared_materialisations_;
+    util::linear_hash_table prepared_materialisations_index_;
     struct InheritedRecord {
         const details::WiringRecord *record;
         std::size_t requirement;

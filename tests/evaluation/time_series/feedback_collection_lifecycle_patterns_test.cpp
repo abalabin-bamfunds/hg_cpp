@@ -64,7 +64,7 @@ TEST_CASE("mapped bundle feedback preserves partial collection field changes",
         return materialize(map(delayed, values));
     };
 
-    const std::initializer_list<literal::TimeSeriesLiteral> inputs = {
+    const auto actual = run_graph(tested, {
         {
             {1, {{"values", {{10, 1}, {20, 2}}}, {"keys", {4, 5}}}},
             {2, {{"values", {{30, 3}}}, {"keys", {6}}}},
@@ -85,18 +85,16 @@ TEST_CASE("mapped bundle feedback preserves partial collection field changes",
             {1, {{"keys", {9}}}},
             {2, {{"values", {{30, 5}}}, {"keys", {8}}}},
         },
-    };
-    const auto actual = run_graph(tested, inputs);
+    });
 
-    const std::initializer_list<literal::TimeSeriesLiteral> expected = {
+    CHECK(actual.equals({
         {{1, literal::INVALID}, {2, literal::INVALID}},
         {{1, {{"values", {{10, 1}, {20, 2}}}, {"keys", {4, 5}}}}, {2, {{"values", {{30, 3}}}, {"keys", {6}}}}},
         {{1, {{"values", {{10, literal::REMOVE}}}}}, {2, {{"keys", {7}}}}},
         {{1, {{"values", literal::INVALID}, {"keys", {literal::REMOVED(4)}}}}, {2, {{"values", {{30, 4}}}}}},
         {{1, {{"values", {{10, 8}}}, {"keys", literal::INVALID}}}, {2, {{"values", literal::INVALID}}}},
         {{1, {{"keys", {9}}}}, {2, {{"values", {{30, 5}}}, {"keys", {8}}}}},
-    };
-    CHECK(actual.equals(expected));
+    }));
 }
 
 TEST_CASE("mapped feedback replays collection root and child validity changes",

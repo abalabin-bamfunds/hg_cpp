@@ -170,7 +170,9 @@ template <typename Derived, typename RuntimeType> class ItemSelectionSubscriptio
         const auto current = resolved.runtime_type == entry.collection->view_runtime_type ? resolved
                                                                                          : ResolvedTimeSeries{};
         refresh(entry, current, provider_->owner().evaluation_time());
-        queue_release(entry);
+        if (!has_active_subscribers(entry)) {
+            queue_release(entry);
+        }
 
         return {&entry.selection_time, &item_reference_runtime_type, ReferenceBinding{&entry, binding_type()},
                 entry.selection_time.time() == provider_->owner().evaluation_time()};
@@ -236,12 +238,17 @@ template <typename Derived, typename RuntimeType> class ItemSelectionSubscriptio
     void remove_binding_subscriber(Selection &entry, RuntimeGraph &graph, std::size_t input_offset) noexcept {
         if (entry.stores_reference()) {
             entry.selection.reference_item_subscribers->remove(graph, input_offset);
+            if (has_active_subscribers(entry)) {
+                return;
+            }
         } else {
             ReferenceProvider::remove_subscriber(Reference{entry.selection.value_item_reference}, graph, input_offset);
+            if (provider_->item_reference_has_input_subscriber(*entry.selection.value_item_reference,
+                                                               &DynamicReferenceInputStorage::notify)) {
+                return;
+            }
         }
-        if (!has_active_subscribers(entry)) {
-            queue_release(entry);
-        }
+        queue_release(entry);
     }
 
   private:
@@ -281,7 +288,7 @@ template <typename Derived, typename RuntimeType> class ItemSelectionSubscriptio
     }
 
     void queue_release(Selection &entry) noexcept {
-        if (has_active_subscribers(entry) || entry.queued_for_release()) {
+        if (entry.queued_for_release()) {
             return;
         }
 
@@ -316,8 +323,6 @@ template <typename Derived, typename RuntimeType> class ItemSelectionSubscriptio
 
     void erase_selection(Selection &entry) noexcept {
         auto &collection = *entry.collection;
-        assert(!has_active_subscribers(entry));
-        derived().release_item_retention(collection, entry);
 
         if (!entry.stores_reference()) {
             if (!provider_->release_item_reference(*entry.selection.value_item_reference)) {
@@ -326,9 +331,11 @@ template <typename Derived, typename RuntimeType> class ItemSelectionSubscriptio
             }
             memory_.delete_object(entry.selection.value_item_reference);
         } else {
+            assert(!has_active_subscribers(entry));
             DynamicSubscribers::release(entry.selection.reference_item_subscribers);
         }
 
+        derived().release_item_retention(collection, entry);
         const auto id = entry.id;
         collection.items.erase_with(
             id, memory_, [](item_id_t *) noexcept {}, [](Selection *value) noexcept { std::destroy_at(value); });
@@ -460,13 +467,10 @@ template <typename Derived, typename RuntimeType> class ItemSelectionSubscriptio
     void release_queued_entries() noexcept {
         cycle_callback_registered_ = false;
         const auto release_count = release_queue_.size();
-        for (auto index = std::size_t{}; index < release_count; ++index) {
-            auto *entry = release_queue_.back();
-            release_queue_.pop_back();
-            entry->clear_release_queue_index();
-            if (!has_active_subscribers(*entry)) {
-                erase_selection(*entry);
-            }
+        for (auto index = release_count; index > 0; --index) {
+            auto *entry = release_queue_[index - 1];
+            remove_from_release_queue(*entry);
+            erase_selection(*entry);
         }
 
         auto index = std::size_t{};

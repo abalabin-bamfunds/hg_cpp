@@ -127,11 +127,10 @@ TEST_CASE("map omits an item when its graph output is nothing",
     });
     const auto build_values = node([](i64 value, Out<TSD<i64, TS<i64>>> output) { output[1].set(value); });
     auto observed = std::vector<bool>{};
-    const auto observe = node([&observed](In<TS<bool>> trigger,
-                                          In<TSD<i64, REF<TS<i64>>>, optional> output) {
+    const auto observe = node([&observed](In<TS<bool>> trigger, In<TSD<i64, REF<TS<i64>>>, optional> output) {
         const auto contains = output.contains(1);
         observed.push_back(contains);
-        return *trigger && !contains;
+        return *trigger && output.valid() && !contains;
     });
     const auto tested = [&](wp<TS<bool>> trigger, wp<TS<i64>> value) {
         return observe(trigger, map(nothing, build_values(value), "__valid_items__"_n = true));
@@ -586,6 +585,24 @@ TEST_CASE("map runs a source graph for keys selected by a TSS",
     const auto actual = hg::run_graph(tested, {{7}, {literal::REMOVED(7)}, {7}});
 
     CHECK(actual.equals<i64>({7, std::nullopt, 7}));
+}
+
+TEST_CASE("map initializes output after a key source becomes valid",
+          "[feature:map][feature:validity][series:tsd][series:tss][transition:first-tick][transition:revalidation]") {
+    const auto observe_validity = node([](In<TS<i64>>, In<TSD<i64, REF<TS<i64>>>, optional> output) {
+        return output.valid();
+    });
+
+    const auto from_dictionary = [&](wp<TSD<i64, TS<i64>>> values, wp<TS<i64>> trigger) {
+        return observe_validity(trigger, map([](auto value) { return value; }, values));
+    };
+
+    const auto from_key_set = [&](wp<TSS<i64>> keys, wp<TS<i64>> trigger) {
+        return observe_validity(trigger, map([](auto key) { return key; }, keys));
+    };
+
+    CHECK(hg::run_graph(from_dictionary, {literal::INVALID, {}}, {0, 1}).equals<bool>({false, true}));
+    CHECK(hg::run_graph(from_key_set, {literal::INVALID, {}}, {0, 1}).equals<bool>({false, true}));
 }
 
 TEST_CASE("map infers a leading key for a source graph function",

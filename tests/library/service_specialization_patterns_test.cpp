@@ -208,7 +208,7 @@ TEST_CASE("a generic request reply client runs inside a mapped switch branch",
                                    literal::SKIP, literal::SKIP, literal::SKIP},
                                   {true, literal::SKIP, false, literal::SKIP, true, literal::SKIP});
 
-    CHECK(actual.equals({literal::SKIP,
+    CHECK(actual.equals({{},
                          {{1, 4}, {2, 5}},
                          {{1, 10}, {2, literal::REMOVE}},
                          literal::SKIP,

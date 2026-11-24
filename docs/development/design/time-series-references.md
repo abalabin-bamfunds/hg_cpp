@@ -42,10 +42,21 @@ last-updated time. A root reference uses its root directly. Collection
 representations and item references create provider data only when requested.
 
 An item reference retains its parent reference and item ID. A representation
-reference retains its base reference and representation index. Operations follow
-these references to the root and obtain provider data there. This preserves
-provenance through nested collections without a provider pointer in each
-reference.
+reference is a base subobject of its representation and retains the base
+reference and representation index. Resolution calls the representation
+directly. Provider operations follow parent references to the root to obtain
+provider data. This preserves provenance through nested collections without a
+provider pointer in each reference.
+
+An item reference contributes to a representation's external subscriber count
+only when that representation is its immediate parent. Nested item references
+retain their parent chain through the [selection lifetime](#collection-item-selection).
+
+A representation-owned source item marks its parent word after the provider
+registers the representation. `parent()` masks the marker and returns the
+ordinary reference to representation `R`. Resolution reads `R.base()[i]` for a
+marked source and `R[i]` for an ordinary item selection. Provider traversal
+follows `R` in both cases.
 
 The receiving binding sends a representation request to the node associated
 with the target. The graph that owns the target creates the representation.

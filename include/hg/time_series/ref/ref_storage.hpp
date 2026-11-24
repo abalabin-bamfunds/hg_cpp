@@ -6,6 +6,7 @@
 #include <hg/time_series/item_id.hpp>
 #include <hg/util/tagged_ptr.hpp>
 
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <limits>
@@ -124,15 +125,28 @@ class ReferenceSubscriptionDetail {
 
 struct ItemReference {
     ItemReference() = default;
-    ItemReference(Reference parent, item_id_t item_id) noexcept : parent_{parent}, item_id_{item_id} {}
+    ItemReference(Reference parent, item_id_t item_id) noexcept : parent_{parent.raw()}, item_id_{item_id} {}
 
-    Reference parent() const noexcept { return parent_; }
+    Reference parent() const noexcept { return std::bit_cast<Reference>(parent_ & ~source_parent_flag); }
+    RepresentationReference *source_parent() const noexcept {
+        if ((parent_ & source_parent_flag) == 0) {
+            return nullptr;
+        }
+        return reinterpret_cast<RepresentationReference *>(parent_ & ~parent_tag_mask);
+    }
     item_id_t item_id() const noexcept { return item_id_; }
+    void set_parent(Reference parent) noexcept { parent_ = parent.raw(); }
+    void set_source_parent(RepresentationReference &parent) noexcept {
+        parent_ = Reference{&parent}.raw() | source_parent_flag;
+    }
     ReferenceSubscriptionDetail &subscriptions() noexcept { return subscriptions_; }
     const ReferenceSubscriptionDetail &subscriptions() const noexcept { return subscriptions_; }
 
   private:
-    Reference parent_;
+    static constexpr auto source_parent_flag = std::uintptr_t{1} << 2;
+    static constexpr auto parent_tag_mask = std::uintptr_t{7};
+
+    std::uintptr_t parent_{};
     item_id_t item_id_{};
     ReferenceSubscriptionDetail subscriptions_;
 };

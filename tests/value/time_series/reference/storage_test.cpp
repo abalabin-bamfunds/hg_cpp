@@ -3,6 +3,7 @@
 #include <hg/scalar/cpp_runtime_type.hpp>
 #include <hg/time_series/cpp_runtime_type.hpp>
 #include <hg/time_series/ref/ref_runtime_type.hpp>
+#include <hg/time_series/ref/ref_input_storage.hpp>
 #include <hg/time_series/ref/ref_storage.hpp>
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
@@ -62,6 +63,25 @@ TEST_CASE("an item reference retains its parent and item ID",
     CHECK(inner.item_id() == 34);
     CHECK(outer.parent().get<details::RootReference>() == &root);
     CHECK(outer.item_id() == 12);
+
+    auto representation = details::RepresentationReference{Reference{&root}, 7};
+    auto source = details::ItemReference{Reference{&root}, 12};
+    source.set_source_parent(representation);
+    auto selected = details::ItemReference{Reference{&representation}, 12};
+
+    CHECK(source.parent() == Reference{&representation});
+    CHECK(source.source_parent() == &representation);
+    CHECK(selected.parent() == Reference{&representation});
+    CHECK(selected.source_parent() == nullptr);
+
+    auto input = ReferenceInputStorage{};
+    input.set(Reference{&source}, false);
+    CHECK(input.reference() == Reference{&source});
+    CHECK_FALSE(input.has_deferred_state());
+
+    source.set_parent(Reference{&root});
+    CHECK(source.parent() == Reference{&root});
+    CHECK(source.source_parent() == nullptr);
 }
 
 TEST_CASE("a representation reference retains its base reference and representation index",

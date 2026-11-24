@@ -14,6 +14,7 @@
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/util/scope_exit.hpp>
 
+#include "wiring_storage.hpp"
 #include "time_series/ref/ref_node.hpp"
 #include "operator_resolution_cache.hpp"
 
@@ -391,6 +392,9 @@ GraphWiring::~GraphWiring() {
 
     wired_nodes_.release(fixed_memory_);
     output_items_.release(fixed_memory_);
+    materialized_wiring_points_index_.release(fixed_memory_);
+    materialisation_requirements_index_.release(fixed_memory_);
+    prepared_materialisations_index_.release(fixed_memory_);
 }
 
 details::OperatorResolutionCache &GraphWiring::operator_resolution_cache(const Operator &operation) {
@@ -1131,8 +1135,8 @@ void GraphWiring::cache_wired_node(std::size_t hash, std::size_t node_index) {
 std::size_t GraphWiring::register_node(WiredNode node) {
     ensure_open();
     const auto index = nodes_.size();
-    nodes_.reserve(index + 1);
-    node_output_records_.reserve(index + 1);
+    details::reserve_wiring_capacity(nodes_, index + 1);
+    details::reserve_wiring_capacity(node_output_records_, index + 1);
 
     nodes_.push_back(std::move(node));
     node_output_records_.push_back(nullptr);
@@ -1172,7 +1176,7 @@ WiringPoint GraphWiring::register_item_record(WiringPoint parent, item_id_t item
         return details::WiringRecord::point(*existing->result);
     }
 
-    item_records_.reserve(item_records_.size() + 1);
+    details::reserve_wiring_capacity(item_records_, item_records_.size() + 1);
     auto result = register_record(std::move(record));
     item_records_.push_back({parent.record(), item, result.record()});
     return result;
@@ -1180,9 +1184,9 @@ WiringPoint GraphWiring::register_item_record(WiringPoint parent, item_id_t item
 
 WiringPoint GraphWiring::register_output(WiredOutput output, std::unique_ptr<details::WiringRecord> record) {
     ensure_open();
-    wiring_records_.reserve(wiring_records_.size() + 1);
-    outputs_.reserve(outputs_.size() + 1);
-    output_records_.reserve(output_records_.size() + 1);
+    details::reserve_wiring_capacity(wiring_records_, wiring_records_.size() + 1);
+    details::reserve_wiring_capacity(outputs_, outputs_.size() + 1);
+    details::reserve_wiring_capacity(output_records_, output_records_.size() + 1);
 
     auto &result = *record;
     const auto output_index = outputs_.size();

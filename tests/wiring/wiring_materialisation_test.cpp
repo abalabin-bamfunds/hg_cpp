@@ -2084,6 +2084,60 @@ TEST_CASE("failed transitive materialisation collection preserves committed requ
     CHECK_FALSE(wiring.materialisation_required(good, hg::TSB<OneValue>::type()));
     CHECK_FALSE(wiring.materialisation_required(middle, hg::TSB<OneValue>::type()));
     CHECK_FALSE(wiring.materialisation_required(deep, hg::TSB<OneValue>::type()));
+
+    wiring.require_materialisation(good, hg::TSB<OneValue>::type());
+
+    CHECK(wiring.materialisation_required(previously_required, hg::TSB<OneValue>::type()));
+    CHECK(wiring.materialisation_required(good, hg::TSB<OneValue>::type()));
+    CHECK_FALSE(wiring.materialisation_required(root, hg::TS<bool>::type()));
+}
+
+class SharedIdentityMaterialisationRecord final : public hg::details::WiringRecord {
+  public:
+    SharedIdentityMaterialisationRecord(const hg::TimeSeriesType &type, const hg::details::WiringRecord *identity,
+                                        int &preparations)
+        : WiringRecord{type}, identity_{identity}, preparations_{preparations} {}
+
+    const WiringRecord *source_identity() const noexcept override { return identity_; }
+
+  private:
+    hg::WiringPoint materialize(const hg::TimeSeriesType &) const override { return point(*this); }
+
+    hg::details::MaterialisationPreparation
+    prepare_materialisation(const hg::TimeSeriesType &) const override {
+        ++preparations_;
+        return {};
+    }
+
+    const hg::details::WiringRecord *identity_;
+    int &preparations_;
+};
+
+TEST_CASE("materialisation demands share source identity independently for each target type",
+          "[feature:wiring-materialisation][feature:wiring]") {
+    using namespace hg;
+
+    auto wiring = GraphWiring{};
+    auto source = wiring.register_record(std::make_unique<OverlayRecord>(TS<i64>::type()));
+    auto first_preparations = 0;
+    auto second_preparations = 0;
+    auto first = wiring.register_record(std::make_unique<SharedIdentityMaterialisationRecord>(
+        TS<i64>::type(), source.record(), first_preparations));
+    auto second = wiring.register_record(std::make_unique<SharedIdentityMaterialisationRecord>(
+        TS<i64>::type(), source.record(), second_preparations));
+
+    wiring.require_materialisation(first, TS<float>::type());
+    wiring.require_materialisation(second, TS<float>::type());
+    CHECK(first_preparations == 1);
+    CHECK(second_preparations == 0);
+    CHECK(wiring.materialisation_required(first, TS<float>::type()));
+    CHECK(wiring.materialisation_required(second, TS<float>::type()));
+
+    wiring.require_materialisation(second, TS<double>::type());
+    CHECK(first_preparations == 1);
+    CHECK(second_preparations == 1);
+    CHECK(wiring.materialisation_required(first, TS<double>::type()));
+    CHECK_FALSE(wiring.materialisation_required(first, TS<bool>::type()));
 }
 
 TEST_CASE("materialisation builder failures include callback and wiring path context",

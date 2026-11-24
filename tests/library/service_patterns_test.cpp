@@ -112,7 +112,7 @@ TEST_CASE("request reply calls inside a mapped switch handle late keys",
     const auto actual = run_graph(tested, GraphRunOptions{.services = &catalogue},
                                   {{{1, 3}}, literal::SKIP, {{2, 4}}},
                                   {true, literal::SKIP, literal::SKIP});
-    CHECK(actual.equals({literal::SKIP, {{1, 5}}, literal::SKIP, {{2, 6}}}));
+    CHECK(actual.equals({{}, {{1, 5}}, literal::SKIP, {{2, 6}}}));
 }
 
 TEST_CASE("a mapped switch removes an invalid request reply before it arrives",

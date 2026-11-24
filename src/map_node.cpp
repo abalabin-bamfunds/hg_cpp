@@ -86,6 +86,13 @@ class MapRuntimeState {
             }
             update_entry_output(compiled, invocation, branch_id, output);
         }
+
+        if (compiled.nested.output_node) {
+            auto output = invocation.template output<TSD<SCALAR, REF<TS_T>>>();
+            if (!output.valid() && has_valid_key_source(compiled, invocation)) {
+                output.clear();
+            }
+        }
         return true;
     }
 
@@ -102,6 +109,20 @@ class MapRuntimeState {
     }
 
   private:
+    bool has_valid_key_source(const CompiledMapGraph &compiled, MapInvocation invocation) const {
+        if (compiled.key_set_parameter) {
+            return invocation.template input<In<TS_T>>(*compiled.key_set_parameter).valid();
+        }
+
+        for (const auto &input : compiled.inputs) {
+            if (input.kind == MapInputKind::mapped &&
+                invocation.template input<In<TS_T>>(input.parameter_index).valid()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool evaluate_entry(EvaluationContext &context, branch_id_t branch_id) {
         auto &entries = branches_.entries();
         auto &entry = entries.table().value_at(branch_id);

@@ -7,6 +7,8 @@
 #include <hg/util/occupancy_index.hpp>
 
 #include <cstdint>
+#include <cassert>
+#include <cstddef>
 #include <type_traits>
 #include <typeinfo>
 #include <vector>
@@ -21,9 +23,11 @@ namespace details {
 
 class ItemNotifications;
 class ReferenceProvider;
+class ReferenceRepresentation;
 
-using ItemChangeNotificationFunction = void (*)(OutputChangeContext &, void *, item_id_t, OutputChange);
-using ItemChangePublicationFunction = void (*)(OutputChangeContext &, void *);
+using ItemChangeNotificationFunction = void (*)(OutputChangeContext &, ReferenceRepresentation *, item_id_t,
+                                                OutputChange);
+using ItemChangePublicationFunction = void (*)(OutputChangeContext &, ReferenceRepresentation *);
 
 class ReferenceProviderComponent {
   public:
@@ -44,29 +48,49 @@ class ReferenceProviderComponent {
 
 static_assert(sizeof(ReferenceProviderComponent) == 2 * sizeof(void *));
 
-class ReferenceRepresentation {
+class ReferenceRepresentation : public RepresentationReference {
   public:
     explicit ReferenceRepresentation(Reference base_reference) noexcept : base_reference_{base_reference} {}
     virtual ~ReferenceRepresentation();
 
     Reference base_reference() const noexcept { return base_reference_; }
-    Reference reference() noexcept { return &reference_; }
+    Reference reference() noexcept { return static_cast<RepresentationReference *>(this); }
     void initialize_reference(std::uint32_t index) noexcept {
-        reference_ = RepresentationReference{base_reference_, index};
+        static_cast<RepresentationReference &>(*this) = RepresentationReference{base_reference_, index};
     }
+    // Reparents source item references after the provider registers this representation.
+    virtual void attach_sources() noexcept {}
     // Removes outgoing subscriptions while referenced objects are alive. It may be called again.
     virtual void detach() noexcept {}
     virtual ResolvedTimeSeries resolve() const = 0;
     virtual void notify(OutputChangeContext &context, OutputChange change) = 0;
+    static void notify_observer(OutputChangeContext &context, void *receiver, OutputChange change);
+    bool is_dependent_on(Reference source) const noexcept;
     // Releases representation-owned storage after detach.
     virtual void destroy(allocator &memory) noexcept = 0;
+
+    std::size_t external_child_subscriber_count() const noexcept { return external_child_subscriber_count_; }
+    void add_external_child_subscribers(std::size_t count) noexcept { external_child_subscriber_count_ += count; }
+    void remove_external_child_subscribers(std::size_t count) noexcept {
+        assert(external_child_subscriber_count_ >= count);
+        external_child_subscriber_count_ -= count;
+    }
 
     // Links the provider's live representations from the newest to the oldest.
     ReferenceRepresentation *next_representation{};
 
+  protected:
+    ItemReference source_reference(item_id_t id) noexcept {
+        auto result = ItemReference{base_reference_, id};
+        if (RepresentationReference::base()) {
+            result.set_source_parent(*this);
+        }
+        return result;
+    }
+
   private:
     Reference base_reference_;
-    RepresentationReference reference_;
+    std::size_t external_child_subscriber_count_{};
 };
 
 class ReferenceRepresentationFactory {
@@ -135,11 +159,13 @@ class ReferenceProvider {
     static void notify_item_bindings(Reference collection, item_id_t id, OutputChangeContext &context);
     static void notify_item_bindings(Reference collection, item_id_t id, EvaluationContext &context);
 
-    static void add_item_notification(Reference reference, RuntimeGraph &graph, void *destination_representation,
+    static void add_item_notification(Reference reference, RuntimeGraph &graph,
+                                      ReferenceRepresentation &destination_representation,
                                       item_id_t destination_item_id, ItemChangeNotificationFunction notify_item_change,
                                       ItemChangePublicationFunction publish_item_changes);
     static void remove_item_notification(Reference reference, RuntimeGraph &graph,
-                                         const void *destination_representation, item_id_t destination_item_id,
+                                         ReferenceRepresentation &destination_representation,
+                                         item_id_t destination_item_id,
                                          ItemChangeNotificationFunction notify_item_change) noexcept;
 
     static void destroy_root(RootReference &root, allocator &memory) noexcept;
@@ -149,9 +175,10 @@ class ReferenceProvider {
     allocator &allocation() noexcept { return memory_; }
     const allocator &allocation() const noexcept { return memory_; }
 
-    ResolvedTimeSeries resolve_representation(std::uint32_t index) const;
     void add_observer(Reference reference, RuntimeGraph &graph, void *receiver, RuntimeObserverFunction function);
+    void add_observer(Reference reference, RuntimeGraph &graph, ReferenceRepresentation &receiver);
     void remove_observer(Reference reference, RuntimeGraph &graph, const void *receiver) noexcept;
+    void remove_observer(Reference reference, RuntimeGraph &graph, ReferenceRepresentation &receiver) noexcept;
     void notify_subscriptions(const ReferenceSubscriptionDetail &subscriptions, OutputChangeContext &context,
                               OutputChange change);
 
@@ -163,6 +190,8 @@ class ReferenceProvider {
     void remove_cycle_callback(const void *receiver) noexcept;
 
     bool item_reference_has_subscribers(const ItemReference &reference) const noexcept;
+    bool item_reference_has_input_subscriber(const ItemReference &reference,
+                                             InputNotificationFunction notification) const noexcept;
     bool release_item_reference(ItemReference &reference) noexcept;
 
     void add_component(ReferenceProviderComponent &component) noexcept;
@@ -191,6 +220,7 @@ class ReferenceProvider {
   private:
     static ReferenceSubscriptionDetail &subscriptions(Reference reference) noexcept;
     static Reference parent(Reference reference) noexcept;
+    ReferenceRepresentation *child_reference_owner(Reference reference) const noexcept;
     static ReferenceProvider &require(RootReference &root);
 
     void add_root_subscriber(RuntimeGraph &graph, std::uint32_t input_offset, std::size_t notification_data,
@@ -202,21 +232,24 @@ class ReferenceProvider {
     void notify_root(OutputChangeContext &context, OutputChange change);
     // Assigns a subscriber group to subscriptions, reusing the lowest released group slot.
     DynamicSubscribers &require_subscribers(ReferenceSubscriptionDetail &subscriptions);
-    void add_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph, std::uint32_t input_offset,
-                        std::size_t notification_data, std::uint32_t node_index, bool active, bool required,
-                        InputNotificationFunction notification, bool controlled_activity);
-    void add_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph, void *receiver,
-                      RuntimeObserverFunction function);
-    void remove_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                           std::size_t input_offset) noexcept;
-    void remove_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                         const void *receiver) noexcept;
-    void add_item_notification_record(Reference reference, RuntimeGraph &graph, void *destination_representation,
+    std::size_t add_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                               std::uint32_t input_offset, std::size_t notification_data,
+                               std::uint32_t node_index, bool active, bool required,
+                               InputNotificationFunction notification, bool controlled_activity);
+    std::size_t add_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph, void *receiver,
+                             RuntimeObserverFunction function);
+    std::size_t remove_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                                  std::size_t input_offset) noexcept;
+    std::size_t remove_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                                const void *receiver) noexcept;
+    void add_item_notification_record(Reference reference, RuntimeGraph &graph,
+                                      ReferenceRepresentation &destination_representation,
                                       item_id_t destination_item_id, ItemChangeNotificationFunction notify_item_change,
                                       ItemChangePublicationFunction publish_item_changes);
     ItemNotifications &require_item_notifications();
     void remove_item_notification_record(Reference reference, RuntimeGraph &graph,
-                                         const void *destination_representation, item_id_t destination_item_id,
+                                         ReferenceRepresentation &destination_representation,
+                                         item_id_t destination_item_id,
                                          ItemChangeNotificationFunction notify_item_change) noexcept;
     [[nodiscard]] Reference make_representation(Reference base_reference,
                                                 const TimeSeriesRuntimeType &requested_runtime_type);

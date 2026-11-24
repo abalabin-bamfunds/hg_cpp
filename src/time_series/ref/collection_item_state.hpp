@@ -17,7 +17,8 @@ struct DereferencedItem {
         return {*current.runtime_type, output_last_updated_, current.storage};
     }
 
-    void bind(ReferenceProvider &provider, void *receiver, item_id_t id, const TimeSeriesRuntimeType &requested_type,
+    void bind(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
+              const TimeSeriesRuntimeType &requested_type,
               const ResolvedTimeSeries &base, EvaluationTime evaluation_time,
               ItemChangeNotificationFunction notify_item_change,
               ItemChangePublicationFunction publish_item_changes) {
@@ -31,7 +32,7 @@ struct DereferencedItem {
         update_output_state(current.last_updated.valid(), evaluation_time);
     }
 
-    void rebind(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void rebind(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                 const TimeSeriesRuntimeType &requested_type, const ResolvedTimeSeries &base,
                 EvaluationTime evaluation_time, ItemChangeNotificationFunction notify_item_change,
                 ItemChangePublicationFunction publish_item_changes, SampledReferenceChange &sample) {
@@ -49,7 +50,7 @@ struct DereferencedItem {
         update_output_state(current.valid(), evaluation_time);
     }
 
-    void revalidate(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void revalidate(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                     const TimeSeriesRuntimeType &requested_type, const ResolvedTimeSeries &base,
                     EvaluationTime evaluation_time, ItemChangeNotificationFunction notify_item_change,
                     ItemChangePublicationFunction publish_item_changes, SampledReferenceChange &sample) {
@@ -71,7 +72,7 @@ struct DereferencedItem {
         update_output_state(current.valid(), evaluation_time);
     }
 
-    void invalidate(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void invalidate(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                     const TimeSeriesRuntimeType &requested_type, EvaluationTime evaluation_time,
                     ItemChangeNotificationFunction notify_item_change,
                     ItemChangePublicationFunction publish_item_changes, SampledReferenceChange &sample) {
@@ -83,7 +84,7 @@ struct DereferencedItem {
         replace_reference(provider, receiver, id, {}, notify_item_change, publish_item_changes);
     }
 
-    void detach(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void detach(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                 ItemChangeNotificationFunction notify_item_change) noexcept {
         unsubscribe(provider, receiver, id, notify_item_change);
         reference_ = {};
@@ -142,7 +143,8 @@ struct DereferencedItem {
         return reference_ ? ResolvedTimeSeries::resolve(reference_) : ResolvedTimeSeries{};
     }
 
-    void replace_reference(ReferenceProvider &provider, void *receiver, item_id_t id, Reference selected,
+    void replace_reference(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
+                           Reference selected,
                            ItemChangeNotificationFunction notify_item_change,
                            ItemChangePublicationFunction publish_item_changes) {
         unsubscribe(provider, receiver, id, notify_item_change);
@@ -153,7 +155,7 @@ struct DereferencedItem {
         }
     }
 
-    void unsubscribe(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void unsubscribe(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                      ItemChangeNotificationFunction notify_item_change) noexcept {
         if (reference_) {
             ReferenceProvider::remove_item_notification(reference_, provider.owner(), receiver, id,
@@ -169,10 +171,11 @@ static_assert(sizeof(DereferencedItem) == 2 * sizeof(void *));
 
 struct AdaptedItem {
     void set_source(ItemReference source) noexcept { source_ = source; }
+    void set_source_parent(ReferenceRepresentation &parent) noexcept { source_.set_source_parent(parent); }
 
     Reference representation() const noexcept { return representation_; }
 
-    void bind(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void bind(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
               const TimeSeriesRuntimeType &requested_type, ItemChangeNotificationFunction notify_item_change,
               ItemChangePublicationFunction publish_item_changes) {
         unsubscribe(provider, receiver, id, notify_item_change);
@@ -181,19 +184,19 @@ struct AdaptedItem {
                                                  publish_item_changes);
     }
 
-    void invalidate_source(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void invalidate_source(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                            OutputChangeContext &context, ItemChangeNotificationFunction notify_item_change) {
         notify_source(context, OutputChange::invalidation);
         unsubscribe(provider, receiver, id, notify_item_change);
     }
 
-    void detach(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void detach(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                 ItemChangeNotificationFunction notify_item_change) noexcept {
         unsubscribe(provider, receiver, id, notify_item_change);
         representation_ = {};
     }
 
-    void stop_notifications(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void stop_notifications(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                             ItemChangeNotificationFunction notify_item_change) noexcept {
         unsubscribe(provider, receiver, id, notify_item_change);
     }
@@ -205,7 +208,7 @@ struct AdaptedItem {
     }
 
   private:
-    void unsubscribe(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void unsubscribe(ReferenceProvider &provider, ReferenceRepresentation &receiver, item_id_t id,
                      ItemChangeNotificationFunction notify_item_change) noexcept {
         if (representation_) {
             ReferenceProvider::remove_item_notification(representation_, provider.owner(), receiver, id,

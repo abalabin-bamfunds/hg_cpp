@@ -131,10 +131,10 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 const auto &field = runtime_type_->field(id);
                 if (field.mode == FieldMode::dereferenced && field.state_index < dereferenced_items_.size()) {
                     auto &item = dereferenced_items_[field.state_index];
-                    item.detach(*provider_, this, id, &notify_target_callback);
+                    item.detach(*provider_, *this, id, &notify_target_callback);
                 } else if (field.mode == FieldMode::adapted && field.state_index < adapted_items_.size()) {
                     auto &item = adapted_items_[field.state_index];
-                    item.detach(provider, this, id, &notify_target_callback);
+                    item.detach(provider, *this, id, &notify_target_callback);
                     if (!item.release(provider)) {
                         std::terminate();
                     }
@@ -205,7 +205,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 }
                 auto &target = dereferenced_items_[field.state_index];
                 track_sample(id, [&](SampledReferenceChange &sample) {
-                    target.rebind(*provider_, this, id, *field.runtime_type, base,
+                    target.rebind(*provider_, *this, id, *field.runtime_type, base,
                                   context.evaluation_time(), &notify_target_callback,
                                   &publish_item_changes_callback, sample);
                 });
@@ -229,14 +229,14 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             const auto &field = runtime_type_->field(id);
             if (field.mode == FieldMode::dereferenced) {
                 auto &item = dereferenced_items_[field.state_index];
-                item.detach(*provider_, this, id, &notify_target_callback);
+                item.detach(*provider_, *this, id, &notify_target_callback);
                 continue;
             }
             if (field.mode != FieldMode::adapted) {
                 continue;
             }
             auto &item = adapted_items_[field.state_index];
-            item.detach(*provider_, this, id, &notify_target_callback);
+            item.detach(*provider_, *this, id, &notify_target_callback);
         }
     }
 
@@ -344,6 +344,15 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
     }
 
   private:
+    void attach_sources() noexcept override {
+        for (auto &item : routed_items_) {
+            item.set_source_parent(*this);
+        }
+        for (auto &item : adapted_items_) {
+            item.set_source_parent(*this);
+        }
+    }
+
     void initialize_slots(const ResolvedTimeSeries &base) {
         auto routed_count = std::size_t{};
         auto adapted_count = std::size_t{};
@@ -360,20 +369,20 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
         for (auto id = item_id_t{}; id < runtime_type_->item_count(base.storage); ++id) {
             const auto &field = runtime_type_->field(id);
             if (field.mode == FieldMode::routed_reference) {
-                routed_items_.emplace_back(base_reference(), id);
+                routed_items_.push_back(source_reference(id));
                 continue;
             }
             if (field.mode == FieldMode::adapted) {
                 adapted_items_.emplace_back();
                 auto &item = adapted_items_.back();
-                item.set_source(ItemReference{base_reference(), id});
-                item.bind(*provider_, this, id, *field.runtime_type, &notify_target_callback,
+                item.set_source(source_reference(id));
+                item.bind(*provider_, *this, id, *field.runtime_type, &notify_target_callback,
                           &publish_item_changes_callback);
                 continue;
             }
             if (field.mode == FieldMode::dereferenced) {
                 dereferenced_items_.emplace_back();
-                dereferenced_items_.back().bind(*provider_, this, id, *field.runtime_type, base, MIN_DT,
+                dereferenced_items_.back().bind(*provider_, *this, id, *field.runtime_type, base, MIN_DT,
                                                 &notify_target_callback, &publish_item_changes_callback);
             }
         }
@@ -481,14 +490,14 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 if (field.mode == FieldMode::dereferenced) {
                     auto &target = dereferenced_items_[field.state_index];
                     track_sample(id, [&](SampledReferenceChange &sample) {
-                        target.invalidate(*provider_, this, id, *field.runtime_type,
+                        target.invalidate(*provider_, *this, id, *field.runtime_type,
                                           context.evaluation_time(), &notify_target_callback,
                                           &publish_item_changes_callback, sample);
                     });
                     modified_.set(id, provider_->allocation());
                 } else {
                     auto &target = adapted_items_[field.state_index];
-                    target.invalidate_source(*provider_, this, id, context, &notify_target_callback);
+                    target.invalidate_source(*provider_, *this, id, context, &notify_target_callback);
                 }
             }
         }
@@ -521,7 +530,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             } else if (field.mode == FieldMode::dereferenced) {
                 auto &target = dereferenced_items_[field.state_index];
                 track_sample(id, [&](SampledReferenceChange &sample) {
-                    target.revalidate(*provider_, this, id, *field.runtime_type, base,
+                    target.revalidate(*provider_, *this, id, *field.runtime_type, base,
                                       context.evaluation_time(), &notify_target_callback,
                                       &publish_item_changes_callback, sample);
                 });
@@ -529,7 +538,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 changed = true;
             } else {
                 auto &target = adapted_items_[field.state_index];
-                target.bind(*provider_, this, id, *field.runtime_type, &notify_target_callback,
+                target.bind(*provider_, *this, id, *field.runtime_type, &notify_target_callback,
                             &publish_item_changes_callback);
                 const auto source_item = base.runtime_type->item(base.storage, id);
                 target.notify_source(context, source_item.last_updated.valid() ? OutputChange::revalidation
@@ -551,12 +560,13 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
         change_time_ = evaluation_time;
     }
 
-    static void notify_target_callback(OutputChangeContext &context, void *representation, item_id_t id,
+    static void notify_target_callback(OutputChangeContext &context, ReferenceRepresentation *representation,
+                                       item_id_t id,
                                        OutputChange change) {
         static_cast<FixedCollectionRepresentation *>(representation)->notify_target(context, id, change);
     }
 
-    static void publish_item_changes_callback(OutputChangeContext &context, void *representation) {
+    static void publish_item_changes_callback(OutputChangeContext &context, ReferenceRepresentation *representation) {
         auto &self = *static_cast<FixedCollectionRepresentation *>(representation);
         self.update_routed_reference_state(context.evaluation_time());
         self.publish(context, context.evaluation_time());

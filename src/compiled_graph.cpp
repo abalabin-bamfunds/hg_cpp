@@ -1379,14 +1379,21 @@ void plan_fixed_storage(CompilationPlan &plan) {
         return input;
     };
 
+    auto root_output_indices = std::vector<std::size_t>(result.nodes.size(), WiredOutput::npos);
+    for (auto output_index = std::size_t{}; output_index < result.outputs.size(); ++output_index) {
+        const auto &output = result.outputs[output_index];
+        if (output.parent == WiredOutput::npos && output.node_index != WiredOutput::npos &&
+            root_output_indices[output.node_index] == WiredOutput::npos) {
+            root_output_indices[output.node_index] = output_index;
+        }
+    }
+
     for (auto node_index = std::size_t{}; node_index < result.nodes.size(); ++node_index) {
         const auto &node = result.nodes[node_index];
+        const auto output_index = root_output_indices[node_index];
         if (node.node_template().produces_nothing(node.signature())) {
-            const auto output_index = std::ranges::find_if(result.outputs, [=](const auto &candidate) {
-                return candidate.parent == WiredOutput::npos && candidate.node_index == node_index;
-            });
             if (node.signature().output == nullptr || !node.signature().output->is_time_series() ||
-                output_index == result.outputs.end()) {
+                output_index == WiredOutput::npos) {
                 throw std::logic_error{"a nothing output has no time series root output"};
             }
 
@@ -1395,14 +1402,10 @@ void plan_fixed_storage(CompilationPlan &plan) {
                 throw std::logic_error{"a nothing output must have the final guarantee"};
             }
 
-            const auto index = static_cast<std::size_t>(output_index - result.outputs.begin());
-            result.nothing_outputs[index] = true;
+            result.nothing_outputs[output_index] = true;
             continue;
         }
         const auto constant = node.node_template().constant_output(node.signature());
-        const auto output_index = std::ranges::find_if(result.outputs, [=](const auto &candidate) {
-            return candidate.parent == WiredOutput::npos && candidate.node_index == node_index;
-        });
         if (constant) {
             if (constant->scalar_parameter >= node.signature().parameters.size() ||
                 node.signature().parameters[constant->scalar_parameter].type->is_time_series() ||
@@ -1422,13 +1425,12 @@ void plan_fixed_storage(CompilationPlan &plan) {
             if (scalar >= node.scalar_values().size() || !node.scalar_values()[scalar].has_value()) {
                 throw std::logic_error{"constant output requires one scalar value"};
             }
-            if (output_index == result.outputs.end()) {
+            if (output_index == WiredOutput::npos) {
                 throw std::logic_error{"constant node has no root output"};
             }
 
-            const auto index = static_cast<std::size_t>(output_index - result.outputs.begin());
-            result.constant_outputs[index] = result.constants.size();
-            result.constants.push_back({node_index, index, scalar, {}});
+            result.constant_outputs[output_index] = result.constants.size();
+            result.constants.push_back({node_index, output_index, scalar, {}});
             continue;
         }
 
@@ -1437,7 +1439,7 @@ void plan_fixed_storage(CompilationPlan &plan) {
             result.compiled_node_indices[node_index] = node_index;
             continue;
         }
-        if (node.signature().output == nullptr || output_index == result.outputs.end()) {
+        if (node.signature().output == nullptr || output_index == WiredOutput::npos) {
             throw std::logic_error{"a default adapter has no root output"};
         }
 
@@ -1455,8 +1457,7 @@ void plan_fixed_storage(CompilationPlan &plan) {
             output_type->guarantee().value() != TimeSeriesGuarantee::ordinary) {
             throw std::logic_error{"invalid default output"};
         }
-        const auto index = static_cast<std::size_t>(output_index - result.outputs.begin());
-        result.default_outputs[index] = result.defaults.size();
+        result.default_outputs[output_index] = result.defaults.size();
         result.defaults.push_back({node.inputs()[source], node.inputs()[fallback]});
     }
 

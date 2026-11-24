@@ -19,7 +19,7 @@ class ItemNotifications {
 
     struct ItemNotificationDestination {
         RuntimeGraph *graph;
-        void *destination_representation;
+        ReferenceRepresentation *destination_representation;
         ItemChangeNotificationFunction notify_item_change;
         ItemChangePublicationFunction publish_item_changes;
         std::uint32_t descriptor_count{};
@@ -36,16 +36,19 @@ class ItemNotifications {
     explicit ItemNotifications(allocator memory);
     ~ItemNotifications();
 
-    void add_root(RuntimeGraph &graph, void *destination_representation, item_id_t destination_item_id,
+    void add_root(RuntimeGraph &graph, ReferenceRepresentation &destination_representation,
+                  item_id_t destination_item_id,
                   ItemChangeNotificationFunction notify_item_change,
                   ItemChangePublicationFunction publish_item_changes);
-    void add(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph, void *destination_representation,
+    bool add(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+             ReferenceRepresentation &destination_representation,
              item_id_t destination_item_id, ItemChangeNotificationFunction notify_item_change,
              ItemChangePublicationFunction publish_item_changes);
-    void remove_root(RuntimeGraph &graph, const void *destination_representation, item_id_t destination_item_id,
+    void remove_root(RuntimeGraph &graph, ReferenceRepresentation &destination_representation,
+                     item_id_t destination_item_id,
                      ItemChangeNotificationFunction notify_item_change) noexcept;
-    void remove(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                const void *destination_representation, item_id_t destination_item_id,
+    bool remove(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                ReferenceRepresentation &destination_representation, item_id_t destination_item_id,
                 ItemChangeNotificationFunction notify_item_change) noexcept;
     void notify_root(OutputChangeContext &context, OutputChange change);
     void notify(const ReferenceSubscriptionDetail &subscriptions, OutputChangeContext &context, OutputChange change);
@@ -78,14 +81,16 @@ class ItemNotifications {
   private:
     static constexpr auto maximum_index = (std::uint32_t{1} << 31) - 1;
 
-    void add(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph, void *destination_representation,
+    bool add(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph,
+             ReferenceRepresentation &destination_representation,
              item_id_t destination_item_id, ItemChangeNotificationFunction notify_item_change,
              ItemChangePublicationFunction publish_item_changes);
-    void remove(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph, const void *destination_representation,
+    bool remove(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph,
+                ReferenceRepresentation &destination_representation,
                 item_id_t destination_item_id, ItemChangeNotificationFunction notify_item_change) noexcept;
     void notify(const ItemNotificationDescriptor &descriptor, OutputChangeContext &context, OutputChange change);
     void notify(DestinationItem item, OutputChangeContext &context, OutputChange change);
-    std::uint32_t require_destination(RuntimeGraph &graph, void *destination_representation,
+    std::uint32_t require_destination(RuntimeGraph &graph, ReferenceRepresentation &destination_representation,
                                       ItemChangeNotificationFunction notify_item_change,
                                       ItemChangePublicationFunction publish_item_changes);
     DestinationItemGroup *allocate_destination_item_group();

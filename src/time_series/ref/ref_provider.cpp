@@ -23,6 +23,33 @@ namespace hg::details {
 ReferenceRepresentation::~ReferenceRepresentation() = default;
 ReferenceProviderComponent::~ReferenceProviderComponent() = default;
 
+void ReferenceRepresentation::notify_observer(OutputChangeContext &context, void *receiver, OutputChange change) {
+    static_cast<ReferenceRepresentation *>(receiver)->notify(context, change);
+}
+
+bool ReferenceRepresentation::is_dependent_on(Reference source) const noexcept {
+    if (source.get<RepresentationReference>() == static_cast<const RepresentationReference *>(this)) {
+        return true;
+    }
+
+    auto candidate = base_reference_;
+    while (candidate) {
+        if (candidate == source) {
+            return true;
+        }
+        if (const auto *item = candidate.get<ItemReference>()) {
+            candidate = item->parent();
+            continue;
+        }
+        if (const auto *representation = candidate.get<RepresentationReference>()) {
+            candidate = representation->base();
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
 ReferenceSubscriptionDetail &ReferenceProvider::subscriptions(Reference reference) noexcept {
     if (auto *item = reference.get<ItemReference>()) {
         return item->subscriptions();
@@ -38,6 +65,15 @@ Reference ReferenceProvider::parent(Reference reference) noexcept {
         return representation->base();
     }
     return {};
+}
+
+ReferenceRepresentation *ReferenceProvider::child_reference_owner(Reference reference) const noexcept {
+    const auto *item = reference.get<ItemReference>();
+    if (item == nullptr) {
+        return nullptr;
+    }
+    auto *representation = item->parent().get<RepresentationReference>();
+    return representation == nullptr ? nullptr : static_cast<ReferenceRepresentation *>(representation);
 }
 
 RootReference &ReferenceProvider::root(Reference reference) noexcept {
@@ -109,13 +145,14 @@ ReferenceProvider::~ReferenceProvider() {
     }
     for (auto *representation = newest_representation_; representation != nullptr;
          representation = representation->next_representation) {
-        remove_observer(representation->base_reference(), owner(), representation);
+        remove_observer(representation->base_reference(), owner(), *representation);
     }
     while (newest_representation_ != nullptr) {
         auto *retired = newest_representation_;
         newest_representation_ = retired->next_representation;
-        representations_[retired->reference().get<RepresentationReference>()->representation_index()] = nullptr;
+        const auto index = retired->reference().get<RepresentationReference>()->representation_index();
         retired->destroy(memory_);
+        representations_[index] = nullptr;
     }
     assigned_representations_.release(memory_);
     while (components_ != nullptr) {
@@ -128,11 +165,6 @@ ReferenceProvider::~ReferenceProvider() {
     }
     assigned_subscriber_groups_.release(memory_);
     memory_.delete_object(item_notifications_);
-}
-
-ResolvedTimeSeries ReferenceProvider::resolve_representation(std::uint32_t index) const {
-    assert(representations_[index] != nullptr);
-    return representations_[index]->resolve();
 }
 
 void ReferenceProvider::add_root_subscriber(RuntimeGraph &graph, std::uint32_t input_offset,
@@ -182,35 +214,39 @@ DynamicSubscribers &ReferenceProvider::require_subscribers(ReferenceSubscription
     return DynamicSubscribers::ensure(subscriber_groups_[subscriptions.subscriber_group_index()], memory_);
 }
 
-void ReferenceProvider::add_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                                       std::uint32_t input_offset, std::size_t notification_data,
-                                       std::uint32_t node_index, bool active, bool required,
-                                       InputNotificationFunction notification, bool controlled_activity) {
+std::size_t ReferenceProvider::add_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                                              std::uint32_t input_offset, std::size_t notification_data,
+                                              std::uint32_t node_index, bool active, bool required,
+                                              InputNotificationFunction notification, bool controlled_activity) {
     auto &subscribers = require_subscribers(subscriptions);
-    subscribers.add(graph, input_offset, notification_data, node_index, active, required, notification,
-                    controlled_activity);
+    return subscribers.add(graph, input_offset, notification_data, node_index, active, required, notification,
+                           controlled_activity);
 }
 
-void ReferenceProvider::add_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph, void *receiver,
-                                     RuntimeObserverFunction function) {
+std::size_t ReferenceProvider::add_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                                            void *receiver, RuntimeObserverFunction function) {
     auto &subscribers = require_subscribers(subscriptions);
-    subscribers.add_observer(graph, receiver, function);
+    return subscribers.add_observer(graph, receiver, function);
 }
 
-void ReferenceProvider::remove_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                                          std::size_t input_offset) noexcept {
+std::size_t ReferenceProvider::remove_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                                                 std::size_t input_offset) noexcept {
     if (subscriptions.has_subscriber_group()) {
         if (auto *subscribers = subscriber_groups_[subscriptions.subscriber_group_index()]) {
-            subscribers->remove(graph, input_offset);
+            return subscribers->remove(graph, input_offset);
         }
     }
+    return 0;
 }
 
-void ReferenceProvider::remove_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                                        const void *receiver) noexcept {
+std::size_t ReferenceProvider::remove_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                                               const void *receiver) noexcept {
     if (subscriptions.has_subscriber_group()) {
-        subscriber_groups_[subscriptions.subscriber_group_index()]->remove_observer(graph, receiver);
+        if (auto *subscribers = subscriber_groups_[subscriptions.subscriber_group_index()]) {
+            return subscribers->remove_observer(graph, receiver);
+        }
     }
+    return 0;
 }
 
 void ReferenceProvider::notify_subscriptions(const ReferenceSubscriptionDetail &subscriptions,
@@ -245,7 +281,8 @@ ItemNotifications &ReferenceProvider::require_item_notifications() {
 }
 
 void ReferenceProvider::add_item_notification_record(Reference reference, RuntimeGraph &graph,
-                                                     void *destination_representation, item_id_t destination_item_id,
+                                                     ReferenceRepresentation &destination_representation,
+                                                     item_id_t destination_item_id,
                                                      ItemChangeNotificationFunction notify_item_change,
                                                      ItemChangePublicationFunction publish_item_changes) {
     auto &item_notifications = require_item_notifications();
@@ -255,12 +292,18 @@ void ReferenceProvider::add_item_notification_record(Reference reference, Runtim
         return;
     }
 
-    item_notifications.add(subscriptions(reference), graph, destination_representation, destination_item_id,
-                           notify_item_change, publish_item_changes);
+    auto *child_owner = child_reference_owner(reference);
+    const auto external = child_owner != nullptr &&
+                          !destination_representation.is_dependent_on(child_owner->reference());
+    const auto added = item_notifications.add(subscriptions(reference), graph, destination_representation,
+                                              destination_item_id, notify_item_change, publish_item_changes);
+    if (added && external) {
+        child_owner->add_external_child_subscribers(1);
+    }
 }
 
 void ReferenceProvider::remove_item_notification_record(Reference reference, RuntimeGraph &graph,
-                                                        const void *destination_representation,
+                                                        ReferenceRepresentation &destination_representation,
                                                         item_id_t destination_item_id,
                                                         ItemChangeNotificationFunction notify_item_change) noexcept {
     if (item_notifications_ == nullptr) {
@@ -272,8 +315,14 @@ void ReferenceProvider::remove_item_notification_record(Reference reference, Run
         return;
     }
 
-    item_notifications_->remove(subscriptions(reference), graph, destination_representation, destination_item_id,
-                                notify_item_change);
+    auto *child_owner = child_reference_owner(reference);
+    const auto external = child_owner != nullptr &&
+                          !destination_representation.is_dependent_on(child_owner->reference());
+    const auto removed = item_notifications_->remove(subscriptions(reference), graph, destination_representation,
+                                                     destination_item_id, notify_item_change);
+    if (removed && external) {
+        child_owner->remove_external_child_subscribers(1);
+    }
 }
 
 void ReferenceProvider::add_cycle_callback(void *receiver,
@@ -295,6 +344,25 @@ bool ReferenceProvider::item_reference_has_subscribers(const ItemReference &refe
     return subscribers != nullptr && !subscribers->empty();
 }
 
+bool ReferenceProvider::item_reference_has_input_subscriber(const ItemReference &reference,
+                                                            InputNotificationFunction notification) const noexcept {
+    const auto &subscriptions = reference.subscriptions();
+    if (!subscriptions.has_subscriber_group()) {
+        return false;
+    }
+
+    const auto *subscribers = subscriber_groups_[subscriptions.subscriber_group_index()];
+    if (subscribers == nullptr) {
+        return false;
+    }
+
+    auto found = false;
+    subscribers->for_each_input_subscriber([&](const auto &subscriber) {
+        found |= subscriber.function == notification;
+    });
+    return found;
+}
+
 bool ReferenceProvider::release_item_reference(ItemReference &reference) noexcept {
     const auto release_subscribers = [&](ReferenceSubscriptionDetail &subscriptions) {
         if (!subscriptions.has_subscriber_group()) {
@@ -313,34 +381,7 @@ bool ReferenceProvider::release_item_reference(ItemReference &reference) noexcep
         return true;
     };
     const auto retired = Reference{&reference};
-    const auto depends_on_retired_reference = [&](Reference candidate) {
-        while (candidate) {
-            if (candidate == retired) {
-                return true;
-            }
-            if (const auto *item = candidate.get<ItemReference>()) {
-                candidate = item->parent();
-                continue;
-            }
-            if (const auto *representation = candidate.get<RepresentationReference>()) {
-                candidate = representation->base();
-                continue;
-            }
-            if (candidate.holds<RootReference>()) {
-                return false;
-            }
-        }
-        return false;
-    };
-
-    const auto depends_on_retired_item = [&](const ReferenceRepresentation *representation) {
-        return representation != nullptr && depends_on_retired_reference(representation->base_reference());
-    };
-    const auto is_dependent_destination = [&](const void *destination) {
-        const auto found = std::ranges::find(representations_, destination);
-        return found != representations_.end() && depends_on_retired_item(*found);
-    };
-    const auto has_external_subscribers = [&](const ReferenceSubscriptionDetail &subscriptions) {
+    const auto has_external_subscribers = [&](const ReferenceSubscriptionDetail &subscriptions, Reference source) {
         if (!subscriptions.has_subscriber_group()) {
             return false;
         }
@@ -354,46 +395,57 @@ bool ReferenceProvider::release_item_reference(ItemReference &reference) noexcep
         subscribers->for_each_node_subscriber([&](const auto &) { external = true; });
         subscribers->for_each_input_subscriber([&](const auto &) { external = true; });
         subscribers->for_each_observer([&](const auto &observer) {
-            external |= !is_dependent_destination(observer.receiver);
+            if (observer.function != &ReferenceRepresentation::notify_observer) {
+                external = true;
+                return;
+            }
+            const auto &destination = *static_cast<ReferenceRepresentation *>(observer.receiver);
+            external |= !destination.is_dependent_on(source);
         });
         return external;
     };
     const auto has_external_item_notifications = [&](const ReferenceSubscriptionDetail &subscriptions) {
-        return item_notifications_ != nullptr &&
-               item_notifications_->has_external_item_notifications(subscriptions, is_dependent_destination);
+        return item_notifications_ != nullptr && item_notifications_->has_external_item_notifications(
+                                                     subscriptions, [&](const ReferenceRepresentation *destination) {
+                                                         return destination->is_dependent_on(retired);
+                                                     });
     };
-    if (has_external_subscribers(reference.subscriptions()) ||
+    if (has_external_subscribers(reference.subscriptions(), retired) ||
         has_external_item_notifications(reference.subscriptions())) {
         return false;
     }
     for (auto *representation = newest_representation_; representation != nullptr;
          representation = representation->next_representation) {
-        if (!depends_on_retired_item(representation)) {
+        if (!representation->is_dependent_on(retired)) {
             continue;
         }
 
+        if (representation->external_child_subscriber_count() != 0) {
+            return false;
+        }
+
         const auto &subscriptions = representation->reference().get<RepresentationReference>()->subscriptions();
-        if (has_external_subscribers(subscriptions) || has_external_item_notifications(subscriptions)) {
+        if (has_external_subscribers(subscriptions, retired) || has_external_item_notifications(subscriptions)) {
             return false;
         }
     }
     for (auto *representation = newest_representation_; representation != nullptr;
          representation = representation->next_representation) {
-        if (depends_on_retired_item(representation)) {
+        if (representation->is_dependent_on(retired)) {
             representation->detach();
         }
     }
     for (auto *representation = newest_representation_; representation != nullptr;
          representation = representation->next_representation) {
-        if (depends_on_retired_item(representation)) {
-            remove_observer(representation->base_reference(), owner(), representation);
+        if (representation->is_dependent_on(retired)) {
+            remove_observer(representation->base_reference(), owner(), *representation);
         }
     }
     // Destroying a representation can release the item references it owns, which unlinks their dependents. Those
     // dependents also depend on the retired reference, so the representation that holds link stays linked.
     for (auto **link = &newest_representation_; *link != nullptr;) {
         auto *representation = *link;
-        if (!depends_on_retired_item(representation)) {
+        if (!representation->is_dependent_on(retired)) {
             link = &representation->next_representation;
             continue;
         }
@@ -403,9 +455,10 @@ bool ReferenceProvider::release_item_reference(ItemReference &reference) noexcep
             return false;
         }
         *link = representation->next_representation;
-        representations_[representation_reference.representation_index()] = nullptr;
-        assigned_representations_.reset(representation_reference.representation_index());
+        const auto index = representation_reference.representation_index();
         representation->destroy(memory_);
+        representations_[index] = nullptr;
+        assigned_representations_.reset(index);
     }
 
     return release_subscribers(reference.subscriptions());
@@ -460,10 +513,8 @@ Reference ReferenceProvider::make_representation(Reference base_reference,
         newest_representation_ = result->next_representation;
         representations_[index] = nullptr;
     }};
-    add_observer(base_reference, owner(), result,
-                 [](OutputChangeContext &context, void *receiver, OutputChange change) {
-                     static_cast<ReferenceRepresentation *>(receiver)->notify(context, change);
-                 });
+    add_observer(base_reference, owner(), *result);
+    result->attach_sources();
     remove_entry.release();
     release_index.release();
     release.release();
@@ -481,11 +532,15 @@ ResolvedTimeSeries ResolvedTimeSeries::resolve(Reference reference) {
         return {input.last_updated, input.value, &node.time_series_input_runtime_type(0)};
     }
     if (const auto *representation = reference.get<RepresentationReference>()) {
-        return ReferenceProvider::get(reference)->resolve_representation(representation->representation_index());
+        return static_cast<const ReferenceRepresentation *>(representation)->resolve();
     }
 
     const auto &item_reference = *reference.get<ItemReference>();
-    const auto parent_time_series = ResolvedTimeSeries::resolve(item_reference.parent());
+    auto parent = item_reference.parent();
+    if (const auto *source_parent = item_reference.source_parent()) {
+        parent = source_parent->base();
+    }
+    const auto parent_time_series = ResolvedTimeSeries::resolve(parent);
     const auto item = parent_time_series.runtime_type->item(parent_time_series.storage, item_reference.item_id());
     return {item.last_updated, item.value, &item.runtime_type};
 }
@@ -542,8 +597,13 @@ void ReferenceProvider::add_subscriber(Reference reference, RuntimeGraph &graph,
                                         notification, controlled_activity);
         return;
     }
-    get(reference)->add_subscriber(subscriptions(reference), graph, input_offset, notification_data, node_index, active,
-                                   required, notification, controlled_activity);
+    auto *provider = get(reference);
+    auto *child_owner = provider->child_reference_owner(reference);
+    const auto added = provider->add_subscriber(subscriptions(reference), graph, input_offset, notification_data,
+                                                node_index, active, required, notification, controlled_activity);
+    if (child_owner != nullptr) {
+        child_owner->add_external_child_subscribers(added);
+    }
 }
 
 void ReferenceProvider::add_observer(Reference reference, RuntimeGraph &graph, void *receiver,
@@ -552,7 +612,26 @@ void ReferenceProvider::add_observer(Reference reference, RuntimeGraph &graph, v
         add_root_observer(graph, receiver, function);
         return;
     }
-    add_observer(subscriptions(reference), graph, receiver, function);
+    auto *child_owner = child_reference_owner(reference);
+    const auto added = add_observer(subscriptions(reference), graph, receiver, function);
+    if (child_owner != nullptr) {
+        child_owner->add_external_child_subscribers(added);
+    }
+}
+
+void ReferenceProvider::add_observer(Reference reference, RuntimeGraph &graph,
+                                     ReferenceRepresentation &receiver) {
+    if (reference.holds<RootReference>()) {
+        add_root_observer(graph, &receiver, &ReferenceRepresentation::notify_observer);
+        return;
+    }
+
+    auto *child_owner = child_reference_owner(reference);
+    const auto added = add_observer(subscriptions(reference), graph, &receiver,
+                                    &ReferenceRepresentation::notify_observer);
+    if (child_owner != nullptr && !receiver.is_dependent_on(child_owner->reference())) {
+        child_owner->add_external_child_subscribers(added);
+    }
 }
 
 void ReferenceProvider::remove_subscriber(Reference reference, RuntimeGraph &graph, std::size_t input_offset) noexcept {
@@ -564,7 +643,12 @@ void ReferenceProvider::remove_subscriber(Reference reference, RuntimeGraph &gra
         }
         return;
     }
-    get(reference)->remove_subscriber(subscriptions(reference), graph, input_offset);
+    auto *provider = get(reference);
+    auto *child_owner = provider->child_reference_owner(reference);
+    const auto removed = provider->remove_subscriber(subscriptions(reference), graph, input_offset);
+    if (child_owner != nullptr) {
+        child_owner->remove_external_child_subscribers(removed);
+    }
 }
 
 void ReferenceProvider::remove_observer(Reference reference, RuntimeGraph &graph, const void *receiver) noexcept {
@@ -572,7 +656,26 @@ void ReferenceProvider::remove_observer(Reference reference, RuntimeGraph &graph
         remove_root_observer(graph, receiver);
         return;
     }
-    remove_observer(subscriptions(reference), graph, receiver);
+    auto *child_owner = child_reference_owner(reference);
+    const auto removed = remove_observer(subscriptions(reference), graph, receiver);
+    if (child_owner != nullptr) {
+        child_owner->remove_external_child_subscribers(removed);
+    }
+}
+
+void ReferenceProvider::remove_observer(Reference reference, RuntimeGraph &graph,
+                                        ReferenceRepresentation &receiver) noexcept {
+    if (reference.holds<RootReference>()) {
+        remove_root_observer(graph, &receiver);
+        return;
+    }
+
+    auto *child_owner = child_reference_owner(reference);
+    const auto external = child_owner != nullptr && !receiver.is_dependent_on(child_owner->reference());
+    const auto removed = remove_observer(subscriptions(reference), graph, &receiver);
+    if (removed != 0 && external) {
+        child_owner->remove_external_child_subscribers(removed);
+    }
 }
 
 void ReferenceProvider::notify(Reference reference, OutputChangeContext &context, OutputChange change) {
@@ -612,15 +715,18 @@ void ReferenceProvider::notify_item_bindings(Reference collection, item_id_t id,
 }
 
 void ReferenceProvider::add_item_notification(Reference reference, RuntimeGraph &graph,
-                                              void *destination_representation, item_id_t destination_item_id,
+                                              ReferenceRepresentation &destination_representation,
+                                              item_id_t destination_item_id,
                                               ItemChangeNotificationFunction notify_item_change,
                                               ItemChangePublicationFunction publish_item_changes) {
-    require(reference).add_item_notification_record(reference, graph, destination_representation, destination_item_id,
-                                                    notify_item_change, publish_item_changes);
+    auto &provider = require(reference);
+    provider.add_item_notification_record(reference, graph, destination_representation, destination_item_id,
+                                          notify_item_change, publish_item_changes);
 }
 
 void ReferenceProvider::remove_item_notification(Reference reference, RuntimeGraph &graph,
-                                                 const void *destination_representation, item_id_t destination_item_id,
+                                                 ReferenceRepresentation &destination_representation,
+                                                 item_id_t destination_item_id,
                                                  ItemChangeNotificationFunction notify_item_change) noexcept {
     if (!reference) {
         return;

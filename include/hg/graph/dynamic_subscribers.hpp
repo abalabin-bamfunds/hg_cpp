@@ -96,24 +96,30 @@ struct DynamicSubscribers {
         allocation.delete_object(subscribers);
     }
 
-    void add(RuntimeGraph &graph, std::uint32_t input_offset, std::size_t data, std::uint32_t node_index, bool active,
-             bool required, InputNotificationFunction input_function = nullptr, bool controlled_activity = false) {
+    std::size_t add(RuntimeGraph &graph, std::uint32_t input_offset, std::size_t data, std::uint32_t node_index,
+                    bool active, bool required, InputNotificationFunction input_function = nullptr,
+                    bool controlled_activity = false) {
+        auto added = std::size_t{};
         if (active || required || controlled_activity) {
-            add(DynamicNodeSubscriber{graph, input_offset, node_index, active, required, controlled_activity});
+            added += add(DynamicNodeSubscriber{graph, input_offset, node_index, active, required, controlled_activity});
         }
         if (input_function != nullptr) {
             input_subscribers().records.emplace_back(graph, input_offset, data, node_index, input_function);
+            ++added;
         }
+        return added;
     }
 
-    void add(DynamicNodeSubscriber subscriber) { node_subscribers_.insert(subscriber, memory_); }
+    bool add(DynamicNodeSubscriber subscriber) {
+        return node_subscribers_.insert(subscriber, memory_).second;
+    }
 
-    void remove(RuntimeGraph &graph, std::size_t input_offset) noexcept {
-        node_subscribers_.erase(DynamicNodeSubscriber::Identity{&graph, static_cast<std::uint32_t>(input_offset)},
-                                memory_);
+    std::size_t remove(RuntimeGraph &graph, std::size_t input_offset) noexcept {
+        auto removed = static_cast<std::size_t>(node_subscribers_.erase(
+            DynamicNodeSubscriber::Identity{&graph, static_cast<std::uint32_t>(input_offset)}, memory_));
 
         if (input_subscribers_ == nullptr) {
-            return;
+            return removed;
         }
         const auto input_subscriber = std::ranges::find_if(input_subscribers_->records, [&](const auto &candidate) {
             return candidate.graph == &graph && candidate.input_offset == input_offset;
@@ -121,16 +127,19 @@ struct DynamicSubscribers {
         if (input_subscriber != input_subscribers_->records.end()) {
             *input_subscriber = input_subscribers_->records.back();
             input_subscribers_->records.pop_back();
+            ++removed;
         }
+        return removed;
     }
 
-    void add_observer(RuntimeGraph &graph, void *receiver, RuntimeObserverFunction function) {
+    std::size_t add_observer(RuntimeGraph &graph, void *receiver, RuntimeObserverFunction function) {
         observers().records.emplace_back(graph, receiver, function);
+        return 1;
     }
 
-    void remove_observer(RuntimeGraph &graph, const void *receiver) noexcept {
+    bool remove_observer(RuntimeGraph &graph, const void *receiver) noexcept {
         if (observers_ == nullptr) {
-            return;
+            return false;
         }
 
         const auto record = std::ranges::find_if(observers_->records, [&](const auto &candidate) {
@@ -139,7 +148,9 @@ struct DynamicSubscribers {
         if (record != observers_->records.end()) {
             *record = observers_->records.back();
             observers_->records.pop_back();
+            return true;
         }
+        return false;
     }
 
     template <typename Function> void for_each_node_subscriber(Function &&function) const {

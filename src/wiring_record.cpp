@@ -8,6 +8,8 @@
 #include <hg/literal/value.hpp>
 #include <hg/util/scope_exit.hpp>
 
+#include "wiring_storage.hpp"
+
 #include <algorithm>
 #include <memory>
 #include <utility>
@@ -137,11 +139,13 @@ WiringPoint GraphWiring::materialize(WiringPoint point, const TimeSeriesType &ty
         throw WiringError{"a WiringPoint belongs to another GraphWiring"};
     }
 
-    const auto existing = std::ranges::find_if(materialized_wiring_points_, [&](const auto &entry) {
+    const auto hash = details::wiring_lookup_hash(&record, &type);
+    const auto existing = materialized_wiring_points_index_.find(hash, [&](auto position) {
+        const auto &entry = materialized_wiring_points_[position];
         return entry.record == &record && entry.type == &type;
     });
-    if (existing != materialized_wiring_points_.end()) {
-        auto result = WiringRecord::point(*existing->result);
+    if (existing) {
+        auto result = WiringRecord::point(*materialized_wiring_points_[*existing].result);
         return result;
     }
     ensure_open();
@@ -180,6 +184,9 @@ WiringPoint GraphWiring::materialize(WiringPoint point, const TimeSeriesType &ty
     }
 
     if (result.record() != &record) {
+        const auto position = static_cast<util::linear_hash_table::position_type>(materialized_wiring_points_.size());
+        details::reserve_wiring_capacity(materialized_wiring_points_, materialized_wiring_points_.size() + 1);
+        materialized_wiring_points_index_.insert(hash, position, fixed_memory_);
         materialized_wiring_points_.push_back({&record, &type, result.record()});
     }
     return result;

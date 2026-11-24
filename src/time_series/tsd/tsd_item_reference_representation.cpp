@@ -16,8 +16,8 @@ namespace hg::details {
 namespace {
 
 struct ReferenceItemStorage {
-    ReferenceItemStorage(Reference parent, item_id_t id, EvaluationTime initial_last_updated)
-        : reference{parent, id} {
+    ReferenceItemStorage(ItemReference reference, EvaluationTime initial_last_updated)
+        : reference{reference} {
         last_updated.publish(initial_last_updated);
     }
 
@@ -305,6 +305,12 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
         ReferenceProvider::notify(reference(), context, OutputChange::revalidation);
     }
 
+    void attach_sources() noexcept override {
+        for (const auto id : positions_) {
+            items_[id].reference.set_source_parent(*this);
+        }
+    }
+
     void add_item(item_id_t id, EvaluationTime reference_time, const ResolvedTimeSeries &base_time_series,
                   OutputChangeContext *context = nullptr) {
         if (positions_.contains(id)) {
@@ -317,7 +323,7 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
 
         auto &memory = provider_->allocation();
         const auto item = base_runtime_type(base_time_series).item(base_time_series.storage, id);
-        items_.emplace_at(id, memory, base_reference(), id, reference_time);
+        items_.emplace_at(id, memory, source_reference(id), reference_time);
         positions_.set(id, memory);
         if (item.last_updated.valid()) {
             item_valid_.set(id, memory);

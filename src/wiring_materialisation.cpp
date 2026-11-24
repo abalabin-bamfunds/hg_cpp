@@ -13,6 +13,8 @@
 #include <hg/type/type_resolution_error.hpp>
 #include <hg/util/scope_exit.hpp>
 
+#include "wiring_storage.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -476,24 +478,40 @@ void GraphWiring::require_materialisation(WiringPoint point, const TimeSeriesTyp
     auto staged_requirements = std::vector<MaterialisationRequirement>{};
     auto staged_preparations = std::vector<PreparedMaterialisation>{};
     auto origin_updates = std::vector<OriginUpdate>{};
+    auto staged_requirement_index = util::linear_hash_table{};
+    auto staged_preparation_index = util::linear_hash_table{};
+    auto release_staged_indexes = util::scope_exit{[&]() noexcept {
+        staged_requirement_index.release(fixed_memory_);
+        staged_preparation_index.release(fixed_memory_);
+    }};
 
     const auto find_requirement = [&](const details::WiringRecord *record, const TimeSeriesType *type) {
-        return std::ranges::find_if(materialisation_requirements_, [&](const auto &requirement) {
-            return requirement.record->source_identity() == record->source_identity() && requirement.type == type;
+        const auto *identity = record->source_identity();
+        const auto hash = details::wiring_lookup_hash(identity, type);
+        return materialisation_requirements_index_.find(hash, [&](auto position) {
+            const auto &requirement = materialisation_requirements_[position];
+            return requirement.record->source_identity() == identity && requirement.type == type;
         });
     };
     const auto find_staged_requirement = [&](const details::WiringRecord *record, const TimeSeriesType *type) {
-        return std::ranges::find_if(staged_requirements, [&](const auto &requirement) {
-            return requirement.record->source_identity() == record->source_identity() && requirement.type == type;
+        const auto *identity = record->source_identity();
+        const auto hash = details::wiring_lookup_hash(identity, type);
+        return staged_requirement_index.find(hash, [&](auto position) {
+            const auto &requirement = staged_requirements[position];
+            return requirement.record->source_identity() == identity && requirement.type == type;
         });
     };
     const auto find_preparation = [&](const details::WiringRecord *record, const TimeSeriesType *type) {
-        return std::ranges::find_if(prepared_materialisations_, [&](const auto &entry) {
+        const auto hash = details::wiring_lookup_hash(record, type);
+        return prepared_materialisations_index_.find(hash, [&](auto position) {
+            const auto &entry = prepared_materialisations_[position];
             return entry.record == record && entry.type == type;
         });
     };
     const auto find_staged_preparation = [&](const details::WiringRecord *record, const TimeSeriesType *type) {
-        return std::ranges::find_if(staged_preparations, [&](const auto &entry) {
+        const auto hash = details::wiring_lookup_hash(record, type);
+        return staged_preparation_index.find(hash, [&](auto position) {
+            const auto &entry = staged_preparations[position];
             return entry.record == record && entry.type == type;
         });
     };
@@ -501,8 +519,9 @@ void GraphWiring::require_materialisation(WiringPoint point, const TimeSeriesTyp
                                  std::span<const WiringErrorContext> request_origins) {
         auto newly_known = std::vector<WiringErrorContext>{};
         const auto existing = find_requirement(record, type);
-        if (existing != materialisation_requirements_.end()) {
-            const auto index = static_cast<std::size_t>(existing - materialisation_requirements_.begin());
+        if (existing) {
+            const auto index = static_cast<std::size_t>(*existing);
+            const auto &requirement = materialisation_requirements_[*existing];
             auto update = std::ranges::find(origin_updates, index, &OriginUpdate::requirement);
             if (update == origin_updates.end()) {
                 origin_updates.push_back({index, {}});
@@ -510,7 +529,7 @@ void GraphWiring::require_materialisation(WiringPoint point, const TimeSeriesTyp
             }
             for (const auto &origin : request_origins) {
                 const auto already_present =
-                    std::ranges::find(existing->origins, origin) != existing->origins.end() ||
+                    std::ranges::find(requirement.origins, origin) != requirement.origins.end() ||
                     std::ranges::find(update->origins, origin) != update->origins.end();
                 if (!already_present) {
                     update->origins.push_back(origin);
@@ -521,13 +540,16 @@ void GraphWiring::require_materialisation(WiringPoint point, const TimeSeriesTyp
         }
 
         auto staged = find_staged_requirement(record, type);
-        if (staged == staged_requirements.end()) {
+        if (!staged) {
+            staged = static_cast<util::linear_hash_table::position_type>(staged_requirements.size());
             staged_requirements.push_back({record, type, {}});
-            staged = std::prev(staged_requirements.end());
+            const auto hash = details::wiring_lookup_hash(record->source_identity(), type);
+            staged_requirement_index.insert(hash, *staged, fixed_memory_);
         }
+        auto &requirement = staged_requirements[*staged];
         for (const auto &origin : request_origins) {
-            if (std::ranges::find(staged->origins, origin) == staged->origins.end()) {
-                staged->origins.push_back(origin);
+            if (std::ranges::find(requirement.origins, origin) == requirement.origins.end()) {
+                requirement.origins.push_back(origin);
                 newly_known.push_back(origin);
             }
         }
@@ -547,12 +569,12 @@ void GraphWiring::require_materialisation(WiringPoint point, const TimeSeriesTyp
             request_origins.push_back(*context);
         }
         const auto existing_requirement = find_requirement(record, &target);
-        if (existing_requirement != materialisation_requirements_.end()) {
-            record = existing_requirement->record;
+        if (existing_requirement) {
+            record = materialisation_requirements_[*existing_requirement].record;
         } else {
             const auto staged_requirement = find_staged_requirement(record, &target);
-            if (staged_requirement != staged_requirements.end()) {
-                record = staged_requirement->record;
+            if (staged_requirement) {
+                record = staged_requirements[*staged_requirement].record;
             }
         }
         auto new_origins = add_origins(record, &target, request_origins);
@@ -560,41 +582,35 @@ void GraphWiring::require_materialisation(WiringPoint point, const TimeSeriesTyp
             return;
         }
 
-        const auto cached_preparation = find_preparation(record, &target);
-        const auto staged_preparation = find_staged_preparation(record, &target);
-        const auto needs_preparation = cached_preparation == prepared_materialisations_.end() &&
-                                       staged_preparation == staged_preparations.end();
-        auto preparation = std::optional<details::MaterialisationPreparation>{};
-        auto input_counts_match = false;
-        auto dependencies = std::span<const details::MaterialisationDependency>{};
-        try {
-            if (cached_preparation != prepared_materialisations_.end()) {
-                input_counts_match = cached_preparation->arguments.size() == cached_preparation->input_targets.size();
-                dependencies = cached_preparation->dependencies;
-            } else if (staged_preparation != staged_preparations.end()) {
-                input_counts_match = staged_preparation->arguments.size() == staged_preparation->input_targets.size();
-                dependencies = staged_preparation->dependencies;
-            } else {
-                preparation.emplace(record->prepare_materialisation(target));
-                input_counts_match = preparation->arguments.size() == preparation->input_targets.size();
-                dependencies = preparation->dependencies;
+        auto cached_preparation = find_preparation(record, &target);
+        auto staged_preparation = find_staged_preparation(record, &target);
+        if (!cached_preparation && !staged_preparation) {
+            auto preparation = details::MaterialisationPreparation{};
+            try {
+                preparation = record->prepare_materialisation(target);
+            } catch (...) {
+                throw WiringError::from_exception("failed to prepare materialisation", request_origins,
+                                                  std::current_exception());
             }
-        } catch (...) {
-            throw WiringError::from_exception("failed to prepare materialisation", request_origins,
-                                              std::current_exception());
+            cached_preparation = find_preparation(record, &target);
+            if (!cached_preparation) {
+                staged_preparation = static_cast<util::linear_hash_table::position_type>(staged_preparations.size());
+                staged_preparations.push_back({record, &target, std::move(preparation.arguments),
+                                               std::move(preparation.input_targets),
+                                               std::move(preparation.dependencies)});
+                const auto hash = details::wiring_lookup_hash(record, &target);
+                staged_preparation_index.insert(hash, *staged_preparation, fixed_memory_);
+            }
         }
+        const auto &prepared = cached_preparation ? prepared_materialisations_[*cached_preparation]
+                                                  : staged_preparations[*staged_preparation];
+        const auto input_counts_match = prepared.arguments.size() == prepared.input_targets.size();
         if (!input_counts_match) {
             throw WiringError::from_exception(
                 "prepared materialisation inputs do not match their target bindings", request_origins, {});
         }
-        if (needs_preparation) {
-            staged_preparations.push_back(
-                {record, &target, std::move(preparation->arguments), std::move(preparation->input_targets),
-                 std::move(preparation->dependencies)});
-            dependencies = staged_preparations.back().dependencies;
-        }
         // Outer staging-vector moves preserve the dependency vector buffer.
-        for (const auto &dependency : dependencies) {
+        for (const auto &dependency : prepared.dependencies) {
             if (dependency.target_type == nullptr) {
                 throw WiringError::from_exception("a materialisation dependency has no target type", request_origins,
                                                   {});
@@ -609,22 +625,57 @@ void GraphWiring::require_materialisation(WiringPoint point, const TimeSeriesTyp
     };
     collect(collect, point, target_type, std::move(root_origin));
 
-    materialisation_requirements_.reserve(materialisation_requirements_.size() + staged_requirements.size());
-    prepared_materialisations_.reserve(prepared_materialisations_.size() + staged_preparations.size());
+    const auto requirement_count = materialisation_requirements_.size();
+    const auto preparation_count = prepared_materialisations_.size();
+    details::reserve_wiring_capacity(materialisation_requirements_, requirement_count + staged_requirements.size());
+    details::reserve_wiring_capacity(prepared_materialisations_,
+                                     preparation_count + staged_preparations.size());
     for (auto &update : origin_updates) {
         auto &existing = materialisation_requirements_[update.requirement].origins;
-        existing.reserve(existing.size() + update.origins.size());
+        details::reserve_wiring_capacity(existing, existing.size() + update.origins.size());
+    }
+    auto indexed_requirements = std::size_t{};
+    auto indexed_preparations = std::size_t{};
+    auto rollback_indexes = util::scope_exit{[&]() noexcept {
+        for (auto index = std::size_t{}; index < indexed_requirements; ++index) {
+            const auto &requirement = staged_requirements[index];
+            const auto position = static_cast<util::linear_hash_table::position_type>(requirement_count + index);
+            const auto hash = details::wiring_lookup_hash(requirement.record->source_identity(), requirement.type);
+            materialisation_requirements_index_.erase(hash, position, fixed_memory_);
+        }
+        for (auto index = std::size_t{}; index < indexed_preparations; ++index) {
+            const auto &preparation = staged_preparations[index];
+            const auto position = static_cast<util::linear_hash_table::position_type>(preparation_count + index);
+            const auto hash = details::wiring_lookup_hash(preparation.record, preparation.type);
+            prepared_materialisations_index_.erase(hash, position, fixed_memory_);
+        }
+    }};
+    for (auto index = std::size_t{}; index < staged_requirements.size(); ++index) {
+        const auto &requirement = staged_requirements[index];
+        const auto position = static_cast<util::linear_hash_table::position_type>(requirement_count + index);
+        const auto hash = details::wiring_lookup_hash(requirement.record->source_identity(), requirement.type);
+        materialisation_requirements_index_.insert(hash, position, fixed_memory_);
+        ++indexed_requirements;
+    }
+    for (auto index = std::size_t{}; index < staged_preparations.size(); ++index) {
+        const auto &preparation = staged_preparations[index];
+        const auto position = static_cast<util::linear_hash_table::position_type>(preparation_count + index);
+        const auto hash = details::wiring_lookup_hash(preparation.record, preparation.type);
+        prepared_materialisations_index_.insert(hash, position, fixed_memory_);
+        ++indexed_preparations;
     }
     for (auto &update : origin_updates) {
         auto &existing = materialisation_requirements_[update.requirement].origins;
         existing.insert(existing.end(), std::make_move_iterator(update.origins.begin()),
                         std::make_move_iterator(update.origins.end()));
     }
-    materialisation_requirements_.insert(materialisation_requirements_.end(), staged_requirements.begin(),
-                                         staged_requirements.end());
+    for (auto &requirement : staged_requirements) {
+        materialisation_requirements_.push_back(std::move(requirement));
+    }
     for (auto &preparation : staged_preparations) {
         prepared_materialisations_.push_back(std::move(preparation));
     }
+    rollback_indexes.release();
 }
 
 bool GraphWiring::materialisation_required(WiringPoint point, const TimeSeriesType &target_type) const {
@@ -635,9 +686,12 @@ bool GraphWiring::materialisation_required(WiringPoint point, const TimeSeriesTy
         throw WiringError{"a materialisation query needs a resolved target type"};
     }
 
-    return std::ranges::any_of(materialisation_requirements_, [&](const auto &entry) {
-        return entry.record->source_identity() == point.record()->source_identity() && entry.type == &target_type;
-    });
+    const auto *identity = point.record()->source_identity();
+    const auto hash = details::wiring_lookup_hash(identity, &target_type);
+    return materialisation_requirements_index_.find(hash, [&](auto position) {
+        const auto &entry = materialisation_requirements_[position];
+        return entry.record->source_identity() == identity && entry.type == &target_type;
+    }).has_value();
 }
 
 WiringPoint GraphWiring::expand_materialisation(WiringPoint point, const TimeSeriesType &target_type) {
@@ -670,22 +724,31 @@ WiringPoint GraphWiring::expand_materialisation(WiringPoint point, const TimeSer
     auto expansion_context = record->materialisation_context(target_type).value_or(
         WiringErrorContext{.stage = WiringFailureStage::callback, .requested_type = std::move(requested_text)});
     auto diagnostic_context = details::WiringDiagnosticContext{*this, std::span{&expansion_context, std::size_t{1}}};
-    auto preparation = std::ranges::find_if(prepared_materialisations_, [&](const auto &entry) {
+    const auto preparation_hash = details::wiring_lookup_hash(record, &target_type);
+    auto preparation_position = prepared_materialisations_index_.find(preparation_hash, [&](auto position) {
+        const auto &entry = prepared_materialisations_[position];
         return entry.record == record && entry.type == &target_type;
     });
-    if (preparation == prepared_materialisations_.end()) {
+    if (!preparation_position) {
         try {
             auto prepared = record->prepare_materialisation(target_type);
             if (prepared.arguments.size() != prepared.input_targets.size()) {
                 throw WiringError{"prepared materialisation inputs do not match their target bindings"};
             }
-            prepared_materialisations_.reserve(prepared_materialisations_.size() + 1);
-            prepared_materialisations_.push_back(
-                {record, &target_type, std::move(prepared.arguments), std::move(prepared.input_targets),
-                 std::move(prepared.dependencies)});
-            preparation = std::ranges::find_if(prepared_materialisations_, [&](const auto &entry) {
+            preparation_position = prepared_materialisations_index_.find(preparation_hash, [&](auto position) {
+                const auto &entry = prepared_materialisations_[position];
                 return entry.record == record && entry.type == &target_type;
             });
+            if (!preparation_position) {
+                details::reserve_wiring_capacity(prepared_materialisations_, prepared_materialisations_.size() + 1);
+                const auto position = static_cast<util::linear_hash_table::position_type>(
+                    prepared_materialisations_.size());
+                prepared_materialisations_index_.insert(preparation_hash, position, fixed_memory_);
+                prepared_materialisations_.push_back(
+                    {record, &target_type, std::move(prepared.arguments), std::move(prepared.input_targets),
+                     std::move(prepared.dependencies)});
+                preparation_position = position;
+            }
         } catch (...) {
             throw WiringError::from_exception("materialisation preparation failed", expansion_context,
                                               std::current_exception());
@@ -694,7 +757,8 @@ WiringPoint GraphWiring::expand_materialisation(WiringPoint point, const TimeSer
 
     auto result = WiringPoint{};
     try {
-        result = record->expand_materialisation(target_type, preparation->arguments, preparation->input_targets);
+        const auto &preparation = prepared_materialisations_[*preparation_position];
+        result = record->expand_materialisation(target_type, preparation.arguments, preparation.input_targets);
     } catch (...) {
         throw WiringError::from_exception("materialisation expansion failed", expansion_context,
                                           std::current_exception());

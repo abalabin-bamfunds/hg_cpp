@@ -27,23 +27,24 @@ ItemNotifications::~ItemNotifications() {
     }
 }
 
-void ItemNotifications::add_root(RuntimeGraph &graph, void *destination_representation, item_id_t destination_item_id,
+void ItemNotifications::add_root(RuntimeGraph &graph, ReferenceRepresentation &destination_representation,
+                                 item_id_t destination_item_id,
                                  ItemChangeNotificationFunction notify_item_change,
                                  ItemChangePublicationFunction publish_item_changes) {
-    add(root_item_notification_descriptor_, graph, destination_representation, destination_item_id, notify_item_change,
-        publish_item_changes);
+    (void)add(root_item_notification_descriptor_, graph, destination_representation, destination_item_id,
+              notify_item_change, publish_item_changes);
 }
 
-void ItemNotifications::add(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                            void *destination_representation, item_id_t destination_item_id,
+bool ItemNotifications::add(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                            ReferenceRepresentation &destination_representation, item_id_t destination_item_id,
                             ItemChangeNotificationFunction notify_item_change,
                             ItemChangePublicationFunction publish_item_changes) {
-    add(subscriptions.item_notification_descriptor(), graph, destination_representation, destination_item_id,
-        notify_item_change, publish_item_changes);
+    return add(subscriptions.item_notification_descriptor(), graph, destination_representation, destination_item_id,
+               notify_item_change, publish_item_changes);
 }
 
-void ItemNotifications::add(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph,
-                            void *destination_representation, item_id_t destination_item_id,
+bool ItemNotifications::add(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph,
+                            ReferenceRepresentation &destination_representation, item_id_t destination_item_id,
                             ItemChangeNotificationFunction notify_item_change,
                             ItemChangePublicationFunction publish_item_changes) {
     const auto destination_count = destinations_.size();
@@ -60,11 +61,11 @@ void ItemNotifications::add(ItemNotificationDescriptor &descriptor, RuntimeGraph
         descriptor.set_inline_destination_item(destination_item.destination_index, destination_item.item_id);
         ++destinations_[destination_index].descriptor_count;
         remove_unused_destination.release();
-        return;
+        return true;
     }
     if (!descriptor.has_destination_item_group()) {
         if (inline_destination_item(descriptor) == destination_item) {
-            return;
+            return false;
         }
 
         auto *group = allocate_destination_item_group();
@@ -77,59 +78,60 @@ void ItemNotifications::add(ItemNotificationDescriptor &descriptor, RuntimeGraph
         descriptor.set_destination_item_group(group_index);
         ++destinations_[destination_index].descriptor_count;
         remove_unused_destination.release();
-        return;
+        return true;
     }
 
     auto &group = destination_item_group_for(descriptor);
     if (std::ranges::find(group.items, destination_item) != group.items.end()) {
-        return;
+        return false;
     }
     group.items.push_back(destination_item);
     ++destinations_[destination_index].descriptor_count;
     remove_unused_destination.release();
+    return true;
 }
 
-void ItemNotifications::remove_root(RuntimeGraph &graph, const void *destination_representation,
+void ItemNotifications::remove_root(RuntimeGraph &graph, ReferenceRepresentation &destination_representation,
                                     item_id_t destination_item_id,
                                     ItemChangeNotificationFunction notify_item_change) noexcept {
-    remove(root_item_notification_descriptor_, graph, destination_representation, destination_item_id,
-           notify_item_change);
+    (void)remove(root_item_notification_descriptor_, graph, destination_representation, destination_item_id,
+                 notify_item_change);
 }
 
-void ItemNotifications::remove(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
-                               const void *destination_representation, item_id_t destination_item_id,
+bool ItemNotifications::remove(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
+                               ReferenceRepresentation &destination_representation, item_id_t destination_item_id,
                                ItemChangeNotificationFunction notify_item_change) noexcept {
-    remove(subscriptions.item_notification_descriptor(), graph, destination_representation, destination_item_id,
-           notify_item_change);
+    return remove(subscriptions.item_notification_descriptor(), graph, destination_representation, destination_item_id,
+                  notify_item_change);
 }
 
-void ItemNotifications::remove(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph,
-                               const void *destination_representation, item_id_t destination_item_id,
+bool ItemNotifications::remove(ItemNotificationDescriptor &descriptor, RuntimeGraph &graph,
+                               ReferenceRepresentation &destination_representation, item_id_t destination_item_id,
                                ItemChangeNotificationFunction notify_item_change) noexcept {
     if (descriptor.empty()) {
-        return;
+        return false;
     }
 
     const auto matches = [&](DestinationItem item) {
         const auto &registered_destination = destinations_[item.destination_index];
         return item.item_id == destination_item_id && registered_destination.graph == &graph &&
-               registered_destination.destination_representation == destination_representation &&
+               registered_destination.destination_representation == &destination_representation &&
                registered_destination.notify_item_change == notify_item_change;
     };
     if (!descriptor.has_destination_item_group()) {
         const auto item = inline_destination_item(descriptor);
         if (!matches(item)) {
-            return;
+            return false;
         }
         --destinations_[item.destination_index].descriptor_count;
         descriptor.clear();
-        return;
+        return true;
     }
 
     auto &group = destination_item_group_for(descriptor);
     const auto found = std::ranges::find_if(group.items, matches);
     if (found == group.items.end()) {
-        return;
+        return false;
     }
     --destinations_[found->destination_index].descriptor_count;
     *found = group.items.back();
@@ -139,6 +141,7 @@ void ItemNotifications::remove(ItemNotificationDescriptor &descriptor, RuntimeGr
         release_destination_item_group(descriptor);
         descriptor.set_inline_destination_item(remaining.destination_index, remaining.item_id);
     }
+    return true;
 }
 
 void ItemNotifications::notify_root(OutputChangeContext &context, OutputChange change) {
@@ -208,10 +211,11 @@ void ItemNotifications::publish_batch(OutputChangeContext &context) {
 }
 
 std::uint32_t ItemNotifications::require_destination(
-    RuntimeGraph &graph, void *destination_representation, ItemChangeNotificationFunction notify_item_change,
+    RuntimeGraph &graph, ReferenceRepresentation &destination_representation,
+    ItemChangeNotificationFunction notify_item_change,
     ItemChangePublicationFunction publish_item_changes) {
     const auto existing = std::ranges::find_if(destinations_, [&](const auto &candidate) {
-        return candidate.graph == &graph && candidate.destination_representation == destination_representation &&
+        return candidate.graph == &graph && candidate.destination_representation == &destination_representation &&
                candidate.notify_item_change == notify_item_change &&
                candidate.publish_item_changes == publish_item_changes;
     });
@@ -223,14 +227,14 @@ std::uint32_t ItemNotifications::require_destination(
         destinations_,
         [](const auto &candidate) { return candidate.descriptor_count == 0 && !candidate.publication_pending; });
     if (available != destinations_.end()) {
-        *available = {&graph, destination_representation, notify_item_change, publish_item_changes};
+        *available = {&graph, &destination_representation, notify_item_change, publish_item_changes};
         return static_cast<std::uint32_t>(available - destinations_.begin());
     }
     if (destinations_.size() == maximum_index) {
         throw std::length_error{"item notification destination table is full"};
     }
 
-    destinations_.push_back({&graph, destination_representation, notify_item_change, publish_item_changes});
+    destinations_.push_back({&graph, &destination_representation, notify_item_change, publish_item_changes});
     return static_cast<std::uint32_t>(destinations_.size() - 1);
 }
 

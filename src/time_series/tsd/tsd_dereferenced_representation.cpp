@@ -442,6 +442,14 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
     const util::index<> &modified() const noexcept { return modified_; }
 
   private:
+    void attach_sources() noexcept override {
+        if constexpr (Recursive) {
+            for (const auto id : bindings_.source_positions) {
+                bindings_.sources[id].set_source_parent(*this);
+            }
+        }
+    }
+
     bool is_updated_item(const TimeSeriesState &last_updated, item_id_t id,
                          const ResolvedTimeSeries &base) const noexcept {
         if (id == key_set_item_id || !last_updated.valid() || change_time_ != last_updated.time() ||
@@ -604,7 +612,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             }
             auto &memory = provider_->allocation();
             auto &source = bindings_.sources.emplace_at(
-                id, memory.memory_resource(), base_reference(), id);
+                id, memory.memory_resource(), source_reference(id));
             auto position_registered = false;
             auto rollback = util::scope_exit{[&]() noexcept {
                 unsubscribe(id);
@@ -649,7 +657,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             sample_switch(id, current, sample_time, previous);
             selected_reference.set(new_reference, previous_view_was_valid);
             if (new_reference) {
-                ReferenceProvider::add_item_notification(new_reference, provider_->owner(), this, id,
+                ReferenceProvider::add_item_notification(new_reference, provider_->owner(), *this, id,
                                                          &notify_item_change_callback, &publish_item_changes_callback);
             }
         }
@@ -799,14 +807,14 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
         if constexpr (Recursive) {
             const auto reference = bindings_.references[id];
             if (reference) {
-                ReferenceProvider::remove_item_notification(reference, provider_->owner(), this, id,
+                ReferenceProvider::remove_item_notification(reference, provider_->owner(), *this, id,
                                                             &notify_item_change_callback);
             }
             bindings_.references[id] = nullptr;
         } else {
             auto &selected_reference = bindings_.references[id];
             if (const auto reference = selected_reference.reference()) {
-                ReferenceProvider::remove_item_notification(reference, provider_->owner(), this, id,
+                ReferenceProvider::remove_item_notification(reference, provider_->owner(), *this, id,
                                                             &notify_item_change_callback);
             }
             selected_reference.set({}, selected_reference.selected_view_was_valid());
@@ -821,20 +829,21 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             reference = bindings_.references[id].reference();
         }
         if (reference) {
-            ReferenceProvider::add_item_notification(reference, provider_->owner(), this, id,
+            ReferenceProvider::add_item_notification(reference, provider_->owner(), *this, id,
                                                      &notify_item_change_callback,
                                                      &publish_item_changes_callback);
         }
     }
 
-    static void notify_item_change_callback(OutputChangeContext &context, void *destination_representation,
-                                             item_id_t id,
+    static void notify_item_change_callback(OutputChangeContext &context,
+                                             ReferenceRepresentation *destination_representation, item_id_t id,
                                              OutputChange change) {
         static_cast<DereferencedTimeSeriesDictionaryRepresentation *>(destination_representation)
             ->notify_item_change(context, id, change);
     }
 
-    static void publish_item_changes_callback(OutputChangeContext &context, void *destination_representation) {
+    static void publish_item_changes_callback(OutputChangeContext &context,
+                                              ReferenceRepresentation *destination_representation) {
         static_cast<DereferencedTimeSeriesDictionaryRepresentation *>(destination_representation)
             ->publish_item_changes(context);
     }

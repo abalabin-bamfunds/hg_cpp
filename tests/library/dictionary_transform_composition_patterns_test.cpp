@@ -96,7 +96,7 @@ TEST_CASE("partition uses mapped keys while its child values become valid later"
     };
 
     const auto actual = run_graph(tested, {{{"a", 10}}, {{"b", 20}}, literal::SKIP, literal::SKIP});
-    CHECK(actual.equals({literal::SKIP, {{"a", 10}}, {{"b", 20}}, literal::SKIP}));
+    CHECK(actual.equals({{}, {{"a", 10}}, {{"b", 20}}, literal::SKIP}));
 }
 
 TEST_CASE("collapse follows a switched dictionary and samples the held target on reentry",
