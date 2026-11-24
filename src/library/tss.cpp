@@ -110,6 +110,69 @@ struct tss_equality_impl {
     }
 };
 
+struct contains_tss_subset_impl {
+    In<TSS<K, G>> superset;
+    In<TSS<K, G>> subset;
+    State<std::size_t> missing;
+    Out<TS<bool, G>> output;
+
+    void evaluate() const {
+        const auto superset_validity_changed = superset.became_valid() || superset.became_invalid();
+        const auto subset_validity_changed = subset.became_valid() || subset.became_invalid();
+        if (!output.valid() || superset_validity_changed || subset_validity_changed) {
+            *missing = count_missing();
+        } else {
+            apply_current_changes();
+        }
+
+        output.set(*missing == 0);
+    }
+
+    void apply_current_changes() const {
+        const auto update_missing_count = [&](bool was_missing, bool is_missing) {
+            if (was_missing == is_missing) {
+                return;
+            }
+            if (is_missing) {
+                ++*missing;
+            } else {
+                --*missing;
+            }
+        };
+
+        // Apply subset changes against the previous superset membership.
+        if (subset.modified()) {
+            const auto apply_subset_change = [&](const auto &key, bool added) {
+                const auto superset_added = superset.modified() && superset.was_added(key);
+                const auto superset_removed = superset.modified() && superset.was_removed(key);
+                const auto previous_superset_contains =
+                    superset_removed || (!superset_added && superset.contains(key));
+                const auto was_missing = !added && !previous_superset_contains;
+                const auto is_missing = added && !previous_superset_contains;
+                update_missing_count(was_missing, is_missing);
+            };
+            subset.for_each_added([&](const auto &key) { apply_subset_change(key, true); });
+            subset.for_each_removed([&](const auto &key) { apply_subset_change(key, false); });
+        }
+
+        // Then apply superset changes against the current subset membership.
+        if (superset.modified()) {
+            superset.for_each_added([&](const auto &key) { update_missing_count(subset.contains(key), false); });
+            superset.for_each_removed([&](const auto &key) { update_missing_count(false, subset.contains(key)); });
+        }
+    }
+
+    std::size_t count_missing() const {
+        auto count = std::size_t{};
+        subset.for_each([&](const auto &key) {
+            if (!superset.contains(key)) {
+                ++count;
+            }
+        });
+        return count;
+    }
+};
+
 struct tss_overloads {
     overload<is_empty> is_empty_tss{[](In<TSS<K, G>> value, Out<TS<bool, G>> output) {
         output.set(value.size() == 0);
@@ -221,6 +284,9 @@ struct tss_overloads {
     overload<eq, tss_equality_impl<optional, TimeSeriesGuarantee::ordinary, false>> eq_tss_optional;
     overload<ne, tss_equality_impl<required, G, true>> ne_tss;
     overload<ne, tss_equality_impl<optional, TimeSeriesGuarantee::ordinary, true>> ne_tss_optional;
+
+    // TSS subset membership.
+    overload<contains_, contains_tss_subset_impl> contains_tss_subset;
 
     // TSS set algebra.
     struct tss_union {

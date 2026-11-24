@@ -326,11 +326,15 @@ count; revalidation starts at `1`. It counts root ticks, not collection items,
 and propagates the observed input's root guarantee. Incrementing uses the
 `i64` wrapping policy described above.
 
+`count(value, reset=reset)` clears the count on any valid reset tick. Reset
+alone publishes zero; a simultaneous valid value tick publishes one. Reset
+invalidation has no effect. This overload produces an ordinary output.
+
 The [lag reference](../../user/reference/library-stateful.md#lag) defines
 event-counted lag, including invalidation. Wiring returns the input for zero
-lag and uses the single-value implementation for one-event lag. Larger lags
-reuse tick capture and replay to retain bounded event history without shifting
-stored values.
+lag and uses the single-value implementation for one-event scalar lag.
+Collection lag counts root ticks. Other positive lags reuse tick capture and
+replay to retain bounded event history without shifting stored values.
 
 ## Analytical operators
 
@@ -531,6 +535,10 @@ With no contributing items, sum publishes zero and the other reductions
 invalidate their output. An invalid optional collection has no contributing
 items. These nodes do not schedule on start; an input change schedules the
 calculation. Skipped cycles preserve the previous result.
+
+Explicit extrema fallbacks use separate overloads with ordinary outputs. The
+[collection reference](../../user/reference/library-collections.md#collection-reductions)
+defines fallback selection and validity requirements.
 
 Each evaluation reads the complete current collection. Item updates,
 invalidations, additions, removals, and reference changes therefore contribute

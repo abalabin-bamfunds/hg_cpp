@@ -92,6 +92,18 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
         apply_values(details::scalar_literal::sequence(literal));
     }
 
+    // Engine adapter API; apply_value receives a borrowed item output that must not escape its callback.
+    template <typename Entries, typename ConvertKey, typename IsRemove, typename ApplyValue>
+    void apply(Entries &&entries, allocator &memory, ConvertKey &&convert_key, IsRemove &&is_remove,
+               ApplyValue &&apply_value) const {
+        dictionary_runtime_type().apply_entries(
+            state_.get(), std::forward<Entries>(entries), memory, std::forward<ConvertKey>(convert_key),
+            std::forward<IsRemove>(is_remove), [&](auto &&entry, OutputState &item_state) {
+                auto item = details::output_factory::make<Out<Item>>(TimeSeriesOutputBinding{item_state});
+                std::invoke(apply_value, entry, std::move(item));
+            });
+    }
+
     Out<Item> operator[](const Scalar<K> &key) const { return item(details::scalar_data(key)); }
 
     Out<Item> operator[](const Scalar<> &key) const
@@ -110,6 +122,30 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
     Out<Item> operator[](Source &&key) const {
         const auto value = scalar_source_value<K>(std::forward<Source>(key));
         return item(details::make_scalar_source<K>(value));
+    }
+
+    // The callback's item output is borrowed and must not escape the call.
+    template <typename Function> void for_item(const Scalar<K> &key, Function &&function) const {
+        for_item(details::scalar_data(key), std::forward<Function>(function));
+    }
+
+    template <typename Function>
+    void for_item(const Scalar<> &key, Function &&function) const
+        requires details::scalar_variable<K>
+    {
+        for_item(details::scalar_data(key), std::forward<Function>(function));
+    }
+
+    template <typename Function> void for_item(const literal::ScalarLiteral &key, Function &&function) const {
+        const auto value = ScalarValue<>::from_literal(key_runtime_type(), key);
+        for_item(details::scalar_data(value), std::forward<Function>(function));
+    }
+
+    template <typename Source, typename Function>
+        requires(!details::scalar_variable<K> && scalar_source_for<K, Source>)
+    void for_item(Source &&key, Function &&function) const {
+        const auto value = scalar_source_value<K>(std::forward<Source>(key));
+        for_item(details::make_scalar_source<K>(value), std::forward<Function>(function));
     }
 
     item_id_t item_id(const Scalar<K> &key) const { return item_id(details::scalar_data(key)); }
@@ -152,8 +188,7 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
         auto memory = details::current_scalar_allocator();
         auto &value = storage();
         const auto should_publish = !valid() || value.key_storage().value.size() != 0;
-        reset_change_tracking(value, memory);
-        value.clear(key_runtime_type(), key_layout(), item_runtime_type(), item_layout(), item_value_offset(), memory);
+        dictionary_runtime_type().clear(value, state_->evaluation_time(), memory);
 
         if (should_publish) {
             state_->publish_item(key_set_item_id, value.key_storage().last_updated);
@@ -259,11 +294,6 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
         return static_cast<const details::TimeSeriesDictionaryRuntimeType &>(state_->runtime_type()).key_runtime_type();
     }
 
-    const TimeSeriesRuntimeType &item_runtime_type() const noexcept {
-        return static_cast<const details::TimeSeriesDictionaryRuntimeType &>(state_->runtime_type())
-            .item_runtime_type();
-    }
-
     const details::TimeSeriesDictionaryRuntimeType &dictionary_runtime_type() const noexcept {
         return static_cast<const details::TimeSeriesDictionaryRuntimeType &>(state_->runtime_type());
     }
@@ -272,53 +302,32 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
         return dictionary_runtime_type().find_key(state_->data(), key);
     }
 
-    util::runtime_item_layout key_layout() const noexcept {
-        return {key_runtime_type().size(), key_runtime_type().alignment()};
-    }
-
-    util::runtime_item_layout item_layout() const noexcept {
-        return details::contained_time_series_layout(item_runtime_type());
-    }
-
-    std::size_t item_value_offset() const noexcept {
-        return details::contained_time_series_value_offset(item_runtime_type());
-    }
-
-    void reset_change_tracking(details::time_series_dict_storage &value, allocator &memory) const {
-        value.reset_change_tracking(state_->context().evaluation_time(), key_runtime_type(), key_layout(),
-                                    item_runtime_type(), item_layout(), item_value_offset(), memory);
-    }
-
     Out<Item> item(const details::ScalarData &key) const {
         auto memory = details::current_scalar_allocator();
         auto &value = storage();
-        reset_change_tracking(value, memory);
-        const auto result = value.item(key, key_runtime_type(), key_layout(), item_runtime_type(), item_layout(),
-                                       item_value_offset(), memory);
-
-        if (result.change == details::time_series_set_change::added) {
-            state_->publish_item(key_set_item_id, value.key_storage().last_updated);
-        } else if (result.change == details::time_series_set_change::restored) {
-            value.mark_item_resurrected(result.position, state_->context().evaluation_time(), memory);
-            state_->publish();
-        }
-
+        const auto result = dictionary_runtime_type().insert_item(state_.get(), key, memory);
+        const auto item = dictionary_runtime_type().native_item(value, result.position);
         auto *path = state_->add_path(state_->runtime_type(), result.position);
-        const auto item = state_->runtime_type().item(state_->mutable_data(), result.position);
         return details::output_factory::make<Out<Item>>(item.last_updated, item.value, item.runtime_type, path);
     }
 
     bool erase(const details::ScalarData &key) const {
         auto memory = details::current_scalar_allocator();
-        auto &value = storage();
-        reset_change_tracking(value, memory);
-        const auto result = value.erase(key, key_runtime_type(), key_layout(), item_runtime_type(), item_layout(),
-                                        item_value_offset(), memory);
-
-        if (result.change == details::time_series_set_change::removed) {
-            state_->publish_item(key_set_item_id, value.key_storage().last_updated);
-        }
+        const auto result = dictionary_runtime_type().erase_item(state_.get(), key, memory);
         return result.change != details::time_series_set_change::none;
+    }
+
+    template <typename Function>
+    void for_item(const details::ScalarData &key, Function &&function) const {
+        auto memory = details::current_scalar_allocator();
+        auto &value = storage();
+        const auto result = dictionary_runtime_type().insert_item(state_.get(), key, memory);
+        const auto item = dictionary_runtime_type().native_item(value, result.position);
+        state_->with_item_output(item.runtime_type, result.position, item.last_updated, item.value,
+                                [&](OutputState &item_state) {
+            auto output = details::output_factory::make<Out<Item>>(TimeSeriesOutputBinding{item_state});
+            std::invoke(std::forward<Function>(function), std::move(output));
+        });
     }
 
     TimeSeriesOutputBinding state_;

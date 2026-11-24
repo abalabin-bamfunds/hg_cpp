@@ -1,6 +1,8 @@
 #pragma once
 
+#include <hg/scalar/scalar.hpp>
 #include <hg/time_series/cpp_runtime_type.hpp>
+#include <hg/time_series/output_state.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/tsd/tsd_storage.hpp>
 #include <hg/time_series/tss/tss_runtime_type.hpp>
@@ -8,8 +10,10 @@
 #include <hg/util/occupancy_index.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace hg::details {
 
@@ -51,6 +55,53 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
     const TimeSeriesRuntimeType &key_set_runtime_type() const noexcept { return *keys_; }
     const TimeSeriesRuntimeType &item_runtime_type() const noexcept { return *item_; }
     ReferenceSampleFactory reference_sample_factory() const noexcept override;
+
+    // Engine operations for storage owned by this native dictionary output.
+    time_series_set_storage::InsertResult insert_item(const OutputState &output, const ScalarData &key,
+                                                       allocator &memory) const {
+        auto &storage = *static_cast<time_series_dict_storage *>(output.mutable_data());
+        const auto evaluation_time = output.evaluation_time();
+        reset_change_tracking(storage, evaluation_time, memory);
+        return insert_item_prepared(output, storage, key, evaluation_time, memory);
+    }
+
+    time_series_set_storage::EraseResult erase_item(const OutputState &output, const ScalarData &key,
+                                                    allocator &memory) const {
+        auto &storage = *static_cast<time_series_dict_storage *>(output.mutable_data());
+        const auto evaluation_time = output.evaluation_time();
+        reset_change_tracking(storage, evaluation_time, memory);
+        return erase_item_prepared(output, storage, key, memory);
+    }
+
+    void clear(time_series_dict_storage &storage, EvaluationTime evaluation_time, allocator &memory) const {
+        reset_change_tracking(storage, evaluation_time, memory);
+        storage.clear(*key_, key_layout_, *item_, item_layout_, item_value_offset_, memory);
+    }
+
+    template <typename Entries, typename ConvertKey, typename IsRemove, typename ApplyValue>
+    void apply_entries(const OutputState &output, Entries &&entries, allocator &memory, ConvertKey &&convert_key,
+                       IsRemove &&is_remove, ApplyValue &&apply_value) const {
+        auto &storage = *static_cast<time_series_dict_storage *>(output.mutable_data());
+        const auto evaluation_time = output.evaluation_time();
+        reset_change_tracking(storage, evaluation_time, memory);
+
+        for (auto &&entry : entries) {
+            auto key = std::invoke(convert_key, entry);
+            const auto remove = std::invoke(is_remove, entry);
+            const auto &key_data = scalar_data(key);
+            if (remove) {
+                (void)erase_item_prepared(output, storage, key_data, memory);
+                continue;
+            }
+
+            const auto result = insert_item_prepared(output, storage, key_data, evaluation_time, memory);
+            const auto item = native_item(storage, result.position);
+            output.with_item_output(item.runtime_type, result.position, item.last_updated, item.value,
+                                    [&](OutputState &item_output) {
+                std::invoke(apply_value, entry, item_output);
+            });
+        }
+    }
 
     virtual RetainedDictionaryKey retain_key(void *value, const ScalarData &key, allocator &memory) const {
         auto &keys = static_cast<time_series_dict_storage *>(value)->key_storage().value;
@@ -257,6 +308,11 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
                 storage.item_value(id, item_layout_, item_value_offset_)};
     }
 
+    MutableItem native_item(time_series_dict_storage &storage, item_id_t id) const noexcept {
+        return {*item_, storage.item_last_updated(id, item_layout_),
+                storage.item_value(id, item_layout_, item_value_offset_)};
+    }
+
     void for_each_item_id(const void *value, void *context, ItemIdFunction function) const override {
         const auto &keys = static_cast<const time_series_dict_storage *>(value)->key_storage().value;
         for (const auto id : keys.live()) {
@@ -409,6 +465,39 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
     }
 
   private:
+    time_series_set_storage::InsertResult insert_item_prepared(const OutputState &output,
+                                                                time_series_dict_storage &storage,
+                                                                const ScalarData &key, EvaluationTime evaluation_time,
+                                                                allocator &memory) const {
+        const auto result = storage.item(key, *key_, key_layout_, *item_, item_layout_, item_value_offset_, memory);
+        if (result.change == time_series_set_change::added) {
+            output.publish_item(key_set_item_id, storage.key_storage().last_updated);
+        } else if (result.change == time_series_set_change::restored) {
+            storage.mark_item_resurrected(result.position, evaluation_time, memory);
+            output.publish();
+        }
+        return result;
+    }
+
+    time_series_set_storage::EraseResult erase_item_prepared(const OutputState &output,
+                                                              time_series_dict_storage &storage,
+                                                              const ScalarData &key, allocator &memory) const {
+        const auto result = storage.erase(key, *key_, key_layout_, *item_, item_layout_, item_value_offset_, memory);
+        if (result.change == time_series_set_change::removed) {
+            output.publish_item(key_set_item_id, storage.key_storage().last_updated);
+        }
+        return result;
+    }
+
+    void reset_change_tracking(time_series_dict_storage &storage, EvaluationTime evaluation_time,
+                               allocator &memory) const {
+        if (storage.change_time() == evaluation_time) {
+            return;
+        }
+        storage.reset_change_tracking(evaluation_time, *key_, key_layout_, *item_, item_layout_, item_value_offset_,
+                                      memory);
+    }
+
     item_id_t find_changed(const TimeSeriesState &last_updated, const void *value, const ScalarData &key,
                            ItemRange range) const {
         if (value == nullptr) {

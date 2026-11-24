@@ -17,11 +17,15 @@ template <typename Declaration> struct type_token;
 namespace details {
 
 template <typename Parameter, typename Value> struct type_mapping {};
+template <typename Parameter> struct runtime_type_mapping {
+    const Type *value;
+};
 
 template <typename T> struct is_type_mapping : std::false_type {};
 
 template <typename Parameter, typename Value>
 struct is_type_mapping<type_mapping<Parameter, Value>> : std::true_type {};
+template <typename Parameter> struct is_type_mapping<runtime_type_mapping<Parameter>> : std::true_type {};
 
 template <typename T> inline constexpr bool is_type_mapping_v = is_type_mapping<std::remove_cv_t<T>>::value;
 
@@ -41,9 +45,7 @@ template <typename Declaration> const Type &mapping_value_type() {
     }
 }
 
-template <type_parameter_declaration Parameter, typename Value>
-void add_type_mapping(TypeMap &type_map) {
-    const auto &supplied = mapping_value_type<Value>();
+template <type_parameter_declaration Parameter> void add_type_mapping(TypeMap &type_map, const Type &supplied) {
     const auto &parameter = type_parameter<Parameter>();
 
     if (!supplied.is_resolved()) {
@@ -57,6 +59,11 @@ void add_type_mapping(TypeMap &type_map) {
     }
 }
 
+template <type_parameter_declaration Parameter, typename Value>
+void add_type_mapping(TypeMap &type_map) {
+    add_type_mapping<Parameter>(type_map, mapping_value_type<Value>());
+}
+
 template <typename Parameters, std::size_t Position> void add_type_mappings(TypeMap &) {}
 
 template <typename Parameters, std::size_t Position, typename Parameter, typename Value, typename... Rest>
@@ -64,6 +71,14 @@ void add_type_mappings(TypeMap &type_map, type_mapping<Parameter, Value>, Rest..
     static_assert(type_parameter_declaration<Parameter>,
                   "the left side of an explicit type mapping must be a type variable");
     add_type_mapping<Parameter, Value>(type_map);
+    add_type_mappings<Parameters, Position>(type_map, rest...);
+}
+
+template <typename Parameters, std::size_t Position, typename Parameter, typename... Rest>
+void add_type_mappings(TypeMap &type_map, runtime_type_mapping<Parameter> mapping, Rest... rest) {
+    static_assert(type_parameter_declaration<Parameter>,
+                  "the left side of an explicit type mapping must be a type variable");
+    add_type_mapping<Parameter>(type_map, *mapping.value);
     add_type_mappings<Parameters, Position>(type_map, rest...);
 }
 
@@ -102,6 +117,10 @@ template <typename Declaration> struct type_token {
     constexpr auto operator=(type_token<Value>) const noexcept
         -> details::type_mapping<Declaration, Value> {
         return {};
+    }
+
+    auto operator=(const Type &value) const noexcept -> details::runtime_type_mapping<Declaration> {
+        return {&value};
     }
 };
 

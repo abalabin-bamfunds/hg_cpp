@@ -26,6 +26,26 @@ def test_count_counts_valid_updates_and_resets_after_invalidation():
     assert hg.run_graph(constant_count) == [1]
 
 
+def test_count_accepts_a_reset_signal():
+    @hg.graph
+    def count(value: hg.TS[int], reset: hg.TS[bool]) -> hg.TS[int]:
+        return hg.operators.count(value, reset=reset)
+
+    assert hg.run_graph(
+        count,
+        [10, None, 11, 12, hg.INVALID, 13, None, 14],
+        [None, False, None, True, False, None, hg.INVALID, None],
+    ) == [1, 0, 1, 1, 0, 1, None, 2]
+
+
+def test_count_reset_before_first_value_publishes_zero():
+    @hg.graph
+    def count(value: hg.TS[int], reset: hg.TS[bool]) -> hg.TS[int]:
+        return hg.operators.count(value, reset=reset)
+
+    assert hg.run_graph(count, [None, 10], [True, None]) == [0, 1]
+
+
 def test_lag_delays_values_invalidations_and_revalidations():
     @hg.graph
     def lag(value: hg.TS[int]) -> hg.TS[int]:
@@ -94,6 +114,58 @@ def test_lag_owns_collection_scalar_snapshots():
         None,
         {1: "old"},
         {1: "new"},
+    ]
+
+
+def test_lag_counts_fixed_tsl_root_ticks_and_replays_partial_updates():
+    @hg.graph
+    def lag(values: hg.TSL[hg.TS[int], 2]) -> hg.TSL[hg.TS[int], 2]:
+        return hg.operators.lag(values, 1)
+
+    assert hg.run_graph(lag, [{0: 1, 1: 10}, {0: 2}, {1: 20}, hg.INVALID, {0: 3, 1: 30}]) == [
+        None,
+        {0: 1, 1: 10},
+        {0: 2},
+        {1: 20},
+        None,
+    ]
+
+
+def test_lag_counts_tsd_root_ticks_and_replays_membership_changes():
+    @hg.graph
+    def lag(values: hg.TSD[int, hg.TS[int]]) -> hg.TSD[int, hg.TS[int]]:
+        return hg.operators.lag(values, 1)
+
+    assert hg.run_graph(
+        lag,
+        [{1: 10}, {2: 20}, {1: 11}, {2: hg.REMOVE}, hg.INVALID, {3: 30}],
+    ) == [None, {1: 10}, {2: 20}, {1: 11}, {2: hg.REMOVE}, None]
+
+
+def test_lag_counts_tss_root_ticks_and_replays_additions_and_removals():
+    @hg.graph
+    def lag(values: hg.TSS[int]) -> hg.TSS[int]:
+        return hg.operators.lag(values, 1)
+
+    assert hg.run_graph(lag, [{1}, {2}, {hg.Removed(1)}, hg.INVALID, {3}]) == [
+        None,
+        hg.SetDelta(added={1}),
+        hg.SetDelta(added={2}),
+        hg.SetDelta(removed={1}),
+        None,
+    ]
+
+
+def test_multi_event_tsl_lag_counts_root_ticks():
+    @hg.graph
+    def lag(values: hg.TSL[hg.TS[int], 2]) -> hg.TSL[hg.TS[int], 2]:
+        return hg.operators.lag(values, 2)
+
+    assert hg.run_graph(lag, [{0: 1, 1: 10}, {0: 2}, {1: 20}, {0: 3}]) == [
+        None,
+        None,
+        {0: 1, 1: 10},
+        {0: 2},
     ]
 
 

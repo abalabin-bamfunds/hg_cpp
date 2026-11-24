@@ -140,33 +140,98 @@ void apply_bundle_delta(Out<TSB<SCHEMA>> &output, const TimeSeriesRuntimeType &r
     }
 }
 
-void apply_dictionary_items(Out<TSD<SCALAR, TS_T>> &output, nanobind::handle values, const ScalarType &key_type,
-                            allocator &memory) {
-    auto items = nanobind::steal<nanobind::object>(PyMapping_Items(values.ptr()));
-    if (!items) {
-        nanobind::raise_python_error();
-    }
-    for (const auto entry : nanobind::borrow<nanobind::iterable>(items)) {
-        const auto pair = nanobind::cast<nanobind::tuple>(entry);
-        auto key = scalar_conversions().from_python(key_type, pair[0], memory);
-        auto typed_key = Scalar<SCALAR>::from(key);
-        if (details::is_remove(pair[1])) {
-            output.erase(typed_key);
-            continue;
-        }
-
-        auto item = output[typed_key];
-        apply_time_series_delta(std::move(item), pair[1], memory);
-    }
-}
-
 void apply_dictionary_delta(Out<TSD<SCALAR, TS_T>> &output, const TimeSeriesRuntimeType &runtime_type,
                             nanobind::handle delta, allocator &memory) {
-    const auto &type = type_cast<TimeSeriesDictionaryType>(runtime_type.type());
     if (PyMapping_Check(delta.ptr()) == 0) {
         throw std::invalid_argument{"a TSD output delta must be a mapping"};
     }
-    apply_dictionary_items(output, delta, type.key_type(), memory);
+
+    const auto &type = type_cast<TimeSeriesDictionaryType>(runtime_type.type());
+    const auto &conversions = scalar_conversions();
+    const auto &key_type = type.key_type();
+    const auto key_conversion = conversions.from_python_handler(key_type);
+    const auto *item_value_type = type_cast<TimeSeriesValueType>(&type.value_type());
+    const auto item_conversion = item_value_type == nullptr
+                                     ? nullptr
+                                     : conversions.from_python_handler(item_value_type->value_type());
+
+    const auto entry_key = [](const auto &entry) -> nanobind::handle {
+        if constexpr (requires { entry.first; }) {
+            return nanobind::handle{entry.first.ptr()};
+        } else {
+            const auto pair = nanobind::cast<nanobind::tuple>(entry);
+            return pair[0];
+        }
+    };
+    const auto entry_value = [](const auto &entry) -> nanobind::handle {
+        if constexpr (requires { entry.second; }) {
+            return nanobind::handle{entry.second.ptr()};
+        } else {
+            const auto pair = nanobind::cast<nanobind::tuple>(entry);
+            return pair[1];
+        }
+    };
+
+    const auto apply_items = [&](auto &&apply_value) {
+        const auto apply = [&](auto &&entries) {
+            output.apply(entries, memory,
+                         [&](const auto &entry) {
+                const auto key = entry_key(entry);
+                return key_conversion == nullptr ? conversions.from_python(key_type, key, memory)
+                                                 : key_conversion(key, memory, conversions);
+            },
+                         [&](const auto &entry) { return details::is_remove(entry_value(entry)); },
+                         [&](const auto &entry, auto item) {
+                apply_value(std::move(item), entry_value(entry));
+            });
+        };
+
+        if (PyDict_CheckExact(delta.ptr())) {
+            // Scalar conversion can run Python and mutate the returned mapping.
+            auto snapshot = nanobind::steal<nanobind::object>(PyDict_Copy(delta.ptr()));
+            if (!snapshot) {
+                nanobind::raise_python_error();
+            }
+
+            const auto entries = nanobind::borrow<nanobind::dict>(snapshot);
+            apply(entries);
+            return;
+        }
+
+        auto items = nanobind::steal<nanobind::object>(PyMapping_Items(delta.ptr()));
+        if (!items) {
+            nanobind::raise_python_error();
+        }
+        const auto entries = nanobind::borrow<nanobind::iterable>(items);
+        apply(entries);
+    };
+
+    const auto apply_scalar_items = [&](auto &&convert_value) {
+        apply_items([&](auto item, nanobind::handle value) {
+            if (value.is_none()) {
+                return;
+            }
+
+            auto typed_item = Out<TS<SCALAR>>{TimeSeriesOutputBinding{item.output_state()}};
+            auto converted_value = convert_value(value);
+            typed_item.set_value(converted_value.view());
+        });
+    };
+
+    if (item_value_type == nullptr) {
+        apply_items([&](auto item, nanobind::handle value) {
+            apply_time_series_delta(std::move(item), value, memory);
+        });
+        return;
+    }
+
+    if (item_conversion == nullptr) {
+        apply_scalar_items([&](nanobind::handle value) {
+            return conversions.from_python(item_value_type->value_type(), value, memory);
+        });
+    } else {
+        apply_scalar_items([&](nanobind::handle value) { return item_conversion(value, memory, conversions); });
+    }
 }
 
 void apply_reference_delta(Out<REF<TS_T>> &output, nanobind::handle delta) {

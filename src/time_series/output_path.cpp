@@ -10,35 +10,24 @@
 
 namespace hg::details {
 
-class OutputPath {
-  public:
-    OutputPath(EvaluationContext &context, const TimeSeriesRuntimeType &runtime_type, TimeSeriesState &last_updated,
-               void *value, item_id_t id, OutputPath *parent) noexcept
-        : runtime_type{&runtime_type}, last_updated{&last_updated}, value{value}, id{id} {
-        if (parent == nullptr) {
-            owner.reset(&context);
-        } else {
-            owner.reset(parent);
-        }
+OutputPath::OutputPath(EvaluationContext &context, const TimeSeriesRuntimeType &runtime_type,
+                       TimeSeriesState &last_updated, void *value, item_id_t id, OutputPath *parent) noexcept
+    : runtime_type{&runtime_type}, last_updated{&last_updated}, value{value}, id{id} {
+    if (parent == nullptr) {
+        owner.reset(&context);
+    } else {
+        owner.reset(parent);
     }
+}
 
-    EvaluationContext &context() const noexcept {
-        if (auto *evaluation_context = owner.get<EvaluationContext>()) {
-            return *evaluation_context;
-        }
-        return owner.get<OutputPath>()->context();
+EvaluationContext &OutputPath::context() const noexcept {
+    if (auto *evaluation_context = owner.get<EvaluationContext>()) {
+        return *evaluation_context;
     }
+    return owner.get<OutputPath>()->context();
+}
 
-    OutputPath *parent() const noexcept {
-        return owner.get<OutputPath>();
-    }
-
-    util::variant_ptr_with_alignment<alignof(void *), OutputPath, EvaluationContext> owner;
-    const TimeSeriesRuntimeType *runtime_type;
-    TimeSeriesState *last_updated;
-    void *value;
-    item_id_t id;
-};
+OutputPath *OutputPath::parent() const noexcept { return owner.get<OutputPath>(); }
 
 static_assert(sizeof(OutputPath) == 40);
 static_assert(alignof(EvaluationContext) >= 2);

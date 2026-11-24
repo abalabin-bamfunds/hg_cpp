@@ -3,6 +3,7 @@
 #include <hg/nested.hpp>
 #include <hg/simulation_evaluation_engine.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/time_series/tsb/tsb.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -15,6 +16,11 @@
 
 using namespace hg;
 using namespace hg::literals;
+
+template <template <typename, auto...> typename Field> struct StatefulLagPair {
+    Field<TS<i64>> left;
+    Field<TS<i64>> right;
+};
 
 TEST_CASE("count counts valid input ticks and resets after invalidation",
           "[feature:operator][series:value][scalar:i64][guarantee:ordinary]"
@@ -44,6 +50,26 @@ TEST_CASE("count counts updates to a collection root",
     const auto count = [](wp<TSS<i64>> value) { return operators::count(value); };
 
     CHECK(hg::run_graph(count, {{1}, {1, 2}, {1, 2, 3}}).equals<i64>({1, 2, 3}));
+}
+
+TEST_CASE("count reset publishes zero and counts a simultaneous value tick as one",
+          "[feature:operator][feature:state][series:value][scalar:i64][guarantee:ordinary]"
+          "[transition:update][transition:invalidation][transition:revalidation]") {
+    const auto count = [](wp<TS<i64>> value, wp<TS<bool>> reset) {
+        return operators::count(value, "reset"_n = reset);
+    };
+
+    CHECK(hg::run_graph(count,
+                        hg::input<TS<i64>>({10, literal::SKIP, 11, 12, literal::INVALID, 13,
+                                            literal::SKIP, 14}),
+                        hg::input<TS<bool>>({literal::SKIP, false, literal::SKIP, true,
+                                             false, literal::SKIP, literal::INVALID, literal::SKIP}))
+              .equals<i64>({1, 0, 1, 1, 0, 1, std::nullopt, 2}));
+
+    CHECK(hg::run_graph(count,
+                        hg::input<TS<i64>>({literal::SKIP, 10}),
+                        hg::input<TS<bool>>({true, literal::SKIP}))
+              .equals<i64>({0, 1}));
 }
 
 TEST_CASE("count preserves a final guarantee",
@@ -154,6 +180,111 @@ TEST_CASE("lag delays a requested number of scalar events",
         return result;
     };
     CHECK(hg::run_graph(lag_constant).equals<i64>({7}));
+}
+
+TEST_CASE("lag counts fixed TSL root ticks and replays each partial update",
+          "[feature:operator][feature:state][series:fixed-tsl][scalar:i64][validity:optional]"
+          "[transition:first-tick][transition:update][transition:invalidation]") {
+    const auto lag = [](wp<TSL<TS<i64>, 2>> values) { return operators::lag(values, 1); };
+
+    CHECK(hg::run_graph(lag, {{{0, 1}, {1, 10}}, {{0, 2}}, {{1, 20}}, literal::INVALID,
+                              {{0, 3}, {1, 30}}})
+              .equals({literal::SKIP, {{0, 1}, {1, 10}}, {{0, 2}}, {{1, 20}}, literal::INVALID}));
+}
+
+TEST_CASE("lag counts TSD root ticks and replays additions, updates, and removals",
+          "[feature:operator][feature:state][series:tsd][scalar:i64][validity:optional]"
+          "[transition:first-tick][transition:update][transition:removal][transition:invalidation]") {
+    const auto lag = [](wp<TSD<i64, TS<i64>>> values) { return operators::lag(values, 1); };
+
+    CHECK(hg::run_graph(lag, hg::input<TSD<i64, TS<i64>>>({{{1, 10}}, {{2, 20}}, {{1, 11}},
+                                                             {{2, literal::REMOVE}}, literal::INVALID,
+                                                             {{3, 30}}}))
+              .equals({literal::SKIP, {{1, 10}}, {{2, 20}}, {{1, 11}}, {{2, literal::REMOVE}},
+                       literal::INVALID}));
+}
+
+TEST_CASE("lag counts TSS root ticks and replays additions and removals",
+          "[feature:operator][feature:state][series:tss][scalar:i64][validity:optional]"
+          "[transition:first-tick][transition:update][transition:removal][transition:invalidation]") {
+    const auto lag = [](wp<TSS<i64>> values) { return operators::lag(values, 1); };
+
+    CHECK(hg::run_graph(lag, hg::input<TSS<i64>>({{1}, {2}, {literal::REMOVED(1)}, literal::INVALID, {3}}))
+              .equals({literal::SKIP, {1}, {2}, {literal::REMOVED(1)}, literal::INVALID}));
+}
+
+TEST_CASE("lag counts TSB root ticks and replays partial field updates",
+          "[feature:operator][feature:state][series:tsb][schema:named][validity:optional]"
+          "[transition:first-tick][transition:update]") {
+    const auto sum = node([](In<TSB<StatefulLagPair>> values) { return *values->left + *values->right; });
+    const auto lag = [&](wp<TS<i64>> left, wp<TS<i64>> right) {
+        const auto values = bundle<StatefulLagPair>("left"_n = left, "right"_n = right);
+        return sum(operators::lag(values, 1));
+    };
+
+    CHECK(hg::run_graph(lag, {1, 2, literal::SKIP, 3}, {10, literal::SKIP, 20, 30})
+              .equals<i64>({std::nullopt, 11, 12, 22}));
+}
+
+TEST_CASE("lag counts nested TSD root ticks and replays nested item changes",
+          "[feature:operator][feature:state][series:tsd][scalar:i64][shape:nested]"
+          "[transition:update][transition:removal][validity:optional]") {
+    const auto total = node([](In<TSD<i64, TSD<i64, TS<i64>>>> values) {
+        auto result = i64{};
+        values.for_each_value([&](const auto &group) {
+            group.for_each_value([&](const auto &value) { result += *value; });
+        });
+        return result;
+    });
+    const auto lag = [&](wp<TSD<i64, TSD<i64, TS<i64>>>> values) { return total(operators::lag(values, 1)); };
+
+    CHECK(hg::run_graph(lag, {{{1, {{10, 1}, {11, 2}}}}, {{1, {{10, 3}}}},
+                              {{1, {{11, literal::REMOVE}}}}, {{1, literal::REMOVE}}})
+              .equals<i64>({std::nullopt, 3, 5, 3}));
+}
+
+TEST_CASE("lag samples a referenced TSD and delays its target changes",
+          "[feature:operator][feature:state][series:tsd][series:reference][scalar:i64]"
+          "[binding:reference-to-value][transition:update]") {
+    const auto total = node([](In<TSD<i64, TS<i64>>> values) {
+        auto result = i64{};
+        values.for_each_value([&](const auto &value) { result += *value; });
+        return result;
+    });
+    const auto lag = [&](wp<TSD<i64, TS<i64>>> values) {
+        return total(operators::lag(values.as<REF<TSD<i64, TS<i64>>>>(), 1));
+    };
+
+    CHECK(hg::run_graph(lag, {{{1, 10}}, {{1, 20}}, {{2, 30}}}).equals<i64>({std::nullopt, 10, 20}));
+}
+
+TEST_CASE("multi-event collection lag delays each root tick",
+          "[feature:operator][feature:state][series:fixed-tsl][scalar:i64][validity:optional]"
+          "[transition:first-tick][transition:update]") {
+    const auto lag = [](wp<TSL<TS<i64>, 2>> values) { return operators::lag(values, 2); };
+
+    CHECK(hg::run_graph(lag, {{{0, 1}, {1, 10}}, {{0, 2}}, {{1, 20}}, {{0, 3}}})
+              .equals({literal::SKIP, literal::SKIP, {{0, 1}, {1, 10}}, {{0, 2}}}));
+}
+
+TEST_CASE("positive collection lag limits root and item guarantees to ordinary",
+          "[feature:operator][feature:state][series:fixed-tsl][scalar:i64][guarantee:const]") {
+    const auto const_values = node([](Out<TSL<TS<i64, TimeSeriesGuarantee::const_>, 2,
+                                               TimeSeriesGuarantee::const_>> output) {
+        output[0].set(1);
+        output[1].set(2);
+    });
+
+    const auto graph = [&] {
+        const auto values = const_values();
+        const auto result = operators::lag(values, 1);
+        const auto unchanged = operators::lag(values, 0);
+        CHECK(&result.type() == &TSL<TS<i64>, 2>::type());
+        CHECK(&unchanged.type() == &values.type());
+        return result;
+    };
+
+    CHECK(hg::run_graph(graph).event_count() == 0);
 }
 
 TEST_CASE("multi-event lag retains owned string and collection values",

@@ -646,7 +646,11 @@ auto source = hg::node<RESULT>([](hg::Out<RESULT>) {});
 
 source[hg::type<hg::TS<hg::i64>>]();
 source[hg::type<RESULT> = hg::type<hg::TS<hg::i64>>]();
+source[hg::type<RESULT> = hg::TS<hg::i64>::type()]();
 ```
+
+Named mappings also accept a runtime `const Type &` descriptor on the right
+side. Both forms use the same validation.
 
 Positional arguments follow only the declared order. Wiring rejects an
 unresolved explicit value, an incompatible value, or a value that conflicts

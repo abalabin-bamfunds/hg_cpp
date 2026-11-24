@@ -176,6 +176,157 @@ TEST_CASE("collection reductions handle valid empty TSS membership",
     CHECK(run(mean).equals<double>({std::nullopt, std::nullopt, 4.0, std::nullopt, 5.0, std::nullopt}));
 }
 
+TEST_CASE("min_ and max_ use default_value for empty optional collections",
+          "[feature:operator][series:tss][scalar:i64][validity:optional][transition:removal]") {
+    const auto minimum = [](wp<TSS<i64>> values) {
+        return operators::min_("values"_n = opt(values), "default_value"_n = i64{99});
+    };
+    const auto maximum = [](wp<TSS<i64>> values) {
+        return operators::max_("values"_n = opt(values), "default_value"_n = i64{-99});
+    };
+
+    const auto updates = hg::input<TSS<i64>>({literal::SKIP, {}, {4}, {literal::REMOVED(4)}});
+    CHECK(hg::run_graph(minimum, updates).equals<i64>({99, 99, 4, 99}));
+    CHECK(hg::run_graph(maximum, updates).equals<i64>({-99, -99, 4, -99}));
+}
+
+TEST_CASE("min_ default_value does not bypass required collection validity",
+          "[feature:operator][series:tsd][scalar:i64][validity:all-valid][transition:invalidation]") {
+    const auto minimum = [](wp<TSD<i64, TS<i64>>> values) {
+        return operators::min_("values"_n = values, "default_value"_n = i64{99});
+    };
+
+    CHECK(hg::run_graph(minimum, {{{1, 10}}, {{1, literal::INVALID}}, {{1, literal::REMOVE}}})
+              .equals<i64>({10, std::nullopt, 99}));
+}
+
+TEST_CASE("min_ default_value changes do not tick while candidates remain",
+          "[feature:operator][series:tss][scalar:i64][validity:optional][transition:update]") {
+    const auto minimum = [](wp<TSS<i64>> values, wp<TS<i64>> fallback) {
+        return operators::min_("values"_n = opt(values), "default_value"_n = fallback);
+    };
+
+    CHECK(hg::run_graph(minimum, {{1}, {}, {literal::REMOVED(1)}, {}}, {9, 8, 7, literal::INVALID})
+              .equals<i64>({1, std::nullopt, 7, std::nullopt}));
+}
+
+TEST_CASE("min_ default_value covers TSL and scalar collection inputs",
+          "[feature:operator][series:fixed-tsl][scalar:list][scalar:set][scalar:dict][validity:optional]") {
+    const auto minimum_tsl = [](wp<TSL<TS<i64>, 2>> values) {
+        return operators::min_("values"_n = opt(values), "default_value"_n = i64{99});
+    };
+    const auto minimum_list = [](wp<TS<List<i64>>> values) {
+        return operators::min_("values"_n = opt(values), "default_value"_n = i64{99});
+    };
+    const auto minimum_set = [](wp<TS<Set<i64>>> values) {
+        return operators::min_("values"_n = opt(values), "default_value"_n = i64{99});
+    };
+    const auto minimum_dict = [](wp<TS<Dict<i64, i64>>> values) {
+        return operators::min_("values"_n = opt(values), "default_value"_n = i64{99});
+    };
+    const auto minimum_window = [](wp<TS<i64>> value) {
+        return operators::min_("values"_n = operators::to_window(value, i64{3}, i64{2}),
+                               "default_value"_n = i64{99});
+    };
+
+    CHECK(hg::run_graph(minimum_tsl,
+                        hg::input<TSL<TS<i64>, 2>>({{{0, literal::INVALID}, {1, literal::INVALID}},
+                                                  {{0, 4}, {1, 5}},
+                                                  {{0, literal::INVALID}, {1, literal::INVALID}}}))
+              .equals<i64>({99, 4, 99}));
+    CHECK(hg::run_graph(minimum_list, hg::input<TS<List<i64>>>({{}, {1, 2}})).equals<i64>({99, 1}));
+    CHECK(hg::run_graph(minimum_set, hg::input<TS<Set<i64>>>({{}, {1, 2}})).equals<i64>({99, 1}));
+    CHECK(hg::run_graph(minimum_dict, hg::input<TS<Dict<i64, i64>>>({{}, {{1, 2}}})).equals<i64>({99, 2}));
+    CHECK(hg::run_graph(minimum_window, {10, 20, 30}).equals<i64>({std::nullopt, 10, 10}));
+}
+
+TEST_CASE("max_ default_value covers scalar collection families",
+          "[feature:operator][series:value][scalar:list][scalar:set][scalar:dict][validity:optional]") {
+    const auto maximum_list = [](wp<TS<List<i64>>> values) {
+        return operators::max_("values"_n = opt(values), "default_value"_n = i64{-99});
+    };
+    const auto maximum_set = [](wp<TS<Set<i64>>> values) {
+        return operators::max_("values"_n = opt(values), "default_value"_n = i64{-99});
+    };
+    const auto maximum_dict = [](wp<TS<Dict<i64, i64>>> values) {
+        return operators::max_("values"_n = opt(values), "default_value"_n = i64{-99});
+    };
+
+    CHECK(hg::run_graph(maximum_list, hg::input<TS<List<i64>>>({{}, {1, 2}})).equals<i64>({-99, 2}));
+    CHECK(hg::run_graph(maximum_set, hg::input<TS<Set<i64>>>({{}, {1, 2}})).equals<i64>({-99, 2}));
+    CHECK(hg::run_graph(maximum_dict, hg::input<TS<Dict<i64, i64>>>({{}, {{1, 2}, {2, 3}}}))
+              .equals<i64>({-99, 3}));
+}
+
+TEST_CASE("min_ and max_ reduce unary, pairwise and variadic scalar time series",
+          "[feature:operator][series:fixed-tsl][scalar:i64][validity:all-valid]") {
+    const auto unary = [] { return operators::min_(i64{7}); };
+    const auto pairwise = [](wp<TS<i64>> value) { return operators::min_(value, i64{2}); };
+    const auto variadic = [](wp<TS<i64>> value) {
+        return operators::max_(i64{5}, value, operators::const_(i64{3}));
+    };
+
+    CHECK(hg::run_graph(unary).equals<i64>({7}));
+    CHECK(hg::run_graph(pairwise, {4, 1, 3}).equals<i64>({2, 1, 2}));
+    CHECK(hg::run_graph(variadic, {1, 8, 3}).equals<i64>({5, 8, 5}));
+}
+
+TEST_CASE("optional scalar extrema skip invalid candidates and use default_value when empty",
+          "[feature:operator][series:fixed-tsl][scalar:i64][validity:optional][transition:invalidation]") {
+    const auto minimum = [](wp<TS<i64>> lhs, wp<TS<i64>> rhs, wp<TS<i64>> fallback) {
+        return operators::min_(opt(lhs), opt(rhs), "default_value"_n = fallback);
+    };
+
+    CHECK(hg::run_graph(minimum, {1, literal::INVALID, literal::SKIP, literal::INVALID},
+                        {2, literal::SKIP, literal::INVALID, literal::INVALID}, {99, 98, 97, 96})
+              .equals<i64>({1, 2, 97, 96}));
+}
+
+TEST_CASE("required variadic scalar extrema still require every unqualified input",
+          "[feature:operator][series:fixed-tsl][scalar:i64][validity:optional]") {
+    const auto minimum = [](wp<TS<i64>> optional_value, wp<TS<i64>> required_value,
+                            wp<TS<i64>> other_required_value, wp<TS<i64>> final_required_value) {
+        return operators::min_(opt(optional_value), required_value, other_required_value, final_required_value);
+    };
+    const auto minimum_with_default = [](wp<TS<i64>> lhs, wp<TS<i64>> rhs, wp<TS<i64>> fallback) {
+        return operators::min_(lhs, rhs, "default_value"_n = fallback);
+    };
+
+    CHECK(hg::run_graph(minimum, {1, 2}, {literal::INVALID, 3}, {0, 4}, {5, 6})
+              .equals<i64>({std::nullopt, 2}));
+    CHECK(hg::run_graph(minimum_with_default, {1, literal::INVALID, 4}, {2, 3, literal::INVALID}, {99, 99, 99})
+              .equals<i64>({1, std::nullopt, std::nullopt}));
+}
+
+TEST_CASE("variadic scalar extrema accept scalar and time-series arguments together",
+          "[feature:operator][series:fixed-tsl][scalar:string][validity:all-valid]") {
+    const auto maximum = [](wp<TS<string>> value) {
+        return operators::max_("b", value, "c");
+    };
+
+    CHECK(hg::run_graph(maximum, {"a", "z", "c"}).equals<string>({"c", "z", "c"}));
+}
+
+TEST_CASE("required scalar pair extrema preserve the weakest input guarantee",
+          "[feature:operator][scalar:i64][guarantee:const]") {
+    const auto minimum = [] {
+        const auto lhs = operators::const_(i64{2});
+        const auto rhs = operators::const_(i64{1});
+        const auto result = operators::min_(lhs, rhs);
+        CHECK(&result.type() == &TS<i64, TimeSeriesGuarantee::const_>::type());
+        return result;
+    };
+
+    CHECK(hg::run_graph(minimum).equals<i64>({1}));
+}
+
+TEST_CASE("variadic scalar extrema reject missing values, mixed scalar types and unknown options",
+          "[feature:operator][scalar:i64][scalar:floating-point][validity:all-valid]") {
+    CHECK_THROWS_AS(hg::run_graph([] { return operators::min_(); }), WiringError);
+    CHECK_THROWS_AS(hg::run_graph([] { return operators::min_(i64{1}, 2.0); }), WiringError);
+    CHECK_THROWS_AS(hg::run_graph([] { return operators::max_(i64{1}, "other"_n = i64{2}); }), WiringError);
+}
+
 TEST_CASE("collection extrema invalidate and revalidate on membership changes",
           "[feature:operator][series:tss][scalar:i64][transition:removal][transition:revalidation]") {
     const auto valid_minimum = [](wp<TSS<i64>> values) {

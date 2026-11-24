@@ -4,6 +4,20 @@ Use collection operators to query or summarize current items. They do not accumu
 successive input events. The code fragments use existing collection connections and
 direct Python imports or C++ namespace imports.
 
+## Scalar extrema
+
+Use `min_(first, second, ...)` or `max_(first, second, ...)` to compare scalar
+time series. Arguments can mix scalars and time series of one type: `i64`,
+`double`, `string`, `date_time_t`, or `timedelta_t`. Numeric types do not convert
+to one another. A single argument returns that time series unchanged; use
+[`mins` or `maxs`](library-stateful.md#sums-mins-maxs-means) for running extrema.
+
+Required arguments gate evaluation. `opt(value)` allows an invalid candidate
+to be skipped. With no valid candidates, the result is invalid unless an
+explicit `default_value` supplies a valid fallback. Optional and fallback
+overloads produce ordinary outputs. A fallback change alone does not publish
+while candidates contribute.
+
 ## Collection reductions
 
 To summarize the current items, use `sum_(values)`, `min_(values)`, `max_(values)`,
@@ -11,6 +25,8 @@ or `mean(values)` on a numeric fixed-size TSL, TSD, TSS, or scalar list, set, or
 dictionary time series. They accept `i64` and `double` items. Sums and extrema retain
 the item scalar type. `mean` returns `double` and accumulates in `double`; integer sums use the
 [wrapping policy](library-numeric.md#arithmetic).
+
+Fixed-size TSL extrema also accept string, timestamp, and duration items.
 
 These reductions also accept numeric `TSW` inputs produced by
 [`to_window`](library-stateful.md#to_window). They calculate over current observations.
@@ -54,6 +70,15 @@ With no contributing items, sum publishes zero and the other reductions invalida
 output. An invalid optional collection has no contributing items. These nodes do not
 schedule on start; an input change schedules the calculation. Skipped cycles preserve
 the previous result.
+
+Use `min_(values, default_value=fallback)` or `max_(values, default_value=fallback)`
+to publish a fallback when no valid items contribute. C++ uses
+`min_(values, "default_value"_n = fallback)`. The fallback accepts a scalar or
+time series of the item type. An invalid fallback leaves the empty result invalid.
+Fallback changes alone do not publish while items contribute. Required collection
+and item validity, and window readiness, still gate evaluation. For non-window
+collections, use `opt(values)` to allow invalid inputs. These fallback overloads
+produce ordinary outputs.
 
 Each evaluation reads the complete current collection. Item updates, invalidations,
 additions, removals, and reference changes therefore contribute to the next result
@@ -183,6 +208,11 @@ the query. Ordinary TSD membership ignores item validity and value updates. Use
 the [valid-item rules](input-views.md#collection-views). A valid collection with no
 matching key produces `false`; an invalid collection has no membership result. A time
 series key tick recomputes membership, including an equal-valued ordinary tick.
+
+To test subset inclusion, use `contains_(superset, subset)` with two TSS inputs
+of the same item type. An empty subset is included in every valid superset.
+Both roots must be valid. Initialization and reference rebinding enumerate the
+subset; later updates process changed keys and retain only a missing-key count.
 
 String and symbol overloads count Unicode code points with `len_` and test substrings with
 `contains_`, including embedded NUL bytes. Both substring operands have the same scalar

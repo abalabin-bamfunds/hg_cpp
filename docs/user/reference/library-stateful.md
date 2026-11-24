@@ -35,11 +35,15 @@ the count; revalidation starts at `1`. It counts root ticks, not collection item
 the observed input's root guarantee. Incrementing uses the [`i64` wrapping
 policy](library-numeric.md#arithmetic).
 
+Use `count(value, reset=reset)` to restart counting. Any valid reset tick clears
+the count and publishes `0`; a simultaneous valid value tick publishes `1`.
+Reset invalidation has no effect. This form produces an ordinary output.
+
 ## lag
 
 If a calculation needs an earlier event, use `lag(value, n=1)`. With a fixed nonnegative integer
-`n`, it accepts `TS<SCALAR>` and publishes the scalar event from `n` events earlier whenever the
-input changes; zero returns the input unchanged. A fixed duration selects the same event scheduling
+`n`, it publishes the input event from `n` events earlier whenever the input changes;
+zero returns the input unchanged. A fixed duration selects the same event scheduling
 behavior as [`delay`](library-time.md#delay), which supports other time series types. It retains
 owning values. Invalidation is also an event.
 With `n=1`:
@@ -53,6 +57,10 @@ Lag does not schedule on start. Skipped cycles do not advance its history. Ordin
 equal-valued ticks remain separate events. Positive lag produces an ordinary output;
 the first `n` events produce no output, and the final `n` events remain unpublished
 unless more input events arrive.
+
+For TSL, TSB, TSS, and TSD inputs, each root tick advances the history once.
+Partial item changes, additions, removals, and invalidation are replayed in
+their original order. Items do not maintain independent event counts.
 
 Keep a two-event separation from the current value:
 

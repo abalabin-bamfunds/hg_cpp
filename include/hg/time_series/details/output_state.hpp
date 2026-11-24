@@ -8,6 +8,8 @@
 #include <hg/util/tagged_ptr.hpp>
 
 #include <cstdint>
+#include <functional>
+#include <utility>
 
 namespace hg {
 
@@ -93,6 +95,17 @@ class OutputState {
     [[nodiscard]] void *add_path(const TimeSeriesRuntimeType &runtime_type, item_id_t id) const {
         auto *parent = owner_.get<details::OutputPath>();
         return details::add_output_path(context(), runtime_type, mutable_last_updated(), mutable_data(), id, parent);
+    }
+
+    // The child state and its output path are valid only during the callback. The callback must not retain them.
+    template <typename Function>
+    void with_item_output(const TimeSeriesRuntimeType &item_runtime_type, item_id_t id,
+                          TimeSeriesState &item_last_updated, void *item_data, Function &&function) const {
+        auto path = details::OutputPath{context(), runtime_type(), mutable_last_updated(), mutable_data(), id,
+                                        owner_.get<details::OutputPath>()};
+        auto item_state = OutputState{item_runtime_type};
+        item_state.bind(item_last_updated, item_data, &path);
+        std::invoke(std::forward<Function>(function), item_state);
     }
 
     void publish_item(item_id_t id, TimeSeriesState &item_last_updated) const {

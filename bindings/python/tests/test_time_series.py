@@ -1,8 +1,14 @@
+from collections.abc import Mapping
 from datetime import datetime, timedelta
+from types import MappingProxyType
 
 import pytest
 
 import hgraph as hg
+
+
+class _DictionarySubclass(dict):
+    pass
 
 
 def test_time_series_window_annotation_accepts_zero_duration_minimum():
@@ -373,6 +379,38 @@ def test_time_series_set_removed_markers_apply_recursively_in_dictionary():
     assert hg.run_graph(graph, [1, 2]) == [3, 5]
 
 
+def test_tsd_dictionary_result_snapshots_entries_before_conversion():
+    values = {}
+    mutated = False
+
+    @hg.schema
+    class Entry:
+        value: int
+
+        def __getattribute__(self, name):
+            nonlocal mutated
+            if name == "value" and not mutated:
+                mutated = True
+                values[2] = Entry(20)
+            return object.__getattribute__(self, name)
+
+    values[1] = Entry(10)
+
+    @hg.compute_node
+    def source(trigger: hg.TS[int]) -> hg.TSD[int, hg.TS[hg.Bundle[Entry]]]:
+        return values
+
+    @hg.compute_node
+    def count(values: hg.TSD[int, hg.TS[hg.Bundle[Entry]]]) -> hg.TS[int]:
+        return len(values.value)
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TS[int]:
+        return count(source(trigger))
+
+    assert hg.run_graph(graph, [1]) == [1]
+
+
 def test_fixed_time_series_list_value_delta_and_item_access():
     @hg.compute_node
     def make_list(trigger: hg.TS[int]) -> hg.TSL[hg.TS[int], 3]:
@@ -543,6 +581,88 @@ def test_time_series_dictionary_value_delta_removal_resurrection_and_item_access
         (21, {2: 21}, {1: hg.REMOVE, 2: 21}, 21),
         (51, {1: 30, 2: 21}, {1: 30}, 21),
     ]
+
+
+@pytest.mark.parametrize("mapping_type", [dict, _DictionarySubclass, MappingProxyType])
+def test_python_tsd_output_accepts_mapping_forms_and_item_transitions(mapping_type):
+    @hg.compute_node
+    def make_dictionary(trigger: hg.TS[int]) -> hg.TSD[int, hg.TS[int]]:
+        if trigger.value == 1:
+            return mapping_type({1: 10, 2: None})
+        if trigger.value == 2:
+            return mapping_type({1: 11, 2: 20})
+        if trigger.value == 3:
+            return mapping_type({1: hg.REMOVE, 2: None})
+        return mapping_type({1: 30, 2: hg.REMOVE})
+
+    @hg.compute_node
+    def inspect(value: hg.TSD[int, hg.TS[int]]) -> hg.TS[object]:
+        return dict(value.value), dict(value.delta_value)
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TS[object]:
+        return inspect(make_dictionary(trigger))
+
+    assert hg.run_graph(graph, [1, 2, 3, 4]) == [
+        ({1: 10, 2: None}, {1: 10, 2: None}),
+        ({1: 11, 2: 20}, {1: 11, 2: 20}),
+        ({2: 20}, {1: hg.REMOVE}),
+        ({1: 30}, {1: 30, 2: hg.REMOVE}),
+    ]
+
+
+def test_python_tsd_output_keeps_current_mapping_item_alive_during_key_conversion():
+    events = []
+
+    class ItemsMapping(Mapping):
+        def __init__(self):
+            self.rows = []
+
+        def __getitem__(self, key):
+            raise KeyError(key)
+
+        def __iter__(self):
+            return iter(())
+
+        def __len__(self):
+            return len(self.rows)
+
+        def items(self):
+            return self.rows
+
+    class Key:
+        def __init__(self, mapping):
+            self.mapping = mapping
+
+        def __float__(self):
+            events.append("convert-key")
+            self.mapping.rows.clear()
+            return 1.0
+
+    @hg.compute_node
+    def make_dictionary(trigger: hg.TS[int]) -> hg.TSD[float, hg.TS[int]]:
+        mapping = ItemsMapping()
+        mapping.rows = [(Key(mapping), int("123456789")), (2.0, 20)]
+        return mapping
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TSD[float, hg.TS[int]]:
+        return make_dictionary(trigger)
+
+    assert hg.run_graph(graph, [0]) == [{1.0: 123456789}]
+    assert events == ["convert-key"]
+
+
+def test_python_tsd_output_preserves_deduplicated_item_guarantee():
+    @hg.compute_node
+    def make_dictionary(trigger: hg.TS[int]) -> hg.TSD[int, hg.TS[int, hg.deduplicated]]:
+        return {1: trigger.value}
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TSD[int, hg.TS[int, hg.deduplicated]]:
+        return make_dictionary(trigger)
+
+    assert hg.run_graph(graph, [10, 10, 11, 11]) == [{1: 10}, None, {1: 11}, None]
 
 
 def test_string_tsd_keys_named_like_delta_fields_are_not_special():

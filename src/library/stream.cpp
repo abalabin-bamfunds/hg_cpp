@@ -70,6 +70,35 @@ struct stream_overloads {
 
     overload<count, count_impl> count_impl;
 
+    struct count_reset_impl {
+        In<TS_T, optional> value;
+        In<SIGNAL, optional> reset;
+        Out<TS<i64>> output;
+
+        void evaluate() const {
+            if (reset.valid() && reset.modified()) {
+                output.set(value.valid() && value.modified() ? i64{1} : i64{0});
+                return;
+            }
+
+            if (value.modified() && !value.valid()) {
+                output.invalidate();
+                return;
+            }
+
+            if (!value.modified()) {
+                return;
+            }
+
+            const auto next = output.valid()
+                                  ? static_cast<i64>(static_cast<std::uint64_t>(output.value()) + std::uint64_t{1})
+                                  : i64{1};
+            output.set(next);
+        }
+    };
+
+    overload<count, count_reset_impl> count_reset;
+
     // Conditional and indexed routing.
     struct if_true_impl {
         In<TS<bool>, dynamic_activity> condition;
@@ -690,18 +719,23 @@ struct stream_overloads {
             TimeSeriesTickReader reader;
         };
 
-        In<TS<SCALAR>, optional> value;
+        In<TS_T, optional> value;
         Scalar<i64> n;
         State<retained_ticks *> retained;
         State<i64> pending_count;
-        Out<TS<SCALAR>> output;
+        Out<OUT> output;
+
+        static const TimeSeriesType *resolve(OUT, const WiringArguments &arguments) {
+            const auto &value_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
+            return &value_type.dereferenced_type().with_guarantee_limit(TimeSeriesGuarantee::ordinary);
+        }
 
         void evaluate(EvaluationContext *context) const {
             const auto now = context->evaluation_time();
             if (*retained == nullptr) {
                 auto memory = context->runtime_graph().allocation();
                 auto buffer = util::buffer::chain(256, memory);
-                *retained = memory.new_object<retained_ticks>(std::move(buffer), memory, value.runtime_type().type());
+                *retained = memory.new_object<retained_ticks>(std::move(buffer), memory, output.runtime_type().type());
             }
 
             auto &ticks = **retained;
@@ -744,6 +778,21 @@ struct stream_overloads {
             if (n == 1) {
                 static const auto lag_one = node<lag_one_impl>();
                 return lag_one(value).template as<OUT>();
+            }
+
+            static const auto lag_buffered = node<lag_buffered_impl>();
+            return lag_buffered(value, n).template as<OUT>();
+        })};
+
+    overload<lag> lag_collections{graph(
+        {"value"_n, "n"_n},
+        require = [](const WiringArguments &arguments) {
+            const auto count = scalar_cast<i64>(*arguments.scalar("n")).value();
+            return count < 0 ? reject("n must be nonnegative") : accept;
+        },
+        [](wp<TS_T> value, i64 n) -> wp<OUT> {
+            if (n == 0) {
+                return value.template as<OUT>();
             }
 
             static const auto lag_buffered = node<lag_buffered_impl>();

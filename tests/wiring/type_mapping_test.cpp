@@ -155,6 +155,41 @@ TEST_CASE("a named type mapping does not require positional type parameters",
     });
 }
 
+TEST_CASE("a runtime type descriptor resolves a named time series parameter",
+          "[feature:wiring][feature:type-system][definition:function][declaration:generic]") {
+    const auto &dictionary_type = time_series_dictionary_type(cpp_scalar_type<i64>(), TS<float>::type(),
+                                                               TimeSeriesGuarantee::ordinary);
+    const auto source = node<RESULT>([](Out<RESULT>) {});
+
+    testing::test_wiring([&] {
+        const auto output = source[type<RESULT> = dictionary_type]();
+        CHECK(&output.type() == &dictionary_type);
+    });
+}
+
+TEST_CASE("a runtime scalar type descriptor resolves a named scalar parameter",
+          "[feature:wiring][feature:type-system][definition:aggregate][declaration:generic][series:tsd]") {
+    const auto source = node<KEY, VALUE, generic_dictionary_source_definition>();
+
+    testing::test_wiring([&] {
+        const auto output = source[type<KEY> = cpp_scalar_type<i64>(), type<VALUE> = cpp_scalar_type<float>()]();
+        CHECK(&output.type() == &TSD<i64, TS<float>>::type());
+    });
+}
+
+TEST_CASE("runtime type mappings reject unresolved, mismatched, and conflicting descriptors",
+          "[feature:wiring][feature:type-system][definition:function][declaration:generic]") {
+    const auto source = node<RESULT>([](Out<RESULT>) {});
+    const auto &unresolved_type = TS<VALUE>::type();
+    const auto &dictionary_type = time_series_dictionary_type(cpp_scalar_type<i64>(), TS<float>::type(),
+                                                              TimeSeriesGuarantee::ordinary);
+
+    CHECK_FALSE(unresolved_type.is_resolved());
+    CHECK_THROWS_AS((source[type<RESULT> = unresolved_type]), TypeResolutionError);
+    CHECK_THROWS_AS((source[type<RESULT> = cpp_scalar_type<i64>()]), TypeResolutionError);
+    CHECK_THROWS_AS((source[type<RESULT> = type<TS<i64>>, type<RESULT> = dictionary_type]), TypeResolutionError);
+}
+
 TEST_CASE("an explicit type argument must agree with a supplied argument",
           "[feature:wiring][feature:type-system][definition:function][declaration:generic]") {
     const auto identity = node<RESULT>([](In<RESULT>, Out<RESULT>) {});

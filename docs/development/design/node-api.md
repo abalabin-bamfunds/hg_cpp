@@ -686,6 +686,17 @@ is valid for one node invocation.
 
 A TSD item view is valid until its item is erased or the node invocation ends.
 
+`Out<TSD<K, TS_T>>::for_item(key, callback)` inserts or finds the item and calls
+the callback with a borrowed `Out<TS_T>`. Its output state and path use stack
+storage. The callback must not retain the output; it is valid only during the
+callback. Item updates use the same setters and publication as indexing.
+
+Python dictionary delta application uses `Out<TSD<K, TS_T>>::apply` to process
+entries in one runtime operation. It converts each key, checks removal, then
+applies the item value through the same output path as `for_item`. The runtime
+resets change tracking once before iterating the batch and owns membership,
+restoration, and removal publication.
+
 An accepted item mutation records each affected item in its containing
 collection. After the function returns, the runtime follows the collection change
 information and the compiled item subscriptions to schedule subscribers.

@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 using namespace hg;
@@ -824,6 +825,140 @@ TEST_CASE("a node observes same-cycle dictionary item resurrection",
     const auto actual = hg::run_graph(graph);
 
     CHECK(actual.equals({30, 31}));
+}
+
+namespace {
+
+template <template <typename, auto...> typename Field> struct CallbackBundle {
+    Field<TS<i64>> value;
+    Field<TSD<i64, TS<i64>>> dictionary;
+};
+
+} // namespace
+
+TEST_CASE("dictionary item callbacks preserve nested output paths and exception cleanup",
+          "[evaluation][tsd][feature:collection-change][series:tsd][shape:nested][transition:resurrection]") {
+    const auto make_nested = node([](In<TS<i64>> trigger, Out<TSD<i64, TSD<i64, TS<i64>>>> output) {
+        const auto raw_key = i64{2};
+        const auto key = Scalar<i64>::from(raw_key);
+        if (*trigger == 1) {
+            output[1].for_item(key, [](auto item) { item.set(20); });
+            return;
+        }
+
+        (void)output[1].erase(key);
+        const auto fail = [&] {
+            output[1].for_item(key, [](auto) { throw std::runtime_error{"conversion failed"}; });
+        };
+        CHECK_THROWS_AS(fail(), std::runtime_error);
+        output[1].for_item(key, [](auto item) { item.set(30); });
+    });
+
+    const auto nested_graph = [&](wp<TS<i64>> trigger) { return make_nested(trigger); };
+    const auto nested = hg::run_graph(nested_graph, input<TS<i64>>({1, 2}));
+    CHECK(nested.equals({{{1, {{2, 20}}}}, {{1, {{2, 30}}}}}));
+
+    const auto make_bundle = node([](In<TS<i64>> trigger, Out<TSB<CallbackBundle>> output) {
+        output->value.set(*trigger);
+        const auto raw_key = i64{1};
+        const auto key = Scalar<i64>::from(raw_key);
+        output->dictionary.for_item(key, [&](auto item) { item.set(*trigger); });
+    });
+
+    const auto bundle_graph = [&](wp<TS<i64>> trigger) { return make_bundle(trigger); };
+    const auto bundle = hg::run_graph(bundle_graph, input<TS<i64>>({10, 20}));
+    CHECK(bundle.equals({{{"value", 10}, {"dictionary", {{1, 10}}}},
+                         {{"value", 20}, {"dictionary", {{1, 20}}}}}));
+}
+
+TEST_CASE("dictionary batch output preserves nested paths and callback cleanup",
+          "[evaluation][tsd][feature:collection-change][series:tsd][shape:nested][transition:resurrection]") {
+    struct Entry {
+        i64 key;
+        i64 value;
+        bool remove;
+    };
+
+    const auto make_nested = node([](In<TS<i64>> trigger, Out<TSD<i64, TSD<i64, TS<i64>>>> output) {
+        auto &memory = details::current_scalar_allocator();
+        const auto apply = [&](const auto &entries) {
+            output[1].apply(entries, memory, [](const auto &entry) { return Scalar<i64>::from(entry.key); },
+                            [](const auto &entry) { return entry.remove; },
+                            [](const auto &entry, auto item) { item.set(entry.value); });
+        };
+
+        if (*trigger == 1) {
+            const std::array entries{Entry{2, 20, false}};
+            apply(entries);
+            return;
+        }
+
+        const std::array changes{Entry{2, 0, true}, Entry{2, 30, false}};
+        apply(changes);
+
+        const auto fail = [&](const auto &values) {
+            output[1].apply(values, memory, [](const auto &entry) { return Scalar<i64>::from(entry.key); },
+                         [](const auto &entry) { return entry.remove; },
+                         [](const auto &, auto) { throw std::runtime_error{"callback failed"}; });
+        };
+        const std::array failed{Entry{2, 0, false}};
+        CHECK_THROWS_AS(fail(failed), std::runtime_error);
+
+        const std::array recovered{Entry{2, 31, false}};
+        apply(recovered);
+    });
+
+    const auto graph = [&](wp<TS<i64>> trigger) { return make_nested(trigger); };
+    const auto actual = hg::run_graph(graph, input<TS<i64>>({1, 2}));
+
+    CHECK(actual.equals({{{1, {{2, 20}}}}, {{1, {{2, 31}}}}}));
+}
+
+TEST_CASE("dictionary batch output preserves deduplicated item revalidation",
+          "[evaluation][tsd][feature:collection-change][series:tsd][guarantee:deduplicated][transition:revalidation]") {
+    struct Entry {
+        i64 key;
+        bool invalidate;
+    };
+
+    const auto make_dictionary = node([](In<TS<i64>> trigger,
+                                         Out<TSD<i64, TS<i64, TimeSeriesGuarantee::deduplicated>>> output) {
+        const std::array entries{Entry{1, *trigger == 2}};
+        auto &memory = details::current_scalar_allocator();
+        output.apply(entries, memory, [](const auto &entry) { return Scalar<i64>::from(entry.key); },
+                     [](const auto &) { return false; }, [](const auto &entry, auto item) {
+            if (entry.invalidate) {
+                item.invalidate();
+            } else {
+                item.set(10);
+            }
+        });
+    });
+
+    const auto graph = [&](wp<TS<i64>> trigger) { return make_dictionary(trigger); };
+    const auto dictionary = hg::run_graph(graph, input<TS<i64>>({1, 2, 3}));
+
+    CHECK(dictionary.equals({{{1, 10}}, {{1, literal::INVALID}}, {{1, 10}}}));
+}
+
+TEST_CASE("dictionary item callbacks preserve deduplicated item revalidation",
+          "[evaluation][tsd][feature:collection-change][series:tsd][guarantee:deduplicated][transition:revalidation]") {
+    const auto make_dictionary = node([](In<TS<i64>> trigger,
+                                         Out<TSD<i64, TS<i64, TimeSeriesGuarantee::deduplicated>>> output) {
+        const auto raw_key = i64{1};
+        const auto key = Scalar<i64>::from(raw_key);
+        output.for_item(key, [&](auto item) {
+            if (*trigger == 2) {
+                item.invalidate();
+            } else {
+                item.set(10);
+            }
+        });
+    });
+
+    const auto graph = [&](wp<TS<i64>> trigger) { return make_dictionary(trigger); };
+    const auto dictionary = hg::run_graph(graph, input<TS<i64>>({1, 2, 3}));
+    CHECK(dictionary.equals({{{1, 10}}, {{1, literal::INVALID}}, {{1, 10}}}));
 }
 
 TEST_CASE("time series dictionaries can contain time series dictionaries",

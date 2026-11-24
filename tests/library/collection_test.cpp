@@ -1168,6 +1168,100 @@ TEST_CASE("contains_ on a TSS accepts a time-series key",
     CHECK(hg::run_graph(graph, {{1}, {2}}, {1, 2}).equals<bool>({true, true}));
 }
 
+TEST_CASE("contains_ tests TSS subset membership across simultaneous key changes",
+          "[feature:operator][series:tss][scalar:i64][transition:addition][transition:removal]") {
+    const auto graph = [](wp<TSS<i64>> superset, wp<TSS<i64>> subset) {
+        return operators::contains_(superset, subset);
+    };
+
+    CHECK(hg::run_graph(
+              graph,
+              hg::input<TSS<i64>>({{1}, {literal::REMOVED(1)}, {2}, {literal::REMOVED(2)}, {3}}),
+              hg::input<TSS<i64>>({{1}, {literal::REMOVED(1)}, {2}, {3, literal::REMOVED(2)},
+                                   {literal::REMOVED(3)}}))
+              .equals<bool>({true, true, true, false, true}));
+}
+
+TEST_CASE("contains_ reconciles TSS subset membership after invalidity",
+          "[feature:operator][series:tss][scalar:i64][validity:required][transition:invalidation]"
+          "[transition:revalidation]") {
+    const auto graph = [](wp<TSS<i64>> superset, wp<TSS<i64>> subset) {
+        return operators::contains_(superset, subset);
+    };
+
+    CHECK(hg::run_graph(graph, hg::input<TSS<i64>>({literal::INVALID, {}, {1}}),
+                        hg::input<TSS<i64>>({{}, {}, {2}}))
+              .equals<bool>({std::nullopt, true, false}));
+    CHECK(hg::run_graph(graph, hg::input<TSS<i64>>({{}, {}, {1}}),
+                        hg::input<TSS<i64>>({literal::INVALID, {}, {2}}))
+              .equals<bool>({std::nullopt, true, false}));
+    CHECK(hg::run_graph(graph, hg::input<TSS<i64>>({{1}, literal::INVALID, {1}}),
+                        hg::input<TSS<i64>>({{1}, {1}, {1}}))
+              .equals<bool>({true, std::nullopt, true}));
+    CHECK(hg::run_graph(graph, hg::input<TSS<i64>>({{1}, {1}, {1}}),
+                        hg::input<TSS<i64>>({{1}, literal::INVALID, {1}}))
+              .equals<bool>({true, std::nullopt, true}));
+}
+
+TEST_CASE("contains_ reconciles TSS subset membership when references retarget",
+          "[feature:operator][series:tss][series:reference][transition:update]") {
+    const auto graph = [](wp<TS<bool>> condition, wp<TSS<i64>> first_superset, wp<TSS<i64>> second_superset,
+                          wp<TSS<i64>> first_subset, wp<TSS<i64>> second_subset) {
+        const auto superset = operators::if_then_else(condition, first_superset, second_superset);
+        const auto subset = operators::if_then_else(condition, first_subset, second_subset);
+        return operators::contains_(superset, subset);
+    };
+
+    CHECK(hg::run_graph(graph, hg::input<TS<bool>>({true, false, true}),
+                        hg::input<TSS<i64>>({{1}, literal::SKIP, literal::SKIP}),
+                        hg::input<TSS<i64>>({literal::SKIP, {2}, literal::SKIP}),
+                        hg::input<TSS<i64>>({{1}, literal::SKIP, literal::SKIP}),
+                        hg::input<TSS<i64>>({literal::SKIP, {3}, literal::SKIP}))
+              .equals<bool>({true, false, true}));
+}
+
+TEST_CASE("contains_ propagates TSS input guarantees",
+          "[feature:operator][series:tss][scalar:i64][guarantee:ordinary][guarantee:deduplicated]"
+          "[guarantee:final][guarantee:const]") {
+    const auto ordinary = [](wp<TSS<i64>> superset, wp<TSS<i64>> subset) {
+        const auto result = operators::contains_(superset, subset);
+        CHECK(&result.type() == &TS<bool>::type());
+        return result;
+    };
+    CHECK(hg::run_graph(ordinary, {{1}}, {{1}}).equals<bool>({true}));
+
+    const auto make_deduplicated = node([](In<TS<i64>> key,
+                                           Out<TSS<i64, TimeSeriesGuarantee::deduplicated>> output) {
+        output.apply({*key});
+    });
+    const auto deduplicated = [&](wp<TS<i64>> superset_key, wp<TS<i64>> subset_key) {
+        const auto result = operators::contains_(make_deduplicated(superset_key), make_deduplicated(subset_key));
+        CHECK(&result.type() == &TS<bool, TimeSeriesGuarantee::deduplicated>::type());
+        return result;
+    };
+    CHECK(hg::run_graph(deduplicated, {1, 2}, {1, 3}).equals<bool>({true, false}));
+
+    const auto make_final = node([](Scalar<i64> key, Out<TSS<i64, TimeSeriesGuarantee::final>> output) {
+        output.apply({*key});
+    });
+    const auto final = [&] {
+        const auto result = operators::contains_(make_final(1), make_final(1));
+        CHECK(&result.type() == &TS<bool, TimeSeriesGuarantee::final>::type());
+        return result;
+    };
+    CHECK(hg::run_graph(final).equals<bool>({true}));
+
+    const auto make_const = node([](Scalar<i64> key, Out<TSS<i64, TimeSeriesGuarantee::const_>> output) {
+        output.apply({*key});
+    });
+    const auto constant = [&] {
+        const auto result = operators::contains_(make_const(1), make_const(1));
+        CHECK(&result.type() == &TS<bool, TimeSeriesGuarantee::const_>::type());
+        return result;
+    };
+    CHECK(hg::run_graph(constant).equals<bool>({true}));
+}
+
 TEST_CASE("contains_ on a TSD distinguishes key presence from valid item presence",
           "[feature:operator][series:tsd][scalar:i64][input-guarantee:valid-items][transition:invalidation]"
           "[transition:revalidation]") {

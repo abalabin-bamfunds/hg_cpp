@@ -345,6 +345,80 @@ def test_scalar_list_and_set_double_reductions():
     assert hg.run_graph(set_mean, set_values) == [2.0, None, 0.5]
 
 
+def test_ordered_scalar_extrema_accept_scalar_and_time_series_arguments():
+    @hg.graph
+    def unary() -> hg.TS[int]:
+        return hg.operators.min_(7)
+
+    @hg.graph
+    def pairwise(value: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.min_(value, 2)
+
+    @hg.graph
+    def variadic(value: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.max_(5, value, 3)
+
+    assert hg.run_graph(unary) == [7]
+    assert hg.run_graph(pairwise, [4, 1, 3]) == [2, 1, 2]
+    assert hg.run_graph(variadic, [1, 8, 3]) == [5, 8, 5]
+
+
+def test_ordered_scalar_max_accepts_three_and_four_scalar_arguments():
+    @hg.graph
+    def three_values() -> hg.TS[int]:
+        return hg.operators.max_(1, 2, 3)
+
+    @hg.graph
+    def four_values() -> hg.TS[int]:
+        return hg.operators.max_(1, 2, 3, 4)
+
+    assert hg.run_graph(three_values) == [3]
+    assert hg.run_graph(four_values) == [4]
+
+
+def test_ordered_scalar_extrema_publish_default_after_all_optional_inputs_invalidate():
+    @hg.graph
+    def minimum(lhs: hg.TS[int], rhs: hg.TS[int], fallback: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.min_(hg.opt(lhs), hg.opt(rhs), default_value=fallback)
+
+    assert hg.run_graph(minimum, [1, None, None, hg.INVALID], [2, None, None, hg.INVALID], [9, 8, 7, 6]) == [
+        1,
+        None,
+        None,
+        6,
+    ]
+
+
+def test_ordered_scalar_extrema_preserve_strict_and_optional_inputs():
+    @hg.graph
+    def optional_left(lhs: hg.TS[int], rhs: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.min_(hg.opt(lhs), rhs)
+
+    @hg.graph
+    def optional_right(lhs: hg.TS[int], rhs: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.min_(lhs, hg.opt(rhs))
+
+    @hg.graph
+    def optional_both(lhs: hg.TS[int], rhs: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.min_(hg.opt(lhs), hg.opt(rhs))
+
+    assert hg.run_graph(optional_left, [1, 3, hg.INVALID], [2, hg.INVALID, 4]) == [1, None, 4]
+    assert hg.run_graph(optional_right, [1, hg.INVALID, 3], [2, 4, hg.INVALID]) == [1, None, 3]
+    assert hg.run_graph(optional_both, [1, hg.INVALID, 3], [2, 4, hg.INVALID]) == [1, 4, 3]
+
+
+def test_ordered_scalar_extrema_default_value_handles_empty_and_updates():
+    @hg.graph
+    def minimum(lhs: hg.TS[int], rhs: hg.TS[int], fallback: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.min_(hg.opt(lhs), hg.opt(rhs), default_value=fallback)
+
+    assert hg.run_graph(minimum, [1, hg.INVALID, hg.INVALID], [2, hg.INVALID, hg.INVALID], [99, 98, hg.INVALID]) == [
+        1,
+        98,
+        None,
+    ]
+
+
 def test_scalar_list_and_set_boolean_reductions_use_empty_identities():
     @hg.graph
     def all_list(values: hg.TS[tuple[bool, ...]]) -> hg.TS[bool]:

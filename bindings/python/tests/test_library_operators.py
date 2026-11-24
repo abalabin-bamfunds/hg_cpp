@@ -765,6 +765,29 @@ def test_tss_equality_and_is_empty():
     assert hg.run_graph(empty, [set(), {1}, hg.SetDelta(removed={1})]) == [True, False, True]
 
 
+def test_contains_tss_subset_tracks_simultaneous_membership_changes():
+    @hg.graph
+    def contains_subset(superset: hg.TSS[int], subset: hg.TSS[int]) -> hg.TS[bool]:
+        return hg.operators.contains_(superset, subset)
+
+    superset = [
+        {1},
+        hg.SetDelta(removed={1}),
+        {2},
+        hg.SetDelta(removed={2}),
+        {3},
+    ]
+    subset = [
+        {1},
+        hg.SetDelta(removed={1}),
+        {2},
+        hg.SetDelta(added={3}, removed={2}),
+        hg.SetDelta(removed={3}),
+    ]
+
+    assert hg.run_graph(contains_subset, superset, subset) == [True, True, True, False, True]
+
+
 def test_optional_tss_operators_treat_invalid_sets_as_empty():
     @hg.graph
     def equal(condition: hg.TS[bool], values: hg.TSS[int], invalid: hg.TSS[int], empty: hg.TSS[int]) -> hg.TS[bool]:

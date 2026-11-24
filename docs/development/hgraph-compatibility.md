@@ -17,7 +17,7 @@ snapshots. Their test APIs and implementation details differ from HG's.
 | Area | HG contract |
 | --- | --- |
 | Numeric operands | Overload resolution uses exact operand types. It does not implicitly promote an integer operand to double. |
-| Extrema | `mins` and `maxs` retain running extrema; `min_` and `max_` reduce collections. |
+| Extrema | `mins` and `maxs` retain running extrema; `min_` and `max_` support unary, pairwise, variadic, and collection forms. See the [extrema contract](../user/reference/library-collections.md) for validity and fallback behavior. |
 | Dictionary values | TSD `values_` returns a scalar List by default; the distinct-value TSS form requires an explicit result type. Key membership and valid-item membership are distinct. |
 | Conversion | `convert` requires an explicit output time-series type. Supported shapes and guarantees are defined by the library contract. |
 | Higher-order graphs | `map` supports scalar dictionaries and TSD. Dynamic higher-order reduction consumes TSD. Fixed-list operator reductions and scalar collection folds are separate interfaces. |
@@ -48,8 +48,6 @@ documented behavior.
 The earlier source surveys identified the following candidates. Recheck current
 HG support before implementing an overload or declaring a capability absent.
 
-- Compare resettable `count`, event-count lag over collections, subset-style
-  TSS membership, pairwise or variadic extrema, and empty-result defaults.
 - Review equality and conversion for scalar collections, compound values,
   extension types, and mixed scalar/time-series arguments.
 - Compare temporal rounding, fields, formatting, timezone types, and
@@ -59,6 +57,10 @@ HG support before implementing an overload or declaring a capability absent.
 - Compare durable record/replay, checkpoint recovery, distributed execution,
   inspection tools, and external adapters as separate workflows. Tick
   serialization and concurrent queues do not establish those capabilities.
+
+Resettable `count`, collection event-count lag, TSS subset membership, scalar
+extrema, and empty-result defaults are implemented and covered by native and
+Python library tests. Collection event-count lag advances on root ticks.
 
 Additional regression selection should cover:
 
