@@ -1010,6 +1010,7 @@ void RuntimeGraph::finalize(EvaluationContext &parent_context) noexcept {
                 const auto offset = static_cast<std::size_t>(reinterpret_cast<std::byte *>(input) - storage_);
                 if (const auto reference = input->reference()) {
                     details::ReferenceProvider::remove_subscriber(reference, *this, offset);
+                    details::ReferenceProvider::release(reference);
                 }
                 input->release_deferred(input->selected_view_was_valid());
             }

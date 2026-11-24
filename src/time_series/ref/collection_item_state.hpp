@@ -171,7 +171,6 @@ static_assert(sizeof(DereferencedItem) == 2 * sizeof(void *));
 
 struct AdaptedItem {
     void set_source(ItemReference source) noexcept { source_ = source; }
-    void set_source_parent(ReferenceRepresentation &parent) noexcept { source_.set_source_parent(parent); }
 
     Reference representation() const noexcept { return representation_; }
 

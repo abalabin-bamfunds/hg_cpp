@@ -333,15 +333,6 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
     }
 
   private:
-    void attach_sources() noexcept override {
-        for (auto &item : routed_items_) {
-            item.set_source_parent(*this);
-        }
-        for (auto &item : adapted_items_) {
-            item.set_source_parent(*this);
-        }
-    }
-
     void initialize_slots(const ResolvedTimeSeries &base) {
         auto routed_count = std::size_t{};
         auto adapted_count = std::size_t{};

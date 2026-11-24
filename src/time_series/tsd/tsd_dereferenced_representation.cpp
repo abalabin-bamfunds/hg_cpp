@@ -442,14 +442,6 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
     const util::index<> &modified() const noexcept { return modified_; }
 
   private:
-    void attach_sources() noexcept override {
-        if constexpr (Recursive) {
-            for (const auto id : bindings_.source_positions) {
-                bindings_.sources[id].set_source_parent(*this);
-            }
-        }
-    }
-
     bool is_updated_item(const TimeSeriesState &last_updated, item_id_t id,
                          const ResolvedTimeSeries &base) const noexcept {
         if (id == key_set_item_id || !last_updated.valid() || change_time_ != last_updated.time() ||

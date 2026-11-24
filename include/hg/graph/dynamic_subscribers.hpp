@@ -4,8 +4,10 @@
 #include <hg/graph/dynamic_node_subscriber.hpp>
 #include <hg/graph/output_notification.hpp>
 #include <hg/util/adaptive_set.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -84,6 +86,7 @@ struct DynamicSubscribers {
         if (subscribers == nullptr) {
             return;
         }
+        assert(subscribers->retained_uses_ == 0);
 
         auto allocation = subscribers->memory_;
         if (subscribers->input_subscribers_ != nullptr) {
@@ -100,13 +103,23 @@ struct DynamicSubscribers {
                     bool active, bool required, InputNotificationFunction input_function = nullptr,
                     bool controlled_activity = false) {
         auto added = std::size_t{};
+        auto node_subscriber_added = false;
+        auto rollback_node_subscriber = util::scope_exit{[&]() noexcept {
+            if (node_subscriber_added) {
+                node_subscribers_.erase(
+                    DynamicNodeSubscriber::Identity{&graph, input_offset}, memory_);
+            }
+        }};
         if (active || required || controlled_activity) {
-            added += add(DynamicNodeSubscriber{graph, input_offset, node_index, active, required, controlled_activity});
+            node_subscriber_added = add(
+                DynamicNodeSubscriber{graph, input_offset, node_index, active, required, controlled_activity});
+            added += node_subscriber_added;
         }
         if (input_function != nullptr) {
             input_subscribers().records.emplace_back(graph, input_offset, data, node_index, input_function);
             ++added;
         }
+        rollback_node_subscriber.release();
         return added;
     }
 
@@ -182,6 +195,15 @@ struct DynamicSubscribers {
                (observers_ == nullptr || observers_->records.empty());
     }
 
+    void add_retained_use() noexcept { ++retained_uses_; }
+
+    bool remove_retained_use() noexcept {
+        assert(retained_uses_ != 0);
+        return --retained_uses_ == 0;
+    }
+
+    std::size_t retained_uses() const noexcept { return retained_uses_; }
+
   private:
     struct InputSubscribers {
         explicit InputSubscribers(allocator memory) : records{&memory.memory_resource()} {}
@@ -215,6 +237,7 @@ struct DynamicSubscribers {
         node_subscribers_;
     InputSubscribers *input_subscribers_{};
     Observers *observers_{};
+    std::size_t retained_uses_{};
 };
 
 static_assert(sizeof(DynamicInputSubscriber) == 4 * sizeof(void *));

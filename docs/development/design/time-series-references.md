@@ -41,19 +41,15 @@ reference provides the selected time series storage, runtime type, and
 last-updated time. A root reference uses its root directly. Collection
 representations and item references create provider data only when requested.
 
-An item reference retains its parent reference and item ID. A representation
-reference is a base subobject of its representation and retains the base
+An item reference stores its parent reference and item ID. A representation
+reference is a base subobject of its representation and stores the base
 reference and representation index. Resolution calls the representation
 directly. Provider operations follow parent references to the root to obtain
 provider data. This preserves provenance through nested collections without a
 provider pointer in each reference.
 
-An item reference contributes to a representation's external subscriber count
-only when that representation is its immediate parent. Nested item references
-retain their parent chain through the [selection lifetime](#collection-item-selection).
-
-A representation-owned source item marks its parent word after the provider
-registers the representation. `parent()` masks the marker and returns the
+A representation-owned source item marks its parent word during construction.
+`parent()` masks the marker and returns the
 ordinary reference to representation `R`. Resolution reads `R.base()[i]` for a
 marked source and `R[i]` for an ordinary item selection. Provider traversal
 follows `R` in both cases.
@@ -197,7 +193,7 @@ type-specific components. TSD selection and TSL or TSB item selection
 each use one lazily created component per root.
 
 A reference notification notifies its dynamic subscribers directly. Subscriber
-records retain the destination graph. A runtime observer uses that graph's
+records identify the destination graph. A runtime observer uses that graph's
 context and the notification's outer-cycle time.
 
 A dynamic input callback runs immediately. Deferred cleanup runs once at outer
@@ -365,8 +361,8 @@ The shared set and its representations handle key removal:
    received its reference.
 3. The set and representations keep the key and item storage valid until the
    outer cycle ends.
-4. The release callback removes dependent representations and reclaims the
-   item reference after its subscriber group is empty.
+4. The release callback removes unused dependent representations and reclaims
+   the item reference after its lifetime retentions are released.
 
 Removal notification applies to dynamic time series and the outputs of removable
 inner runtime graphs.
@@ -374,6 +370,33 @@ inner runtime graphs.
 References to live time series can persist across outer cycles. A node that
 produces a reference value is responsible for replacing or invalidating it when
 its selected target changes.
+
+## Lifetime retention
+
+The ownership rationale is in the [reference lifetime retention decision
+record](../decisions/0126-reference-lifetime-retention.md).
+
+Copying a `Reference` does not acquire ownership. Stored input references retain
+their targets separately from notification subscriptions. A passive input keeps
+its retention while it remains bound. External subscriber and observer
+registrations also retain their targets until removed.
+
+Each item reference counts its immediate retaining uses. Its first use retains
+its parent once; its last use releases that retention. A representation applies
+the same rule to its base reference. Additional consumers change only the local
+count. These retentions preserve provider-owned storage, not the owning runtime
+graph.
+
+A cached representation's base observer does not retain its base. A containing
+representation's subscription to its own adapted item does not create an
+independent retaining use. A representation that selects an unrelated target
+retains that target while it uses it.
+
+Retiring an item checks its local lifetime state and reclaims dependent
+representations through that item's dependency records. It does not scan other
+representations owned by the provider. Unused storage remains available through
+the [outer-cycle boundary](#outer-cycle-boundary). Rebinding acquires the new
+retention before releasing the old one.
 
 ## Collection membership subscriptions
 

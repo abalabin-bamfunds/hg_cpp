@@ -305,15 +305,6 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
     }
 
   private:
-    void attach_sources() noexcept override {
-        for (const auto id : routed_ids_) {
-            routed_items_[id].set_source_parent(*this);
-        }
-        for (const auto id : adapted_ids_) {
-            adapted_items_[id].set_source_parent(*this);
-        }
-    }
-
     void release_items() noexcept {
         for (const auto id : adapted_ids_) {
             auto &item = adapted_items_[id];

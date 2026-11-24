@@ -8,6 +8,7 @@
 #include <hg/util/sparse_bunch.hpp>
 
 #include <algorithm>
+#include <exception>
 #include <memory>
 #include <ranges>
 #include <vector>
@@ -239,6 +240,11 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
     }
 
     void destroy(allocator &memory) noexcept override {
+        for (const auto id : positions_) {
+            if (!provider_->release_item_reference(items_[id].reference)) {
+                std::terminate();
+            }
+        }
         items_.release(positions_, memory);
         positions_.release(memory);
         item_valid_.release(memory);
@@ -303,12 +309,6 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
 
         last_updated_.publish(context.evaluation_time());
         ReferenceProvider::notify(reference(), context, OutputChange::revalidation);
-    }
-
-    void attach_sources() noexcept override {
-        for (const auto id : positions_) {
-            items_[id].reference.set_source_parent(*this);
-        }
     }
 
     void add_item(item_id_t id, EvaluationTime reference_time, const ResolvedTimeSeries &base_time_series,

@@ -32,13 +32,19 @@ bool ReferenceRepresentation::is_dependent_on(Reference source) const noexcept {
         return true;
     }
 
-    auto candidate = base_reference_;
+    auto candidate = base_reference();
     while (candidate) {
         if (candidate == source) {
             return true;
         }
         if (const auto *item = candidate.get<ItemReference>()) {
-            candidate = item->parent();
+            // Only marked items are stored by a representation. An ordinary item is an external selection handle;
+            // retain(item) protects its parent, but that provenance does not make its owner part of this walk.
+            auto *source_parent = item->source_parent();
+            if (source_parent == nullptr) {
+                return false;
+            }
+            candidate = Reference{source_parent};
             continue;
         }
         if (const auto *representation = candidate.get<RepresentationReference>()) {
@@ -48,6 +54,77 @@ bool ReferenceRepresentation::is_dependent_on(Reference source) const noexcept {
         return false;
     }
     return false;
+}
+
+bool ReferenceRepresentation::is_internal_to(Reference source) noexcept {
+    if (is_dependent_on(source)) {
+        return true;
+    }
+    if (const auto *representation = source.get<RepresentationReference>()) {
+        return static_cast<const ReferenceRepresentation *>(representation)->is_dependent_on(reference());
+    }
+    if (const auto *item = source.get<ItemReference>()) {
+        if (auto *source_parent = item->source_parent()) {
+            return is_dependent_on(Reference{source_parent});
+        }
+    }
+    return false;
+}
+
+void ReferenceProvider::retain(Reference reference) {
+    if (!reference || reference.holds<RootReference>()) {
+        return;
+    }
+
+    auto &provider = require(reference);
+    if (auto *item = reference.get<ItemReference>()) {
+        auto *subscribers = item->subscriptions().has_subscriber_group()
+                                ? provider.subscriber_groups_[item->subscriptions().subscriber_group_index()]
+                                : nullptr;
+        const auto first_use = subscribers == nullptr || subscribers->retained_uses() == 0;
+        if (first_use) {
+            retain(item->parent());
+        }
+        auto rollback_parent = util::scope_exit{[&]() noexcept {
+            if (first_use) {
+                release(item->parent());
+            }
+        }};
+        provider.require_subscribers(item->subscriptions()).add_retained_use();
+        rollback_parent.release();
+        return;
+    }
+
+    auto &representation = *static_cast<ReferenceRepresentation *>(reference.get<RepresentationReference>());
+    if (representation.retained_uses() == 0) {
+        retain(representation.base_reference());
+    }
+    representation.add_retained_use();
+}
+
+void ReferenceProvider::release(Reference reference) noexcept {
+    if (!reference || reference.holds<RootReference>()) {
+        return;
+    }
+
+    auto *provider = get(reference);
+    assert(provider != nullptr && "a retained reference must have a provider");
+
+    if (auto *item = reference.get<ItemReference>()) {
+        auto &subscriptions = item->subscriptions();
+        assert(subscriptions.has_subscriber_group() && "a retained item reference must have subscriber state");
+        auto *subscribers = provider->subscriber_groups_[subscriptions.subscriber_group_index()];
+        assert(subscribers != nullptr && "a retained item reference must have a subscriber group");
+        if (subscribers->remove_retained_use()) {
+            release(item->parent());
+        }
+        return;
+    }
+
+    auto &representation = *static_cast<ReferenceRepresentation *>(reference.get<RepresentationReference>());
+    if (representation.remove_retained_use()) {
+        release(representation.base_reference());
+    }
 }
 
 ReferenceSubscriptionDetail &ReferenceProvider::subscriptions(Reference reference) noexcept {
@@ -65,15 +142,6 @@ Reference ReferenceProvider::parent(Reference reference) noexcept {
         return representation->base();
     }
     return {};
-}
-
-ReferenceRepresentation *ReferenceProvider::child_reference_owner(Reference reference) const noexcept {
-    const auto *item = reference.get<ItemReference>();
-    if (item == nullptr) {
-        return nullptr;
-    }
-    auto *representation = item->parent().get<RepresentationReference>();
-    return representation == nullptr ? nullptr : static_cast<ReferenceRepresentation *>(representation);
 }
 
 RootReference &ReferenceProvider::root(Reference reference) noexcept {
@@ -139,18 +207,20 @@ ReferenceProvider::~ReferenceProvider() {
     for (auto *component = components_; component != nullptr; component = component->next_component) {
         component->detach();
     }
-    for (auto *representation = newest_representation_; representation != nullptr;
-         representation = representation->next_representation) {
+    for (auto index = newest_representation_; index != ReferenceRepresentation::no_representation;
+         index = representations_[index]->next_representation) {
+        auto *representation = representations_[index];
         representation->detach();
     }
-    for (auto *representation = newest_representation_; representation != nullptr;
-         representation = representation->next_representation) {
+    for (auto index = newest_representation_; index != ReferenceRepresentation::no_representation;
+         index = representations_[index]->next_representation) {
+        auto *representation = representations_[index];
         remove_observer(representation->base_reference(), owner(), *representation);
     }
-    while (newest_representation_ != nullptr) {
-        auto *retired = newest_representation_;
-        newest_representation_ = retired->next_representation;
-        const auto index = retired->reference().get<RepresentationReference>()->representation_index();
+    while (newest_representation_ != ReferenceRepresentation::no_representation) {
+        const auto index = newest_representation_;
+        auto *retired = representations_[index];
+        unlink_representation(*retired);
         retired->destroy(memory_);
         representations_[index] = nullptr;
     }
@@ -165,6 +235,30 @@ ReferenceProvider::~ReferenceProvider() {
     }
     assigned_subscriber_groups_.release(memory_);
     memory_.delete_object(item_notifications_);
+}
+
+void ReferenceProvider::link_representation(ReferenceRepresentation &representation, std::uint32_t index) noexcept {
+    representation.previous_representation = ReferenceRepresentation::no_representation;
+    representation.next_representation = newest_representation_;
+    if (newest_representation_ != ReferenceRepresentation::no_representation) {
+        representations_[newest_representation_]->previous_representation = index;
+    }
+    newest_representation_ = index;
+}
+
+void ReferenceProvider::unlink_representation(ReferenceRepresentation &representation) noexcept {
+    const auto previous = representation.previous_representation;
+    const auto next = representation.next_representation;
+    if (previous == ReferenceRepresentation::no_representation) {
+        newest_representation_ = next;
+    } else {
+        representations_[previous]->next_representation = next;
+    }
+    if (next != ReferenceRepresentation::no_representation) {
+        representations_[next]->previous_representation = previous;
+    }
+    representation.previous_representation = ReferenceRepresentation::no_representation;
+    representation.next_representation = ReferenceRepresentation::no_representation;
 }
 
 void ReferenceProvider::add_root_subscriber(RuntimeGraph &graph, std::uint32_t input_offset,
@@ -207,11 +301,85 @@ DynamicSubscribers &ReferenceProvider::require_subscribers(ReferenceSubscription
         if (group == subscriber_groups_.size()) {
             subscriber_groups_.push_back(nullptr);
         }
+        assert(subscriber_groups_[group] == nullptr);
+        auto *subscribers = memory_.new_object<DynamicSubscribers>(memory_);
+        subscriber_groups_[group] = subscribers;
         release_group.release();
         subscriptions.set_subscriber_group(group);
+        return *subscribers;
     }
 
     return DynamicSubscribers::ensure(subscriber_groups_[subscriptions.subscriber_group_index()], memory_);
+}
+
+void ReferenceProvider::release_subscribers(ReferenceSubscriptionDetail &subscriptions) noexcept {
+    if (!subscriptions.has_subscriber_group()) {
+        return;
+    }
+
+    auto &subscribers = subscriber_groups_[subscriptions.subscriber_group_index()];
+    assert(subscribers != nullptr);
+    assert(subscribers->empty());
+    assert(subscribers->retained_uses() == 0);
+
+    DynamicSubscribers::release(subscribers);
+    subscribers = nullptr;
+    assigned_subscriber_groups_.reset(subscriptions.subscriber_group_index());
+    subscriptions.clear_subscriber_group();
+}
+
+void ReferenceProvider::release_dependent_representations(Reference reference) noexcept {
+    if (!reference) {
+        return;
+    }
+
+    const auto &reference_subscriptions = subscriptions(reference);
+    if (!reference_subscriptions.has_subscriber_group()) {
+        return;
+    }
+
+    auto *subscribers = subscriber_groups_[reference_subscriptions.subscriber_group_index()];
+    assert(subscribers != nullptr);
+
+    while (true) {
+        auto *dependent = static_cast<ReferenceRepresentation *>(nullptr);
+        subscribers->for_each_observer([&](const auto &observer) {
+            if (dependent != nullptr || observer.function != &ReferenceRepresentation::notify_observer) {
+                return;
+            }
+
+            auto &candidate = *static_cast<ReferenceRepresentation *>(observer.receiver);
+            if (candidate.is_dependent_on(reference)) {
+                dependent = &candidate;
+            }
+        });
+        if (dependent == nullptr) {
+            return;
+        }
+        release_representation(*dependent);
+
+        // Recursive teardown may have released this source's subscriber group.
+        if (!reference_subscriptions.has_subscriber_group()) {
+            return;
+        }
+        subscribers = subscriber_groups_[reference_subscriptions.subscriber_group_index()];
+        assert(subscribers != nullptr);
+    }
+}
+
+void ReferenceProvider::release_representation(ReferenceRepresentation &representation) noexcept {
+    assert(representation.retained_uses() == 0);
+
+    representation.detach();
+    release_dependent_representations(representation.reference());
+    remove_observer(representation.base_reference(), owner(), representation);
+    release_subscribers(representation.reference().get<RepresentationReference>()->subscriptions());
+
+    const auto index = representation.reference().get<RepresentationReference>()->representation_index();
+    unlink_representation(representation);
+    representation.destroy(memory_);
+    representations_[index] = nullptr;
+    assigned_representations_.reset(index);
 }
 
 std::size_t ReferenceProvider::add_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
@@ -292,13 +460,21 @@ void ReferenceProvider::add_item_notification_record(Reference reference, Runtim
         return;
     }
 
-    auto *child_owner = child_reference_owner(reference);
-    const auto external = child_owner != nullptr &&
-                          !destination_representation.is_dependent_on(child_owner->reference());
+    const auto internal = destination_representation.is_internal_to(reference);
+    auto retained = false;
+    auto rollback_retention = util::scope_exit{[&]() noexcept {
+        if (retained) {
+            release(reference);
+        }
+    }};
+    if (!internal) {
+        retain(reference);
+        retained = true;
+    }
     const auto added = item_notifications.add(subscriptions(reference), graph, destination_representation,
                                               destination_item_id, notify_item_change, publish_item_changes);
-    if (added && external) {
-        child_owner->add_external_child_subscribers(1);
+    if (added) {
+        rollback_retention.release();
     }
 }
 
@@ -315,13 +491,11 @@ void ReferenceProvider::remove_item_notification_record(Reference reference, Run
         return;
     }
 
-    auto *child_owner = child_reference_owner(reference);
-    const auto external = child_owner != nullptr &&
-                          !destination_representation.is_dependent_on(child_owner->reference());
+    const auto internal = destination_representation.is_internal_to(reference);
     const auto removed = item_notifications_->remove(subscriptions(reference), graph, destination_representation,
                                                      destination_item_id, notify_item_change);
-    if (removed && external) {
-        child_owner->remove_external_child_subscribers(1);
+    if (removed && !internal) {
+        release(reference);
     }
 }
 
@@ -364,104 +538,17 @@ bool ReferenceProvider::item_reference_has_input_subscriber(const ItemReference 
 }
 
 bool ReferenceProvider::release_item_reference(ItemReference &reference) noexcept {
-    const auto release_subscribers = [&](ReferenceSubscriptionDetail &subscriptions) {
-        if (!subscriptions.has_subscriber_group()) {
-            return true;
-        }
-
-        auto &subscribers = subscriber_groups_[subscriptions.subscriber_group_index()];
-        if (subscribers != nullptr && !subscribers->empty()) {
-            return false;
-        }
-
-        DynamicSubscribers::release(subscribers);
-        subscribers = nullptr;
-        assigned_subscriber_groups_.reset(subscriptions.subscriber_group_index());
-        subscriptions.clear_subscriber_group();
-        return true;
-    };
-    const auto retired = Reference{&reference};
-    const auto has_external_subscribers = [&](const ReferenceSubscriptionDetail &subscriptions, Reference source) {
-        if (!subscriptions.has_subscriber_group()) {
-            return false;
-        }
-
-        const auto *subscribers = subscriber_groups_[subscriptions.subscriber_group_index()];
-        if (subscribers == nullptr) {
-            return false;
-        }
-
-        auto external = false;
-        subscribers->for_each_node_subscriber([&](const auto &) { external = true; });
-        subscribers->for_each_input_subscriber([&](const auto &) { external = true; });
-        subscribers->for_each_observer([&](const auto &observer) {
-            if (observer.function != &ReferenceRepresentation::notify_observer) {
-                external = true;
-                return;
-            }
-            const auto &destination = *static_cast<ReferenceRepresentation *>(observer.receiver);
-            external |= !destination.is_dependent_on(source);
-        });
-        return external;
-    };
-    const auto has_external_item_notifications = [&](const ReferenceSubscriptionDetail &subscriptions) {
-        return item_notifications_ != nullptr && item_notifications_->has_external_item_notifications(
-                                                     subscriptions, [&](const ReferenceRepresentation *destination) {
-                                                         return destination->is_dependent_on(retired);
-                                                     });
-    };
-    if (has_external_subscribers(reference.subscriptions(), retired) ||
-        has_external_item_notifications(reference.subscriptions())) {
-        return false;
-    }
-    for (auto *representation = newest_representation_; representation != nullptr;
-         representation = representation->next_representation) {
-        if (!representation->is_dependent_on(retired)) {
-            continue;
-        }
-
-        if (representation->external_child_subscriber_count() != 0) {
-            return false;
-        }
-
-        const auto &subscriptions = representation->reference().get<RepresentationReference>()->subscriptions();
-        if (has_external_subscribers(subscriptions, retired) || has_external_item_notifications(subscriptions)) {
+    const auto &reference_subscriptions = reference.subscriptions();
+    if (reference_subscriptions.has_subscriber_group()) {
+        const auto *subscribers = subscriber_groups_[reference_subscriptions.subscriber_group_index()];
+        if (subscribers != nullptr && subscribers->retained_uses() != 0) {
             return false;
         }
     }
-    for (auto *representation = newest_representation_; representation != nullptr;
-         representation = representation->next_representation) {
-        if (representation->is_dependent_on(retired)) {
-            representation->detach();
-        }
-    }
-    for (auto *representation = newest_representation_; representation != nullptr;
-         representation = representation->next_representation) {
-        if (representation->is_dependent_on(retired)) {
-            remove_observer(representation->base_reference(), owner(), *representation);
-        }
-    }
-    // Destroying a representation can release the item references it owns, which unlinks their dependents. Those
-    // dependents also depend on the retired reference, so the representation that holds link stays linked.
-    for (auto **link = &newest_representation_; *link != nullptr;) {
-        auto *representation = *link;
-        if (!representation->is_dependent_on(retired)) {
-            link = &representation->next_representation;
-            continue;
-        }
 
-        auto &representation_reference = *representation->reference().get<RepresentationReference>();
-        if (!release_subscribers(representation_reference.subscriptions())) {
-            return false;
-        }
-        *link = representation->next_representation;
-        const auto index = representation_reference.representation_index();
-        representation->destroy(memory_);
-        representations_[index] = nullptr;
-        assigned_representations_.reset(index);
-    }
-
-    return release_subscribers(reference.subscriptions());
+    release_dependent_representations(Reference{&reference});
+    release_subscribers(reference.subscriptions());
+    return true;
 }
 
 void ReferenceProvider::add_component(ReferenceProviderComponent &component) noexcept {
@@ -507,14 +594,12 @@ Reference ReferenceProvider::make_representation(Reference base_reference,
     }
     result->initialize_reference(index);
     representations_[index] = result;
-    result->next_representation = newest_representation_;
-    newest_representation_ = result;
+    link_representation(*result, index);
     auto remove_entry = util::scope_exit{[&]() noexcept {
-        newest_representation_ = result->next_representation;
+        unlink_representation(*result);
         representations_[index] = nullptr;
     }};
     add_observer(base_reference, owner(), *result);
-    result->attach_sources();
     remove_entry.release();
     release_index.release();
     release.release();
@@ -598,11 +683,12 @@ void ReferenceProvider::add_subscriber(Reference reference, RuntimeGraph &graph,
         return;
     }
     auto *provider = get(reference);
-    auto *child_owner = provider->child_reference_owner(reference);
+    retain(reference);
+    auto rollback_retention = util::scope_exit{[&]() noexcept { release(reference); }};
     const auto added = provider->add_subscriber(subscriptions(reference), graph, input_offset, notification_data,
                                                 node_index, active, required, notification, controlled_activity);
-    if (child_owner != nullptr) {
-        child_owner->add_external_child_subscribers(added);
+    if (added != 0) {
+        rollback_retention.release();
     }
 }
 
@@ -612,10 +698,11 @@ void ReferenceProvider::add_observer(Reference reference, RuntimeGraph &graph, v
         add_root_observer(graph, receiver, function);
         return;
     }
-    auto *child_owner = child_reference_owner(reference);
+    retain(reference);
+    auto rollback_retention = util::scope_exit{[&]() noexcept { release(reference); }};
     const auto added = add_observer(subscriptions(reference), graph, receiver, function);
-    if (child_owner != nullptr) {
-        child_owner->add_external_child_subscribers(added);
+    if (added != 0) {
+        rollback_retention.release();
     }
 }
 
@@ -626,11 +713,21 @@ void ReferenceProvider::add_observer(Reference reference, RuntimeGraph &graph,
         return;
     }
 
-    auto *child_owner = child_reference_owner(reference);
+    const auto internal = receiver.is_internal_to(reference);
+    auto retained = false;
+    auto rollback_retention = util::scope_exit{[&]() noexcept {
+        if (retained) {
+            release(reference);
+        }
+    }};
+    if (!internal) {
+        retain(reference);
+        retained = true;
+    }
     const auto added = add_observer(subscriptions(reference), graph, &receiver,
                                     &ReferenceRepresentation::notify_observer);
-    if (child_owner != nullptr && !receiver.is_dependent_on(child_owner->reference())) {
-        child_owner->add_external_child_subscribers(added);
+    if (added != 0) {
+        rollback_retention.release();
     }
 }
 
@@ -644,10 +741,9 @@ void ReferenceProvider::remove_subscriber(Reference reference, RuntimeGraph &gra
         return;
     }
     auto *provider = get(reference);
-    auto *child_owner = provider->child_reference_owner(reference);
     const auto removed = provider->remove_subscriber(subscriptions(reference), graph, input_offset);
-    if (child_owner != nullptr) {
-        child_owner->remove_external_child_subscribers(removed);
+    if (removed != 0) {
+        release(reference);
     }
 }
 
@@ -656,10 +752,9 @@ void ReferenceProvider::remove_observer(Reference reference, RuntimeGraph &graph
         remove_root_observer(graph, receiver);
         return;
     }
-    auto *child_owner = child_reference_owner(reference);
     const auto removed = remove_observer(subscriptions(reference), graph, receiver);
-    if (child_owner != nullptr) {
-        child_owner->remove_external_child_subscribers(removed);
+    if (removed != 0) {
+        release(reference);
     }
 }
 
@@ -670,11 +765,10 @@ void ReferenceProvider::remove_observer(Reference reference, RuntimeGraph &graph
         return;
     }
 
-    auto *child_owner = child_reference_owner(reference);
-    const auto external = child_owner != nullptr && !receiver.is_dependent_on(child_owner->reference());
+    const auto internal = receiver.is_internal_to(reference);
     const auto removed = remove_observer(subscriptions(reference), graph, &receiver);
-    if (removed != 0 && external) {
-        child_owner->remove_external_child_subscribers(removed);
+    if (removed != 0 && !internal) {
+        release(reference);
     }
 }
 

@@ -60,6 +60,16 @@ void ReferenceInputSubscriber::update_input(OutputChangeContext &context, Refere
                                 current.last_updated.time() == context.evaluation_time();
     const auto dereferenced_change = !same_target || target_updated;
     const auto needs_subscription = active() || required() || notification != nullptr || controlled_activity();
+    auto retained_new_reference = false;
+    auto release_new_reference = util::scope_exit{[&]() noexcept {
+        if (retained_new_reference) {
+            ReferenceProvider::release(new_reference);
+        }
+    }};
+    if (previous_reference != new_reference && new_reference) {
+        ReferenceProvider::retain(new_reference);
+        retained_new_reference = true;
+    }
     auto new_subscription_added = false;
     auto remove_new_subscription = util::scope_exit{[&]() noexcept {
         if (new_subscription_added) {
@@ -168,6 +178,10 @@ void ReferenceInputSubscriber::update_input(OutputChangeContext &context, Refere
     } else if (!input.has_deferred_state()) {
         input.set(new_reference, previous_view_was_valid);
     }
+    if (previous_reference != new_reference && previous_reference) {
+        ReferenceProvider::release(previous_reference);
+    }
+    release_new_reference.release();
     remove_new_subscription.release();
     remove_new_callback.release();
 

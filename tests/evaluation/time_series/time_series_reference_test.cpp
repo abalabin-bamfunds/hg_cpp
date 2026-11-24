@@ -6,8 +6,10 @@
 #include <hg/node.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/time_series/ref/ref_input_sample.hpp>
+#include <hg/time_series/ref/ref_notification.hpp>
 #include <hg/time_series/ref/ref_provider.hpp>
 #include <hg/time_series/ref/ref_storage.hpp>
+#include <hg/time_series/tsd/tsd_key_subscription.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsb/tsb_input.hpp>
 #include <hg/time_series/tsb/tsb_runtime_type.hpp>
@@ -1592,6 +1594,60 @@ TEST_CASE("reference provider access preserves lazy allocation",
     runtime.stop();
 }
 
+TEST_CASE("a passive optional TSD item input retains its reference without a subscription",
+          "[evaluation][reference][feature:reference][series:tsd][activity:passive]"
+          "[validity:optional][binding:reference-to-value][transition:lifecycle]") {
+    struct dictionary_source {
+        Out<TSD<i64, TS<i64>>> output;
+
+        void start() const { output[1].set(10); }
+    };
+    struct passive_consumer {
+        In<TS<i64>, passive, optional> input;
+
+        void evaluate() const {}
+    };
+
+    const auto source = node<dictionary_source>();
+    const auto select = node([](In<REF<TSD<i64, TS<i64>>>> collection, Out<REF<TS<i64>>> output) {
+        const auto key_value = i64{1};
+        output.copy(collection[Scalar<i64>::from(key_value)]);
+    });
+    const auto consume = node<passive_consumer>();
+    auto wiring = GraphWiring{};
+    auto consumer_identity = NodeCallIdentity{};
+    {
+        const auto context = WiringContext{wiring};
+        const auto selected_item = select(source());
+        const auto arguments = std::array{WiringArgument{selected_item}};
+        consumer_identity = wiring.invoke_node(consume, arguments).identity;
+    }
+    wiring.finalize();
+    const auto consumer_index = wiring.node_index(consumer_identity);
+    const auto compiled = CompiledGraph{wiring};
+    auto memory = counting_memory_resource{};
+    auto global_state = GlobalState{};
+    const auto start = MIN_DT + std::chrono::microseconds{1};
+    {
+        auto runtime = RuntimeGraph{compiled, allocator{memory}, global_state};
+        runtime.start(start);
+        runtime.evaluate(start);
+
+        const auto input = runtime.node(consumer_index).reference_input(0);
+        REQUIRE(input != nullptr);
+        const auto reference = input->reference();
+        const auto item = reference.get<details::ItemReference>();
+        REQUIRE(item != nullptr);
+        auto *provider = details::ReferenceProvider::get(reference);
+        REQUIRE(provider != nullptr);
+
+        CHECK_FALSE(provider->item_reference_has_subscribers(*item));
+        CHECK_FALSE(provider->release_item_reference(*item));
+        runtime.stop();
+    }
+    CHECK(memory.allocations() == 0);
+}
+
 namespace {
 
 // Alternates between adding outer keys that were never used before and removing every live outer key.
@@ -1772,9 +1828,53 @@ struct NestedDictionaryReferenceSource {
 
     void start() const {
         output[1][7].set(70);
+        output[1][8].set(71);
         output[2][7].set(80);
     }
 };
+
+struct ReferenceInputGraph {
+    NodeCallIdentity source;
+    NodeCallIdentity initial_reference;
+    NodeCallIdentity active_consumer;
+    NodeCallIdentity passive_consumer;
+};
+
+template <typename Source, typename ForwardSource, typename ScalarSource, typename MakeReference,
+          typename ActiveConsumer, typename PassiveConsumer>
+ReferenceInputGraph reference_input_graph(
+    GraphWiring &wiring, const Source &source, const ForwardSource &forward_source,
+    const ScalarSource &scalar_source, const MakeReference &make_reference, const ActiveConsumer &active_consumer,
+    const PassiveConsumer &passive_consumer) {
+    auto source_identity = NodeCallIdentity{};
+    auto initial_reference_identity = NodeCallIdentity{};
+    auto active_identity = NodeCallIdentity{};
+    auto passive_identity = NodeCallIdentity{};
+    {
+        const auto context = WiringContext{wiring};
+        const auto source_output = forward_source(source());
+        source_identity = *wiring.node_call_identity(source_output);
+        const auto reference_output = make_reference(scalar_source());
+        initial_reference_identity = *wiring.node_call_identity(reference_output);
+        const auto arguments = std::array{WiringArgument{reference_output}};
+        active_identity = wiring.invoke_node(active_consumer, arguments).identity;
+        passive_identity = wiring.invoke_node(passive_consumer, arguments).identity;
+    }
+    return {source_identity, initial_reference_identity, active_identity, passive_identity};
+}
+
+void update_reference_input(const CompiledGraph &compiled, RuntimeGraph &runtime, std::size_t node_index,
+                            bool active, Reference reference, EvaluationTime time) {
+    const auto &compiled_node = compiled.node(node_index);
+    const auto &binding = compiled_node.parameters()[0];
+    auto samples = details::ReferenceInputSampleLookup{runtime.allocation()};
+    auto context = OutputChangeContext{runtime, time};
+    const auto &requested_runtime_type = cpp_time_series_runtime_type<TS<i64>>();
+    const auto subscriber = details::ReferenceInputSubscriber{
+        static_cast<std::uint32_t>(binding.value_offset()), static_cast<std::uint32_t>(node_index), active, false,
+        false, requested_runtime_type, false};
+    subscriber.update_input(context, samples, reference, 0, nullptr);
+}
 
 struct DeepNestedDictionaryReferenceSource {
     Out<TSD<i64, TSD<i64, TSD<i64, TS<i64>>>>> output;
@@ -1854,7 +1954,7 @@ TEST_CASE("nested dictionary selections retain their representation while a leaf
     runtime.schedule(0);
     runtime.evaluate(start + std::chrono::microseconds{1});
 
-    REQUIRE(owner_representation.external_child_subscriber_count() > 0);
+    REQUIRE(owner_representation.retained_uses() > 0);
     REQUIRE_FALSE(provider.release_item_reference(*owner_item));
 
     const auto observer = +[](OutputChangeContext &, void *, OutputChange) {};
@@ -1864,14 +1964,14 @@ TEST_CASE("nested dictionary selections retain their representation while a leaf
     runtime.schedule(0);
     runtime.evaluate(start + std::chrono::microseconds{2});
 
-    REQUIRE(owner_representation.external_child_subscriber_count() > 0);
+    REQUIRE(owner_representation.retained_uses() > 0);
     REQUIRE_FALSE(provider.release_item_reference(*owner_item));
 
     provider.remove_observer(leaf_reference, runtime, &observer_identity);
     runtime.schedule(0);
     runtime.evaluate(start + std::chrono::microseconds{3});
 
-    REQUIRE(owner_representation.external_child_subscriber_count() == 0);
+    REQUIRE(owner_representation.retained_uses() == 0);
     REQUIRE(provider.release_item_reference(*owner_item));
     runtime.allocation().delete_object(owner_item);
     runtime.stop();
@@ -1951,6 +2051,19 @@ TEST_CASE("owned reference subscriber accounting distinguishes internal and exte
     CHECK_FALSE(owned_source.runtime_type->is_reference());
     CHECK(selected_reference_item.runtime_type->is_reference());
 
+    const auto second_child_key_value = i64{8};
+    const auto second_concrete_child_key = Scalar<i64>::from(second_child_key_value);
+    const auto second_child_key = Scalar<>::from(second_concrete_child_key);
+    const auto second_child_id =
+        owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(second_child_key));
+    REQUIRE(second_child_id != util::occupancy_index::npos);
+    const auto second_child = resolved_owner.runtime_type->item(resolved_owner.storage, second_child_id);
+    const auto second_child_reference = second_child.runtime_type.reference(second_child.value);
+    const auto *second_child_item = second_child_reference.get<details::ItemReference>();
+    REQUIRE(second_child_item != nullptr);
+    CHECK(second_child_item->parent() == owner_reference);
+    CHECK(second_child_item->source_parent() == owner_representation_reference);
+
     const auto &dereferenced_runtime = cpp_time_series_runtime_type<TSD<i64, TS<i64>>>();
     const auto dependent_reference = details::ReferenceProvider::representation(owner_reference, dereferenced_runtime);
     auto *dependent_representation_reference = dependent_reference.get<details::RepresentationReference>();
@@ -1959,39 +2072,56 @@ TEST_CASE("owned reference subscriber accounting distinguishes internal and exte
         *static_cast<details::ReferenceRepresentation *>(dependent_representation_reference);
     CHECK(dependent_representation.is_dependent_on(owner_reference));
     CHECK(sibling_representation.is_dependent_on(owner_reference) == false);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
 
     const auto input_notification = +[](OutputChangeContext &, std::size_t, std::size_t, OutputChange) {};
     details::ReferenceProvider::add_subscriber(child_reference, runtime, 64, 0, 2, true, false, input_notification);
+    CHECK(owner_representation.retained_uses() == 1);
     details::ReferenceProvider::add_subscriber(child_reference, runtime, 64, 0, 2, true, false, input_notification);
-    CHECK(owner_representation.external_child_subscriber_count() == 3);
+    CHECK(owner_representation.retained_uses() == 1);
     CHECK_FALSE(provider.release_item_reference(*owner_item));
     details::ReferenceProvider::remove_subscriber(child_reference, runtime, 64);
-    CHECK(owner_representation.external_child_subscriber_count() == 1);
+    CHECK(owner_representation.retained_uses() == 1);
     CHECK_FALSE(provider.release_item_reference(*owner_item));
     details::ReferenceProvider::remove_subscriber(child_reference, runtime, 64);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
+
+    details::ReferenceProvider::add_subscriber(child_reference, runtime, 64, 0, 2, true, false, input_notification);
+    details::ReferenceProvider::add_subscriber(second_child_reference, runtime, 80, 0, 3, true, false,
+                                               input_notification);
+    CHECK(owner_representation.retained_uses() == 2);
+    CHECK_FALSE(provider.release_item_reference(*owner_item));
+    details::ReferenceProvider::remove_subscriber(child_reference, runtime, 64);
+    CHECK(owner_representation.retained_uses() == 1);
+    CHECK_FALSE(provider.release_item_reference(*owner_item));
+    details::ReferenceProvider::remove_subscriber(second_child_reference, runtime, 80);
+    CHECK(owner_representation.retained_uses() == 0);
 
     const auto ordinary_reference = Reference{&ordinary_selection};
     details::ReferenceProvider::add_subscriber(ordinary_reference, runtime, 72, 0, 3, true, false,
                                                input_notification);
-    CHECK(owner_representation.external_child_subscriber_count() == 2);
+    CHECK(owner_representation.retained_uses() == 1);
     CHECK_FALSE(provider.release_item_reference(*owner_item));
     details::ReferenceProvider::remove_subscriber(ordinary_reference, runtime, 72);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
 
     const auto observer = +[](OutputChangeContext &, void *, OutputChange) {};
     auto observer_identity = int{};
     provider.add_observer(child_reference, runtime, owner_representation);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
     provider.remove_observer(child_reference, runtime, owner_representation);
     provider.add_observer(child_reference, runtime, dependent_representation);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
     provider.remove_observer(child_reference, runtime, dependent_representation);
+    CHECK(owner_representation.retained_uses() == 0);
+    provider.add_observer(ordinary_reference, runtime, dependent_representation);
+    CHECK(owner_representation.retained_uses() == 1);
+    provider.remove_observer(ordinary_reference, runtime, dependent_representation);
+    CHECK(owner_representation.retained_uses() == 0);
     provider.add_observer(child_reference, runtime, sibling_representation);
-    CHECK(owner_representation.external_child_subscriber_count() == 1);
+    CHECK(owner_representation.retained_uses() == 1);
     provider.remove_observer(child_reference, runtime, sibling_representation);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
 
     const auto notify_item = +[](OutputChangeContext &, details::ReferenceRepresentation *, item_id_t,
                                  OutputChange) {};
@@ -2000,35 +2130,646 @@ TEST_CASE("owned reference subscriber accounting distinguishes internal and exte
                                                       notify_item, publish_item);
     details::ReferenceProvider::add_item_notification(child_reference, runtime, dependent_representation, child_id,
                                                       notify_item, publish_item);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
     details::ReferenceProvider::remove_item_notification(child_reference, runtime, owner_representation, child_id,
                                                          notify_item);
     details::ReferenceProvider::remove_item_notification(child_reference, runtime, dependent_representation, child_id,
                                                          notify_item);
+    details::ReferenceProvider::add_item_notification(ordinary_reference, runtime, dependent_representation, child_id,
+                                                      notify_item, publish_item);
+    CHECK(owner_representation.retained_uses() == 1);
+    details::ReferenceProvider::remove_item_notification(ordinary_reference, runtime, dependent_representation,
+                                                         child_id, notify_item);
+    CHECK(owner_representation.retained_uses() == 0);
     details::ReferenceProvider::add_item_notification(child_reference, runtime, sibling_representation, child_id,
                                                       notify_item, publish_item);
-    CHECK(owner_representation.external_child_subscriber_count() == 1);
+    CHECK(owner_representation.retained_uses() == 1);
     details::ReferenceProvider::add_item_notification(child_reference, runtime, sibling_representation, child_id,
                                                       notify_item, publish_item);
-    CHECK(owner_representation.external_child_subscriber_count() == 1);
+    CHECK(owner_representation.retained_uses() == 1);
     details::ReferenceProvider::remove_item_notification(child_reference, runtime, sibling_representation, child_id,
                                                          notify_item);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
 
     provider.add_observer(child_reference, runtime, &observer_identity, observer);
     provider.add_observer(child_reference, runtime, &observer_identity, observer);
-    CHECK(owner_representation.external_child_subscriber_count() == 2);
+    CHECK(owner_representation.retained_uses() == 1);
     CHECK_FALSE(provider.release_item_reference(*owner_item));
     provider.remove_observer(child_reference, runtime, &observer_identity);
-    CHECK(owner_representation.external_child_subscriber_count() == 1);
+    CHECK(owner_representation.retained_uses() == 1);
     CHECK_FALSE(provider.release_item_reference(*owner_item));
     provider.remove_observer(child_reference, runtime, &observer_identity);
-    CHECK(owner_representation.external_child_subscriber_count() == 0);
+    CHECK(owner_representation.retained_uses() == 0);
     CHECK(provider.release_item_reference(*owner_item));
     CHECK(provider.release_item_reference(*sibling_item));
     runtime.allocation().delete_object(owner_item);
     runtime.allocation().delete_object(sibling_item);
     runtime.stop();
+}
+
+TEST_CASE("an active item input can release its retention while a passive consumer remains",
+          "[evaluation][reference][feature:reference][series:tsd][activity:passive][transition:lifecycle]") {
+    const auto source = node<NestedDictionaryReferenceSource>();
+    const auto forward_source = node([](In<REF<TSD<i64, TSD<i64, TS<i64>>>>> input,
+                                        Out<REF<TSD<i64, TSD<i64, TS<i64>>>>> output) { output.copy(input); });
+    const auto scalar_source = node<sampled_left_source>();
+    const auto make_reference = node([](In<REF<TS<i64>>> input, Out<REF<TS<i64>>> output) { output.copy(input); });
+    const auto active_consumer = node([](In<TS<i64>, optional> input) { (void)input; });
+    const auto passive_consumer = node([](In<TS<i64>, passive, optional> input) { (void)input; });
+    auto wiring = GraphWiring{};
+    const auto fixture = reference_input_graph(wiring, source, forward_source, scalar_source, make_reference,
+                                               active_consumer, passive_consumer);
+    wiring.finalize();
+    const auto compiled = CompiledGraph{wiring};
+    const auto source_index = wiring.node_index(fixture.source);
+    const auto active_index = wiring.node_index(fixture.active_consumer);
+    const auto passive_index = wiring.node_index(fixture.passive_consumer);
+    auto memory = counting_memory_resource{};
+    {
+        auto global_state = GlobalState{allocator{memory}};
+        auto runtime = RuntimeGraph{compiled, allocator{memory}, global_state};
+        const auto start = MIN_DT + std::chrono::microseconds{1};
+        runtime.start(start);
+        runtime.evaluate(start);
+
+        const auto collection = *static_cast<const Reference *>(runtime.node(source_index).output_value());
+        const auto resolved_collection = details::ResolvedTimeSeries::resolve(collection);
+        const auto &outer_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_collection.runtime_type);
+        const auto owner_key_value = i64{1};
+        const auto owner_key = Scalar<i64>::from(owner_key_value);
+        const auto owner_id = outer_dictionary.find_item(resolved_collection.storage, details::scalar_data(owner_key));
+        REQUIRE(owner_id != util::occupancy_index::npos);
+
+        auto *owner_item = runtime.allocation().new_object<details::ItemReference>(collection, owner_id);
+        const auto owner_reference = details::ReferenceProvider::representation(
+            Reference{owner_item}, cpp_time_series_runtime_type<TSD<i64, REF<TS<i64>>>>());
+        auto *owner_representation = owner_reference.get<details::RepresentationReference>();
+        REQUIRE(owner_representation != nullptr);
+        auto &provider = details::ReferenceProvider::require(collection);
+
+        const auto item_key_value = i64{7};
+        const auto item_key = Scalar<i64>::from(item_key_value);
+        const auto resolved_owner = details::ResolvedTimeSeries::resolve(owner_reference);
+        const auto &owner_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_owner.runtime_type);
+        const auto item_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(item_key));
+        REQUIRE(item_id != util::occupancy_index::npos);
+        const auto item_value = resolved_owner.runtime_type->item(resolved_owner.storage, item_id);
+        const auto item_reference = item_value.runtime_type.reference(item_value.value);
+        const auto *item = item_reference.get<details::ItemReference>();
+        REQUIRE(item != nullptr);
+
+        const auto binding_time = start + std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, active_index, true, item_reference, binding_time);
+        update_reference_input(compiled, runtime, passive_index, false, item_reference, binding_time);
+        runtime.evaluate(binding_time);
+        const auto active_input = runtime.node(active_index).reference_input(0);
+        const auto passive_input = runtime.node(passive_index).reference_input(0);
+        REQUIRE(active_input != nullptr);
+        REQUIRE(passive_input != nullptr);
+        CHECK(active_input->reference() == item_reference);
+        CHECK(passive_input->reference() == item_reference);
+        CHECK(provider.item_reference_has_subscribers(*item));
+        CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 1);
+        CHECK_FALSE(provider.release_item_reference(*owner_item));
+
+        const auto active_update_time = binding_time + std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, active_index, true, {}, active_update_time);
+        runtime.evaluate(active_update_time);
+
+        CHECK_FALSE(active_input->reference());
+        CHECK(passive_input->reference() == item_reference);
+        CHECK_FALSE(provider.item_reference_has_subscribers(*item));
+        CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 1);
+        const auto passive_value = details::ResolvedTimeSeries::resolve(passive_input->reference());
+        REQUIRE(passive_value.valid());
+        CHECK(*static_cast<const i64 *>(passive_value.storage) == 70);
+
+        const auto passive_update_time = active_update_time + std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, passive_index, false, {}, passive_update_time);
+        runtime.evaluate(passive_update_time);
+        CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 0);
+        CHECK(provider.release_item_reference(*owner_item));
+        runtime.allocation().delete_object(owner_item);
+        runtime.stop();
+    }
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("failed item retention preserves the old input and rolls back parent use",
+          "[evaluation][reference][feature:reference][series:tsd][binding:reference-to-value][transition:update]") {
+    const auto source = node<NestedDictionaryReferenceSource>();
+    const auto forward_source = node([](In<REF<TSD<i64, TSD<i64, TS<i64>>>>> input,
+                                        Out<REF<TSD<i64, TSD<i64, TS<i64>>>>> output) { output.copy(input); });
+    const auto scalar_source = node<sampled_left_source>();
+    const auto make_reference = node([](In<REF<TS<i64>>> input, Out<REF<TS<i64>>> output) { output.copy(input); });
+    const auto active_consumer = node([](In<TS<i64>, optional> input) { (void)input; });
+    const auto passive_consumer = node([](In<TS<i64>, passive, optional> input) { (void)input; });
+    auto wiring = GraphWiring{};
+    const auto fixture = reference_input_graph(wiring, source, forward_source, scalar_source, make_reference,
+                                               active_consumer, passive_consumer);
+    wiring.finalize();
+    const auto compiled = CompiledGraph{wiring};
+    const auto source_index = wiring.node_index(fixture.source);
+    const auto initial_reference_index = wiring.node_index(fixture.initial_reference);
+    const auto active_index = wiring.node_index(fixture.active_consumer);
+    auto memory = counting_memory_resource{};
+    {
+        auto global_state = GlobalState{allocator{memory}};
+        auto runtime = RuntimeGraph{compiled, allocator{memory}, global_state};
+        const auto start = MIN_DT + std::chrono::microseconds{1};
+        runtime.start(start);
+        runtime.evaluate(start);
+
+        const auto collection = *static_cast<const Reference *>(runtime.node(source_index).output_value());
+        const auto resolved_collection = details::ResolvedTimeSeries::resolve(collection);
+        const auto &outer_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_collection.runtime_type);
+        const auto owner_key_value = i64{1};
+        const auto owner_key = Scalar<i64>::from(owner_key_value);
+        const auto owner_id = outer_dictionary.find_item(resolved_collection.storage, details::scalar_data(owner_key));
+        REQUIRE(owner_id != util::occupancy_index::npos);
+
+        auto *owner_item = runtime.allocation().new_object<details::ItemReference>(collection, owner_id);
+        const auto owner_reference = details::ReferenceProvider::representation(
+            Reference{owner_item}, cpp_time_series_runtime_type<TSD<i64, REF<TS<i64>>>>());
+        auto *owner_representation = owner_reference.get<details::RepresentationReference>();
+        REQUIRE(owner_representation != nullptr);
+        auto &provider = details::ReferenceProvider::require(collection);
+
+        const auto resolved_owner = details::ResolvedTimeSeries::resolve(owner_reference);
+        const auto &owner_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_owner.runtime_type);
+        const auto first_key_value = i64{7};
+        const auto second_key_value = i64{8};
+        const auto first_key = Scalar<i64>::from(first_key_value);
+        const auto second_key = Scalar<i64>::from(second_key_value);
+        const auto first_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(first_key));
+        const auto second_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(second_key));
+        REQUIRE(first_id != util::occupancy_index::npos);
+        REQUIRE(second_id != util::occupancy_index::npos);
+        const auto first_item = resolved_owner.runtime_type->item(resolved_owner.storage, first_id);
+        const auto second_item = resolved_owner.runtime_type->item(resolved_owner.storage, second_id);
+        const auto first_reference = first_item.runtime_type.reference(first_item.value);
+        const auto second_reference = second_item.runtime_type.reference(second_item.value);
+        auto *first_item_reference = first_reference.get<details::ItemReference>();
+        auto *second_item_reference = second_reference.get<details::ItemReference>();
+        REQUIRE(first_item_reference != nullptr);
+        REQUIRE(second_item_reference != nullptr);
+
+        const auto test_failed_update = [&](Reference old_reference, i64 old_value,
+                                            std::size_t retained_uses_before_update,
+                                            const details::ItemReference *old_item_reference) {
+            auto binding_time = start + std::chrono::microseconds{1};
+            update_reference_input(compiled, runtime, active_index, true, old_reference, binding_time);
+            runtime.evaluate(binding_time);
+            auto *active_input = runtime.node(active_index).reference_input(0);
+            REQUIRE(active_input != nullptr);
+            CHECK(active_input->reference() == old_reference);
+            const auto old_value_before = details::ResolvedTimeSeries::resolve(active_input->reference());
+            REQUIRE(old_value_before.valid());
+            CHECK(*static_cast<const i64 *>(old_value_before.storage) == old_value);
+            CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() ==
+                  retained_uses_before_update);
+            if (old_item_reference != nullptr) {
+                CHECK(provider.item_reference_has_subscribers(*old_item_reference));
+            }
+
+            binding_time += std::chrono::microseconds{1};
+            // First retention creates child subscriber state after retaining its parent representation.
+            memory.fail_after(0);
+            CHECK_THROWS_AS(update_reference_input(compiled, runtime, active_index, true, second_reference,
+                                                   binding_time),
+                            std::bad_alloc);
+            memory.allow_allocations();
+
+            CHECK(active_input->reference() == old_reference);
+            const auto old_value_after = details::ResolvedTimeSeries::resolve(active_input->reference());
+            REQUIRE(old_value_after.valid());
+            CHECK(*static_cast<const i64 *>(old_value_after.storage) == old_value);
+            CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() ==
+                  retained_uses_before_update);
+            if (old_item_reference != nullptr) {
+                CHECK(provider.item_reference_has_subscribers(*old_item_reference));
+            }
+            CHECK_FALSE(provider.item_reference_has_subscribers(*second_item_reference));
+
+            update_reference_input(compiled, runtime, active_index, true, second_reference, binding_time);
+            runtime.evaluate(binding_time);
+            CHECK(active_input->reference() == second_reference);
+            CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 1);
+            if (old_item_reference != nullptr) {
+                CHECK_FALSE(provider.item_reference_has_subscribers(*old_item_reference));
+            }
+            CHECK(provider.item_reference_has_subscribers(*second_item_reference));
+
+            binding_time += std::chrono::microseconds{1};
+            update_reference_input(compiled, runtime, active_index, true, {}, binding_time);
+            runtime.evaluate(binding_time);
+            CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 0);
+        };
+
+        SECTION("a failed first retention restores zero parent uses") {
+            const auto old_reference =
+                *static_cast<const Reference *>(runtime.node(initial_reference_index).output_value());
+            CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 0);
+            test_failed_update(old_reference, 10, 0, nullptr);
+        }
+
+        SECTION("a failed rebind preserves the existing parent use") {
+            CHECK_FALSE(provider.item_reference_has_subscribers(*first_item_reference));
+            test_failed_update(first_reference, 70, 1, first_item_reference);
+        }
+
+        CHECK(provider.release_item_reference(*owner_item));
+        runtime.allocation().delete_object(owner_item);
+        runtime.stop();
+    }
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("rebinding an item input between siblings and to the same item keeps one retention",
+          "[evaluation][reference][feature:reference][series:tsd][binding:reference-to-value][transition:update]") {
+    const auto source = node<NestedDictionaryReferenceSource>();
+    const auto forward_source = node([](In<REF<TSD<i64, TSD<i64, TS<i64>>>>> input,
+                                        Out<REF<TSD<i64, TSD<i64, TS<i64>>>>> output) { output.copy(input); });
+    const auto scalar_source = node<sampled_left_source>();
+    const auto make_reference = node([](In<REF<TS<i64>>> input, Out<REF<TS<i64>>> output) { output.copy(input); });
+    const auto active_consumer = node([](In<TS<i64>, optional> input) { (void)input; });
+    const auto passive_consumer = node([](In<TS<i64>, passive, optional> input) { (void)input; });
+    auto wiring = GraphWiring{};
+    const auto fixture = reference_input_graph(wiring, source, forward_source, scalar_source, make_reference,
+                                               active_consumer, passive_consumer);
+    wiring.finalize();
+    const auto compiled = CompiledGraph{wiring};
+    const auto source_index = wiring.node_index(fixture.source);
+    const auto active_index = wiring.node_index(fixture.active_consumer);
+    auto memory = counting_memory_resource{};
+    {
+        auto global_state = GlobalState{allocator{memory}};
+        auto runtime = RuntimeGraph{compiled, allocator{memory}, global_state};
+        const auto start = MIN_DT + std::chrono::microseconds{1};
+        runtime.start(start);
+        runtime.evaluate(start);
+
+        const auto collection = *static_cast<const Reference *>(runtime.node(source_index).output_value());
+        const auto resolved_collection = details::ResolvedTimeSeries::resolve(collection);
+        const auto &outer_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_collection.runtime_type);
+        const auto owner_key_value = i64{1};
+        const auto owner_key = Scalar<i64>::from(owner_key_value);
+        const auto owner_id = outer_dictionary.find_item(resolved_collection.storage, details::scalar_data(owner_key));
+        REQUIRE(owner_id != util::occupancy_index::npos);
+        auto *owner_item = runtime.allocation().new_object<details::ItemReference>(collection, owner_id);
+        const auto owner_reference = details::ReferenceProvider::representation(
+            Reference{owner_item}, cpp_time_series_runtime_type<TSD<i64, REF<TS<i64>>>>());
+        auto *owner_representation = owner_reference.get<details::RepresentationReference>();
+        REQUIRE(owner_representation != nullptr);
+        auto &provider = details::ReferenceProvider::require(collection);
+
+        const auto resolved_owner = details::ResolvedTimeSeries::resolve(owner_reference);
+        const auto &owner_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_owner.runtime_type);
+        const auto first_key_value = i64{7};
+        const auto second_key_value = i64{8};
+        const auto first_key = Scalar<i64>::from(first_key_value);
+        const auto second_key = Scalar<i64>::from(second_key_value);
+        const auto first_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(first_key));
+        const auto second_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(second_key));
+        REQUIRE(first_id != util::occupancy_index::npos);
+        REQUIRE(second_id != util::occupancy_index::npos);
+        const auto first_item = resolved_owner.runtime_type->item(resolved_owner.storage, first_id);
+        const auto second_item = resolved_owner.runtime_type->item(resolved_owner.storage, second_id);
+        const auto first_reference = first_item.runtime_type.reference(first_item.value);
+        const auto second_reference = second_item.runtime_type.reference(second_item.value);
+        auto *first_item_reference = first_reference.get<details::ItemReference>();
+        auto *second_item_reference = second_reference.get<details::ItemReference>();
+        REQUIRE(first_item_reference != nullptr);
+        REQUIRE(second_item_reference != nullptr);
+
+        auto binding_time = start + std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, active_index, true, first_reference, binding_time);
+        runtime.evaluate(binding_time);
+        auto *active_input = runtime.node(active_index).reference_input(0);
+        REQUIRE(active_input != nullptr);
+        CHECK(active_input->reference() == first_reference);
+        CHECK(provider.item_reference_has_subscribers(*first_item_reference));
+        CHECK_FALSE(provider.item_reference_has_subscribers(*second_item_reference));
+        CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 1);
+        const auto first_value = details::ResolvedTimeSeries::resolve(active_input->reference());
+        REQUIRE(first_value.valid());
+        CHECK(*static_cast<const i64 *>(first_value.storage) == 70);
+
+        binding_time += std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, active_index, true, second_reference, binding_time);
+        runtime.evaluate(binding_time);
+        CHECK(active_input->reference() == second_reference);
+        CHECK_FALSE(provider.item_reference_has_subscribers(*first_item_reference));
+        CHECK(provider.item_reference_has_subscribers(*second_item_reference));
+        CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 1);
+        const auto second_value = details::ResolvedTimeSeries::resolve(active_input->reference());
+        REQUIRE(second_value.valid());
+        CHECK(*static_cast<const i64 *>(second_value.storage) == 71);
+
+        binding_time += std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, active_index, true, second_reference, binding_time);
+        runtime.evaluate(binding_time);
+        CHECK(active_input->reference() == second_reference);
+        CHECK(provider.item_reference_has_subscribers(*second_item_reference));
+        CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 1);
+
+        binding_time += std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, active_index, true, {}, binding_time);
+        runtime.evaluate(binding_time);
+        CHECK_FALSE(active_input->reference());
+        CHECK_FALSE(provider.item_reference_has_subscribers(*second_item_reference));
+        CHECK(static_cast<details::ReferenceRepresentation *>(owner_representation)->retained_uses() == 0);
+        CHECK(provider.release_item_reference(*owner_item));
+        runtime.allocation().delete_object(owner_item);
+        runtime.stop();
+    }
+    CHECK(memory.allocations() == 0);
+}
+
+namespace {
+struct CrossProviderReferenceSource {
+    Out<TSD<i64, TS<i64>>> output;
+
+    void start() const { output[7].set(70); }
+};
+
+struct CrossProviderReferenceDictionary {
+    In<REF<TSD<i64, TS<i64>>>> source;
+    Out<TSD<i64, TSD<i64, REF<TS<i64>>>>> output;
+
+    void evaluate() const {
+        const auto key_value = i64{7};
+        const auto key = Scalar<i64>::from(key_value);
+        output[1][1].copy(source[key]);
+    }
+};
+} // namespace
+
+TEST_CASE("retiring a representation releases its cross-provider item while another input remains bound",
+          "[evaluation][reference][feature:reference][series:tsd][binding:reference-to-value]"
+          "[transition:lifecycle]") {
+    const auto b_source = node<CrossProviderReferenceSource>();
+    const auto forward_b_reference = node([](In<REF<TSD<i64, TS<i64>>>> input,
+                                             Out<REF<TSD<i64, TS<i64>>>> output) { output.copy(input); });
+    const auto a_source = node<CrossProviderReferenceDictionary>();
+    const auto forward_a_reference = node([](In<REF<TSD<i64, TSD<i64, REF<TS<i64>>>>>> input,
+                                             Out<REF<TSD<i64, TSD<i64, REF<TS<i64>>>>>> output) {
+        output.copy(input);
+    });
+    const auto scalar_source = node<sampled_left_source>();
+    const auto make_scalar_reference =
+        node([](In<REF<TS<i64>>> input, Out<REF<TS<i64>>> output) { output.copy(input); });
+    const auto consumer = node([](In<TS<i64>, optional> input) { (void)input; });
+    auto wiring = GraphWiring{};
+    auto b_reference_identity = NodeCallIdentity{};
+    auto a_reference_identity = NodeCallIdentity{};
+    auto consumer_identity = NodeCallIdentity{};
+    {
+        const auto context = WiringContext{wiring};
+        const auto b_reference = forward_b_reference(b_source());
+        b_reference_identity = *wiring.node_call_identity(b_reference);
+        const auto a_reference = forward_a_reference(a_source(b_reference));
+        a_reference_identity = *wiring.node_call_identity(a_reference);
+        const auto scalar_reference = make_scalar_reference(scalar_source());
+        consumer_identity = wiring.invoke_node(consumer, std::array{WiringArgument{scalar_reference}}).identity;
+    }
+    wiring.finalize();
+    const auto compiled = CompiledGraph{wiring};
+    const auto b_reference_index = wiring.node_index(b_reference_identity);
+    const auto a_reference_index = wiring.node_index(a_reference_identity);
+    const auto consumer_index = wiring.node_index(consumer_identity);
+    auto memory = counting_memory_resource{};
+    {
+        auto global_state = GlobalState{allocator{memory}};
+        auto runtime = RuntimeGraph{compiled, allocator{memory}, global_state};
+        const auto start = MIN_DT + std::chrono::microseconds{1};
+        runtime.start(start);
+        runtime.evaluate(start);
+
+        const auto b_collection = *static_cast<const Reference *>(runtime.node(b_reference_index).output_value());
+        const auto a_collection = *static_cast<const Reference *>(runtime.node(a_reference_index).output_value());
+        const auto resolved_a_collection = details::ResolvedTimeSeries::resolve(a_collection);
+        const auto &a_outer_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_a_collection.runtime_type);
+        const auto a_key_value = i64{1};
+        const auto a_key = Scalar<i64>::from(a_key_value);
+        const auto a_item_id = a_outer_dictionary.find_item(resolved_a_collection.storage, details::scalar_data(a_key));
+        REQUIRE(a_item_id != util::occupancy_index::npos);
+        const auto a_selection = details::tsd_item_reference_input(a_collection, Scalar<>::from(a_key));
+        REQUIRE(a_selection.binding);
+        const auto a_item_reference = a_selection.binding.value();
+        auto *a_item = a_item_reference.get<details::ItemReference>();
+        REQUIRE(a_item != nullptr);
+        details::ReferenceProvider::retain(a_item_reference);
+        const auto resolved_a_item = details::ResolvedTimeSeries::resolve(a_item_reference);
+        const auto &a_inner_dictionary =
+            static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_a_item.runtime_type);
+        const auto nested_key_value = i64{1};
+        const auto nested_key = Scalar<i64>::from(nested_key_value);
+        const auto nested_item_id =
+            a_inner_dictionary.find_item(resolved_a_item.storage, details::scalar_data(nested_key));
+        REQUIRE(nested_item_id != util::occupancy_index::npos);
+        const auto nested_item = resolved_a_item.runtime_type->item(resolved_a_item.storage, nested_item_id);
+        const auto b_item_reference = nested_item.runtime_type.reference(nested_item.value);
+        auto *b_item = b_item_reference.get<details::ItemReference>();
+        REQUIRE(b_item != nullptr);
+
+        auto &a_provider = details::ReferenceProvider::require(a_collection);
+        auto &b_provider = details::ReferenceProvider::require(b_collection);
+        const auto a_representation = details::ReferenceProvider::representation(
+            a_item_reference, cpp_time_series_runtime_type<TSD<i64, TS<i64>>>());
+        REQUIRE(a_representation.get<details::RepresentationReference>() != nullptr);
+        CHECK_FALSE(b_provider.item_reference_has_subscribers(*b_item));
+        REQUIRE_FALSE(b_provider.release_item_reference(*b_item));
+
+        auto *consumer_input = runtime.node(consumer_index).reference_input(0);
+        REQUIRE(consumer_input != nullptr);
+        const auto binding_time = start + std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, consumer_index, true, b_item_reference, binding_time);
+        runtime.evaluate(binding_time);
+        CHECK(consumer_input->reference() == b_item_reference);
+
+        const auto value_before_retirement = details::ResolvedTimeSeries::resolve(consumer_input->reference());
+        REQUIRE(value_before_retirement.valid());
+        CHECK(*static_cast<const i64 *>(value_before_retirement.storage) == 70);
+
+        details::ReferenceProvider::release(a_item_reference);
+        CHECK(a_provider.release_item_reference(*a_item));
+        CHECK(b_provider.item_reference_has_subscribers(*b_item));
+        REQUIRE_FALSE(b_provider.release_item_reference(*b_item));
+        const auto value_after_retirement = details::ResolvedTimeSeries::resolve(consumer_input->reference());
+        REQUIRE(value_after_retirement.valid());
+        CHECK(*static_cast<const i64 *>(value_after_retirement.storage) == 70);
+
+        const auto clear_time = binding_time + std::chrono::microseconds{1};
+        update_reference_input(compiled, runtime, consumer_index, true, {}, clear_time);
+        CHECK_FALSE(b_provider.item_reference_has_subscribers(*b_item));
+        CHECK(b_provider.release_item_reference(*b_item));
+        runtime.evaluate(clear_time);
+        runtime.stop();
+    }
+    CHECK(memory.allocations() == 0);
+}
+
+namespace {
+struct FourNestedDictionaryReferenceSource {
+    static constexpr bool uses_timed_scheduling = true;
+
+    Out<TSD<i64, TSD<i64, TS<i64>>>> output;
+
+    void start(EvaluationContext *context) const {
+        output[1][7].set(10);
+        output[2][7].set(20);
+        output[3][7].set(30);
+        output[4][7].set(40);
+        context->schedule_at(context->evaluation_time() + std::chrono::microseconds{1});
+    }
+
+    void evaluate() const {
+        output[1][7].set(11);
+        output[2][7].set(21);
+        output[3][7].set(31);
+        output[4][7].set(41);
+    }
+};
+} // namespace
+
+TEST_CASE("retiring representations preserves survivors and reuses a freed slot",
+          "[evaluation][reference][feature:reference][series:tsd][transition:removal]") {
+    const auto source = node<FourNestedDictionaryReferenceSource>();
+    const auto forward_reference = node([](In<REF<TSD<i64, TSD<i64, TS<i64>>>>> input,
+                                           Out<REF<TSD<i64, TSD<i64, TS<i64>>>>> output) { output.copy(input); });
+    auto wiring = GraphWiring{};
+    auto source_reference_identity = NodeCallIdentity{};
+    {
+        const auto context = WiringContext{wiring};
+        source_reference_identity = *wiring.node_call_identity(forward_reference(source()));
+    }
+    wiring.finalize();
+    const auto compiled = CompiledGraph{wiring};
+    auto memory = counting_memory_resource{};
+    {
+        auto global_state = GlobalState{allocator{memory}};
+        auto runtime = RuntimeGraph{compiled, allocator{memory}, global_state};
+        const auto source_index = wiring.node_index(source_reference_identity);
+        const auto start = MIN_DT + std::chrono::microseconds{1};
+        runtime.start(start);
+        runtime.evaluate(start);
+        const auto update_time = start + std::chrono::microseconds{1};
+
+        const auto collection = *static_cast<const Reference *>(runtime.node(source_index).output_value());
+        const auto select_item = [&](i64 key_value) {
+            const auto key = Scalar<i64>::from(key_value);
+            return details::tsd_item_reference_input(collection, Scalar<>::from(key));
+        };
+        const auto first_selection = select_item(i64{1});
+        const auto middle_selection = select_item(i64{2});
+        const auto last_selection = select_item(i64{3});
+        const auto replacement_selection = select_item(i64{4});
+        REQUIRE(first_selection.binding);
+        REQUIRE(middle_selection.binding);
+        REQUIRE(last_selection.binding);
+        REQUIRE(replacement_selection.binding);
+        const auto first_item_reference = first_selection.binding.value();
+        const auto middle_item_reference = middle_selection.binding.value();
+        const auto last_item_reference = last_selection.binding.value();
+        const auto replacement_item_reference = replacement_selection.binding.value();
+        auto *first_item = first_item_reference.get<details::ItemReference>();
+        auto *middle_item = middle_item_reference.get<details::ItemReference>();
+        auto *last_item = last_item_reference.get<details::ItemReference>();
+        auto *replacement_item = replacement_item_reference.get<details::ItemReference>();
+        REQUIRE(first_item != nullptr);
+        REQUIRE(middle_item != nullptr);
+        REQUIRE(last_item != nullptr);
+        REQUIRE(replacement_item != nullptr);
+        details::ReferenceProvider::retain(first_item_reference);
+        details::ReferenceProvider::retain(middle_item_reference);
+        details::ReferenceProvider::retain(last_item_reference);
+        details::ReferenceProvider::retain(replacement_item_reference);
+        const auto &reference_dictionary_runtime = cpp_time_series_runtime_type<TSD<i64, REF<TS<i64>>>>();
+        auto &provider = details::ReferenceProvider::require(collection);
+        const auto first_reference = details::ReferenceProvider::representation(first_item_reference,
+                                                                                 reference_dictionary_runtime);
+        const auto middle_reference = details::ReferenceProvider::representation(middle_item_reference,
+                                                                                 reference_dictionary_runtime);
+        const auto last_reference = details::ReferenceProvider::representation(last_item_reference,
+                                                                               reference_dictionary_runtime);
+        auto *first_representation = first_reference.get<details::RepresentationReference>();
+        auto *middle_representation = middle_reference.get<details::RepresentationReference>();
+        auto *last_representation = last_reference.get<details::RepresentationReference>();
+        REQUIRE(first_representation != nullptr);
+        REQUIRE(middle_representation != nullptr);
+        REQUIRE(last_representation != nullptr);
+        const auto first_index = first_representation->representation_index();
+        const auto middle_index = middle_representation->representation_index();
+        const auto last_index = last_representation->representation_index();
+        CHECK(first_item->item_id() < middle_item->item_id());
+        CHECK(middle_item->item_id() < last_item->item_id());
+
+        auto first_notifications = std::size_t{};
+        auto last_notifications = std::size_t{};
+        const auto observe = +[](OutputChangeContext &, void *state, OutputChange) {
+            ++*static_cast<std::size_t *>(state);
+        };
+        const auto item_reference_for = [](Reference reference) {
+            const auto resolved = details::ResolvedTimeSeries::resolve(reference);
+            const auto &dictionary =
+                static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved.runtime_type);
+            const auto key_value = i64{7};
+            const auto key = Scalar<i64>::from(key_value);
+            const auto id = dictionary.find_item(resolved.storage, details::scalar_data(key));
+            REQUIRE(id != util::occupancy_index::npos);
+            const auto item = dictionary.item(resolved.storage, id);
+            const auto item_reference = item.runtime_type.reference(item.value);
+            REQUIRE(item_reference.get<details::ItemReference>() != nullptr);
+            return item_reference;
+        };
+        const auto first_value_reference = item_reference_for(first_reference);
+        const auto last_value_reference = item_reference_for(last_reference);
+        provider.add_observer(first_value_reference, runtime, &first_notifications, observe);
+        provider.add_observer(last_value_reference, runtime, &last_notifications, observe);
+        CHECK(first_notifications == 0);
+        CHECK(last_notifications == 0);
+
+        details::ReferenceProvider::release(middle_item_reference);
+        REQUIRE(provider.release_item_reference(*middle_item));
+
+        const auto replacement_reference =
+            details::ReferenceProvider::representation(replacement_item_reference, reference_dictionary_runtime);
+        auto *replacement_representation = replacement_reference.get<details::RepresentationReference>();
+        REQUIRE(replacement_representation != nullptr);
+        CHECK(replacement_representation->representation_index() == middle_index);
+
+        runtime.evaluate(update_time);
+        CHECK(first_notifications > 0);
+        CHECK(last_notifications > 0);
+
+        const auto value_for = [&](Reference reference) {
+            const auto resolved_item = details::ResolvedTimeSeries::resolve(item_reference_for(reference));
+            REQUIRE(resolved_item.valid());
+            return *static_cast<const i64 *>(resolved_item.storage);
+        };
+        CHECK(value_for(first_reference) == 11);
+        CHECK(value_for(last_reference) == 31);
+        CHECK(value_for(replacement_reference) == 41);
+
+        provider.remove_observer(first_value_reference, runtime, &first_notifications);
+        provider.remove_observer(last_value_reference, runtime, &last_notifications);
+        details::ReferenceProvider::release(last_item_reference);
+        CHECK(provider.release_item_reference(*last_item));
+        details::ReferenceProvider::release(first_item_reference);
+        CHECK(provider.release_item_reference(*first_item));
+        details::ReferenceProvider::release(replacement_item_reference);
+        CHECK(provider.release_item_reference(*replacement_item));
+        runtime.stop();
+    }
+    CHECK(memory.allocations() == 0);
 }
 
 namespace {

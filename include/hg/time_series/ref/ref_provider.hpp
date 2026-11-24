@@ -50,47 +50,46 @@ static_assert(sizeof(ReferenceProviderComponent) == 2 * sizeof(void *));
 
 class ReferenceRepresentation : public RepresentationReference {
   public:
-    explicit ReferenceRepresentation(Reference base_reference) noexcept : base_reference_{base_reference} {}
+    explicit ReferenceRepresentation(Reference base_reference) noexcept
+        : RepresentationReference{base_reference, std::numeric_limits<std::uint32_t>::max()} {
+        assert(base_reference);
+    }
     virtual ~ReferenceRepresentation();
 
-    Reference base_reference() const noexcept { return base_reference_; }
+    Reference base_reference() const noexcept { return RepresentationReference::base(); }
     Reference reference() noexcept { return static_cast<RepresentationReference *>(this); }
-    void initialize_reference(std::uint32_t index) noexcept {
-        static_cast<RepresentationReference &>(*this) = RepresentationReference{base_reference_, index};
-    }
-    // Reparents source item references after the provider registers this representation.
-    virtual void attach_sources() noexcept {}
+    void initialize_reference(std::uint32_t index) noexcept { set_representation_index(index); }
     // Removes outgoing subscriptions while referenced objects are alive. It may be called again.
     virtual void detach() noexcept {}
     virtual ResolvedTimeSeries resolve() const = 0;
     virtual void notify(OutputChangeContext &context, OutputChange change) = 0;
     static void notify_observer(OutputChangeContext &context, void *receiver, OutputChange change);
     bool is_dependent_on(Reference source) const noexcept;
+    bool is_internal_to(Reference source) noexcept;
     // Releases representation-owned storage after detach.
     virtual void destroy(allocator &memory) noexcept = 0;
 
-    std::size_t external_child_subscriber_count() const noexcept { return external_child_subscriber_count_; }
-    void add_external_child_subscribers(std::size_t count) noexcept { external_child_subscriber_count_ += count; }
-    void remove_external_child_subscribers(std::size_t count) noexcept {
-        assert(external_child_subscriber_count_ >= count);
-        external_child_subscriber_count_ -= count;
+    std::size_t retained_uses() const noexcept { return retained_uses_; }
+    void add_retained_use() noexcept { ++retained_uses_; }
+    bool remove_retained_use() noexcept {
+        assert(retained_uses_ != 0);
+        return --retained_uses_ == 0;
     }
 
     // Links the provider's live representations from the newest to the oldest.
-    ReferenceRepresentation *next_representation{};
+    static constexpr auto no_representation = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t previous_representation{no_representation};
+    std::uint32_t next_representation{no_representation};
 
   protected:
     ItemReference source_reference(item_id_t id) noexcept {
-        auto result = ItemReference{base_reference_, id};
-        if (RepresentationReference::base()) {
-            result.set_source_parent(*this);
-        }
+        auto result = ItemReference{base_reference(), id};
+        result.set_source_parent(*this);
         return result;
     }
 
   private:
-    Reference base_reference_;
-    std::size_t external_child_subscriber_count_{};
+    std::size_t retained_uses_{};
 };
 
 class ReferenceRepresentationFactory {
@@ -155,6 +154,8 @@ class ReferenceProvider {
                                std::size_t notification_data, std::uint32_t node_index, bool active, bool required,
                                InputNotificationFunction notification = nullptr, bool controlled_activity = false);
     static void remove_subscriber(Reference reference, RuntimeGraph &graph, std::size_t input_offset) noexcept;
+    static void retain(Reference reference);
+    static void release(Reference reference) noexcept;
     static void notify(Reference reference, OutputChangeContext &context, OutputChange change);
     static void notify_item_bindings(Reference collection, item_id_t id, OutputChangeContext &context);
     static void notify_item_bindings(Reference collection, item_id_t id, EvaluationContext &context);
@@ -220,8 +221,13 @@ class ReferenceProvider {
   private:
     static ReferenceSubscriptionDetail &subscriptions(Reference reference) noexcept;
     static Reference parent(Reference reference) noexcept;
-    ReferenceRepresentation *child_reference_owner(Reference reference) const noexcept;
     static ReferenceProvider &require(RootReference &root);
+
+    void link_representation(ReferenceRepresentation &representation, std::uint32_t index) noexcept;
+    void unlink_representation(ReferenceRepresentation &representation) noexcept;
+    void release_subscribers(ReferenceSubscriptionDetail &subscriptions) noexcept;
+    void release_dependent_representations(Reference reference) noexcept;
+    void release_representation(ReferenceRepresentation &representation) noexcept;
 
     void add_root_subscriber(RuntimeGraph &graph, std::uint32_t input_offset, std::size_t notification_data,
                              std::uint32_t node_index, bool active, bool required,
@@ -259,9 +265,8 @@ class ReferenceProvider {
     // Indexed by RepresentationReference::representation_index. A released slot holds nullptr until it is reused.
     std::pmr::vector<ReferenceRepresentation *> representations_;
     util::occupancy_index assigned_representations_;
-    // Live representations from the newest to the oldest. Teardown follows this order because a representation's
-    // base reference can point into storage that an older representation owns.
-    ReferenceRepresentation *newest_representation_{};
+    // Live representation indices from the newest to the oldest.
+    std::uint32_t newest_representation_{ReferenceRepresentation::no_representation};
     std::pmr::vector<DynamicSubscribers *> subscriber_groups_;
     util::occupancy_index assigned_subscriber_groups_;
     ReferenceProviderComponent *components_{};

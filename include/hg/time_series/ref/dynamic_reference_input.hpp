@@ -66,7 +66,7 @@ class DynamicReferenceInputStorage {
     void unbind(RuntimeGraph &graph, std::size_t storage_offset) noexcept;
 
   private:
-    bool refresh(EvaluationTime evaluation_time) noexcept;
+    bool refresh(EvaluationTime evaluation_time);
 
     ReferenceBinding binding_{};
     Reference value_;

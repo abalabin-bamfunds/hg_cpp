@@ -158,6 +158,7 @@ struct RepresentationReference {
 
     Reference base() const noexcept { return base_; }
     std::uint32_t representation_index() const noexcept { return representation_index_; }
+    void set_representation_index(std::uint32_t index) noexcept { representation_index_ = index; }
     ReferenceSubscriptionDetail &subscriptions() noexcept { return subscriptions_; }
     const ReferenceSubscriptionDetail &subscriptions() const noexcept { return subscriptions_; }
 
