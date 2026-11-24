@@ -6,6 +6,7 @@
 #include <hg/scalar/data.hpp>
 #include <hg/scalar/details/value_access.hpp>
 #include <hg/time_series/details/scalar_literal.hpp>
+#include "frame_runtime_type.hpp"
 #include "literal_helpers.hpp"
 #include "series_operations.hpp"
 

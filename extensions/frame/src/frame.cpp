@@ -6,6 +6,7 @@
 #include <hg/time_series/tsd/tsd_runtime_type.hpp>
 #include <hg/frame/literal.hpp>
 #include <hg/type/type_registry.hpp>
+#include "frame_runtime_type.hpp"
 #include "tick_codec.hpp"
 
 #include <algorithm>
@@ -243,6 +244,691 @@ std::size_t combine_frame_key_hash(std::size_t result, std::size_t value) noexce
 }
 
 } // namespace
+
+namespace details {
+namespace {
+
+template <cell_type Cell> NativeFrameFieldLayout make_native_frame_field_layout() {
+    const auto &series_type = column_time_series_type<Cell>(TimeSeriesGuarantee::ordinary);
+    auto result = NativeFrameFieldLayout{
+        .cell_type = std::addressof(cpp_scalar_type<Cell>()),
+        .column_runtime = std::addressof(column_view_time_series_runtime_type<Cell>(series_type)),
+        .native_size = sizeof(NativeColumnData<Cell>),
+        .native_alignment = alignof(NativeColumnData<Cell>),
+        .child_state_size = sizeof(TimeSeriesState),
+        .child_state_alignment = alignof(TimeSeriesState),
+        .column_storage_size = sizeof(ColumnStorage<Cell>),
+        .column_storage_alignment = alignof(ColumnStorage<Cell>),
+        .add = [](void *field, NativeRows &rows, row_id_t id, const void *value, allocator memory) {
+            static_cast<NativeColumnData<Cell> *>(field)->add(
+                rows, id, *static_cast<const std::optional<cell_value_t<Cell>> *>(value), memory);
+        },
+        .add_batch = [](void *field, std::span<const row_id_t> slots, const ColumnBatch<> &batch,
+                        allocator memory) {
+            static_cast<NativeColumnData<Cell> *>(field)->add_batch(slots, batch.as<Cell>(), memory);
+        },
+        .set = [](void *field, NativeRows &rows, row_id_t id, const void *value, allocator memory) {
+            static_cast<NativeColumnData<Cell> *>(field)->set(
+                rows, id, *static_cast<const std::optional<cell_value_t<Cell>> *>(value), memory);
+        },
+        .erase = [](void *field, row_id_t slot, row_id_t id, allocator memory) {
+            static_cast<NativeColumnData<Cell> *>(field)->erase_slot(slot, id, memory);
+        },
+        .prepare_relocation = [](void *field, row_id_t source, row_id_t destination, std::uint32_t count,
+                                 allocator memory) {
+            static_cast<NativeColumnData<Cell> *>(field)->prepare_relocation(source, destination, count, memory);
+        },
+        .relocate = [](void *field, row_id_t source, row_id_t destination, std::uint32_t count) noexcept {
+            static_cast<NativeColumnData<Cell> *>(field)->relocate(source, destination, count);
+        },
+        .block_end = [](const void *storage, row_id_t slot) noexcept {
+            return static_cast<const NativeColumnData<Cell> *>(storage)->block_containing_slot(slot).end;
+        },
+        .reset = [](void *field) { static_cast<NativeColumnData<Cell> *>(field)->reset_changes(); },
+        .release = [](void *field, allocator memory) { static_cast<NativeColumnData<Cell> *>(field)->release(memory); },
+        .modified = [](const void *field) noexcept -> const util::index<> * {
+            return std::addressof(static_cast<const NativeColumnData<Cell> *>(field)->modified());
+        },
+        .bind_storage = [](void *destination, const void *field, const NativeRows &rows,
+                           const RowIdentity &identity) noexcept {
+            auto &column = *static_cast<ColumnStorage<Cell> *>(destination);
+            column = ColumnStorage<Cell>{*static_cast<const NativeColumnData<Cell> *>(field), rows};
+            column.row_identity = &identity;
+        },
+        .bind_identity = [](void *destination, const RowIdentity &identity) noexcept {
+            static_cast<ColumnStorage<Cell> *>(destination)->row_identity = &identity;
+        },
+        .copy_column_storage = &copy_frame_column_storage<Cell>,
+        .construct = [](void *field) noexcept { std::construct_at(static_cast<NativeColumnData<Cell> *>(field)); },
+        .destroy = [](void *field) noexcept { std::destroy_at(static_cast<NativeColumnData<Cell> *>(field)); },
+        .construct_storage = [](void *storage) noexcept {
+            std::construct_at(static_cast<ColumnStorage<Cell> *>(storage));
+        },
+        .destroy_storage = [](void *storage) noexcept {
+            std::destroy_at(static_cast<ColumnStorage<Cell> *>(storage));
+        },
+        .bind_column_view = &bind_frame_column_view<Cell>,
+        .bind_column_series_view = &bind_frame_column_series_view<Cell>,
+        .update_view_metadata = &update_frame_view_storage_metadata<Cell>,
+        .invalidate_view_storage = &invalidate_frame_view_storage<Cell>,
+        .set_slots = [](void *field, const NativeRowSlots &rows, const util::index<> &added, row_id_t id,
+                        const void *value, allocator memory) {
+            return static_cast<NativeColumnData<Cell> *>(field)->set(
+                rows, added, id, *static_cast<const std::optional<cell_value_t<Cell>> *>(value), memory);
+        },
+        .set_batch_slots = [](void *field, const util::index<> &added,
+                              std::span<const row_id_t> ids, std::span<const row_id_t> slots,
+                              const void *batch, std::optional<std::span<const std::size_t>> positions,
+                              std::size_t &completed, allocator memory) {
+            return static_cast<NativeColumnData<Cell> *>(field)->set_batch(
+                added, ids, slots, *static_cast<const ColumnBatch<Cell> *>(batch), positions, completed, memory);
+        },
+        .copy_reader_size = sizeof(typename FrameCopyReader<Cell>::Source),
+        .copy_reader_alignment = alignof(typename FrameCopyReader<Cell>::Source),
+        .initialize_copy_readers = [](void *readers, std::span<const FrameCopyRoute> sources,
+                                      std::span<const FrameCopyOwner> owners) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            auto *bound_sources = static_cast<Source *>(readers);
+            for (std::size_t index = 0; index != sources.size(); ++index) {
+                const auto &route = sources[index];
+                auto values = typename NativeColumnData<Cell>::const_accessor{};
+                const auto *slots = static_cast<const row_id_t *>(nullptr);
+                if (route.native != nullptr) {
+                    values = static_cast<const NativeColumnData<Cell> *>(route.native)->accessor();
+                    slots = owners[route.owner].slots.data();
+                }
+                std::construct_at(bound_sources + index, Source{std::move(values), slots});
+            }
+        },
+        .add_copy_batch = [](void *field, std::span<const row_id_t> slots, const void *readers,
+                             std::size_t source_count, allocator memory) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            const auto sources = std::span<const Source>{static_cast<const Source *>(readers), source_count};
+            const auto reader = FrameCopyReader<Cell>{sources};
+            static_cast<NativeColumnData<Cell> *>(field)->add_batch(slots, reader, memory);
+        },
+        .set_copy_batch = [](void *field, const util::index<> &added,
+                             std::span<const row_id_t> ids, std::span<const row_id_t> slots,
+                             const void *readers, std::size_t source_count,
+                             std::optional<std::span<const std::size_t>> positions,
+                             std::size_t &completed, allocator memory) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            const auto sources = std::span<const Source>{static_cast<const Source *>(readers), source_count};
+            const auto reader = FrameCopyReader<Cell>{sources};
+            return static_cast<NativeColumnData<Cell> *>(field)->set_batch(
+                added, ids, slots, reader, positions, completed, memory);
+        },
+        .equal_copy_key_batch = [](const void *field, const NativeRows &rows,
+                                   std::span<const row_id_t> ids, const void *readers, std::size_t source_count,
+                                   std::optional<std::span<const std::size_t>> positions) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            const auto sources = std::span<const Source>{static_cast<const Source *>(readers), source_count};
+            const auto reader = FrameCopyReader<Cell>{sources};
+            const auto count = ids.size();
+            const auto equal = [&](std::size_t position) {
+                auto value = std::optional<cell_value_t<Cell>>{};
+                if (reader.is_valid(position))
+                    value = reader.value_at(position);
+                return static_cast<const NativeColumnData<Cell> *>(field)->cell(rows, ids[position]) == value;
+            };
+            if (positions) {
+                for (const auto position : *positions)
+                    if (!equal(position))
+                        return false;
+                return true;
+            }
+            for (auto position = std::size_t{}; position != count; ++position)
+                if (!equal(position))
+                    return false;
+            return true;
+        },
+        .bind_computed_storage = &bind_frame_computed_storage<Cell>,
+        .read_binding = &frame_column_read_binding<Cell>,
+        .copy_snapshot_column = &copy_frame_snapshot_column<Cell>,
+        .release_snapshot_column = &release_frame_snapshot_column<Cell>,
+        .release_snapshot_storage = &release_frame_snapshot_storage<Cell>,
+        .install_snapshot_column = &install_frame_snapshot_column<Cell>,
+    };
+
+    if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, string> || std::same_as<Cell, symbol>) {
+        result.hash_key_value = [](const void *value) noexcept {
+            const auto &cell = *static_cast<const std::optional<cell_value_t<Cell>> *>(value);
+            return cell ? scalar_storage_traits<Cell>::hash(*cell) : null_key_hash;
+        };
+        result.hash_row_key = [](const void *field, const NativeRows &rows, row_id_t id) noexcept {
+            const auto cell = static_cast<const NativeColumnData<Cell> *>(field)->cell(rows, id);
+            return cell ? scalar_storage_traits<Cell>::hash(*cell) : null_key_hash;
+        };
+        result.equal_row_key = [](const void *field, const NativeRows &rows, row_id_t id,
+                                  const void *value) noexcept {
+            const auto cell = static_cast<const NativeColumnData<Cell> *>(field)->cell(rows, id);
+            const auto &candidate = *static_cast<const std::optional<cell_value_t<Cell>> *>(value);
+            return cell == candidate;
+        };
+        result.equal_rows = [](const void *field, const NativeRows &rows, row_id_t left, row_id_t right) {
+            return static_cast<const NativeColumnData<Cell> *>(field)->equal_rows(rows, left, right);
+        };
+        result.append_row_key = [](const void *field, const NativeRows &rows, row_id_t id,
+                                   std::pmr::vector<KeyValue> &key) {
+            const auto &column = *static_cast<const NativeColumnData<Cell> *>(field);
+            const auto cell = column.cell(rows, id);
+            if (!cell) {
+                key.emplace_back(std::monostate{});
+                return;
+            }
+            if constexpr (std::same_as<Cell, string>) {
+                const auto &stored = column.stored(rows.slots(), id);
+                key.emplace_back(ScalarValue<string>{Scalar<string>::from(stored)});
+            } else {
+                key.emplace_back(*cell);
+            }
+        };
+        result.hash_erased_key = [](const KeyValue &key) {
+            return key_value_hash(key);
+        };
+        result.equal_erased_row_key = [](const void *field, const NativeRows &rows, row_id_t id,
+                                         const KeyValue &key) {
+            const auto cell = static_cast<const NativeColumnData<Cell> *>(field)->cell(rows, id);
+            return std::visit(
+                [&](const auto &value) {
+                    using Value = std::remove_cvref_t<decltype(value)>;
+                    if constexpr (std::same_as<Value, std::monostate>)
+                        return !cell.has_value();
+                    else if constexpr (std::same_as<Cell, string> &&
+                                       std::same_as<Value, ScalarValue<string>>)
+                        return cell && scalar_storage_traits<string>::equals(*cell, value.view().value());
+                    else if constexpr (std::same_as<Value, cell_value_t<Cell>>)
+                        return cell == value;
+                    else
+                        return false;
+                },
+                key);
+        };
+    }
+
+    return result;
+}
+
+} // namespace
+
+NativeFrameFieldLayout native_frame_field_layout(const ScalarType &cell_type) {
+    return visit_cell_type(cell_type, []<typename Cell>(std::type_identity<Cell>) {
+        return make_native_frame_field_layout<Cell>();
+    });
+}
+
+NativeFrameSeriesRuntimeType::NativeFrameSeriesRuntimeType(const TimeSeriesType &type)
+    : FrameSeriesRuntimeType{
+          type,
+          native_frame_layout(static_cast<const FrameSeriesType &>(type).schema_type()).size,
+          native_frame_layout(static_cast<const FrameSeriesType &>(type).schema_type()).alignment, true, true, true},
+      layout_{std::addressof(native_frame_layout(static_cast<const FrameSeriesType &>(type).schema_type()))} {
+    fields_.reserve(layout_->fields.size());
+    for (const auto &field : layout_->fields)
+        fields_.emplace_back(*field.column_runtime, field.child_state_offset, field.column_storage_offset);
+}
+
+std::optional<NativeFrameSeriesRuntimeType::ItemLayout>
+NativeFrameSeriesRuntimeType::try_item_layout(item_id_t id) const {
+    return fields_.at(id);
+}
+
+std::size_t NativeFrameSeriesRuntimeType::item_count(const void *) const { return fields_.size(); }
+
+NativeFrameSeriesRuntimeType::ConstItem NativeFrameSeriesRuntimeType::item(const void *value, item_id_t id) const {
+    const auto &field = fields_.at(id);
+    const auto *bytes = static_cast<const std::byte *>(value);
+    return {field.runtime_type, *reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),
+            bytes + field.value_offset};
+}
+
+NativeFrameSeriesRuntimeType::MutableItem NativeFrameSeriesRuntimeType::item(void *value, item_id_t id) const {
+    const auto &field = fields_.at(id);
+    auto *bytes = static_cast<std::byte *>(value);
+    return {field.runtime_type, *reinterpret_cast<TimeSeriesState *>(bytes + field.last_updated_offset),
+            bytes + field.value_offset};
+}
+
+void NativeFrameSeriesRuntimeType::for_each_item_id(const void *, void *context, ItemIdFunction function) const {
+    for (auto id = item_id_t{}; id < fields_.size(); ++id)
+        function(context, id);
+}
+
+bool NativeFrameSeriesRuntimeType::item_updated(const TimeSeriesState &last_updated, const void *value,
+                                                item_id_t id) const noexcept {
+    const auto &frame = *static_cast<const NativeFrameStorage *>(value);
+    return last_updated.valid() && frame.change_time() == last_updated.time() &&
+           frame.changed_columns().contains(id);
+}
+
+void NativeFrameSeriesRuntimeType::for_each_updated_item(const TimeSeriesState &last_updated, const void *value,
+                                                         void *context, ItemIdFunction function) const {
+    const auto &frame = *static_cast<const NativeFrameStorage *>(value);
+    if (!last_updated.valid() || frame.change_time() != last_updated.time())
+        return;
+    for (auto id : frame.changed_columns())
+        function(context, id);
+}
+
+void NativeFrameSeriesRuntimeType::for_each_modified_item(const TimeSeriesState &last_updated, const void *value,
+                                                          EvaluationTime evaluation_time, void *context,
+                                                          ModifiedItemFunction function) const {
+    const auto &frame = *static_cast<const NativeFrameStorage *>(value);
+    const auto *bytes = static_cast<const std::byte *>(value);
+    const auto publish = [&](item_id_t id) {
+        const auto &field = fields_[id];
+        function(context, {id, &field.runtime_type,
+                           reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),
+                           bytes + field.value_offset});
+    };
+    if (!last_updated.valid()) {
+        for (auto id = item_id_t{}; id < fields_.size(); ++id)
+            publish(id);
+        return;
+    }
+    if (frame.change_time() != evaluation_time)
+        return;
+    for (auto id : frame.changed_columns()) {
+        publish(id);
+    }
+}
+
+bool NativeFrameSeriesRuntimeType::collection_valid(const void *value) const noexcept {
+    return static_cast<const NativeFrameStorage *>(value)->valid();
+}
+
+void NativeFrameSeriesRuntimeType::copy(const TimeSeriesInputData &input, OutputState &output) const {
+    if (!input.valid()) {
+        output.invalidate();
+        return;
+    }
+    const auto &source_runtime = static_cast<const FrameSeriesRuntimeType &>(input.runtime_type());
+    auto &destination = *static_cast<NativeFrameStorage *>(output.mutable_data());
+    auto source = source_runtime.input_storage(input.data());
+    source.last_updated = input.last_updated();
+    source.modified = input.modified();
+    destination.copy_from(source, output.evaluation_time(), output.allocator(), output.context().scratch(), true);
+    output.publish();
+}
+
+void NativeFrameSeriesRuntimeType::copy_tick(const TimeSeriesInputData &input, OutputState &output) const {
+    if (!input.modified() || input.last_updated() != output.evaluation_time())
+        return;
+    if (!input.valid()) {
+        output.invalidate();
+        return;
+    }
+    const auto &source_runtime = static_cast<const FrameSeriesRuntimeType &>(input.runtime_type());
+    auto &destination = *static_cast<NativeFrameStorage *>(output.mutable_data());
+    auto source = source_runtime.input_storage(input.data());
+    source.last_updated = input.last_updated();
+    source.modified = input.modified();
+    const auto full_copy = destination.needs_full_copy(source);
+    if (!destination.copy_from(source, output.evaluation_time(), output.allocator(), output.context().scratch(),
+                               full_copy))
+        return;
+    output.publish();
+}
+
+FrameReadStorage NativeFrameSeriesRuntimeType::input_storage(const void *value) const noexcept {
+    return frame_read_storage(*static_cast<const NativeFrameStorage *>(value), value, this);
+}
+
+void NativeFrameSeriesRuntimeType::construct_initial_value(void *destination) const noexcept {
+    auto *frame = std::construct_at(static_cast<NativeFrameStorage *>(destination));
+    frame->initialize(*layout_);
+}
+
+void NativeFrameSeriesRuntimeType::destroy_value(void *value, allocator &memory) const noexcept {
+    auto *frame = static_cast<NativeFrameStorage *>(value);
+    frame->release(memory);
+    std::destroy_at(frame);
+}
+
+void NativeFrameSeriesRuntimeType::invalidate_output(const OutputState &output) const {
+    auto *frame = static_cast<NativeFrameStorage *>(output.mutable_data());
+    frame->invalidate(output.context().evaluation_time(), output.allocator());
+    this->invalidate_output_items(output);
+    this->invalidate_output_value(output);
+}
+
+class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeType {
+  public:
+    using Storage = RuntimeFrameViewOutputStorage;
+    using ItemLayout = TimeSeriesRuntimeType::ItemLayout;
+    using ConstItem = TimeSeriesRuntimeType::ConstItem;
+    using MutableItem = TimeSeriesRuntimeType::MutableItem;
+    using ItemIdFunction = TimeSeriesRuntimeType::ItemIdFunction;
+    using ModifiedItemFunction = TimeSeriesRuntimeType::ModifiedItemFunction;
+
+    explicit RuntimeSchemaFrameViewSeriesRuntimeType(const TimeSeriesType &type,
+                                                     std::vector<std::size_t> computed_fields = {})
+        : FrameSeriesRuntimeType{type, make_layout(type, computed_fields).size,
+                                 make_layout(type, computed_fields).alignment, true, true, true},
+          layout_{make_layout(type, computed_fields)}, computed_fields_{std::move(computed_fields)} {
+        for (const auto &field : layout_.fields)
+            fields_.emplace_back(*field.column.column_runtime, field.state_offset, field.column_storage_offset);
+    }
+
+    std::optional<ItemLayout> try_item_layout(item_id_t id) const override { return fields_.at(id); }
+    std::size_t item_count(const void *) const override { return fields_.size(); }
+    ConstItem item(const void *value, item_id_t id) const override {
+        const auto &field = fields_.at(id);
+        const auto *bytes = static_cast<const std::byte *>(value);
+        return {field.runtime_type, *reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),
+                bytes + field.value_offset};
+    }
+    MutableItem item(void *value, item_id_t id) const override {
+        const auto &field = fields_.at(id);
+        auto *bytes = static_cast<std::byte *>(value);
+        return {field.runtime_type, *reinterpret_cast<TimeSeriesState *>(bytes + field.last_updated_offset),
+                bytes + field.value_offset};
+    }
+    void for_each_item_id(const void *, void *context, ItemIdFunction function) const override {
+        for (auto id = item_id_t{}; id < fields_.size(); ++id)
+            function(context, id);
+    }
+    bool item_updated(const TimeSeriesState &last_updated, const void *value, item_id_t id) const noexcept override {
+        const auto &storage = *static_cast<const Storage *>(value);
+        return last_updated.valid() && storage.delta_time == last_updated.time() &&
+               storage.changed_columns.contains(id);
+    }
+    void for_each_updated_item(const TimeSeriesState &last_updated, const void *value, void *context,
+                               ItemIdFunction function) const override {
+        const auto &storage = *static_cast<const Storage *>(value);
+        if (!last_updated.valid() || storage.delta_time != last_updated.time())
+            return;
+        for (auto id : storage.changed_columns)
+            function(context, id);
+    }
+    void for_each_modified_item(const TimeSeriesState &last_updated, const void *value,
+                                EvaluationTime evaluation_time, void *context,
+                                ModifiedItemFunction function) const override {
+        const auto &storage = *static_cast<const Storage *>(value);
+        const auto *bytes = static_cast<const std::byte *>(value);
+        const auto publish = [&](item_id_t id) {
+            const auto &field = fields_[id];
+            function(context, {id, &field.runtime_type,
+                               reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),
+                               bytes + field.value_offset});
+        };
+        if (!last_updated.valid()) {
+            for (auto id = item_id_t{}; id < fields_.size(); ++id)
+                publish(id);
+            return;
+        }
+        if (storage.delta_time != evaluation_time)
+            return;
+        for (auto id : storage.changed_columns)
+            publish(id);
+    }
+    bool collection_valid(const void *value) const noexcept override {
+        return static_cast<const Storage *>(value)->valid;
+    }
+    FrameReadStorage input_storage(const void *value) const noexcept override {
+        const auto &storage = *static_cast<const Storage *>(value);
+        auto result = FrameReadStorage{};
+        result.schema = layout_.schema;
+        result.rows = storage.valid
+                          ? (storage.filtering ? storage.filter_rows() : storage.source_rows)
+                          : RowSet{};
+        result.cycle_start_domain = storage.cycle_start_domain;
+        result.row_identity = &storage.row_identity;
+        result.valid = storage.valid;
+        result.modified = storage.delta_time != MIN_DT && !storage.changed_columns.empty();
+        result.size = result.rows.count();
+        result.added = std::addressof(storage.added_rows);
+        result.removed = std::addressof(storage.removed_rows);
+        result.changed = std::addressof(storage.changed_rows);
+        result.column_modified_context = std::addressof(storage);
+        result.modified_column = &modified_column;
+        result.change_time = storage.delta_time;
+        result.last_updated = storage.delta_time;
+        result.columns_context = value;
+        result.column_binding = &column_binding;
+        result.field_binding = &field_binding;
+        result.changed_columns_context = std::addressof(storage.changed_columns);
+        result.column_changed = &frame_column_changed;
+        result.for_each_changed_column = &frame_for_each_changed_column;
+        result.source_owner = value;
+        result.source_runtime = this;
+        return result;
+    }
+    void construct_initial_value(void *destination) const noexcept override {
+        auto *storage = std::construct_at(static_cast<Storage *>(destination));
+        storage->initialize(layout_);
+        for (std::size_t index = 0; index != layout_.fields.size(); ++index) {
+            const auto &field = layout_.fields[index].column;
+            auto *bytes = static_cast<std::byte *>(destination);
+            std::construct_at(reinterpret_cast<Storage::FieldState *>(bytes + layout_.fields[index].bookkeeping_offset));
+            std::construct_at(reinterpret_cast<TimeSeriesState *>(bytes + layout_.fields[index].state_offset));
+            if (field.structure != nullptr) {
+                auto &group = *static_cast<FrameFieldStorage *>(storage->native_field(destination, index));
+                if (storage->is_computed(index))
+                    group.initialize(*field.structure, bytes + layout_.fields[index].column_storage_offset,
+                                     *storage->computed_rows(destination), storage->row_identity);
+                else {
+                    field.column_runtime->construct_initial_value(bytes + layout_.fields[index].column_storage_offset);
+                    group.initialize_view(*field.structure, bytes + layout_.fields[index].column_storage_offset);
+                }
+            } else {
+                field.construct_storage(bytes + layout_.fields[index].column_storage_offset);
+            }
+        }
+    }
+    void destroy_value(void *value, allocator &memory) const noexcept override {
+        auto &storage = *static_cast<Storage *>(value);
+        storage.release(memory);
+        auto *bytes = static_cast<std::byte *>(value);
+        for (std::size_t index = layout_.fields.size(); index != 0; --index) {
+            const auto &field = layout_.fields[index - 1];
+            if (field.column.structure != nullptr) {
+                field.column.column_runtime->destroy_value(bytes + field.column_storage_offset, memory);
+                static_cast<FrameFieldStorage *>(storage.native_field(value, index - 1))->modified.release(
+                    memory.memory_resource());
+                field.column.destroy(storage.native_field(value, index - 1));
+            } else {
+                field.column.destroy_storage(bytes + field.column_storage_offset);
+            }
+            std::destroy_at(reinterpret_cast<TimeSeriesState *>(bytes + field.state_offset));
+            std::destroy_at(reinterpret_cast<Storage::FieldState *>(bytes + field.bookkeeping_offset));
+        }
+        std::destroy_at(&storage);
+    }
+    void invalidate_output(const OutputState &output) const override {
+        auto &storage = *static_cast<Storage *>(output.mutable_data());
+        storage.invalidate(output.context().evaluation_time(), output.allocator());
+        this->invalidate_output_items(output);
+        this->invalidate_output_value(output);
+    }
+
+  private:
+    static RuntimeFrameViewLayout make_layout(const TimeSeriesType &type,
+                                              std::span<const std::size_t> computed_fields) {
+        const auto *series = dynamic_cast<const FrameSeriesType *>(std::addressof(type));
+        if (series == nullptr || !series->is_resolved() ||
+            series->guarantee().value() != TimeSeriesGuarantee::ordinary)
+            throw std::invalid_argument{"runtime-schema TSF view requires a resolved ordinary type"};
+        const auto &native = native_frame_layout(series->schema_type());
+        auto result = RuntimeFrameViewLayout{};
+        result.schema = native.schema;
+        result.key_layout = &native;
+        result.key_fields = native.key_fields;
+        result.alignment = alignof(Storage);
+        auto offset = sizeof(Storage);
+        result.has_computed_fields = !computed_fields.empty();
+        if (result.has_computed_fields) {
+            result.alignment = std::max(result.alignment, alignof(NativeRows));
+            offset = (offset + alignof(NativeRows) - 1) / alignof(NativeRows) * alignof(NativeRows);
+            result.computed_rows_offset = offset;
+            offset += sizeof(NativeRows);
+        }
+        result.fields.reserve(native.fields.size());
+        for (std::size_t index = 0; index != native.fields.size(); ++index) {
+            const auto is_computed = std::ranges::find(computed_fields, index) != computed_fields.end();
+            const auto column = is_computed || native.fields[index].structure == nullptr ? native.fields[index]
+                : native_frame_group_view_layout(static_cast<const ScalarType &>(*native.schema->field(index).type));
+            if (is_computed && std::ranges::find(native.key_fields, index) != native.key_fields.end())
+                throw WiringError{"a computed TSF output cannot own a key field"};
+            const auto align = [&](std::size_t alignment) {
+                result.alignment = std::max(result.alignment, alignment);
+                offset = (offset + alignment - 1) / alignment * alignment;
+            };
+            auto native_offset = std::size_t{};
+            if (is_computed || column.structure != nullptr) {
+                align(column.native_alignment);
+                native_offset = offset;
+                offset += column.native_size;
+            }
+            align(alignof(Storage::FieldState));
+            const auto bookkeeping_offset = offset;
+            offset += sizeof(Storage::FieldState);
+            align(alignof(TimeSeriesState));
+            const auto state_offset = offset;
+            offset += sizeof(TimeSeriesState);
+            align(column.column_storage_alignment);
+            const auto column_storage_offset = offset;
+            offset += column.column_storage_size;
+            result.fields.push_back(
+                {column, bookkeeping_offset, state_offset, column_storage_offset, native_offset, is_computed});
+        }
+        result.size = (offset + result.alignment - 1) / result.alignment * result.alignment;
+        return result;
+    }
+
+    static const util::index<> *modified_column(const void *context, std::size_t index) noexcept {
+        const auto &storage = *static_cast<const Storage *>(context);
+        if (index >= storage.layout->fields.size())
+            return nullptr;
+        const auto &field = storage.layout->fields[index];
+        if (field.column.structure != nullptr)
+            return nullptr;
+        if (field.computed)
+            return field.column.modified(storage.native_field(context, index));
+        return std::addressof(storage.field_state(context, index).modified_rows);
+    }
+    static FrameColumnReadBinding column_binding(const void *context, std::size_t index) {
+        const auto &storage = *static_cast<const Storage *>(context);
+        const auto &field = storage.layout->fields.at(index).column;
+        const auto *bytes = static_cast<const std::byte *>(context);
+        if (field.structure != nullptr)
+            throw std::invalid_argument{"frame field is a column group"};
+        return field.read_binding(storage.column_storage(bytes, index));
+    }
+
+    static FrameFieldView field_binding(const void *context, std::size_t index) {
+        const auto &storage = *static_cast<const Storage *>(context);
+        const auto &field = storage.layout->fields.at(index);
+        return {*field.column.column_runtime, storage.column_storage(context, index), storage.child_state(context, index)};
+    }
+
+    RuntimeFrameViewLayout layout_;
+    std::vector<std::size_t> computed_fields_;
+    std::vector<ItemLayout> fields_;
+
+  public:
+    const std::vector<std::size_t> &computed_fields() const noexcept { return computed_fields_; }
+};
+
+
+class FrameSeriesScalarRuntimeType final : public FrameScalarRuntimeType {
+  public:
+    FrameSeriesScalarRuntimeType(const FrameSeriesRuntimeType &series_runtime, const FrameType &frame_type)
+        : FrameScalarRuntimeType{frame_type, series_runtime.value_size(), series_runtime.value_alignment(), false,
+                                 false, false},
+          series_runtime_{std::addressof(series_runtime)} {}
+
+    FrameReadStorage read_storage(const ScalarData &source) const override {
+        return series_runtime_->input_storage(source.data());
+    }
+    void read_value(ScalarDataMode, std::uintptr_t, void *) const override { std::terminate(); }
+    void construct_initial_value(void *) const noexcept override { std::terminate(); }
+    void copy_construct(void *, const void *, allocator &) const override { std::terminate(); }
+    std::size_t hash(const void *) const noexcept override { return 0; }
+    void destroy(void *, allocator &) const noexcept override {}
+    bool accepts_input(const ScalarRuntimeType &) const noexcept override { return false; }
+
+  protected:
+    void do_construct_from_input(void *, const ScalarData &, allocator &) const override { std::terminate(); }
+    void do_assign_from_input(void *, const ScalarData &) const override { std::terminate(); }
+
+  private:
+    const FrameSeriesRuntimeType *series_runtime_;
+};
+
+class FrameSnapshotRuntimeType final : public FrameScalarRuntimeType {
+  public:
+    explicit FrameSnapshotRuntimeType(const FrameType &type)
+        : FrameScalarRuntimeType{type, sizeof(FrameSnapshotStorage), alignof(FrameSnapshotStorage), false, true,
+                                 true, shared_handle_flag} {}
+
+    FrameReadStorage read_storage(const ScalarData &source) const override {
+        const auto *owner = frame_snapshot_owner(source);
+        if (owner == nullptr || owner->frame == nullptr)
+            throw std::logic_error{"frame scalar snapshot has no value"};
+        return frame_snapshot_read_storage(*owner->frame, owner->frame, owner->runtime, owner->size);
+    }
+    FrameSnapshotOwner *snapshot_owner(const ScalarData &source) const noexcept override {
+        return frame_snapshot_owner(source);
+    }
+    void read_value(ScalarDataMode, std::uintptr_t, void *) const override { std::terminate(); }
+    void construct_initial_value(void *destination) const noexcept override {
+        std::construct_at(static_cast<FrameSnapshotStorage *>(destination));
+    }
+    void copy_construct(void *destination, const void *source, allocator &memory) const override {
+        const auto input = ScalarData{*this, source};
+        do_construct_from_input(destination, input, memory);
+    }
+    std::size_t hash(const void *) const noexcept override { return 0; }
+    void destroy(void *value, allocator &memory) const noexcept override {
+        static_cast<void>(memory);
+        auto *storage = static_cast<FrameSnapshotStorage *>(value);
+        if (auto *owner = std::exchange(storage->owner, nullptr))
+            owner->release();
+        std::destroy_at(storage);
+    }
+    const ScalarRuntimeType *retain_shared(const ScalarData &source, std::uintptr_t &data) const noexcept override {
+        auto *owner = frame_snapshot_owner(source);
+        if (owner == nullptr)
+            return nullptr;
+        owner->retain();
+        data = reinterpret_cast<std::uintptr_t>(owner);
+        return owner->runtime;
+    }
+    void release_shared(std::uintptr_t data) const noexcept override {
+        if (auto *owner = reinterpret_cast<FrameSnapshotOwner *>(data))
+            owner->release();
+    }
+    bool accepts_input(const ScalarRuntimeType &source) const noexcept override {
+        return type().accepts(source.type());
+    }
+
+  protected:
+    void do_construct_from_input(void *destination, const ScalarData &source, allocator &memory) const override {
+        auto *storage = std::construct_at(static_cast<FrameSnapshotStorage *>(destination));
+        try {
+            copy_frame_snapshot_value(*storage, source, memory);
+        } catch (...) {
+            if (auto *owner = std::exchange(storage->owner, nullptr))
+                owner->release();
+            std::destroy_at(storage);
+            throw;
+        }
+    }
+    void do_assign_from_input(void *destination, const ScalarData &source) const override {
+        copy_frame_snapshot_value(*static_cast<FrameSnapshotStorage *>(destination), source,
+                                  hg::details::current_scalar_allocator());
+    }
+
+    ScalarData borrow_shared(const void *value) const noexcept override {
+        auto *owner = static_cast<const FrameSnapshotStorage *>(value)->owner;
+        if (owner == nullptr)
+            return ScalarData{*this, value};
+        return ScalarData{*owner->runtime, reinterpret_cast<std::uintptr_t>(owner), ScalarDataMode::shared_view};
+    }
+};
+
+} // namespace details
 
 bool NativeFrameStorage::copy_from(const FrameReadStorage &input, EvaluationTime time, allocator memory,
                                    ScratchPad &scratch, bool full_copy) {
@@ -805,6 +1491,84 @@ const ScalarRuntimeType &frame_snapshot_runtime_type(const FrameType &type) {
         .get_or_create<ScalarRuntimeType, const ScalarType *, std::hash<const ScalarType *>>(
             std::addressof(type), [&] { return std::make_unique<details::FrameSnapshotRuntimeType>(type); },
             [](ScalarRuntimeType &runtime_type) { register_scalar_runtime_type(runtime_type); });
+}
+
+namespace details {
+
+const TimeSeriesRuntimeType &canonical_frame_view_runtime_type(const TimeSeriesType &type,
+                                                               std::vector<std::size_t> computed_fields) {
+    struct Key {
+        const TimeSeriesType *type;
+        std::vector<std::size_t> computed_fields;
+
+        bool operator==(const Key &) const = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &key) const noexcept {
+            auto result = std::hash<const TimeSeriesType *>{}(key.type);
+            for (const auto field : key.computed_fields) {
+                result ^= std::hash<std::size_t>{}(field) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            }
+            return result;
+        }
+    };
+
+    auto key = Key{std::addressof(type), std::move(computed_fields)};
+    const auto &runtime = RuntimeTypeRegistry::instance().get_or_create<RuntimeSchemaFrameViewSeriesRuntimeType, Key,
+                                                                        Hash>(
+        std::move(key),
+        [&] { return std::make_unique<RuntimeSchemaFrameViewSeriesRuntimeType>(type, key.computed_fields); });
+    frame_series_scalar_runtime_type(runtime);
+    return runtime;
+}
+
+} // namespace details
+
+const TimeSeriesRuntimeType &frame_time_series_runtime_type(const TimeSeriesType &type) {
+    const auto *frame_type = dynamic_cast<const FrameSeriesType *>(std::addressof(type));
+    if (frame_type == nullptr || !frame_type->is_resolved() ||
+        frame_type->guarantee().value() != TimeSeriesGuarantee::ordinary)
+        throw std::invalid_argument{"TSF runtime requires a resolved ordinary frame series type"};
+    const auto &runtime = details::canonical_frame_series_runtime_type(
+        type, [](const TimeSeriesType &series_type) -> std::unique_ptr<TimeSeriesRuntimeType> {
+            return std::make_unique<details::NativeFrameSeriesRuntimeType>(series_type);
+        });
+    register_time_series_runtime_type(runtime);
+    const auto &frame_runtime = static_cast<const FrameSeriesRuntimeType &>(runtime);
+    frame_series_scalar_runtime_type(frame_runtime);
+    return runtime;
+}
+
+const TimeSeriesRuntimeType &frame_view_time_series_runtime_type(const TimeSeriesType &type) {
+    const auto *series = dynamic_cast<const FrameSeriesType *>(std::addressof(type));
+    if (series == nullptr || !series->is_resolved() ||
+        series->guarantee().value() != TimeSeriesGuarantee::ordinary)
+        throw std::invalid_argument{"TSF view runtime requires a resolved ordinary type"};
+    return details::canonical_frame_view_runtime_type(type, {});
+}
+
+const TimeSeriesRuntimeType &frame_computed_time_series_runtime_type(
+    const TimeSeriesType &type, std::span<const util::symbol> names) {
+    const auto *series = dynamic_cast<const FrameSeriesType *>(std::addressof(type));
+    if (series == nullptr || !series->is_resolved() ||
+        series->guarantee().value() != TimeSeriesGuarantee::ordinary)
+        throw std::invalid_argument{"computed TSF runtime requires a resolved ordinary type"};
+    const auto &schema = static_cast<const hg::Schema &>(series->schema_type());
+    auto indices = std::vector<std::size_t>{};
+    indices.reserve(names.size());
+    for (const auto name : names) {
+        auto index = std::size_t{};
+        while (index != schema.field_count() && schema.field(index).name != name)
+            ++index;
+        if (index == schema.field_count())
+            throw std::invalid_argument{"computed frame field name '" + std::string{name.text()} +
+                                        "' is absent from its resolved schema"};
+        if (std::ranges::find(indices, index) != indices.end())
+            throw std::invalid_argument{"computed frame field name '" + std::string{name.text()} + "' is duplicated"};
+        indices.push_back(index);
+    }
+    std::ranges::sort(indices);
+    return details::canonical_frame_view_runtime_type(type, std::move(indices));
 }
 
 const ScalarRuntimeType &FrameScalarRuntimeType::runtime_type_for_copy(const ScalarData &source) const {

@@ -5,6 +5,7 @@
 #include <hg/time_series/queue_operations.hpp>
 #include <hg/time_series/details/scalar_literal.hpp>
 #include <hg/util/scope_exit.hpp>
+#include "frame_runtime_type.hpp"
 
 #include "literal_helpers.hpp"
 #include "series_operations.hpp"

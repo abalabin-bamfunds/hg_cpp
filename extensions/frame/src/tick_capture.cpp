@@ -6,6 +6,7 @@
 #include <hg/time_series/tick_operations.hpp>
 #include <hg/time_series/tick_serializer.hpp>
 #include <hg/time_series/details/scalar_literal.hpp>
+#include "frame_runtime_type.hpp"
 #include "literal_helpers.hpp"
 #include "tick_codec.hpp"
 #include "series_operations.hpp"

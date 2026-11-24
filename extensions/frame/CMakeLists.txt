@@ -25,6 +25,7 @@ add_library(
     src/comparison.cpp
     src/expression.cpp
     src/frame.cpp
+    src/frame_output.cpp
     src/schema_storage.cpp
     src/group_by.cpp
     src/pivot.cpp
