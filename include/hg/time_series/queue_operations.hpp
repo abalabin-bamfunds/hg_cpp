@@ -15,17 +15,19 @@
 namespace hg {
 
 // Queue operations encode literal payloads and consume queued payloads for a provider-defined time series.
-// Project, write, conflicts, and apply belong to the exact runtime registration. Discard belongs to the semantic
-// registration because it defines the payload grammar for every runtime representation.
+// Project and write use one runtime operation record. Conflicts and apply select their runtime actions independently.
+// Discard uses the semantic registration because it defines the payload grammar for every runtime representation.
 struct TimeSeriesQueueOperations {
-    using Project = std::function<void(const literal::TimeSeriesLiteral &, ScalarBufferProjectionContext &)>;
-    using Write = std::function<void(const literal::TimeSeriesLiteral &, ScalarBufferWriteContext &, allocator &)>;
+    using Project = std::function<void(const TimeSeriesRuntimeType &, const literal::TimeSeriesLiteral &,
+                                       ScalarBufferProjectionContext &)>;
+    using Write = std::function<void(const TimeSeriesRuntimeType &, const literal::TimeSeriesLiteral &,
+                                     ScalarBufferWriteContext &, allocator &)>;
     using Conflicts = std::function<bool(const TimeSeriesRuntimeType::ConstItem &, EvaluationTime, bool,
                                          util::buffer_reader &)>;
     // Consume the complete payload for this provider leaf before returning or throwing. Replay does not retry a failed
     // leaf; it discards only later siblings.
     using Apply = std::function<void(util::buffer_reader &, OutputState &)>;
-    using Discard = std::function<void(util::buffer_reader &)>;
+    using Discard = std::function<void(const TimeSeriesType &, util::buffer_reader &)>;
 
     template <typename ProjectHandler, typename WriteHandler, typename ConflictsHandler, typename ApplyHandler>
     static TimeSeriesQueueOperations for_runtime(ProjectHandler &&project, WriteHandler &&write,
@@ -91,19 +93,20 @@ struct TimeSeriesQueueOperations {
     bool has_apply() const noexcept { return static_cast<bool>(apply_); }
     bool has_discard() const noexcept { return static_cast<bool>(discard_); }
 
-    void project(const literal::TimeSeriesLiteral &literal, ScalarBufferProjectionContext &projection) const {
-        project_(literal, projection);
+    void project(const TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &literal,
+                 ScalarBufferProjectionContext &projection) const {
+        project_(type, literal, projection);
     }
-    void write(const literal::TimeSeriesLiteral &literal, ScalarBufferWriteContext &writer,
-               allocator &memory) const {
-        write_(literal, writer, memory);
+    void write(const TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &literal,
+               ScalarBufferWriteContext &writer, allocator &memory) const {
+        write_(type, literal, writer, memory);
     }
     bool conflicts(const TimeSeriesRuntimeType::ConstItem &item, EvaluationTime now, bool incoming_valid,
                    util::buffer_reader &reader) const {
         return conflicts_(item, now, incoming_valid, reader);
     }
     void apply(util::buffer_reader &reader, OutputState &output) const { apply_(reader, output); }
-    void discard(util::buffer_reader &reader) const { discard_(reader); }
+    void discard(const TimeSeriesType &type, util::buffer_reader &reader) const { discard_(type, reader); }
 
   private:
     Project project_;

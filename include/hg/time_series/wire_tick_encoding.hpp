@@ -524,14 +524,8 @@ struct WireTickEncoding {
     static void write_time_series(const Input &input, WireTickWriteContext &writer,
                                   allocator &memory,
                                   const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch) {
-        if (const auto *runtime_operations = dispatch.find_exact(input.runtime_type());
-            runtime_operations != nullptr && runtime_operations->has_wire_write()) {
-            runtime_operations->write_wire(input, writer, memory);
-            return;
-        }
-        const auto *type_operations = dispatch.find_exact(input.runtime_type().type());
-        if (type_operations != nullptr && type_operations->has_wire_write()) {
-            type_operations->write_wire(input, writer, memory);
+        if (const auto *operations = dispatch.find(input.runtime_type(), &TimeSeriesTickOperations::has_wire_write)) {
+            operations->write_wire(input, writer, memory);
             return;
         }
         throw std::invalid_argument{"no tick write operation is registered for this time series type"};
@@ -554,16 +548,9 @@ struct WireTickEncoding {
     static bool replay_time_series(WireTickReadContext &reader,
                                    const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch,
                                    const TimeSeriesRuntimeType &runtime_type, OutputState &state) {
-        const auto *operations = dispatch.find_exact(runtime_type);
-        if (operations != nullptr && operations->has_wire_replay()) {
+        if (const auto *operations = dispatch.find(runtime_type, &TimeSeriesTickOperations::has_wire_replay)) {
             reader.next_field();
             operations->replay_wire(reader, state);
-            return true;
-        }
-        const auto *type_operations = dispatch.find_exact(runtime_type.type());
-        if (type_operations != nullptr && type_operations->has_wire_replay()) {
-            reader.next_field();
-            type_operations->replay_wire(reader, state);
             return true;
         }
         return false;

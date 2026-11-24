@@ -1,4 +1,5 @@
-#include "format.hpp"
+#include <hg/scalar/format_operations.hpp>
+#include <hg/time_series/tick_format_operations.hpp>
 #include "tick_codec.hpp"
 
 #include <hg/frame/frame.hpp>
@@ -372,28 +373,17 @@ void format_serialized_frame(const TimeSeriesType &, util::buffer_reader &reader
     write(context, "}}");
 }
 
+const auto registered_format_operations = [] {
+    static_cast<void>(ScalarDispatch<ScalarFormatOperations>::instance().add<ColumnType>(
+        ScalarFormatOperations{&format_column}));
+    static_cast<void>(ScalarDispatch<ScalarFormatOperations>::instance().add<FrameType>(
+        ScalarFormatOperations{&format_frame_scalar}));
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickFormatOperations>::instance().add<ColumnSeriesType>(
+        TimeSeriesTickFormatOperations{.live = &format_live_column_tick, .serialized = &format_serialized_column}));
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickFormatOperations>::instance().add<FrameSeriesType>(
+        TimeSeriesTickFormatOperations{.live = &format_live_frame_tick, .serialized = &format_serialized_frame}));
+    return true;
+}();
+
 } // namespace
-
-void register_column_format_type(const ScalarType &type) {
-    static_cast<void>(ScalarDispatch<ScalarFormatOperations>::instance().add(
-        type, ScalarFormatOperations{&format_column}));
-}
-
-void register_frame_format_type(const ScalarType &type) {
-    static_cast<void>(ScalarDispatch<ScalarFormatOperations>::instance().add(
-        type, ScalarFormatOperations{&format_frame_scalar}));
-}
-
-void register_column_tick_format_type(const TimeSeriesType &type) {
-    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickFormatOperations>::instance().add(
-        type, TimeSeriesTickFormatOperations{.live = &format_live_column_tick,
-                                             .serialized = &format_serialized_column}));
-}
-
-void register_frame_tick_format_type(const TimeSeriesType &type) {
-    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickFormatOperations>::instance().add(
-        type, TimeSeriesTickFormatOperations{.live = &format_live_frame_tick,
-                                             .serialized = &format_serialized_frame}));
-}
-
 } // namespace hg::frame::details

@@ -152,11 +152,13 @@ class QueueMessageCodec {
         if (type_cast<TimeSeriesReferenceType>(&type) != nullptr) {
             return false;
         }
-        const auto *operations = queue_dispatch_->find_exact(runtime_type);
-        const auto *type_operations = queue_dispatch_->find_exact(runtime_type.type());
-        return operations != nullptr && operations->has_project() && operations->has_write() &&
-               operations->has_conflicts() && operations->has_apply() && type_operations != nullptr &&
-               type_operations->has_discard();
+        const auto *operations = queue_dispatch_->find(runtime_type, &TimeSeriesQueueOperations::has_write);
+        const auto *type_operations =
+            queue_dispatch_->find(runtime_type.type(), &TimeSeriesQueueOperations::has_discard);
+        return operations != nullptr && operations->has_project() &&
+               queue_dispatch_->find(runtime_type, &TimeSeriesQueueOperations::has_conflicts) != nullptr &&
+               queue_dispatch_->find(runtime_type, &TimeSeriesQueueOperations::has_apply) != nullptr &&
+               type_operations != nullptr;
     }
 
     void write_zeroes(std::size_t size) {
@@ -193,25 +195,21 @@ class QueueMessageCodec {
 
     static const ScalarBufferOperations *write_operations(const ScalarRuntimeType &runtime_type) {
         const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-        const auto *runtime_operations = dispatch.find_exact(runtime_type);
-        const auto *type_operations = dispatch.find_exact(runtime_type.type());
-        auto *selected = static_cast<const ScalarBufferOperations *>(nullptr);
-        if (runtime_operations != nullptr && runtime_operations->has_write()) {
-            selected = runtime_operations;
-        } else if (type_operations != nullptr && type_operations->has_write()) {
-            selected = type_operations;
-        }
+        const auto *selected = dispatch.find(runtime_type, &ScalarBufferOperations::has_write);
         if (selected != nullptr) {
             if (!selected->has_project()) {
                 throw std::invalid_argument{"queue messages require a matching scalar projection operation"};
             }
-            if (type_operations == nullptr || !type_operations->has_read() || !type_operations->has_discard()) {
+            if (dispatch.find(runtime_type.type(), &ScalarBufferOperations::has_read) == nullptr ||
+                dispatch.find(runtime_type.type(), &ScalarBufferOperations::has_discard) == nullptr) {
                 throw std::invalid_argument{"queue messages require semantic scalar read and discard operations"};
             }
             return selected;
         }
 
-        if (type_operations != nullptr && (type_operations->has_read() || type_operations->has_discard())) {
+        if (dispatch.find(runtime_type.type(), [](const auto &candidate) {
+                return candidate.has_read() || candidate.has_discard();
+            }) != nullptr) {
             throw std::invalid_argument{"queue message scalar fallback conflicts with semantic read or discard"};
         }
         return nullptr;
@@ -490,19 +488,21 @@ class QueueMessageCodec {
                 throw std::invalid_argument{"retained reference time series ticks are not supported"};
             },
             [&] {
-                const auto *operations = queue_dispatch_->find_exact(runtime_type);
-                if (operations == nullptr || !operations->has_project() || !operations->has_write() ||
-                    !operations->has_conflicts() || !operations->has_apply()) {
+                const auto *operations = queue_dispatch_->find(runtime_type, &TimeSeriesQueueOperations::has_write);
+                if (operations == nullptr || !operations->has_project() ||
+                    queue_dispatch_->find(runtime_type, &TimeSeriesQueueOperations::has_conflicts) == nullptr ||
+                    queue_dispatch_->find(runtime_type, &TimeSeriesQueueOperations::has_apply) == nullptr) {
                     throw std::invalid_argument{
-                        "queue messages require exact runtime project, write, conflict, and apply operations"};
+                        "queue messages require runtime project, write, conflict, and apply operations"};
                 }
-                const auto *type_operations = queue_dispatch_->find_exact(runtime_type.type());
-                if (type_operations == nullptr || !type_operations->has_discard()) {
+                const auto *type_operations =
+                    queue_dispatch_->find(runtime_type.type(), &TimeSeriesQueueOperations::has_discard);
+                if (type_operations == nullptr) {
                     throw std::invalid_argument{"queue messages require a semantic discard operation"};
                 }
-                operations->project(literal, projection_);
+                operations->project(runtime_type, literal, projection_);
                 if (writer_ != nullptr) {
-                    operations->write(literal, *writer_, *memory_);
+                    operations->write(runtime_type, literal, *writer_, *memory_);
                 }
             });
     }
@@ -599,16 +599,17 @@ void validate_queue_output_type(const TimeSeriesRuntimeType &runtime_type, Queue
                 if (mode == QueueMode::batch) {
                     throw std::invalid_argument{"batch queues do not support provider-defined output types"};
                 }
-                const auto *runtime_operations = queue_dispatch.find_exact(current);
+                const auto *runtime_operations = queue_dispatch.find(current, &TimeSeriesQueueOperations::has_write);
                 if (runtime_operations == nullptr || !runtime_operations->has_project() ||
-                    !runtime_operations->has_write() || !runtime_operations->has_conflicts() ||
-                    !runtime_operations->has_apply()) {
+                    queue_dispatch.find(current, &TimeSeriesQueueOperations::has_conflicts) == nullptr ||
+                    queue_dispatch.find(current, &TimeSeriesQueueOperations::has_apply) == nullptr) {
                     throw std::invalid_argument{
-                        "queue output runtime requires exact project, write, conflict, and apply operations"};
+                        "queue output runtime requires project, write, conflict, and apply operations"};
                 }
 
-                const auto *semantic_operations = queue_dispatch.find_exact(current.type());
-                if (semantic_operations == nullptr || !semantic_operations->has_discard()) {
+                const auto *semantic_operations =
+                    queue_dispatch.find(current.type(), &TimeSeriesQueueOperations::has_discard);
+                if (semantic_operations == nullptr) {
                     throw std::invalid_argument{"queue output type requires a semantic discard operation"};
                 }
             });
@@ -749,20 +750,20 @@ void TimeSeriesTickDiscard::apply_payload(const TimeSeriesType &type) {
         },
         [&] {
             if (queue_dispatch_ != nullptr) {
-                const auto *operations = queue_dispatch_->find_exact(type);
-                if (operations == nullptr || !operations->has_discard()) {
+                const auto *operations = queue_dispatch_->find(type, &TimeSeriesQueueOperations::has_discard);
+                if (operations == nullptr) {
                     throw std::invalid_argument{"no queue discard operation is registered for this time series type"};
                 }
-                operations->discard(*reader_);
+                operations->discard(type, *reader_);
                 return;
             }
 
-            const auto *operations = dispatch_->find_exact(type);
-            if (operations == nullptr || !operations->has_discard()) {
+            const auto *operations = dispatch_->find(type, &TimeSeriesTickOperations::has_discard);
+            if (operations == nullptr) {
                 throw std::invalid_argument{"no tick discard operation is registered for this time series type"};
             }
             auto codec = NativeTickReadContext{*reader_, true};
-            operations->discard(codec);
+            operations->discard(type, codec);
         });
 }
 
@@ -789,10 +790,15 @@ void TimeSeriesTickDiscard::discard_scalar(const ScalarType &type) {
     }
 
     const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-    const auto *operations = dispatch.find_exact(type);
-    if (operations != nullptr && operations->has_discard()) {
-        operations->discard(*reader_);
+    const auto *operations = dispatch.find(type, &ScalarBufferOperations::has_discard);
+    if (operations != nullptr) {
+        operations->discard(type, *reader_);
         return;
+    }
+    if (dispatch.find(type, [](const auto &candidate) {
+            return candidate.has_write() || candidate.has_read();
+        }) != nullptr) {
+        throw std::invalid_argument{"no native scalar discard operation is registered for this type"};
     }
 
     reader_->skip<ScalarValue<>>();
@@ -839,8 +845,8 @@ class QueueTickInspect {
         if (const auto *window = type_cast<TimeSeriesWindowType>(&type)) {
             return inspect_window(*window, last_updated, header);
         }
-        const auto *operations = queue_dispatch_.find_exact(runtime_type);
-        if (operations == nullptr || !operations->has_conflicts()) {
+        const auto *operations = queue_dispatch_.find(runtime_type, &TimeSeriesQueueOperations::has_conflicts);
+        if (operations == nullptr) {
             throw std::invalid_argument{"no queue conflict operation is registered for this time series runtime"};
         }
 
@@ -1022,8 +1028,8 @@ class QueueTickInspect {
             return inspect_invalidation(runtime_type, value);
         }
 
-        const auto *operations = queue_dispatch_.find_exact(runtime_type);
-        if (operations == nullptr || !operations->has_conflicts()) {
+        const auto *operations = queue_dispatch_.find(runtime_type, &TimeSeriesQueueOperations::has_conflicts);
+        if (operations == nullptr) {
             throw std::invalid_argument{"no queue conflict operation is registered for this time series runtime"};
         }
         const auto item = TimeSeriesRuntimeType::ConstItem{runtime_type, last_updated, value};

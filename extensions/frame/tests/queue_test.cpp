@@ -339,34 +339,38 @@ TEST_CASE("wiring-time TSF schemas and nested collections use native queue opera
           "[feature:frame][series:tsf][series:tsd][queue][schema:unnamed][transition:addition]") {
     const auto fields = std::array{SchemaField{util::symbol{"text"}, &cpp_scalar_type<string>()},
                                    SchemaField{util::symbol{"value"}, &cpp_scalar_type<double>()}};
-    const auto &schema = anonymous_schema(fields);
-    const auto &type = frame_series_type(schema, TimeSeriesGuarantee::ordinary);
-    auto accepted = false;
-    const auto source = queue(output_type = type,
-                              start = [&](Queue output) {
-                                  accepted = output.write(literal::TimeSeriesLiteral{
-                                      {{"text", "first"}, {"value", 1.0}},
-                                      {{"text", "second"}, {"value", 2.0}}});
-                              },
-                              mode = QueueMode::standard);
-    auto observations = std::vector<std::vector<std::pair<std::string, double>>>{};
-    const auto observe = node([&](In<TSF<SCHEMA>, optional> input, In<TS<i64>> cycle, Out<TS<i64>> output) {
-        auto rows = std::vector<std::pair<std::string, double>>{};
-        if (input.valid()) {
-            const auto text = input.column("text").input<string>();
-            const auto value = input.column("value").input<double>();
-            input.for_each_row([&](row_id_t id, std::size_t) { rows.emplace_back(*text.cell(id), *value.cell(id)); });
-        }
-        observations.push_back(std::move(rows));
-        output.set(*cycle);
-    });
-    const auto graph = [&](wp<TS<i64>> cycle) { return observe(*source(), cycle); };
+    const auto other_fields = std::array{SchemaField{util::symbol{"value"}, &cpp_scalar_type<double>()},
+                                         SchemaField{util::symbol{"flag"}, &cpp_scalar_type<bool>()},
+                                         SchemaField{util::symbol{"text"}, &cpp_scalar_type<string>()}};
+    for (const auto *schema : std::array{&anonymous_schema(fields), &anonymous_schema(other_fields)}) {
+        const auto &type = frame_series_type(*schema, TimeSeriesGuarantee::ordinary);
+        auto accepted = false;
+        const auto source = queue(output_type = type,
+                                  start = [&](Queue output) {
+                                      accepted = output.write(literal::TimeSeriesLiteral{
+                                          {{"text", "first"}, {"value", 1.0}},
+                                          {{"text", "second"}, {"value", 2.0}}});
+                                  },
+                                  mode = QueueMode::standard);
+        auto observations = std::vector<std::vector<std::pair<std::string, double>>>{};
+        const auto observe = node([&](In<TSF<SCHEMA>, optional> input, In<TS<i64>> cycle, Out<TS<i64>> output) {
+            auto rows = std::vector<std::pair<std::string, double>>{};
+            if (input.valid()) {
+                const auto text = input.column("text").input<string>();
+                const auto value = input.column("value").input<double>();
+                input.for_each_row([&](row_id_t id, std::size_t) { rows.emplace_back(*text.cell(id), *value.cell(id)); });
+            }
+            observations.push_back(std::move(rows));
+            output.set(*cycle);
+        });
+        const auto graph = [&](wp<TS<i64>> cycle) { return observe(*source(), cycle); };
 
-    const auto result = run_graph(graph, input<TS<i64>>({0}));
-    CHECK(result.equals<i64>({0}));
-    CHECK(accepted);
-    REQUIRE(observations.size() == 1);
-    CHECK(observations.back() == std::vector<std::pair<std::string, double>>{{"first", 1.0}, {"second", 2.0}});
+        const auto result = run_graph(graph, input<TS<i64>>({0}));
+        CHECK(result.equals<i64>({0}));
+        CHECK(accepted);
+        REQUIRE(observations.size() == 1);
+        CHECK(observations.back() == std::vector<std::pair<std::string, double>>{{"first", 1.0}, {"second", 2.0}});
+    }
 }
 
 TEST_CASE("eliding TSC queues append cells in write order",

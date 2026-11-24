@@ -407,7 +407,8 @@ TEST_CASE("run_graph stateful extension comparison spans cycles and nested lifet
     const auto &type = stateful_extension_time_series_type();
 
     const auto operations = testing::TickLiteralComparison{
-        .create_state = [] {
+        .create_state = [](const TimeSeriesType &actual_type) {
+            CHECK(&actual_type == &stateful_extension_time_series_type());
             ++stateful_comparison_stats.created;
             return std::make_unique<StatefulExtensionComparison>();
         }};

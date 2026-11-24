@@ -7,6 +7,7 @@
 #include <hg/scalar/details/value_access.hpp>
 #include <hg/time_series/details/scalar_literal.hpp>
 #include "literal_helpers.hpp"
+#include "series_operations.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -225,39 +226,31 @@ void apply_native_frame_series_literal(const literal::TimeSeriesLiteral &literal
     }
 }
 
+const auto registered_literal_operations = [] {
+    static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance().add<ColumnType>(
+        ScalarLiteralOperations{&construct_column_literal}));
+    static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance().add<FrameType>(
+        ScalarLiteralOperations{&construct_frame_literal}));
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance()
+                         .add<details::NativeFrameSeriesRuntimeType>(
+                             TimeSeriesLiteralOperations{&apply_native_frame_series_literal}));
+    return true;
+}();
+
 } // namespace
 
 namespace details {
 
-void register_column_literal_type(const ScalarType &type) {
-    static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance().add(
-        type, ScalarLiteralOperations{&construct_column_literal}));
-}
-
-void register_frame_literal_type(const ScalarType &type) {
-    static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance().add(
-        type, ScalarLiteralOperations{&construct_frame_literal}));
-}
-
-void register_literal_runtime(const ScalarRuntimeType &runtime, ScalarLiteralOperations operations) {
-    static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance().add(runtime, operations));
-}
-
 void apply_series_literal(const literal::TimeSeriesLiteral &literal, OutputState &output) {
-    const auto *operations = TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().find_exact(output.runtime_type());
+    const auto *operations = TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().find(
+        output.runtime_type(), &TimeSeriesLiteralOperations::apply);
     if (operations == nullptr)
         throw std::invalid_argument{"output runtime does not support literal updates"};
     operations->apply(literal, output);
 }
 
-void register_frame_series_literal_runtime(const TimeSeriesRuntimeType &runtime) {
-    static_cast<void>(TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().add(
-        runtime, TimeSeriesLiteralOperations{&apply_native_frame_series_literal}));
-}
-
-void register_column_series_literal_runtime(const TimeSeriesRuntimeType &runtime) {
-    static_cast<void>(TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().add(
-        runtime, TimeSeriesLiteralOperations{&apply_native_column_series_literal}));
+TimeSeriesLiteralOperations column_series_literal_operations() {
+    return TimeSeriesLiteralOperations{&apply_native_column_series_literal};
 }
 
 } // namespace details

@@ -493,7 +493,8 @@ inline bool graph_run_raw_literals_are_initial_event(std::span<const literal::Ti
         auto has_provider_literal = false;
         if (!is_composite && type_cast<BuiltinScalarType>(&value_type) == nullptr) {
             const auto &runtime_type = resolve_default_scalar_runtime_type(value_type);
-            has_provider_literal = ScalarDispatch<ScalarLiteralOperations>::instance().find(runtime_type) != nullptr;
+            has_provider_literal = ScalarDispatch<ScalarLiteralOperations>::instance().find(
+                runtime_type, &ScalarLiteralOperations::construct) != nullptr;
         }
         return (is_composite || has_provider_literal) &&
                literal_matches_time_series(literal::TimeSeriesLiteral(values), target);

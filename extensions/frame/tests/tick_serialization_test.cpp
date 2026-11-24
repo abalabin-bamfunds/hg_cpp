@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <hg/frame/frame.hpp>
+#include <hg/frame/tsc.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/operators.hpp>
 #include <hg/run_graph.hpp>
@@ -9,9 +10,12 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <concepts>
 #include <optional>
 #include <span>
 #include <string>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -302,6 +306,24 @@ TEST_CASE("wire serialization resolves anonymous runtime frame schemas",
                                                 {{{"wire.runtime.id", i64{1}},
                                                   {"wire.runtime.value", i64{11}}}}}));
     CHECK(run_graph(symbols_used, source).equals<i64>({0, 0, 0}));
+
+    const auto other_fields = std::array{SchemaField{symbol{"wire.runtime.flag"}, &cpp_scalar_type<bool>()},
+                                         SchemaField{symbol{"wire.runtime.text"}, &cpp_scalar_type<string>()}};
+    const auto &other_schema = anonymous_schema(other_fields);
+    const auto &other_type = frame_series_type(other_schema, TimeSeriesGuarantee::ordinary);
+    const auto other_source = input(
+        other_type, {literal::TimeSeriesLiteral{},
+                     {{{"wire.runtime.flag", true}, {"wire.runtime.text", "first"}}},
+                     {{{"wire.runtime.flag", NULL_VALUE}, {"wire.runtime.text", "second"}}}});
+    CHECK(run_graph(round_trip, other_source).equals(
+        {literal::TimeSeriesLiteral{},
+         {{"first", {{"wire.runtime.flag", true}, {"wire.runtime.text", "first"}}}},
+         {{"second", {{"wire.runtime.flag", NULL_VALUE}, {"wire.runtime.text", "second"}}}}}));
+    CHECK(run_graph(round_trip, source).equals({literal::TimeSeriesLiteral{},
+                                                {{{"wire.runtime.id", i64{1}},
+                                                  {"wire.runtime.value", i64{10}}}},
+                                                {{{"wire.runtime.id", i64{1}},
+                                                  {"wire.runtime.value", i64{11}}}}}));
 }
 
 TEST_CASE("wire frame replay advances buffer-list entries between a validity marker and its scalar",
@@ -382,4 +404,34 @@ TEST_CASE("native frame tick capture preserves symbol cells",
 
     CHECK(run_graph(graph, input<TSF<NativeSymbolRows>>({{{{"id", i64{1}}, {"code", code}}}}))
               .equals({{{{"id", i64{1}}, {"code", code}}}}));
+}
+
+TEST_CASE("borrowed frame outputs reject literal updates and native tick replay",
+          "[feature:time-series-view][feature:time-series-storage][series:tsf][series:tsc]"
+          "[transition:first-tick]") {
+    const auto check_rejections = []<typename Series>(const GraphRunLiteralInput &source) {
+        auto checked_outputs = std::size_t{};
+        const auto reject = node([&](In<Series> input, Out<Series, view> output) {
+            output.visit([&](auto *actual) {
+                using Output = std::remove_cvref_t<decltype(*actual)>;
+                if constexpr (std::same_as<Output, Out<TS_T>>) {
+                    ++checked_outputs;
+                    CHECK_THROWS_AS(actual->apply(literal::TimeSeriesLiteral{}), std::invalid_argument);
+                    auto bytes = util::buffer::contiguous(4096);
+                    auto retained = bytes;
+                    auto writer = TimeSeriesTickWriter{std::move(bytes)};
+                    REQUIRE(writer.write(input, input.last_updated()));
+                    auto reader = TimeSeriesTickReader{retained, input.runtime_type().type()};
+                    CHECK_THROWS_AS(reader.replay(*actual), std::invalid_argument);
+                    CHECK_FALSE(reader.has_next());
+                }
+            }, ddv::noop);
+        });
+        const auto graph = [&](wp<Series> value) { return reject(value); };
+        static_cast<void>(run_graph(graph, source));
+        CHECK(checked_outputs == 1);
+    };
+    check_rejections.operator()<TSC<i64>>(input<TSC<i64>>({{i64{10}}}));
+    check_rejections.operator()<TSF<NativeSymbolRows>>(
+        input<TSF<NativeSymbolRows>>({{{{"id", i64{1}}, {"code", symbol{"borrowed.replay"}}}}}));
 }

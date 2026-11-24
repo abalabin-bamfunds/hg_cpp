@@ -1171,13 +1171,32 @@ Python wrapper lives.
 scalar type. Lookup follows the Python method resolution order. Register the
 corresponding Python-to-scalar conversion before values of a new scalar type
 are wired. Registrations retain their Python classes and last for the process.
-Extensions can register Python-to-scalar and scalar-to-Python handlers with
-`scalar_conversions().add(...)`. Scalar-to-Python-view handlers provide
-callback-scoped representations for direct `@node` arguments. Without one,
-view conversion uses the ordinary scalar-to-Python conversion. Runtime-specific
-handlers take precedence over handlers for the scalar type. Register handlers
-when the extension module initializes, before affected values are exposed to
-Python.
+Extensions register scalar conversion operations once with
+`scalar_conversions().add<SemanticClass>(PythonScalarOperations{...})`.
+The class must derive from `ScalarType`. Registration applies to every descriptor
+whose exact C++ class is `SemanticClass`, across schemas and runtime layouts.
+The record supplies independent `from_python`, `to_python`, and `to_python_view`
+callbacks. Omitted callbacks use the existing conversion behavior. Duplicate
+class registration returns `false`. Each conversion object owns one
+`ScalarDispatch<PythonScalarOperations>` and uses its
+[per-action selection rules](scalar-api.md#optional-operations). Python-to-scalar
+lookup uses the expected semantic type; conversion to Python uses the value's
+runtime type.
+
+`PythonToScalar` callbacks receive the expected semantic type, including generic
+types, and return an owning `ScalarValue<>`. The callback validates compatibility
+and selects the result's concrete semantic and runtime types. Scalar-to-Python
+callbacks receive the actual value and its runtime type.
+
+`from_python_handler()` includes registered class callbacks. Callers that cache
+a handler pass the expected type when invoking it. When lookup returns null,
+call `from_python(type, ...)` for structural conversion.
+
+Scalar-to-Python-view callbacks provide callback-scoped representations for
+direct `@node` arguments. Borrowed views must check the supplied callback lifetime
+and generation. When no view callback applies, conversion uses the ordinary
+scalar-to-Python handler. Register callbacks during extension module
+initialization, before affected values are exposed to Python.
 
 Native node declarations use `hg::python::PythonObject` to constrain a scalar
 variable to Python-object values. User-defined Python classes represented by

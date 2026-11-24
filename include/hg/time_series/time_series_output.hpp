@@ -181,7 +181,7 @@ void apply_time_series_literal(const Output &output, const literal::TimeSeriesLi
             using TypedOutput = std::remove_cvref_t<decltype(*typed_output)>;
             if constexpr (std::same_as<TypedOutput, Out<TS_T>>) {
                 const auto *operations = TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().find(
-                    typed_output->runtime_type());
+                    typed_output->runtime_type(), &TimeSeriesLiteralOperations::apply);
                 if (operations == nullptr) {
                     throw std::invalid_argument{"this time-series type does not support literal updates"};
                 }

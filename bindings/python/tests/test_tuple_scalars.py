@@ -1,4 +1,3 @@
-import subprocess
 import sys
 from typing import List, Tuple, TypeVar
 
@@ -191,46 +190,6 @@ def test_fixed_tuple_scalar_conversion_recurses_through_dictionary_keys_and_valu
         return value
 
     assert hg.run_graph(identity, [{(1, "one"): [True, 2]}]) == [{(1, "one"): (True, 2)}]
-
-
-def test_tuple_scalar_items_use_registered_extension_conversions():
-    script = """
-import hgraph as hg
-from hgraph._hg_test_extension import register_runtime_double_result_conversion
-
-assert register_runtime_double_result_conversion()
-
-@hg.source_node
-def source() -> hg.TS[tuple[float, ...]]:
-    return [1.5, 2.5]
-
-@hg.graph
-def graph() -> hg.TS[tuple[float, ...]]:
-    return source()
-
-assert hg.run_graph(graph) == [("extension scalar conversion", "extension scalar conversion")]
-"""
-    subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True)
-
-
-def test_fixed_tuple_items_use_registered_extension_conversions():
-    script = """
-import hgraph as hg
-from hgraph._hg_test_extension import register_runtime_double_result_conversion
-
-assert register_runtime_double_result_conversion()
-
-@hg.source_node
-def source() -> hg.TS[tuple[float, str]]:
-    return [1.5, "value"]
-
-@hg.graph
-def graph() -> hg.TS[tuple[float, str]]:
-    return source()
-
-assert hg.run_graph(graph) == [("extension scalar conversion", "value")]
-"""
-    subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True)
 
 
 def test_tuple_scalar_values_work_in_tsd_inputs_and_outputs():

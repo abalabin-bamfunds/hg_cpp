@@ -79,11 +79,8 @@ class NativeTickWriteContext {
         } else {
             const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
             const auto &runtime_type = cpp_scalar_runtime_type<T>();
-            const auto *operations = dispatch.find_exact(runtime_type);
-            if (operations == nullptr || !operations->has_write()) {
-                operations = dispatch.find_exact(cpp_scalar_type<T>());
-            }
-            if (operations != nullptr && operations->has_write()) {
+            const auto *operations = dispatch.find(runtime_type, &ScalarBufferOperations::has_write);
+            if (operations != nullptr) {
                 auto owned = ScalarValue<T>{std::forward<decltype(value)>(value), *memory_};
                 operations->write(Scalar<>::from(owned), *writer_, *memory_);
                 return;
@@ -109,11 +106,8 @@ class NativeTickWriteContext {
             details::NativeScalarEncoding<T>::write_builtin(*writer_, *memory_, value);
         } else {
             const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-            const auto *operations = dispatch.find_exact(value.runtime_type());
-            if (operations == nullptr || !operations->has_write()) {
-                operations = dispatch.find_exact(value.type());
-            }
-            if (operations != nullptr && operations->has_write()) {
+            const auto *operations = dispatch.find(value.runtime_type(), &ScalarBufferOperations::has_write);
+            if (operations != nullptr) {
                 operations->write(Scalar<>::from(value), *writer_, *memory_);
                 return;
             }
@@ -128,11 +122,8 @@ class NativeTickWriteContext {
         }
 
         const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-        const auto *operations = dispatch.find_exact(value.runtime_type());
-        if (operations == nullptr || !operations->has_write()) {
-            operations = dispatch.find_exact(type);
-        }
-        if (operations != nullptr && operations->has_write()) {
+        const auto *operations = dispatch.find(value.runtime_type(), type, &ScalarBufferOperations::has_write);
+        if (operations != nullptr) {
             operations->write(value, *writer_, *memory_);
             return;
         }
@@ -179,13 +170,15 @@ class NativeTickReadContext {
 
         if constexpr (!details::NativeScalarEncoding<T>::builtin) {
             const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-            const auto *operations = dispatch.find_exact(cpp_scalar_runtime_type<T>());
-            if (operations == nullptr || !operations->has_discard()) {
-                operations = dispatch.find_exact(cpp_scalar_type<T>());
-            }
-            if (operations != nullptr && operations->has_discard()) {
-                operations->discard(*reader_);
+            const auto *operations = dispatch.find(cpp_scalar_runtime_type<T>(), &ScalarBufferOperations::has_discard);
+            if (operations != nullptr) {
+                operations->discard(cpp_scalar_type<T>(), *reader_);
                 return;
+            }
+            if (dispatch.find(cpp_scalar_runtime_type<T>(), [](const auto &candidate) {
+                    return candidate.has_write() || candidate.has_read();
+                }) != nullptr) {
+                throw std::invalid_argument{"no native scalar discard operation is registered for this type"};
             }
         }
         reader_->skip<ScalarValue<>>();
@@ -203,11 +196,8 @@ class NativeTickReadContext {
         if constexpr (!details::NativeScalarEncoding<T>::builtin) {
             const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
             const auto &runtime_type = cpp_scalar_runtime_type<T>();
-            const auto *operations = dispatch.find_exact(runtime_type);
-            if (operations == nullptr || !operations->has_read()) {
-                operations = dispatch.find_exact(cpp_scalar_type<T>());
-            }
-            if (operations != nullptr && operations->has_read()) {
+            const auto *operations = dispatch.find(runtime_type, &ScalarBufferOperations::has_read);
+            if (operations != nullptr) {
                 visit_registered_scalar<T>(*operations, std::forward<Function>(function));
                 return;
             }
@@ -239,8 +229,15 @@ class NativeTickReadContext {
                     auto &callback = *static_cast<FunctionType *>(context);
                     std::invoke(callback, scalar_cast<T>(value), static_cast<ScalarValue<T> *>(nullptr));
                 }};
-            operations.read(*reader_, consume);
+            operations.read(cpp_scalar_type<T>(), *reader_, consume);
             return;
+        }
+
+        const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
+        const auto *discard_operations =
+            dispatch.find(cpp_scalar_runtime_type<T>(), &ScalarBufferOperations::has_discard);
+        if (discard_operations == nullptr) {
+            throw std::invalid_argument{"no native scalar discard operation is registered for this type"};
         }
 
         auto decoded_reader = reader_->fork();
@@ -264,13 +261,13 @@ class NativeTickReadContext {
         auto consume = details::ScalarBufferValueConsumer{std::addressof(state), &State::consume};
         auto read_failure = std::exception_ptr{};
         try {
-            operations.read(decoded_reader, consume);
+            operations.read(cpp_scalar_type<T>(), decoded_reader, consume);
         } catch (...) {
             read_failure = std::current_exception();
         }
 
         try {
-            operations.discard(scalar_start_reader);
+            discard_operations->discard(cpp_scalar_type<T>(), scalar_start_reader);
         } catch (...) {
             std::terminate();
         }
@@ -318,15 +315,20 @@ class TimeSeriesTickScalarRead {
         }
 
         const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-        const auto *operations = dispatch.find_exact(type);
-        if (operations != nullptr && operations->has_read()) {
+        const auto *operations = dispatch.find(type, &ScalarBufferOperations::has_read);
+        if (operations != nullptr) {
             using FunctionType = std::remove_reference_t<Function>;
             if (!consume) {
                 const auto consumer = details::ScalarBufferValueConsumer{
                     const_cast<void *>(static_cast<const void *>(std::addressof(function))),
                     [](void *context, Scalar<> value) { invoke(*static_cast<FunctionType *>(context), value); }};
-                operations->read(reader, consumer);
+                operations->read(type, reader, consumer);
                 return true;
+            }
+
+            const auto *discard_operations = dispatch.find(type, &ScalarBufferOperations::has_discard);
+            if (discard_operations == nullptr) {
+                throw std::invalid_argument{"no native scalar discard operation is registered for this type"};
             }
 
             auto decoded_reader = reader.fork();
@@ -350,13 +352,13 @@ class TimeSeriesTickScalarRead {
                 }};
             auto read_failure = std::exception_ptr{};
             try {
-                operations->read(decoded_reader, consumer);
+                operations->read(type, decoded_reader, consumer);
             } catch (...) {
                 read_failure = std::current_exception();
             }
 
             try {
-                operations->discard(scalar_start_reader);
+                discard_operations->discard(type, scalar_start_reader);
             } catch (...) {
                 std::terminate();
             }
@@ -456,18 +458,12 @@ struct NativeTickEncoding {
     static void write_time_series(const Input &input, NativeTickWriteContext &context, allocator &memory,
                                   const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch) {
         const auto &runtime_type = input.runtime_type();
-        const auto *type_operations = dispatch.find_exact(runtime_type.type());
-        if (type_operations == nullptr || !type_operations->has_discard()) {
+        if (dispatch.find(runtime_type.type(), &TimeSeriesTickOperations::has_discard) == nullptr) {
             throw std::invalid_argument{"no tick discard operation is registered for this time series type"};
         }
 
-        if (const auto *runtime_operations = dispatch.find_exact(runtime_type);
-            runtime_operations != nullptr && runtime_operations->has_write()) {
-            runtime_operations->write(input, context, memory);
-            return;
-        }
-        if (type_operations->has_write()) {
-            type_operations->write(input, context, memory);
+        if (const auto *operations = dispatch.find(runtime_type, &TimeSeriesTickOperations::has_write)) {
+            operations->write(input, context, memory);
             return;
         }
         throw std::invalid_argument{"no tick write operation is registered for this time series type"};
@@ -496,14 +492,8 @@ struct NativeTickEncoding {
     static bool replay_time_series(ReadContext &context,
                                    const TimeSeriesDispatch<TimeSeriesTickOperations> &dispatch,
                                    const TimeSeriesRuntimeType &runtime_type, OutputState &state) {
-        const auto *operations = dispatch.find_exact(runtime_type);
-        if (operations != nullptr && operations->has_replay()) {
+        if (const auto *operations = dispatch.find(runtime_type, &TimeSeriesTickOperations::has_replay)) {
             operations->replay(context, state);
-            return true;
-        }
-        const auto *type_operations = dispatch.find_exact(runtime_type.type());
-        if (type_operations != nullptr && type_operations->has_replay()) {
-            type_operations->replay(context, state);
             return true;
         }
         return false;

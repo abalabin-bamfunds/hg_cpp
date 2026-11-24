@@ -185,8 +185,9 @@ collection.
 Providers register `TimeSeriesLiteralOperations` from
 `<hg/time_series/literal_operations.hpp>` with
 `TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance()` to support
-`Out<TS_T>::apply(const literal::TimeSeriesLiteral&)`. Lookup prefers an exact
-runtime registration, then its semantic type.
+`Out<TS_T>::apply(const literal::TimeSeriesLiteral&)`. Register once for the
+runtime descriptor class that supports mutation. Lookup selects the `apply`
+action through the [optional operation registry](scalar-api.md#optional-operations).
 
 The handler receives the complete update and the destination's `OutputState`.
 It can construct `Out<TS_T>{TimeSeriesOutputBinding{state}}` and call
@@ -212,9 +213,10 @@ Providers register `TimeSeriesQueueOperations` from
 `TimeSeriesDispatch<TimeSeriesQueueOperations>::instance()`.
 This is an extension-facing API. Graph authors use `Queue::write()`.
 
-Register `project`, `write`, `conflicts`, and `apply` for each supported
-exact output runtime. Register `discard` for its semantic time series type.
-Semantic registration does not enable queue writes to other runtime layouts.
+Register `project`, `write`, `conflicts`, and `apply` once for each supported
+output runtime descriptor class. Register `discard` for its semantic descriptor
+class. Keep mutation handlers on owned runtime classes so borrowed layouts do
+not acquire mutation capabilities through semantic fallback.
 HG validates these registrations when it selects the queue output runtime.
 Batch queues reject provider-defined time series leaves.
 
@@ -222,10 +224,12 @@ HG owns message framing, scheduling, invalidation, and traversal through
 built-in collections. Provider callbacks encode and process only their valid
 leaf payload:
 
-- `project(literal, projection)` validates the literal and advances the aligned
-  payload extent before reservation. It also runs during writing.
-- `write(literal, writer, allocator)` constructs an owning payload with the
-  projected layout. Each completed prefix must be discardable if writing fails.
+- `project(runtime_type, literal, projection)` validates the literal and advances
+  the aligned payload extent before reservation. It also runs during writing.
+- `write(runtime_type, literal, writer, allocator)` constructs an owning payload
+  with the projected layout. HG selects the write record first and requires its
+  projection on the same record. Each completed prefix must be discardable if
+  writing fails.
 - `conflicts(item, now, incoming_valid, reader)` inspects borrowed output storage
   and encoded values without mutation or destruction. Missing collection items
   have null storage. An invalidation has no payload. Returning `false` for a
@@ -234,10 +238,12 @@ leaf payload:
 - `apply(reader, output)` consumes an accepted payload and publishes through
   the output binding. It must consume and destroy or transfer the complete
   payload even when it throws. HG discards later siblings after a failure.
-- `discard(reader)` advances past one payload and destroys its owning objects.
+- `discard(type, reader)` receives the semantic descriptor, advances past one
+  payload, and destroys its owning objects.
   During failed-write cleanup, destroy completed objects before an incomplete
   trailing field reports `std::out_of_range`.
 
+Conflict inspection, application, and discard select their actions independently.
 Standard mode calls `conflicts` before applying a message. Eliding mode applies
 messages in order without conflict inspection. Provider registrations must
 finish before concurrent producers start. The provider library must remain

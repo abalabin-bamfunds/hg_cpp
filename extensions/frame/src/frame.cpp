@@ -4,10 +4,8 @@
 #include <hg/frame/tsc.hpp>
 #include <hg/time_series/ref/ref_input.hpp>
 #include <hg/frame/literal.hpp>
-#include "format.hpp"
 #include <hg/type/type_registry.hpp>
 #include "tick_codec.hpp"
-#include "queue_operations.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -659,8 +657,6 @@ const FrameType &frame_type(const SchemaType &schema) {
     const auto &type = TypeRegistry::instance().get_or_create<FrameType, std::hash<const SchemaType *>>(
         std::addressof(schema), [&] { return std::make_unique<FrameType>(schema); });
     type.set_default_runtime_type_factory(&default_frame_scalar_runtime_type);
-    details::register_frame_literal_type(type);
-    details::register_frame_format_type(type);
     if (type.is_resolved()) {
         static_cast<void>(details::native_frame_layout(schema));
         static_cast<void>(frame_snapshot_runtime_type(type));
@@ -680,12 +676,8 @@ const FrameSeriesType &frame_series_type(const SchemaType &schema, GuaranteePara
                 return std::make_unique<details::NativeFrameSeriesRuntimeType>(series_type);
             });
         register_time_series_runtime_type(runtime);
-        details::register_frame_series_tick_comparison(type);
-        details::register_frame_series_tick_replay(runtime);
-        details::register_frame_series_queue_runtime(runtime);
         frame_series_scalar_runtime_type(static_cast<const FrameSeriesRuntimeType &>(runtime));
     }
-    details::register_frame_tick_format_type(type);
     return type;
 }
 
@@ -769,10 +761,7 @@ const TimeSeriesRuntimeType &canonical_frame_series_runtime_type(const TimeSerie
     const auto &runtime = RuntimeTypeRegistry::instance()
                               .get_or_create<TimeSeriesRuntimeType, const TimeSeriesType *,
                                              std::hash<const TimeSeriesType *>>(
-                                  std::addressof(type), [&] { return factory(type); },
-                                  [](TimeSeriesRuntimeType &runtime_type) {
-                                      register_frame_series_literal_runtime(runtime_type);
-                                  });
+                                  std::addressof(type), [&] { return factory(type); });
     if (std::addressof(runtime.type()) != std::addressof(type))
         throw std::logic_error{"frame runtime requested for a non-canonical schema type"};
     return runtime;

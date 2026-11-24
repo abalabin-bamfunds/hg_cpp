@@ -98,9 +98,9 @@ struct ScalarBufferOperations {
     using Write = std::function<void(Scalar<>, ScalarBufferWriteContext &, allocator &)>;
     using WireWrite = std::function<void(Scalar<>, WireTickWriteContext &, allocator &)>;
     using Project = std::function<void(Scalar<>, ScalarBufferProjectionContext &)>;
-    using Read = std::function<void(util::buffer_reader &, details::ScalarBufferValueConsumer)>;
-    using WireRead = std::function<void(WireTickReadContext &, details::ScalarBufferValueConsumer)>;
-    using Discard = std::function<void(util::buffer_reader &)>;
+    using Read = std::function<void(const ScalarType &, util::buffer_reader &, details::ScalarBufferValueConsumer)>;
+    using WireRead = std::function<void(const ScalarType &, WireTickReadContext &, details::ScalarBufferValueConsumer)>;
+    using Discard = std::function<void(const ScalarType &, util::buffer_reader &)>;
 
     template <typename ScalarType, typename Function> static ScalarBufferOperations for_read(Function &&function) {
         auto operations = ScalarBufferOperations{};
@@ -216,15 +216,16 @@ struct ScalarBufferOperations {
 
     void project(Scalar<> value, ScalarBufferProjectionContext &projection) const { project_(value, projection); }
 
-    void read(util::buffer_reader &reader, details::ScalarBufferValueConsumer consume) const {
-        read_(reader, consume);
+    void read(const ScalarType &type, util::buffer_reader &reader, details::ScalarBufferValueConsumer consume) const {
+        read_(type, reader, consume);
     }
 
-    void read_wire(WireTickReadContext &reader, details::ScalarBufferValueConsumer consume) const {
-        wire_read_(reader, consume);
+    void read_wire(const ScalarType &type, WireTickReadContext &reader,
+                   details::ScalarBufferValueConsumer consume) const {
+        wire_read_(type, reader, consume);
     }
 
-    void discard(util::buffer_reader &reader) const { discard_(reader); }
+    void discard(const ScalarType &type, util::buffer_reader &reader) const { discard_(type, reader); }
 
   private:
     template <typename ScalarType, typename Function> static Write typed_write(Function &&function) {
@@ -249,22 +250,22 @@ struct ScalarBufferOperations {
     }
 
     template <typename ScalarType, typename Function> static WireRead typed_wire_read(Function &&function) {
-        return [function = std::forward<Function>(function)](WireTickReadContext &reader,
+        return [function = std::forward<Function>(function)](const hg::ScalarType &type, WireTickReadContext &reader,
                                                               details::ScalarBufferValueConsumer consume) {
             const auto typed_consumer = [consume](Scalar<ScalarType> value) {
                 consume(Scalar<>::from(value));
             };
-            std::invoke(function, reader, typed_consumer);
+            std::invoke(function, type, reader, typed_consumer);
         };
     }
 
     template <typename ScalarType, typename Function> static Read typed_read(Function &&function) {
-        return [function = std::forward<Function>(function)](util::buffer_reader &reader,
+        return [function = std::forward<Function>(function)](const hg::ScalarType &type, util::buffer_reader &reader,
                                                               details::ScalarBufferValueConsumer consume) {
             const auto typed_consumer = [consume](Scalar<ScalarType> value) {
                 consume(Scalar<>::from(value));
             };
-            std::invoke(function, reader, typed_consumer);
+            std::invoke(function, type, reader, typed_consumer);
         };
     }
 

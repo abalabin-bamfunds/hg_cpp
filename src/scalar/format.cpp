@@ -183,11 +183,8 @@ void format_value(Scalar<SCALAR> value, fmt::format_context &context) {
         },
         [&](const Scalar<> *extension) {
             const auto &dispatch = ScalarDispatch<ScalarFormatOperations>::instance();
-            const auto *operations = dispatch.find_exact(extension->runtime_type());
-            if (operations == nullptr || operations->format == nullptr) {
-                operations = dispatch.find(extension->type());
-            }
-            if (operations == nullptr || operations->format == nullptr) {
+            const auto *operations = dispatch.find(extension->runtime_type(), &ScalarFormatOperations::format);
+            if (operations == nullptr) {
                 const auto name = extension->type().format_name();
                 throw fmt::format_error{fmt::format("no scalar formatter registered for `{}`", name)};
             }

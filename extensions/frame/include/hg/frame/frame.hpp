@@ -5003,6 +5003,8 @@ class NativeFrameSeriesRuntimeType final : public hg::frame::FrameSeriesRuntimeT
             fields_.emplace_back(*field.column_runtime, field.child_state_offset, field.column_storage_offset);
     }
 
+    const NativeFrameLayout &layout() const noexcept { return *layout_; }
+
     std::optional<ItemLayout> try_item_layout(item_id_t id) const override { return fields_.at(id); }
     std::size_t item_count(const void *) const override { return fields_.size(); }
     ConstItem item(const void *value, item_id_t id) const override {
@@ -6297,6 +6299,7 @@ class Out<frame::TSF<Schema, Properties...>, frame::view>
     using Base::runtime_type;
     using Base::schema;
     using Base::valid;
+    using Base::visit;
     using Base::bind_projection;
     using Base::bind_filter;
 
@@ -6397,6 +6400,7 @@ class Out<frame::TSF<Schema, Properties...>, Option>
     using Base::runtime_type;
     using Base::schema;
     using Base::valid;
+    using Base::visit;
     using Base::bind_projection;
     using Base::bind_filter;
     using Base::for_each_added;

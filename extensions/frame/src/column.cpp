@@ -1,8 +1,7 @@
 #include <hg/frame/tsc.hpp>
 #include <hg/frame/literal.hpp>
 #include "tick_codec.hpp"
-#include "format.hpp"
-#include "queue_operations.hpp"
+#include "series_operations.hpp"
 
 #include <hg/type/type_map.hpp>
 #include <hg/type/type_resolution_error.hpp>
@@ -86,6 +85,19 @@ class NativeColumnSeriesRuntimeType final : public hg::frame::ColumnSeriesRuntim
         hg::TimeSeriesRuntimeType::invalidate_output_value(output);
     }
 };
+
+const auto registered_native_column_operations = []<typename... T>() {
+    (static_cast<void>(hg::TimeSeriesDispatch<hg::TimeSeriesLiteralOperations>::instance()
+                           .add<NativeColumnSeriesRuntimeType<T>>(
+                               hg::frame::details::column_series_literal_operations())), ...);
+    (static_cast<void>(hg::TimeSeriesDispatch<hg::TimeSeriesTickOperations>::instance()
+                           .add<NativeColumnSeriesRuntimeType<T>>(
+                               hg::frame::details::column_series_tick_replay_operations())), ...);
+    (static_cast<void>(hg::TimeSeriesDispatch<hg::TimeSeriesQueueOperations>::instance()
+                           .add<NativeColumnSeriesRuntimeType<T>>(
+                               hg::frame::details::column_series_queue_operations())), ...);
+    return true;
+}.operator()<bool, hg::i64, double, hg::string, hg::symbol>();
 
 template <hg::frame::cell_type T>
 class ColumnViewSeriesRuntimeType final : public hg::frame::ColumnSeriesRuntimeType<T> {
@@ -193,7 +205,6 @@ const NativeColumnSeriesRuntimeType<T> &ordinary_column_series_runtime_type(cons
     const auto &runtime_value = runtime.get();
     if (std::addressof(runtime_value.type()) != std::addressof(type))
         throw std::logic_error{"frame TSC runtime was requested for a non-canonical type"};
-    hg::frame::details::register_column_series_tick_replay<T>(runtime_value);
     return runtime_value;
 }
 
@@ -223,22 +234,13 @@ const ComputedColumnSeriesRuntimeType<T> &computed_column_series_runtime_type(co
     return runtime_value;
 }
 
-template <hg::frame::cell_type T>
-void register_column_series_default_runtime(const hg::TimeSeriesType &type) {
-    const auto &runtime = ordinary_column_series_runtime_type<T>(type);
-    hg::register_time_series_runtime_type(runtime);
-    hg::frame::details::register_column_series_literal_runtime(runtime);
-    hg::frame::details::register_column_series_tick_writer<T>(runtime);
-    hg::frame::details::register_column_series_queue_runtime<T>(runtime);
-}
-
 void register_column_series_default_runtime(const hg::TimeSeriesType &type) {
     const auto *column_type = dynamic_cast<const hg::frame::ColumnSeriesType *>(std::addressof(type));
     if (column_type == nullptr || !column_type->is_resolved() || !column_type->guarantee().is_resolved() ||
         column_type->guarantee().value() != hg::TimeSeriesGuarantee::ordinary)
         return;
     hg::frame::visit_cell_type(column_type->cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
-        register_column_series_default_runtime<Cell>(type);
+        hg::register_time_series_runtime_type(ordinary_column_series_runtime_type<Cell>(type));
     });
 }
 
@@ -249,8 +251,6 @@ const hg::frame::ColumnType &hg::frame::column_type(const hg::ScalarType &cell_t
         hg::TypeRegistry::instance().get_or_create<hg::frame::ColumnType, std::hash<const hg::ScalarType *>>(
             &cell_type, [&] { return std::make_unique<hg::frame::ColumnType>(cell_type); });
     type.set_default_runtime_type_factory(&default_column_scalar_runtime_type);
-    details::register_column_literal_type(type);
-    details::register_column_format_type(type);
     return type;
 }
 
@@ -288,7 +288,6 @@ const hg::frame::ColumnSeriesType &hg::frame::column_series_type(const hg::Scala
             static_cast<void>(hg::cpp_scalar_runtime_type<hg::frame::Column<Cell>>());
         });
     }
-    details::register_column_tick_format_type(type);
     register_column_series_default_runtime(type);
     return type;
 }
@@ -453,9 +452,7 @@ const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type(const T
     if (&type != &ordinary_column_series_type<T>())
         throw std::invalid_argument{"frame TSC view runtime requires resolved ordinary type"};
 
-    const auto &runtime = column_view_series_runtime_type<T>();
-    frame::details::register_column_series_tick_writer<T>(runtime);
-    return runtime;
+    return column_view_series_runtime_type<T>();
 }
 
 template <frame::cell_type T>
@@ -463,9 +460,7 @@ const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type
     if (&type != &ordinary_column_series_type<T>())
         throw std::invalid_argument{"frame TSC binding view runtime requires resolved ordinary type"};
 
-    const auto &runtime = column_binding_view_series_runtime_type<T>();
-    frame::details::register_column_series_tick_writer<T>(runtime);
-    return runtime;
+    return column_binding_view_series_runtime_type<T>();
 }
 
 namespace {
@@ -489,9 +484,7 @@ const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type(con
     if (std::addressof(type) != std::addressof(ordinary_column_series_type<T>()))
         throw std::invalid_argument{"computed TSC runtime requires resolved ordinary type"};
     static_cast<void>(column_time_series_type<T>(TimeSeriesGuarantee::ordinary));
-    const auto &runtime = computed_column_series_runtime_type<T>(type);
-    frame::details::register_column_series_tick_writer<T>(runtime);
-    return runtime;
+    return computed_column_series_runtime_type<T>(type);
 }
 
 const TimeSeriesRuntimeType &frame::column_time_series_runtime_type(const TimeSeriesType &type) {

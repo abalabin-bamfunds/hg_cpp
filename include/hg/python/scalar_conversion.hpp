@@ -4,8 +4,8 @@
 #include <hg/python/chrono.hpp>
 #include <hg/python/enum.hpp>
 #include <hg/python/export.hpp>
-#include <hg/type/schema.hpp>
 #include <hg/scalar/dispatch.hpp>
+#include <hg/type/schema.hpp>
 #include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/scalar/scalar.hpp>
 #include <hg/scalar/value.hpp>
@@ -17,6 +17,9 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace hg {
@@ -37,7 +40,14 @@ struct PythonObject {};
 using ScalarToPython = nanobind::object (*)(Scalar<>, const PythonScalarConversions &);
 using ScalarToPythonView = nanobind::object (*)(Scalar<>, const PythonScalarConversions &,
                                                 const std::shared_ptr<CallbackLifetime> &, std::uint64_t);
-using PythonToScalar = ScalarValue<> (*)(nanobind::handle, allocator &, const PythonScalarConversions &);
+using PythonToScalar = ScalarValue<> (*)(const ScalarType &, nanobind::handle, allocator &,
+                                         const PythonScalarConversions &);
+
+struct PythonScalarOperations {
+    PythonToScalar from_python{};
+    ScalarToPython to_python{};
+    ScalarToPythonView to_python_view{};
+};
 
 // Maps Python classes and scalar types to their Python conversion handlers.
 class HG_PYTHON_API PythonScalarConversions {
@@ -48,11 +58,15 @@ class HG_PYTHON_API PythonScalarConversions {
     PythonScalarConversions(const PythonScalarConversions &) = delete;
     PythonScalarConversions &operator=(const PythonScalarConversions &) = delete;
 
-    [[nodiscard]] bool add(const ScalarType &type, PythonToScalar conversion);
-    [[nodiscard]] bool add(const ScalarType &type, ScalarToPython conversion);
-    [[nodiscard]] bool add(const ScalarRuntimeType &runtime_type, ScalarToPython conversion);
-    [[nodiscard]] bool add(const ScalarType &type, ScalarToPythonView conversion);
-    [[nodiscard]] bool add(const ScalarRuntimeType &runtime_type, ScalarToPythonView conversion);
+    template <typename SemanticClass> [[nodiscard]] bool add(PythonScalarOperations operations) {
+        static_assert(std::is_base_of_v<ScalarType, SemanticClass>,
+                      "Python scalar operation registrations require a ScalarType-derived class");
+        if (operations.from_python == nullptr && operations.to_python == nullptr &&
+            operations.to_python_view == nullptr) {
+            throw std::invalid_argument{"a Python scalar semantic class requires at least one conversion operation"};
+        }
+        return operation_dispatch().template add<SemanticClass>(std::move(operations));
+    }
     [[nodiscard]] const ScalarType &add_python_type(nanobind::handle python_type);
     [[nodiscard]] const ScalarType &add_python_generic_type(nanobind::handle python_type,
                                                             std::span<const Type *const> arguments,
@@ -77,7 +91,7 @@ class HG_PYTHON_API PythonScalarConversions {
     nanobind::object python_type_annotation(const Type &type, const TypeMap &type_map) const;
     void clear_python_type_annotations() noexcept;
     const ScalarType &python_object_root_type() const;
-    // Selects an exact runtime handler before a semantic-type handler. Other values use structural conversion.
+    // Selects built-in handlers, then descriptor-class handlers before structural conversion.
     ScalarToPython to_python_handler(const ScalarRuntimeType &runtime_type) const noexcept;
     nanobind::object to_python(Scalar<> value) const;
     nanobind::object make_symbol(nanobind::handle value) const;
@@ -90,9 +104,11 @@ class HG_PYTHON_API PythonScalarConversions {
     [[nodiscard]] ScalarValue<> from_python(nanobind::handle value, allocator &memory) const;
     [[nodiscard]] ScalarValue<> from_python(const ScalarType &type, nanobind::handle value, allocator &memory) const;
     bool can_from_python(const ScalarType &type) const noexcept;
+    // Returns a built-in or descriptor-class handler for this type, if one is registered.
     PythonToScalar from_python_handler(const ScalarType &type) const noexcept;
 
   private:
+    ScalarDispatch<PythonScalarOperations> &operation_dispatch() noexcept;
     const ScalarType &add_python_enum(nanobind::handle python_type);
     static const ScalarRuntimeType &python_enum_runtime_type_for_type(const ScalarType &type);
     static nanobind::object to_python_enum(Scalar<> value, const PythonScalarConversions &conversions);

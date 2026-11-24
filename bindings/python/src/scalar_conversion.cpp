@@ -5,6 +5,7 @@
 
 #include <hg/python/object.hpp>
 
+#include <hg/scalar/dispatch.hpp>
 #include <nanobind/stl/string.h>
 
 #include <hg/scalar/builtins.hpp>
@@ -736,7 +737,8 @@ ScalarIdentityCache &scalar_identity_cache() {
     return *cache;
 }
 
-ScalarValue<> from_python_bytes(nanobind::handle value, allocator &, const PythonScalarConversions &) {
+ScalarValue<> from_python_bytes(const ScalarType &, nanobind::handle value, allocator &,
+                                const PythonScalarConversions &) {
     if (PyBytes_Check(value.ptr())) {
         char *data{};
         Py_ssize_t size{};
@@ -775,7 +777,8 @@ ScalarValue<> from_python_bytes(nanobind::handle value, allocator &, const Pytho
     return ScalarValue<>{ScalarValue<hg::bytes>{bytes}};
 }
 
-ScalarValue<> from_python_buffer(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
+ScalarValue<> from_python_buffer(const ScalarType &, nanobind::handle value, allocator &memory,
+                                const PythonScalarConversions &) {
     return make_scalar<hg::buffer>(nanobind::cast<hg::buffer>(value), memory);
 }
 
@@ -885,12 +888,13 @@ void construct_python_schema_enum_field(nanobind::handle value, const ScalarRunt
 }
 
 template <typename T, T (*read)(nanobind::handle, const PythonScalarConversions &)>
-ScalarValue<> from_python_primitive(nanobind::handle value, allocator &memory,
+ScalarValue<> from_python_primitive(const ScalarType &, nanobind::handle value, allocator &memory,
                                     const PythonScalarConversions &conversions) {
     return make_scalar<T>(read(value, conversions), memory);
 }
 
-ScalarValue<> from_python_string(nanobind::handle value, allocator &, const PythonScalarConversions &conversions) {
+ScalarValue<> from_python_string(const ScalarType &, nanobind::handle value, allocator &,
+                                const PythonScalarConversions &conversions) {
     auto string_value = nanobind::object{};
     const auto python_type = value.type();
     if (&conversions.type_from_python(python_type) == &string_type()) {
@@ -1283,7 +1287,7 @@ ScalarValue<> from_python_hierarchical(const Schema &schema, std::span<const Pyt
         }
 
         auto converted = field.conversion != nullptr
-                             ? field.conversion(field_value, memory, *input.conversions)
+                             ? field.conversion(*field.type, field_value, memory, *input.conversions)
                              : input.conversions->from_python(*field.type, field_value, memory);
         runtime_type.construct_from_input(destination, details::scalar_data(converted), memory);
         return true;
@@ -1472,9 +1476,7 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
         }
     };
 
-    ScalarDispatch<PythonToScalar> from_python;
-    ScalarDispatch<ScalarToPython> to_python;
-    ScalarDispatch<ScalarToPythonView> to_python_view;
+    ScalarDispatch<PythonScalarOperations> operations;
     std::unordered_map<PyObject *, PythonType> python_types;
     std::unordered_map<const EnumScalarType *, Object> python_enum_classes;
     std::unordered_map<PythonGenericScalarKey, const ScalarType *, PythonGenericScalarKeyHash> python_generic_types;
@@ -1491,6 +1493,11 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
     Object symbol_null_attribute;
     std::vector<PythonSymbol> symbols_by_id;
     PyObject *null_symbol{};
+
+    PythonToScalar from_python_handler(const ScalarType &type) const noexcept {
+        const auto *registered = operations.find(type, &PythonScalarOperations::from_python);
+        return registered == nullptr ? nullptr : registered->from_python;
+    }
 
     void release_python_references() noexcept {
         auto python_types = std::exchange(this->python_types, {});
@@ -1638,13 +1645,10 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
                 throw std::invalid_argument{"Python bundle schemas require scalar fields"};
             }
 
-            auto conversion = static_cast<PythonToScalar>(nullptr);
-            if (type_cast<HierarchicalScalarType>(field_type) == nullptr &&
-                !python_object_types.contains(field_type)) {
-                if (const auto *registered = from_python.find(*field_type)) {
-                    conversion = *registered;
-                }
-            }
+            const auto conversion = type_cast<HierarchicalScalarType>(field_type) == nullptr &&
+                                            !python_object_types.contains(field_type)
+                                        ? from_python_handler(*field_type)
+                                        : nullptr;
 
             const auto name = field.name.text();
             auto python_name = nanobind::str{name.data(), name.size()};
@@ -1723,41 +1727,37 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
     impl_->symbol_id_attribute = Object{nanobind::str{"_symbol_id"}};
     impl_->symbol_null_attribute = Object{nanobind::str{"_is_null"}};
 
-    const auto add_from_python = [this](const ScalarType &type, PythonToScalar conversion) {
-        if (!impl_->from_python.add(type, conversion)) {
+    const auto add_builtin = [this](const ScalarType &type, PythonScalarOperations operations) {
+        if (!impl_->operations.add(type, std::move(operations))) {
             throw std::logic_error{"a built-in Python scalar conversion was registered twice"};
         }
     };
 
-    add_from_python(byte_type(), &from_python_primitive<byte, &read_python_byte>);
-    add_from_python(bool_type(), &from_python_primitive<bool, &read_python_bool>);
-    add_from_python(int64_type(), &from_python_primitive<i64, &read_python_i64>);
-    add_from_python(double_type(), &from_python_primitive<double, &read_python_double>);
-    add_from_python(date_type(), &from_python_primitive<date_t, &read_python_date>);
-    add_from_python(evaluation_time_type(), &from_python_primitive<date_time_t, &read_python_date_time>);
-    add_from_python(timedelta_type(), &from_python_primitive<timedelta_t, &read_python_timedelta>);
-    add_from_python(string_type(), &from_python_string);
-    add_from_python(bytes_type(), &from_python_bytes);
-    add_from_python(symbol_type(), &from_python_primitive<symbol, &read_python_symbol>);
-    add_from_python(hg::details::scalar_type_for<hg::buffer>(), &from_python_buffer);
+    add_builtin(byte_type(),
+                {.from_python = &from_python_primitive<byte, &read_python_byte>, .to_python = &to_python_byte});
+    add_builtin(bool_type(),
+                {.from_python = &from_python_primitive<bool, &read_python_bool>, .to_python = &to_python_bool});
+    add_builtin(int64_type(),
+                {.from_python = &from_python_primitive<i64, &read_python_i64>, .to_python = &to_python_i64});
+    add_builtin(double_type(),
+        {.from_python = &from_python_primitive<double, &read_python_double>, .to_python = &to_python_double});
+    add_builtin(date_type(),
+                {.from_python = &from_python_primitive<date_t, &read_python_date>, .to_python = &to_python_date});
+    add_builtin(evaluation_time_type(),
+        {.from_python = &from_python_primitive<date_time_t, &read_python_date_time>,
+         .to_python = &to_python_date_time});
+    add_builtin(timedelta_type(),
+        {.from_python = &from_python_primitive<timedelta_t, &read_python_timedelta>,
+         .to_python = &to_python_timedelta});
+    add_builtin(string_type(), {.from_python = &from_python_string, .to_python = &to_python_string});
+    add_builtin(bytes_type(), {.from_python = &from_python_bytes, .to_python = &to_python_bytes});
+    add_builtin(hg::details::scalar_type_for<hg::buffer>(),
+                {.from_python = &from_python_buffer, .to_python = &to_python_buffer});
+    add_builtin(symbol_type(),
+        {.from_python = &from_python_primitive<symbol, &read_python_symbol>, .to_python = &to_python_symbol});
 
-    const auto add_to_python = [this](const ScalarType &type, ScalarToPython conversion) {
-        if (!impl_->to_python.add(type, conversion)) {
-            throw std::logic_error{"a built-in scalar-to-Python conversion was registered twice"};
-        }
-    };
-
-    add_to_python(byte_type(), &to_python_byte);
-    add_to_python(bool_type(), &to_python_bool);
-    add_to_python(int64_type(), &to_python_i64);
-    add_to_python(double_type(), &to_python_double);
-    add_to_python(date_type(), &to_python_date);
-    add_to_python(evaluation_time_type(), &to_python_date_time);
-    add_to_python(timedelta_type(), &to_python_timedelta);
-    add_to_python(string_type(), &to_python_string);
-    add_to_python(bytes_type(), &to_python_bytes);
-    add_to_python(hg::details::scalar_type_for<hg::buffer>(), &to_python_buffer);
-    add_to_python(symbol_type(), &to_python_symbol);
+    (void)add<EnumScalarType>(PythonScalarOperations{.to_python = &to_python_enum});
+    (void)add<PythonObjectScalarType>(PythonScalarOperations{.to_python = &to_python_python_object});
 
     const auto add_python_builtin = [this](nanobind::handle python_type, const ScalarType &scalar_type) {
         impl_->python_types.emplace(python_type.ptr(), Impl::PythonType{Object{python_type}, &scalar_type, true});
@@ -1781,39 +1781,8 @@ PythonScalarConversions::~PythonScalarConversions() = default;
 
 void PythonScalarConversions::release_python_references() noexcept { impl_->release_python_references(); }
 
-bool PythonScalarConversions::add(const ScalarType &type, PythonToScalar conversion) {
-    if (conversion == nullptr) {
-        throw std::invalid_argument{"a Python-to-scalar conversion cannot be null"};
-    }
-    return impl_->from_python.add(type, conversion);
-}
-
-bool PythonScalarConversions::add(const ScalarType &type, ScalarToPython conversion) {
-    if (conversion == nullptr) {
-        throw std::invalid_argument{"a scalar-to-Python conversion cannot be null"};
-    }
-    return impl_->to_python.add(type, conversion);
-}
-
-bool PythonScalarConversions::add(const ScalarRuntimeType &runtime_type, ScalarToPython conversion) {
-    if (conversion == nullptr) {
-        throw std::invalid_argument{"a scalar-to-Python conversion cannot be null"};
-    }
-    return impl_->to_python.add(runtime_type, conversion);
-}
-
-bool PythonScalarConversions::add(const ScalarType &type, ScalarToPythonView conversion) {
-    if (conversion == nullptr) {
-        throw std::invalid_argument{"a scalar-to-Python-view conversion cannot be null"};
-    }
-    return impl_->to_python_view.add(type, conversion);
-}
-
-bool PythonScalarConversions::add(const ScalarRuntimeType &runtime_type, ScalarToPythonView conversion) {
-    if (conversion == nullptr) {
-        throw std::invalid_argument{"a scalar-to-Python-view conversion cannot be null"};
-    }
-    return impl_->to_python_view.add(runtime_type, conversion);
+ScalarDispatch<PythonScalarOperations> &PythonScalarConversions::operation_dispatch() noexcept {
+    return impl_->operations;
 }
 
 bool PythonScalarConversions::add_python_type(nanobind::handle python_type, const ScalarType &type) {
@@ -2018,7 +1987,6 @@ const ScalarType &PythonScalarConversions::add_python_enum(nanobind::handle pyth
     scalar_type->set_default_runtime_type_factory(&PythonScalarConversions::python_enum_runtime_type_for_type);
     const auto &registered_type = static_cast<const EnumScalarType &>(
         TypeRegistry::instance().register_owned(std::move(scalar_type)));
-    details::register_enum_scalar_buffer_operations(registered_type);
     return add_python_enum(python_type, registered_type);
 }
 
@@ -2144,9 +2112,6 @@ const EnumScalarType &PythonScalarConversions::add_python_enum(nanobind::handle 
     }
     if (enum_class_entry == impl_->python_enum_classes.end()) {
         impl_->python_enum_classes.emplace(&type, Object{python_type});
-    }
-    if (impl_->to_python.find(type) == nullptr && !impl_->to_python.add(type, &to_python_enum)) {
-        throw std::logic_error{"a Python enum formatting conversion was registered twice"};
     }
     return type;
 }
@@ -2484,9 +2449,6 @@ const ScalarType &PythonScalarConversions::add_python_type(nanobind::handle pyth
     const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(
         python_object_runtime_type_for_type(registered_type));
     impl_->python_object_types.emplace(&registered_type, &runtime_type);
-    if (!impl_->to_python.add(runtime_type, &to_python_python_object)) {
-        throw std::logic_error{"a Python object runtime type was registered twice"};
-    }
     impl_->python_types.emplace(python_type_key, Impl::PythonType{Object{python_type}, &registered_type, false});
     impl_->python_object_classes.emplace(&registered_type, Object{python_type});
     return registered_type;
@@ -2541,9 +2503,6 @@ const ScalarType &PythonScalarConversions::add_python_generic_type(nanobind::han
     const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(
         python_object_runtime_type_for_type(registered_type));
     impl_->python_object_types.emplace(&registered_type, &runtime_type);
-    if (!impl_->to_python.add(runtime_type, &to_python_python_object)) {
-        throw std::logic_error{"a generic Python object runtime type was registered twice"};
-    }
     impl_->python_object_classes.emplace(&registered_type, Object{python_type});
     if (python_annotation.ptr() != nullptr) {
         impl_->python_generic_type_annotations.emplace(&registered_type, Object{python_annotation});
@@ -2582,8 +2541,8 @@ const ScalarType &PythonScalarConversions::resolve_python_generic_type(const Sca
 }
 
 ScalarToPython PythonScalarConversions::to_python_handler(const ScalarRuntimeType &runtime_type) const noexcept {
-    if (const auto *conversion = impl_->to_python.find(runtime_type)) {
-        return *conversion;
+    if (const auto *operations = impl_->operations.find(runtime_type, &PythonScalarOperations::to_python)) {
+        return operations->to_python;
     }
     if (type_cast<TypeScalarType>(&runtime_type.type()) != nullptr) {
         return &to_python_type_scalar;
@@ -2609,11 +2568,12 @@ nanobind::object PythonScalarConversions::symbol_to_python(util::symbol value) c
 
 nanobind::object PythonScalarConversions::to_python_view(
     Scalar<> value, const std::shared_ptr<CallbackLifetime> &lifetime, std::uint64_t generation) const {
-    if (const auto *conversion = impl_->to_python_view.find(value.runtime_type())) {
-        return (*conversion)(value, *this, lifetime, generation);
+    if (const auto *operations =
+            impl_->operations.find(value.runtime_type(), &PythonScalarOperations::to_python_view)) {
+        return operations->to_python_view(value, *this, lifetime, generation);
     }
-    if (const auto *conversion = impl_->to_python.find(value.runtime_type())) {
-        return (*conversion)(value, *this);
+    if (const auto *operations = impl_->operations.find(value.runtime_type(), &PythonScalarOperations::to_python)) {
+        return operations->to_python(value, *this);
     }
     if (type_cast<TypeScalarType>(&value.type()) != nullptr) {
         return to_python_type_scalar(value, *this);
@@ -2754,9 +2714,8 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
         return ScalarValue<>{scalar};
     }
 
-    const auto *conversion = impl_->from_python.find(type);
-    if (conversion != nullptr) {
-        return (*conversion)(value, memory, *this);
+    if (const auto conversion = impl_->from_python_handler(type); conversion != nullptr) {
+        return conversion(type, value, memory, *this);
     }
 
     if (const auto *dictionary = type_cast<DictScalarType>(&type)) {
@@ -2786,7 +2745,7 @@ bool PythonScalarConversions::can_from_python(const ScalarType &type) const noex
     if (impl_->python_object_types.contains(&type)) {
         return true;
     }
-    if (impl_->from_python.find(type) != nullptr) {
+    if (impl_->from_python_handler(type) != nullptr) {
         return true;
     }
     if (const auto *dictionary = type_cast<DictScalarType>(&type)) {
@@ -2805,8 +2764,7 @@ bool PythonScalarConversions::can_from_python(const ScalarType &type) const noex
 }
 
 PythonToScalar PythonScalarConversions::from_python_handler(const ScalarType &type) const noexcept {
-    const auto *conversion = impl_->from_python.find(type);
-    return conversion == nullptr ? nullptr : *conversion;
+    return impl_->from_python_handler(type);
 }
 
 PythonScalarConversions &scalar_conversions() {

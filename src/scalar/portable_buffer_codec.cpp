@@ -199,11 +199,8 @@ class PortableScalarDecoder {
             },
             [&](const ScalarType *) {
                 const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-                const ScalarBufferOperations *operations = dispatch.find_exact(runtime_type);
-                if (operations == nullptr || !operations->has_wire_read()) {
-                    operations = dispatch.find_exact(type);
-                }
-                if (operations == nullptr || !operations->has_wire_read()) {
+                const auto *operations = dispatch.find(runtime_type, &ScalarBufferOperations::has_wire_read);
+                if (operations == nullptr) {
                     throw std::invalid_argument{"portable encoding is not registered for scalar type"};
                 }
 
@@ -228,7 +225,7 @@ class PortableScalarDecoder {
                         runtime_type.destroy(destination, memory);
                     }
                 }};
-                operations->read_wire(*codec_, consume);
+                operations->read_wire(type, *codec_, consume);
                 if (!state.constructed) {
                     throw std::invalid_argument{"portable scalar read handler did not supply a value"};
                 }
@@ -409,14 +406,10 @@ void write_value(Scalar<> value, const ScalarType &type, WireTickWriteContext &w
         },
         [&](const auto *) {
             const auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
-            const auto *runtime_operations = dispatch.find_exact(value.runtime_type());
-            const auto *type_operations = dispatch.find_exact(type);
-            if (runtime_operations != nullptr && runtime_operations->has_wire_write()) {
-                runtime_operations->write_wire(value, writer, writer.memory);
-                return;
-            }
-            if (type_operations != nullptr && type_operations->has_wire_write()) {
-                type_operations->write_wire(value, writer, writer.memory);
+            const auto *operations =
+                dispatch.find(value.runtime_type(), type, &ScalarBufferOperations::has_wire_write);
+            if (operations != nullptr) {
+                operations->write_wire(value, writer, writer.memory);
                 return;
             }
             throw std::invalid_argument{"portable scalar encoding is not registered for this scalar type"};

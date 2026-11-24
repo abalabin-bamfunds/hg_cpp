@@ -1,6 +1,6 @@
 # Runtime-selected tick replay
 
-Status: accepted
+Status: superseded by [descriptor-class operation dispatch](0135-descriptor-class-operation-dispatch.md).
 
 ## Context
 

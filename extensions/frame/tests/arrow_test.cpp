@@ -296,7 +296,18 @@ void test_arrow_symbol_column_import_export() {
             "Arrow symbol import accepted a non-dictionary physical type");
 }
 
-void test_arrow_text_symbol_exact_runtime_literals() {
+void test_arrow_column_runtime_literals() {
+    const auto &boolean_runtime = arrow_details::column_scalar_runtime<bool>();
+    const auto &double_runtime = arrow_details::column_scalar_runtime<double>();
+    auto boolean_literal = ScalarValue<>::from_literal(boolean_runtime, {true, NULL_VALUE, false});
+    auto double_literal = ScalarValue<>::from_literal(double_runtime, {1.25, NULL_VALUE, 3.5});
+    auto native_boolean = ScalarValue<Column<bool>>::from_literal({true, NULL_VALUE, false});
+    auto native_double = ScalarValue<Column<double>>::from_literal({1.25, NULL_VALUE, 3.5});
+    require(&boolean_literal.runtime_type() == &boolean_runtime &&
+                &double_literal.runtime_type() == &double_runtime &&
+                boolean_literal.equals(native_boolean.view()) && double_literal.equals(native_double.view()),
+            "Arrow Boolean or floating-point runtime literal changed values, nulls, or runtime type");
+
     auto text_input = arrow::ChunkedArray::Make({string_array({"first", "second", std::nullopt})}, arrow::utf8());
     auto symbol_input = arrow::ChunkedArray::Make(
         {symbol_array({1, 2, std::nullopt}, {std::nullopt, "XNAS", ""})},
@@ -1224,7 +1235,7 @@ int main() {
     test_arrow_frame_scalar_formatting();
     test_arrow_string_column_import_export();
     test_arrow_symbol_column_import_export();
-    test_arrow_text_symbol_exact_runtime_literals();
+    test_arrow_column_runtime_literals();
     test_arrow_keyed_text_symbol_frame_import();
     test_arrow_text_all_null_and_sparse_export();
     test_exports();

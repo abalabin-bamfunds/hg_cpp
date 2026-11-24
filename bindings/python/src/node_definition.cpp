@@ -180,7 +180,7 @@ void apply_dictionary_delta(Out<TSD<SCALAR, TS_T>> &output, const TimeSeriesRunt
                          [&](const auto &entry) {
                 const auto key = entry_key(entry);
                 return key_conversion == nullptr ? conversions.from_python(key_type, key, memory)
-                                                 : key_conversion(key, memory, conversions);
+                                                 : key_conversion(key_type, key, memory, conversions);
             },
                          [&](const auto &entry) { return details::is_remove(entry_value(entry)); },
                          [&](const auto &entry, auto item) {
@@ -232,7 +232,9 @@ void apply_dictionary_delta(Out<TSD<SCALAR, TS_T>> &output, const TimeSeriesRunt
             return conversions.from_python(item_value_type->value_type(), value, memory);
         });
     } else {
-        apply_scalar_items([&](nanobind::handle value) { return item_conversion(value, memory, conversions); });
+        apply_scalar_items([&](nanobind::handle value) {
+            return item_conversion(item_value_type->value_type(), value, memory, conversions);
+        });
     }
 }
 

@@ -79,7 +79,7 @@ void PythonDictView::check_lifetime() const {
 ScalarValue<> PythonDictView::key(nb::handle value) const {
     auto memory = allocator{};
     if (key_conversion_ != nullptr) {
-        return key_conversion_(value, memory, *conversions_);
+        return key_conversion_(dictionary_.runtime_type().key_runtime_type().type(), value, memory, *conversions_);
     }
     return conversions_->from_python(dictionary_.runtime_type().key_runtime_type().type(), value, memory);
 }

@@ -123,19 +123,20 @@ TEST_CASE("remote service isolates a repeated protocol client ID by connection",
         return observe(map(decode_connection, replies));
     };
 
-    auto requests = std::vector<literal::TimeSeriesLiteral>{
+    const auto request_ticks = ticks({
         {{10,
           {{5, {{"final_value", 1.0f}, {"constant_value", 10.0f}, {"deduplicated_value", 100.0f}}}}},
          {20,
-          {{5, {{"final_value", 2.0f}, {"constant_value", 20.0f}, {"deduplicated_value", 200.0f}}}}}}};
-    requests.emplace_back(literal::TimeSeriesLiteral{
-        {10, {{5, {{"deduplicated_value", 100.0f}}}}},
-        {20, {{5, {{"deduplicated_value", 200.0f}}}}}});
-    requests.emplace_back(literal::TimeSeriesLiteral{
-        {10, {{5, {{"deduplicated_value", 101.0f}}}}},
-        {20, {{5, {{"deduplicated_value", 201.0f}}}}}});
-    requests.insert(requests.end(), 62, literal::TimeSeriesLiteral(literal::SKIP));
-    requests.emplace_back(literal::TimeSeriesLiteral{{10, literal::REMOVE}});
+          {{5, {{"final_value", 2.0f}, {"constant_value", 20.0f}, {"deduplicated_value", 200.0f}}}}}},
+        {{10, {{5, {{"deduplicated_value", 100.0f}}}}},
+         {20, {{5, {{"deduplicated_value", 200.0f}}}}}},
+        {{10, {{5, {{"deduplicated_value", 101.0f}}}}},
+         {20, {{5, {{"deduplicated_value", 201.0f}}}}}},
+        {{10, literal::REMOVE}},
+    });
+    auto requests = std::vector<literal::TimeSeriesLiteral>(request_ticks.ticks().begin(),
+                                                          request_ticks.ticks().end());
+    requests.insert(requests.end() - 1, 62, literal::TimeSeriesLiteral(literal::SKIP));
     run_graph(tested, GraphRunOptions{.services = &catalogue}, requests);
 
     REQUIRE(replies_seen.size() == 4);

@@ -141,30 +141,6 @@ def test_extension_modules_share_python_conversion_registry():
     assert _hg._scalar_conversions_address() == extension.scalar_conversions_address()
 
 
-def test_runtime_scalar_conversion_overrides_semantic_type_conversion():
-    extension = pytest.importorskip("hgraph._hg_test_extension")
-
-    added, value, view_added, view = extension.runtime_conversion_overrides_type_conversion()
-
-    assert added
-    assert value == "runtime double conversion"
-    assert view_added
-    assert view == "runtime double view conversion"
-
-
-def test_date_time_scalar_conversion_is_builtin_and_extensions_cannot_override_it():
-    extension = pytest.importorskip("hgraph._hg_test_extension")
-
-    date_time_added, date_time, timedelta_added, duration, date_time_view = (
-        extension.date_time_conversions_can_be_registered()
-    )
-    assert not date_time_added
-    assert date_time == datetime(1970, 1, 1)
-    assert not timedelta_added
-    assert duration == timedelta(0)
-    assert date_time_view == datetime(1970, 1, 1)
-
-
 @pytest.mark.parametrize(
     "value",
     [
@@ -334,26 +310,6 @@ def test_nested_delay_releases_pending_python_values_when_stopped():
     assert value_reference() is None
 
 
-def test_run_graph_uses_registered_runtime_scalar_conversion():
-    script = """
-import hgraph as hg
-from hgraph._hg_test_extension import register_runtime_double_result_conversion
-
-assert register_runtime_double_result_conversion()
-
-@hg.graph
-def graph(value: hg.TS[float]) -> hg.TS[float]:
-    return value
-
-assert hg.run_graph(graph, [2.5]) == ["extension scalar conversion"]
-
-@hg.graph
-def nested(values: hg.TSD[int, hg.TS[float]]) -> hg.TSD[int, hg.TS[float]]:
-    return values
-
-assert hg.run_graph(nested, [{1: 2.5}]) == [{1: "extension scalar conversion"}]
-"""
-    subprocess.run([sys.executable, "-c", script], check=True, capture_output=True, text=True)
 
 
 def test_symbol_is_a_value_type():

@@ -7,7 +7,7 @@
 #include <hg/util/scope_exit.hpp>
 
 #include "literal_helpers.hpp"
-#include "queue_operations.hpp"
+#include "series_operations.hpp"
 #include "tick_codec.hpp"
 
 #include <algorithm>
@@ -351,61 +351,78 @@ bool frame_queue_conflicts(const TimeSeriesRuntimeType::ConstItem &item, Evaluat
     return false;
 }
 
-template <cell_type T> void register_column_queue_runtime(const TimeSeriesRuntimeType &runtime) {
-    auto &dispatch = TimeSeriesDispatch<TimeSeriesQueueOperations>::instance();
-    auto discard = TimeSeriesQueueOperations::for_type([](util::buffer_reader &reader) {
-        discard_column_queue_payload(reader, cpp_scalar_type<T>());
-    });
-    static_cast<void>(dispatch.add(runtime.type(), std::move(discard)));
+const auto registered_queue_operations = [] {
+    auto column_discard = TimeSeriesQueueOperations::for_type(
+        [](const TimeSeriesType &type, util::buffer_reader &reader) {
+            const auto &column = static_cast<const ColumnSeriesType &>(type);
+            discard_column_queue_payload(reader, column.cell_type());
+        });
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesQueueOperations>::instance().add<ColumnSeriesType>(
+        std::move(column_discard)));
+    auto frame_discard = TimeSeriesQueueOperations::for_type(
+        [](const TimeSeriesType &type, util::buffer_reader &reader) {
+            const auto &frame = static_cast<const FrameSeriesType &>(type);
+            discard_frame_queue_payload(reader, native_frame_layout(frame.schema_type()));
+        });
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesQueueOperations>::instance().add<FrameSeriesType>(
+        std::move(frame_discard)));
 
-    auto operations = TimeSeriesQueueOperations::for_runtime(
-        &project_column_queue_literal<T>, &write_column_queue_literal<T>,
+    auto frame_operations = TimeSeriesQueueOperations::for_runtime(
+        [](const TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &literal,
+           ScalarBufferProjectionContext &projection) {
+            const auto &runtime = static_cast<const NativeFrameSeriesRuntimeType &>(type);
+            project_frame_queue_literal(literal, runtime.layout(), projection);
+        },
+        [](const TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &literal,
+           ScalarBufferWriteContext &writer, allocator &memory) {
+            const auto &runtime = static_cast<const NativeFrameSeriesRuntimeType &>(type);
+            write_frame_queue_literal(literal, runtime.layout(), writer, memory);
+        },
         [](const TimeSeriesRuntimeType::ConstItem &item, EvaluationTime now, bool incoming_valid,
            util::buffer_reader &reader) {
-            return column_queue_conflicts<T>(item, now, incoming_valid, reader);
+            const auto &runtime = static_cast<const NativeFrameSeriesRuntimeType &>(item.runtime_type);
+            return frame_queue_conflicts(item, now, incoming_valid, reader, runtime.layout());
         },
-        &apply_column_queue_payload<T>);
-    static_cast<void>(dispatch.add(runtime, std::move(operations)));
-}
+        [](util::buffer_reader &reader, OutputState &output) {
+            const auto &storage = *static_cast<const NativeFrameStorage *>(output.data());
+            apply_frame_queue_payload(reader, output, storage.layout());
+        });
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesQueueOperations>::instance().add<NativeFrameSeriesRuntimeType>(
+        std::move(frame_operations)));
+    return true;
+}();
 
 } // namespace
 
-template <typename T> void register_column_series_queue_runtime(const TimeSeriesRuntimeType &runtime) {
-    register_column_queue_runtime<T>(runtime);
-}
-
-template HG_FRAME_EXPORT void register_column_series_queue_runtime<i64>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_queue_runtime<double>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_queue_runtime<bool>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_queue_runtime<string>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_queue_runtime<symbol>(const TimeSeriesRuntimeType &runtime);
-
-void register_frame_series_queue_runtime(const TimeSeriesRuntimeType &runtime) {
-    const auto &series = static_cast<const FrameSeriesType &>(runtime.type());
-    const auto &layout = native_frame_layout(series.schema_type());
-    auto &dispatch = TimeSeriesDispatch<TimeSeriesQueueOperations>::instance();
-    auto discard = TimeSeriesQueueOperations::for_type([layout = std::addressof(layout)](util::buffer_reader &reader) {
-        discard_frame_queue_payload(reader, *layout);
-    });
-    static_cast<void>(dispatch.add(runtime.type(), std::move(discard)));
-
-    auto operations = TimeSeriesQueueOperations::for_runtime(
-        [layout = std::addressof(layout)](const literal::TimeSeriesLiteral &literal,
-                                          ScalarBufferProjectionContext &projection) {
-            project_frame_queue_literal(literal, *layout, projection);
+TimeSeriesQueueOperations column_series_queue_operations() {
+    return TimeSeriesQueueOperations::for_runtime(
+        [](const TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &literal,
+           ScalarBufferProjectionContext &projection) {
+            const auto &column = static_cast<const ColumnSeriesType &>(type.type());
+            visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+                project_column_queue_literal<Cell>(literal, projection);
+            });
         },
-        [layout = std::addressof(layout)](const literal::TimeSeriesLiteral &literal,
-                                          ScalarBufferWriteContext &writer, allocator &memory) {
-            write_frame_queue_literal(literal, *layout, writer, memory);
+        [](const TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &literal,
+           ScalarBufferWriteContext &writer, allocator &memory) {
+            const auto &column = static_cast<const ColumnSeriesType &>(type.type());
+            visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+                write_column_queue_literal<Cell>(literal, writer, memory);
+            });
         },
-        [layout = std::addressof(layout)](const TimeSeriesRuntimeType::ConstItem &item, EvaluationTime now,
-                                          bool incoming_valid, util::buffer_reader &reader) {
-            return frame_queue_conflicts(item, now, incoming_valid, reader, *layout);
+        [](const TimeSeriesRuntimeType::ConstItem &item, EvaluationTime now, bool incoming_valid,
+           util::buffer_reader &reader) {
+            const auto &column = static_cast<const ColumnSeriesType &>(item.runtime_type.type());
+            return visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+                return column_queue_conflicts<Cell>(item, now, incoming_valid, reader);
+            });
         },
-        [layout = std::addressof(layout)](util::buffer_reader &reader, OutputState &output) {
-            apply_frame_queue_payload(reader, output, *layout);
+        [](util::buffer_reader &reader, OutputState &output) {
+            const auto &column = static_cast<const ColumnSeriesType &>(output.runtime_type().type());
+            visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+                apply_column_queue_payload<Cell>(reader, output);
+            });
         });
-    static_cast<void>(dispatch.add(runtime, std::move(operations)));
 }
 
 } // namespace hg::frame::details

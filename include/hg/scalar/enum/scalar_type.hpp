@@ -110,8 +110,6 @@ class EnumScalarType final : public ScalarType {
 
 namespace details {
 
-HG_EXPORT void register_enum_scalar_buffer_operations(const EnumScalarType &type);
-
 HG_EXPORT const EnumScalarType &canonical_enum_scalar_type(const std::type_info &identity, util::symbol full_name,
                                                            util::symbol name, std::size_t underlying_size,
                                                            std::size_t underlying_bit_width,
@@ -133,7 +131,6 @@ template <native_enum E> const EnumScalarType &enum_scalar_type() {
             typeid(E), util::symbol{util::type_name<E>()}, util::symbol{util::unqualified_type_name<E>()},
             sizeof(Underlying), underlying_bit_width, std::is_signed_v<Underlying>, members);
         resolved.set_default_runtime_type_factory(&cpp_scalar_runtime_type_for_type<E>);
-        register_enum_scalar_buffer_operations(resolved);
         return resolved;
     }();
     return type;

@@ -537,7 +537,7 @@ graph compilation or evaluation.
   invalid children, and reader preservation
 - queue message serialization for scalar and collection literals, frame targets and sizes, root skip, malformed
   selectors and markers, scalar ownership, concurrent reservation rollover, and failure cleanup
-- provider queue operations, exact-runtime eligibility, nested collection traversal, invalidation admission,
+- provider queue operations, runtime-class eligibility, nested collection traversal, invalidation admission,
   retry without consuming ownership, failed-write prefix cleanup, and complete payload cleanup after apply failure
 - queue handle copying and moving, independent concurrent writers, closed-write rejection before serialization,
   retained handles after controller destruction, and shutdown waiting for accepted writes, including failures
@@ -927,6 +927,8 @@ For each reusable node and graph, test:
   native key-value schema annotations on dictionary emit consumers
 - fixed-length scalar tuple annotations, empty and single-item tuples, nested
   and generic items, positional conversion, arity errors, and immutable results
+- scalar conversion by exact descriptor class across schemas and runtime layouts,
+  generic expected types, cached handlers, nested conversion, ownership, and callback lifetime forwarding;
 - declaration metadata lifetime after definition destruction and callback ownership
 - interpreter shutdown after schema, Python-object, and native extension use,
   repeated registry cleanup, and absence of nanobind shutdown leak diagnostics

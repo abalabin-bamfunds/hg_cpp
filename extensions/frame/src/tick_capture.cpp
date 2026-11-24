@@ -8,6 +8,7 @@
 #include <hg/time_series/details/scalar_literal.hpp>
 #include "literal_helpers.hpp"
 #include "tick_codec.hpp"
+#include "series_operations.hpp"
 
 #include <algorithm>
 #include <array>
@@ -712,13 +713,10 @@ template <cell_type T> void discard_column_tick(util::buffer_reader &reader) {
     }
 }
 
-} // namespace
-
-void register_frame_series_tick_comparison(const TimeSeriesType &type) {
-    auto operations = TimeSeriesTickOperations::for_discard([](NativeTickReadContext &reader) {
-        discard_frame_tick(reader.reader());
-    });
-    static_cast<void>(operations.set_write<TS_T>(
+const auto registered_tick_operations = [] {
+    auto frame_operations = TimeSeriesTickOperations::for_discard(
+        [](const TimeSeriesType &, NativeTickReadContext &reader) { discard_frame_tick(reader.reader()); });
+    static_cast<void>(frame_operations.set_write<TS_T>(
         [](const In<TS_T> &input, auto &writer, allocator &) {
             using Context = std::remove_cvref_t<decltype(writer)>;
             if constexpr (std::same_as<Context, NativeTickWriteContext>)
@@ -726,65 +724,67 @@ void register_frame_series_tick_comparison(const TimeSeriesType &type) {
             else
                 write_frame_tick<hg::details::WireTickEncoding>(input.input_data(), writer);
         }));
-    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add(type, std::move(operations)));
-    static_cast<void>(TimeSeriesDispatch<testing::TickLiteralComparison>::instance().add(
-        type, testing::TickLiteralComparison{.create_state = [] {
-                 return std::make_unique<FrameHistoryComparison>();
-             }}));
-}
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add<FrameSeriesType>(
+        std::move(frame_operations)));
+    static_cast<void>(TimeSeriesDispatch<testing::TickLiteralComparison>::instance().add<FrameSeriesType>(
+        testing::TickLiteralComparison{.create_state = [](const TimeSeriesType &) {
+            return std::make_unique<FrameHistoryComparison>();
+        }}));
 
-void register_frame_series_tick_replay(const TimeSeriesRuntimeType &runtime) {
-    auto replay_operations = TimeSeriesTickOperations::for_replay<Out<TS_T>>(
+    auto frame_replay = TimeSeriesTickOperations::for_replay<Out<TS_T>>(
         [](auto &reader, const Out<TS_T> &output) {
             auto &state = output.output_state();
             auto &storage = *static_cast<NativeFrameStorage *>(state.mutable_data());
             storage.replay_copy_tick(reader, state.evaluation_time(), state.allocator());
             state.publish();
         });
-    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add(runtime,
-                                                                                  std::move(replay_operations)));
-}
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add<NativeFrameSeriesRuntimeType>(
+        std::move(frame_replay)));
 
-template <typename T> void register_column_series_tick_writer(const TimeSeriesRuntimeType &runtime) {
-    auto &dispatch = TimeSeriesDispatch<TimeSeriesTickOperations>::instance();
-    auto operations = TimeSeriesTickOperations::for_discard([](NativeTickReadContext &reader) {
-        discard_column_tick<T>(reader.reader());
-    });
-    static_cast<void>(operations.template set_write<TSC<T>>(
-        [](const In<TSC<T>> &input, auto &writer, allocator &) {
-            using Context = std::remove_cvref_t<decltype(writer)>;
-            if constexpr (std::same_as<Context, NativeTickWriteContext>)
-                write_column_tick<hg::details::NativeTickEncoding>(input, writer);
-            else
-                write_column_tick<hg::details::WireTickEncoding>(input, writer);
+    auto column_operations = TimeSeriesTickOperations::for_discard(
+        [](const TimeSeriesType &type, NativeTickReadContext &reader) {
+            const auto &column = static_cast<const ColumnSeriesType &>(type);
+            visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+                discard_column_tick<Cell>(reader.reader());
+            });
+        });
+    static_cast<void>(column_operations.set_write<TS_T>(
+        [](const In<TS_T> &input, auto &writer, allocator &) {
+            const auto &column = static_cast<const ColumnSeriesType &>(input.runtime_type().type());
+            visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+                using Context = std::remove_cvref_t<decltype(writer)>;
+                if constexpr (std::same_as<Context, NativeTickWriteContext>)
+                    write_column_tick<hg::details::NativeTickEncoding>(input.template as<TSC<Cell>>(), writer);
+                else
+                    write_column_tick<hg::details::WireTickEncoding>(input.template as<TSC<Cell>>(), writer);
+            });
         }));
-    static_cast<void>(dispatch.add(runtime.type(), std::move(operations)));
-    static_cast<void>(TimeSeriesDispatch<testing::TickLiteralComparison>::instance().add(
-        runtime.type(), testing::TickLiteralComparison{.create_state = [] {
-                           return std::make_unique<ColumnHistoryComparison<T>>();
-                       }}));
-}
+    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add<ColumnSeriesType>(
+        std::move(column_operations)));
+    static_cast<void>(TimeSeriesDispatch<testing::TickLiteralComparison>::instance().add<ColumnSeriesType>(
+        testing::TickLiteralComparison{.create_state = [](const TimeSeriesType &type) {
+            const auto &column = static_cast<const ColumnSeriesType &>(type);
+            return visit_cell_type(column.cell_type(), []<typename Cell>(std::type_identity<Cell>)
+                                       -> std::unique_ptr<testing::TickLiteralComparisonState> {
+                return std::make_unique<ColumnHistoryComparison<Cell>>();
+            });
+        }}));
+    return true;
+}();
 
-template <typename T> void register_column_series_tick_replay(const TimeSeriesRuntimeType &runtime) {
-    auto operations = TimeSeriesTickOperations::for_replay<Out<TS_T>>(
+} // namespace
+
+TimeSeriesTickOperations column_series_tick_replay_operations() {
+    return TimeSeriesTickOperations::for_replay<Out<TS_T>>(
         [](auto &reader, const Out<TS_T> &output) {
             auto &state = output.output_state();
-            auto &storage = *static_cast<NativeColumn<T> *>(state.mutable_data());
-            storage.replay_copy_tick(reader, state.evaluation_time(), state.allocator());
+            const auto &column = static_cast<const ColumnSeriesType &>(state.runtime_type().type());
+            visit_cell_type(column.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+                auto &storage = *static_cast<NativeColumn<Cell> *>(state.mutable_data());
+                storage.replay_copy_tick(reader, state.evaluation_time(), state.allocator());
+            });
             state.publish();
         });
-    static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add(runtime, std::move(operations)));
 }
-
-template HG_FRAME_EXPORT void register_column_series_tick_writer<i64>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_writer<double>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_writer<bool>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_writer<string>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_writer<symbol>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_replay<i64>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_replay<double>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_replay<bool>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_replay<string>(const TimeSeriesRuntimeType &runtime);
-template HG_FRAME_EXPORT void register_column_series_tick_replay<symbol>(const TimeSeriesRuntimeType &runtime);
 
 } // namespace hg::frame::details

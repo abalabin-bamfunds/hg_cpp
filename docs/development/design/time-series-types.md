@@ -142,17 +142,17 @@ registration is not synchronized. A dynamically loaded provider module must
 remain loaded until process exit because the registry retains its handlers.
 
 Each operations record can supply writing, replay, and discard independently.
-Register a record under either a semantic type or a runtime representation.
-Writing and replay select exact runtime handlers first, then use the semantic
-record when that action is absent from the runtime record. Discard uses the
-semantic record because the semantic type determines the record grammar.
+Register once for a semantic or runtime descriptor class through the
+[optional operation registry](scalar-api.md#optional-operations).
+Writing and replay select their actions using the actual runtime type.
+Discard uses the declared semantic type because it determines the record grammar.
 Write handlers receive the provider's `In<Series>` view, a concrete write
 context, and an allocator. Replay handlers receive a concrete read context and
 a typed output view. Register generic write and replay handlers once;
 registration instantiates them for native and wire contexts. Discard handlers
-receive `NativeTickReadContext`; wire records need no payload destruction. A
-semantic replay handler must support every runtime representation that has no
-exact replay handler.
+receive the declared `const TimeSeriesType&` and `NativeTickReadContext`;
+wire records need no payload destruction. A semantic replay handler must support
+every runtime representation without a selected runtime replay handler.
 
 `<hg/time_series/native_tick_encoding.hpp>` and
 `<hg/time_series/wire_tick_encoding.hpp>` define their encoding policies and
@@ -166,9 +166,11 @@ auto operations = TimeSeriesTickOperations::for_type<MySeries>(
     [](auto& reader, const Out<MySeries>& output) {
         output.set(reader.template read_scalar<i64>());
     },
-    [](auto& reader) {
-        reader.template discard_scalar<i64>();
+    [](const TimeSeriesType&, NativeTickReadContext& reader) {
+        reader.discard_scalar<i64>();
     });
+static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance()
+                     .add<MySeriesType>(std::move(operations)));
 ```
 
 Contexts provide scalar, integer, and byte operations. `read_scalar<T>()`
@@ -265,8 +267,9 @@ without destroying its encoded values. Keep a `TimeSeriesTickReader` alive for
 each buffer that contains owned tick payloads. Its destructor discards unread
 records.
 
-Live dispatch checks an exact runtime registration first and then the semantic
-type registration. Retained dispatch uses the semantic type. Complete
+Live formatting selects the `live` action by runtime type. Retained formatting
+selects `serialized` by semantic type. Both use the
+[shared selection rules](scalar-api.md#optional-operations). Complete
 time-series operation registration before concurrent formatting begins.
 Callback arguments are borrowed for the call duration; do not retain them. A
 provider module must remain loaded while its registered callbacks can run.
@@ -333,7 +336,7 @@ not destroy unread payloads.
 
 Queue message serialization supports `TS`, `TSL`, `TSB`, `TSS`,
 `TSD`, and registered provider time series literals. It rejects references.
-Providers register exact-runtime queue operations and semantic
+Providers register runtime-class queue operations and semantic-class
 discard operations through the [provider queue contract](time-series-providers.md#queue-messages).
 Custom scalar encodings require a projection handler on the
 selected write registration and semantic read and discard handlers. Projection

@@ -781,7 +781,8 @@ struct QueuePayloadBufferHandlers {
     static bool register_operations() {
         static const auto registered = [] {
             auto semantic =
-                ScalarBufferOperations::for_read<QueuePayload>([](util::buffer_reader &reader, auto consume) {
+                ScalarBufferOperations::for_read<QueuePayload>([](const ScalarType &, util::buffer_reader &reader,
+                                                                 auto consume) {
                     if (++read_calls == fail_on_read) {
                         throw std::runtime_error{"injected queue payload read failure"};
                     }
@@ -790,7 +791,7 @@ struct QueuePayloadBufferHandlers {
                     const auto value = QueuePayload{number};
                     consume(Scalar<QueuePayload>::from(value));
                 });
-            if (!semantic.set_discard([](util::buffer_reader &reader) {
+            if (!semantic.set_discard([](const ScalarType &, util::buffer_reader &reader) {
                     (void)reader.read_raw<i64>();
                     reader.skip<std::shared_ptr<int>>();
                 })) {

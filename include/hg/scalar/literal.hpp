@@ -133,7 +133,8 @@ template <typename LiteralType> class ScalarLiteralConstructionContext {
                     [&](auto *) {
                         if constexpr (std::same_as<LiteralType, literal::ScalarLiteral>) {
                             const auto *operations =
-                                hg::ScalarDispatch<hg::ScalarLiteralOperations>::instance().find(runtime_type);
+                                hg::ScalarDispatch<hg::ScalarLiteralOperations>::instance().find(
+                                    runtime_type, &hg::ScalarLiteralOperations::construct);
                             if (operations != nullptr) {
                                 operations->construct(*literal_, runtime_type, destination, memory);
                                 return;

@@ -461,9 +461,10 @@ class LiteralMatcher {
             return true;
         }
 
-        testing::TickLiteralComparisonState *extension_state(const testing::TickLiteralComparison &operations) {
+        testing::TickLiteralComparisonState *extension_state(const testing::TickLiteralComparison &operations,
+                                                            const TimeSeriesType &type) {
             if (!extension_state_) {
-                extension_state_ = operations.create_state();
+                extension_state_ = operations.create_state(type);
             }
             return extension_state_.get();
         }
@@ -602,12 +603,14 @@ class LiteralMatcher {
             },
             [&] {
                 const auto *operations =
-                    TimeSeriesDispatch<testing::TickLiteralComparison>::instance().find(type);
+                    TimeSeriesDispatch<testing::TickLiteralComparison>::instance().find(type, [](const auto &candidate) {
+                        return candidate.create_state || candidate.compare;
+                    });
                 if (operations == nullptr) {
                     return false;
                 }
                 if (operations->create_state) {
-                    auto *state = node.extension_state(*operations);
+                    auto *state = node.extension_state(*operations, type);
                     return state != nullptr && state->compare(reader, type, expected, tick_index);
                 }
                 return operations->compare && operations->compare(reader, type, expected);

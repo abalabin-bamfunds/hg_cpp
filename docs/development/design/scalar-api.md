@@ -140,10 +140,9 @@ structs, and hierarchical scalars use `{key: value, ...}`. Positional tuples
 use `(value, ...)`, including the trailing comma for a one-item tuple. Nested
 values use the same formatting recursively. Sets and dictionaries sort their
 formatted items and entries, so insertion order does not affect their text.
-A scalar extension registers
-`ScalarFormatOperations` with `ScalarDispatch<ScalarFormatOperations>`; an
-exact runtime registration takes precedence over the semantic type
-registration. Complete registration before formatting on concurrent threads.
+A scalar extension registers `ScalarFormatOperations` through the
+[optional operation registry](#optional-operations). Formatting selects the
+`format` action for the value's runtime type.
 
 ## Ownership
 
@@ -804,13 +803,36 @@ caller-owned entry batches.
 
 ## Optional operations
 
-An optional integration stores its handlers in `ScalarDispatch<Handler>`.
-The registry accepts exact `ScalarRuntimeType` and exact `ScalarType`
-registrations. Lookup by runtime type first checks its exact runtime-type
-handler and then its semantic-type handler. Registration does not add fields or
-virtual functions to scalar types, runtime types, or values.
-Resolved handler pointers remain stable for the registry lifetime and can be
-cached while processing values of one runtime type.
+An optional integration stores one operations record in `ScalarDispatch<Operations>`.
+`TimeSeriesDispatch<Operations>` provides the same interface for time series.
+Both use `TypeDispatch` from `<hg/type/dispatch.hpp>`.
+
+Register behavior once during library initialization with
+`dispatch.add<DescriptorClass>(operations)`. The class derives from the
+registry's semantic or runtime type base. Registration matches its exact dynamic
+C++ class and covers every descriptor of that class, including different schemas.
+It does not match derived C++ classes. Keep registration outside individual type
+construction. `add(descriptor, operations)` remains available for exact instances.
+
+`find(runtime_type, selector)` selects the first record that supports the requested
+action, in this order:
+
+1. Exact runtime instance.
+2. Runtime descriptor class.
+3. Exact semantic instance.
+4. Semantic descriptor class.
+
+The selector can be a callback member such as `&Operations::format`, or an
+observation such as `&Operations::has_write`. Records with no selected action
+are skipped. `find(semantic_type, selector)` checks the semantic instance and
+class. `find(runtime_type, declared_type, selector)` uses the supplied semantic
+type for the last two steps; serializers use it when encoding through a declared
+base type. Ordinary runtime lookup uses `runtime_type.type()`.
+
+`find_exact(descriptor)` checks only that instance. Use it when an exact operation
+signature is required, such as a block kernel registration. Resolved record
+pointers remain stable for the registry lifetime. Registration adds no fields
+or virtual functions to semantic types, runtime types, or values.
 
 Use `Scalar::visit()` for structural tuple, list, set, dictionary, compound, and
 hierarchical handling. An operation handles built-in atomic types through typed
@@ -818,8 +840,10 @@ hierarchical handling. An operation handles built-in atomic types through typed
 extension catch-all callback. Pass the operation object to a registered handler
 when the handler must recurse.
 
-Complete registration before concurrent lookup. `ScalarDispatch::add()`
-rejects a duplicate exact registration.
+Complete registration before concurrent lookup. `add()` returns `false` for a
+duplicate instance or descriptor-class registration. A library that owns a shared
+operation registry exports its facade's `instance()` specialization so extensions
+use the same registry.
 
 `ScalarBufferOperations` is the shared optional operation set for scalar values
 stored in buffers. It registers independent native project, write, read, and discard handlers
@@ -828,9 +852,14 @@ can use this registry for any buffer-backed facility; retained tick storage is
 one consumer. Write handlers receive `ScalarBufferWriteContext`, which exposes
 typed emplacement and byte writes without exposing the underlying buffer
 writer. A runtime registration can provide only the actions that depend on
-that representation. A caller can use `find_exact()` to select each action
-independently and fall back to the semantic registration when that action is
-absent.
+that representation. Callers use action selectors to select read, write, and
+discard independently. A bounded reservation selects the write record first
+and requires its projection on that same record.
+
+Read and wire-read handlers receive the declared `const ScalarType&` before
+the reader and consumer. Discard handlers receive that type and the native
+reader. This lets one descriptor-class registration decode or discard values
+from different schemas without capturing an individual descriptor.
 
 Read handlers advance the reader without moving or destroying encoded objects.
 They must support repeated reads through reader forks. Discard handlers destroy
@@ -844,9 +873,8 @@ the same operations record. They receive `WireTickWriteContext` and
 so they can compose typed scalar fields and byte operations. A wire read handler supplies
 a typed scalar view to its consumer and keeps that view alive until the consumer
 returns. Wire codecs contain bytes only and need neither projection nor owned
-payload discard. Exact runtime handlers take precedence over semantic handlers
-for each wire action. Built-in atomic codecs use their concrete implementations
-directly.
+payload discard. Each wire action uses the registry's ordinary selection order.
+Built-in atomic codecs use their concrete implementations directly.
 
 Wire symbols encode the sender's 32-bit symbol identifier. The write context
 collects the referenced symbols for publication with the payload. `UINT32_MAX`

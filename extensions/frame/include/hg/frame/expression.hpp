@@ -2,6 +2,7 @@
 
 #include <hg/frame/column.hpp>
 #include <hg/frame/tsc.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_argument.hpp>
 #include <hg/graph/details/wiring_record.hpp>
 #include <hg/graph/details/graph_signature.hpp>

@@ -287,7 +287,6 @@ epoch = datetime(1970, 1, 1)
 assert datetime.fromtimestamp(0) != epoch
 assert extension.evaluation_time_microseconds(epoch) == 0
 assert extension.evaluation_time_from_microseconds(-1) == epoch - timedelta(microseconds=1)
-assert extension.date_time_conversions_can_be_registered()[1] == epoch
 observed = []
 start = epoch + timedelta(microseconds=1)
 

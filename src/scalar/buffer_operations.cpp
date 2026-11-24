@@ -173,7 +173,7 @@ void write_buffer(Scalar<buffer> value, WireTickWriteContext &writer, allocator 
     }
 }
 
-template <typename Consume> void read_buffer(WireTickReadContext &reader, Consume &&consume) {
+template <typename Consume> void read_buffer(const ScalarType &, WireTickReadContext &reader, Consume &&consume) {
     const auto size = reader.read_integer<std::uint32_t>();
     reader.require_bytes(size, "portable buffer exceeds the remaining payload");
 
@@ -213,33 +213,30 @@ template <typename Consume> void read_wire_enum_value(const EnumScalarType &type
 
 } // namespace
 
-namespace details {
-
-void register_enum_scalar_buffer_operations(const EnumScalarType &type) {
-    auto operations = ScalarBufferOperations{};
-    operations.set_write(&write_enum_value);
-    operations.set_project(&project_enum_value);
-    operations.set_read<ENUM>([&type](auto &reader, auto consume) { read_enum_value(type, reader, consume); });
-    operations.set_discard([size = type.underlying_size()](util::buffer_reader &reader) {
-        discard_enum_value(reader, size);
-    });
-    operations.set_wire_write(&write_wire_enum_value);
-    operations.set_wire_read<ENUM>(
-        [&type](auto &reader, auto consume) { read_wire_enum_value(type, reader, consume); });
-    (void)ScalarDispatch<ScalarBufferOperations>::instance().add(type, std::move(operations));
-}
-
-} // namespace details
-
 template <> ScalarDispatch<ScalarBufferOperations> &ScalarDispatch<ScalarBufferOperations>::instance() noexcept {
     static auto dispatch = util::static_storage<ScalarDispatch<ScalarBufferOperations>>{};
     auto &result = dispatch.get();
     static const auto registered = [&] {
+        auto enum_operations = ScalarBufferOperations{};
+        enum_operations.set_write(&write_enum_value);
+        enum_operations.set_project(&project_enum_value);
+        enum_operations.set_read<ENUM>([](const ScalarType &type, auto &reader, auto consume) {
+            read_enum_value(static_cast<const EnumScalarType &>(type), reader, consume);
+        });
+        enum_operations.set_discard([](const ScalarType &type, util::buffer_reader &reader) {
+            discard_enum_value(reader, static_cast<const EnumScalarType &>(type).underlying_size());
+        });
+        enum_operations.set_wire_write(&write_wire_enum_value);
+        enum_operations.set_wire_read<ENUM>([](const ScalarType &type, auto &reader, auto consume) {
+            read_wire_enum_value(static_cast<const EnumScalarType &>(type), reader, consume);
+        });
+        const auto enum_registered = result.add<EnumScalarType>(std::move(enum_operations));
+
         auto int_operations = ScalarBufferOperations{};
         int_operations.set_wire_write<int>([](Scalar<int> value, WireTickWriteContext &writer, allocator &) {
             writer.write_scalar<int>(value.value());
         });
-        int_operations.set_wire_read<int>([](auto &reader, auto consume) {
+        int_operations.set_wire_read<int>([](const ScalarType &, auto &reader, auto consume) {
             const auto value = reader.template read_scalar<int>();
             consume(Scalar<int>::from(value));
         });
@@ -249,7 +246,7 @@ template <> ScalarDispatch<ScalarBufferOperations> &ScalarDispatch<ScalarBufferO
         float_operations.set_wire_write<float>([](Scalar<float> value, WireTickWriteContext &writer, allocator &) {
             writer.write_scalar<float>(value.value());
         });
-        float_operations.set_wire_read<float>([](auto &reader, auto consume) {
+        float_operations.set_wire_read<float>([](const ScalarType &, auto &reader, auto consume) {
             const auto value = reader.template read_scalar<float>();
             consume(Scalar<float>::from(value));
         });
@@ -257,9 +254,11 @@ template <> ScalarDispatch<ScalarBufferOperations> &ScalarDispatch<ScalarBufferO
 
         auto operations = ScalarBufferOperations{};
         operations.set_wire_write<buffer>(&write_buffer);
-        operations.set_wire_read<buffer>([](auto &reader, auto consume) { read_buffer(reader, consume); });
+        operations.set_wire_read<buffer>([](const ScalarType &type, auto &reader, auto consume) {
+            read_buffer(type, reader, consume);
+        });
         const auto buffer_registered = result.add(cpp_scalar_type<buffer>(), std::move(operations));
-        return int_registered && float_registered && buffer_registered;
+        return enum_registered && int_registered && float_registered && buffer_registered;
     }();
     (void)registered;
     return result;

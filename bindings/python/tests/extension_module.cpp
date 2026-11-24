@@ -2,6 +2,7 @@
 #include <hg/operator.hpp>
 #include <hg/operators.hpp>
 #include <hg/python/input_view.hpp>
+#include <hg/python/callback_scope.hpp>
 #include <hg/python/gil.hpp>
 #include <hg/python/node.hpp>
 #include <hg/python/operator.hpp>
@@ -22,6 +23,8 @@
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/buffer.hpp>
 #include <hg/scalar/declaration.hpp>
+#include <hg/scalar/list/scalar_type.hpp>
+#include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/time_series_type.hpp>
@@ -30,8 +33,10 @@
 #include <hg/type/schema.hpp>
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/type_map.hpp>
+#include <hg/type/type_registry.hpp>
 #include <hg/service.hpp>
 #include <hg/util/scope_exit.hpp>
+#include <hg/util/static_storage.hpp>
 
 #include "../src/type_descriptor.hpp"
 
@@ -57,6 +62,209 @@ enum class NativeDirection : std::int16_t { UP = -3, DOWN = 8 };
 template <> struct hg::enum_traits<NativeDirection> : hg::enum_members<NativeDirection::UP, NativeDirection::DOWN> {};
 
 namespace {
+
+enum class TestScalarFamilyRepresentation { integer, floating };
+
+class TestScalarFamilyType;
+const hg::ScalarRuntimeType &test_scalar_family_runtime(const hg::ScalarType &type);
+const TestScalarFamilyType &test_scalar_family_integer_type();
+const TestScalarFamilyType &test_scalar_family_floating_type();
+const TestScalarFamilyType &test_scalar_family_unresolved_type();
+const hg::ScalarRuntimeType &test_scalar_family_boxed_integer_runtime();
+
+class TestScalarFamilyType final : public hg::ScalarType {
+  public:
+    VISITOR_SUPPORT()
+
+    explicit TestScalarFamilyType(TestScalarFamilyRepresentation representation, bool resolved = true)
+        : representation_{representation}, resolved_{resolved} {
+        set_default_runtime_type_factory(&test_scalar_family_runtime);
+    }
+
+    bool is_resolved() const noexcept override { return resolved_; }
+    const hg::Type &resolve(const hg::TypeMap &) const override {
+        if (resolved_) {
+            return *this;
+        }
+        if (representation_ == TestScalarFamilyRepresentation::integer) {
+            return test_scalar_family_integer_type();
+        }
+        return test_scalar_family_floating_type();
+    }
+    void append_name(std::string &result) const override {
+        if (!resolved_) {
+            result += "test_family_integer_generic";
+            return;
+        }
+        result += representation_ == TestScalarFamilyRepresentation::integer ? "test_family_integer"
+                                                                             : "test_family_floating";
+    }
+    bool supports_equality() const noexcept override { return true; }
+    bool supports_hash() const noexcept override { return true; }
+    TestScalarFamilyRepresentation representation() const noexcept { return representation_; }
+
+  private:
+    TestScalarFamilyRepresentation representation_;
+    bool resolved_;
+};
+
+template <typename Storage, typename Value = Storage>
+class TestScalarFamilyRuntime final : public hg::ScalarRuntimeType {
+  public:
+    explicit TestScalarFamilyRuntime(const TestScalarFamilyType &type)
+        : ScalarRuntimeType{type, sizeof(Storage), alignof(Storage), false, false, true} {}
+
+    bool accepts_input(const hg::ScalarRuntimeType &source) const noexcept override {
+        return &source.type() == &type();
+    }
+    void construct_initial_value(void *destination) const noexcept override {
+        std::construct_at(static_cast<Storage *>(destination));
+    }
+    void construct_from_value(void *destination, const void *source, hg::allocator &) const override {
+        construct_value(static_cast<Storage *>(destination), *static_cast<const Value *>(source));
+    }
+    void copy_construct(void *destination, const void *source, hg::allocator &) const override {
+        std::construct_at(static_cast<Storage *>(destination), *static_cast<const Storage *>(source));
+    }
+    std::size_t hash(const void *value) const override {
+        return std::hash<Value>{}(read_value(*static_cast<const Storage *>(value)));
+    }
+    void destroy(void *value, hg::allocator &) const noexcept override {
+        std::destroy_at(static_cast<Storage *>(value));
+    }
+
+  private:
+    void read_value(hg::ScalarDataMode mode, std::uintptr_t data, void *destination) const override {
+        (void)mode;
+        std::construct_at(static_cast<Value *>(destination),
+                          read_value(*reinterpret_cast<const Storage *>(data)));
+    }
+    void do_construct_from_input(void *destination, const hg::details::ScalarData &source,
+                                 hg::allocator &) const override {
+        construct_value(static_cast<Storage *>(destination), hg::details::scalar_data_value<Value>(source));
+    }
+    void do_assign_from_input(void *destination, const hg::details::ScalarData &source) const override {
+        assign_value(*static_cast<Storage *>(destination), hg::details::scalar_data_value<Value>(source));
+    }
+    bool equals_same_type(const void *value, const hg::details::ScalarData &other) const override {
+        return &other.type() == &type() &&
+               read_value(*static_cast<const Storage *>(value)) == hg::details::scalar_data_value<Value>(other);
+    }
+
+    static Value read_value(const Storage &storage) {
+        if constexpr (std::same_as<Storage, Value>) {
+            return storage;
+        } else {
+            return static_cast<Value>(storage[0]);
+        }
+    }
+    static void construct_value(Storage *destination, Value value) {
+        if constexpr (std::same_as<Storage, Value>) {
+            std::construct_at(destination, value);
+        } else {
+            std::construct_at(destination, Storage{static_cast<typename Storage::value_type>(value), {}});
+        }
+    }
+    static void assign_value(Storage &destination, Value value) {
+        if constexpr (std::same_as<Storage, Value>) {
+            destination = value;
+        } else {
+            destination[0] = static_cast<typename Storage::value_type>(value);
+            destination[1] = {};
+        }
+    }
+};
+
+const hg::ScalarRuntimeType &test_scalar_family_runtime(const hg::ScalarType &type) {
+    const auto &family_type = static_cast<const TestScalarFamilyType &>(type);
+    if (family_type.representation() == TestScalarFamilyRepresentation::integer) {
+        static const auto runtime = TestScalarFamilyRuntime<std::int64_t>{family_type};
+        return runtime;
+    }
+    static const auto runtime = TestScalarFamilyRuntime<double>{family_type};
+    return runtime;
+}
+
+const TestScalarFamilyType &test_scalar_family_integer_type() {
+    static const auto type = hg::util::static_storage<TestScalarFamilyType>{TestScalarFamilyRepresentation::integer};
+    [[maybe_unused]] static const auto &registration = hg::TypeRegistry::register_static(type.get());
+    return type.get();
+}
+
+const TestScalarFamilyType &test_scalar_family_floating_type() {
+    static const auto type = hg::util::static_storage<TestScalarFamilyType>{TestScalarFamilyRepresentation::floating};
+    [[maybe_unused]] static const auto &registration = hg::TypeRegistry::register_static(type.get());
+    return type.get();
+}
+
+const TestScalarFamilyType &test_scalar_family_unresolved_type() {
+    static const auto type = hg::util::static_storage<TestScalarFamilyType>{TestScalarFamilyRepresentation::integer,
+                                                                            false};
+    [[maybe_unused]] static const auto &registration = hg::TypeRegistry::register_static(type.get());
+    return type.get();
+}
+
+const hg::ScalarRuntimeType &test_scalar_family_boxed_integer_runtime() {
+    using Storage = std::array<std::int64_t, 2>;
+    static const auto runtime = TestScalarFamilyRuntime<Storage, std::int64_t>{test_scalar_family_integer_type()};
+    return runtime;
+}
+
+template <typename Value>
+hg::ScalarValue<> make_test_scalar_family_value(const hg::ScalarRuntimeType &runtime_type, Value value) {
+    const auto construction = hg::ScalarConstruction{
+        &value,
+        +[](void *context, const hg::ScalarRuntimeType &runtime_type, void *destination, hg::allocator &memory) {
+            runtime_type.construct_from_value(destination, context, memory);
+        }};
+    return hg::ScalarValue<>::from_construction(runtime_type, construction);
+}
+
+template <typename Value> hg::ScalarValue<> make_test_scalar_family_value(const hg::ScalarType &type, Value value) {
+    return make_test_scalar_family_value(hg::resolve_default_scalar_runtime_type(type), value);
+}
+
+hg::ScalarValue<> test_scalar_family_from_python(const hg::ScalarType &expected, nanobind::handle value,
+                                                 hg::allocator &, const hg::python::PythonScalarConversions &) {
+    const auto &family_type = static_cast<const TestScalarFamilyType &>(expected.is_resolved() ? expected
+                                                                                             : expected.resolve({}));
+    if (family_type.representation() == TestScalarFamilyRepresentation::integer) {
+        const auto converted = PyLong_AsLongLong(value.ptr());
+        if (converted == -1 && PyErr_Occurred() != nullptr) {
+            nanobind::raise_python_error();
+        }
+        const auto &runtime_type = converted == 8 ? test_scalar_family_boxed_integer_runtime()
+                                                  : hg::resolve_default_scalar_runtime_type(family_type);
+        return make_test_scalar_family_value(runtime_type, static_cast<std::int64_t>(converted));
+    }
+
+    const auto converted = PyFloat_AsDouble(value.ptr());
+    if (converted == -1.0 && PyErr_Occurred() != nullptr) {
+        nanobind::raise_python_error();
+    }
+    return make_test_scalar_family_value(family_type, converted);
+}
+
+nanobind::object test_scalar_family_to_python(hg::Scalar<> value,
+                                              const hg::python::PythonScalarConversions &) {
+    const auto &family_type = static_cast<const TestScalarFamilyType &>(value.type());
+    const auto value_data = hg::details::scalar_data(value);
+    if (family_type.representation() == TestScalarFamilyRepresentation::integer) {
+        const auto number = hg::details::scalar_data_value<std::int64_t>(value_data);
+        return nanobind::make_tuple("integer", value.runtime_type().size(), number);
+    }
+    const auto number = hg::details::scalar_data_value<double>(value_data);
+    return nanobind::make_tuple("floating", value.runtime_type().size(), number);
+}
+
+nanobind::object test_scalar_family_to_python_view(
+    hg::Scalar<> value, const hg::python::PythonScalarConversions &conversions,
+    const std::shared_ptr<hg::python::CallbackLifetime> &lifetime, std::uint64_t generation) {
+    if (!lifetime->active(generation)) {
+        throw std::logic_error{"the scalar family view callback requires an active callback lifetime"};
+    }
+    return nanobind::make_tuple("view", test_scalar_family_to_python(value, conversions), true);
+}
 
 struct ConflictingNativeSchemaIdentity {};
 
@@ -408,20 +616,6 @@ hg::Operator &optional_choice_operator() {
     return operation;
 }
 
-nanobind::object runtime_double_to_python(hg::Scalar<>, const hg::python::PythonScalarConversions &) {
-    return nanobind::str{"runtime double conversion"};
-}
-
-nanobind::object runtime_double_to_python_view(hg::Scalar<>, const hg::python::PythonScalarConversions &,
-                                               const std::shared_ptr<hg::python::CallbackLifetime> &,
-                                               std::uint64_t) {
-    return nanobind::str{"runtime double view conversion"};
-}
-
-nanobind::object extension_scalar_to_python(hg::Scalar<>, const hg::python::PythonScalarConversions &) {
-    return nanobind::str{"extension scalar conversion"};
-}
-
 template <typename T> bool python_collection_reuses_storage(nanobind::handle input) {
     auto memory = hg::allocator{};
     auto &conversions = hg::python::scalar_conversions();
@@ -580,10 +774,6 @@ NB_MODULE(_hg_test_extension, module) {
     module.def("register_double_type", [](nanobind::handle python_type) {
         return hg::python::scalar_conversions().add_python_type(python_type, hg::double_type());
     });
-    module.def("register_runtime_double_result_conversion", [] {
-        return hg::python::scalar_conversions().add(hg::cpp_scalar_runtime_type<double>(),
-                                                    &extension_scalar_to_python);
-    });
     module.def("can_convert_python_type", [](nanobind::handle python_type) {
         auto &conversions = hg::python::scalar_conversions();
         return conversions.can_from_python(conversions.type_from_python(python_type));
@@ -670,35 +860,119 @@ NB_MODULE(_hg_test_extension, module) {
         }
         return fields;
     });
-    module.def("runtime_conversion_overrides_type_conversion", [] {
+    module.def("scalar_family_conversions", [] {
         auto conversions = hg::python::PythonScalarConversions{};
-        const auto added = conversions.add(hg::cpp_scalar_runtime_type<double>(), &runtime_double_to_python);
-        const auto view_added =
-            conversions.add(hg::cpp_scalar_runtime_type<double>(), &runtime_double_to_python_view);
-        const auto value = 42.0;
-        const auto typed_scalar = hg::Scalar<double>::from(value);
-        const auto scalar = hg::Scalar<>::from(typed_scalar);
-        const auto lifetime = std::make_shared<hg::python::CallbackLifetime>();
-        const auto callback = hg::python::CallbackScope{*lifetime};
-        return nanobind::make_tuple(added, conversions.to_python(scalar), view_added,
-                                    conversions.to_python_view(scalar, lifetime, callback.generation()));
-    });
-    module.def("date_time_conversions_can_be_registered", [] {
-        auto conversions = hg::python::PythonScalarConversions{};
-        const auto date_time_added = conversions.add(hg::evaluation_time_type(), &extension_scalar_to_python);
-        const auto timedelta_added = conversions.add(hg::timedelta_type(), &extension_scalar_to_python);
+        const auto &integer_type = test_scalar_family_integer_type();
+        const auto &floating_type = test_scalar_family_floating_type();
+        const auto operations = hg::python::PythonScalarOperations{
+            .from_python = &test_scalar_family_from_python,
+            .to_python = &test_scalar_family_to_python,
+            .to_python_view = &test_scalar_family_to_python_view,
+        };
+        const auto registered = conversions.add<TestScalarFamilyType>(operations);
+        const auto duplicate_registered = conversions.add<TestScalarFamilyType>(operations);
+        const auto from_python_handler_matches_class =
+            conversions.from_python_handler(integer_type) == &test_scalar_family_from_python;
+        const auto family_can_convert_integer = conversions.can_from_python(integer_type);
+        const auto family_can_convert_floating = conversions.can_from_python(floating_type);
 
-        const auto date_time = hg::date_time_t{};
-        const auto timedelta = hg::timedelta_t{};
-        const auto typed_date_time = hg::Scalar<hg::date_time_t>::from(date_time);
-        const auto typed_timedelta = hg::Scalar<hg::timedelta_t>::from(timedelta);
-        const auto date_time_scalar = hg::Scalar<>::from(typed_date_time);
-        const auto timedelta_scalar = hg::Scalar<>::from(typed_timedelta);
-        const auto lifetime = std::make_shared<hg::python::CallbackLifetime>();
-        const auto callback = hg::python::CallbackScope{*lifetime};
-        return nanobind::make_tuple(date_time_added, conversions.to_python(date_time_scalar), timedelta_added,
-                                    conversions.to_python(timedelta_scalar),
-                                    conversions.to_python_view(date_time_scalar, lifetime, callback.generation()));
+        auto memory = hg::allocator{};
+        auto owned_integer = std::optional<hg::ScalarValue<>>{};
+        {
+            const auto source = nanobind::int_{7};
+            auto value = conversions.from_python(integer_type, source, memory);
+            owned_integer.emplace(value.view());
+        }
+        auto boxed_integer_source = nanobind::int_{8};
+        auto boxed_integer = conversions.from_python(integer_type, boxed_integer_source, memory);
+        auto floating_source = nanobind::float_{2.5};
+        auto floating_value = conversions.from_python(floating_type, floating_source, memory);
+        const auto integer_python = conversions.to_python(owned_integer->view());
+        const auto boxed_integer_python = conversions.to_python(boxed_integer.view());
+        const auto floating_python = conversions.to_python(floating_value.view());
+        const auto expected_types_preserved = &owned_integer->type() == &integer_type &&
+                                              &boxed_integer.type() == &integer_type &&
+                                              &floating_value.type() == &floating_type;
+        const auto runtime_sizes_differ = owned_integer->runtime_type().size() != boxed_integer.runtime_type().size();
+        const auto &unresolved_type = test_scalar_family_unresolved_type();
+        auto unresolved_source = nanobind::int_{5};
+        auto unresolved_value = conversions.from_python(unresolved_type, unresolved_source, memory);
+        const auto unresolved_expected_reached_family = &unresolved_value.type() == &integer_type &&
+                                                        &unresolved_value.type() != &unresolved_type;
+        const auto unresolved_handler = conversions.from_python_handler(unresolved_type);
+        if (unresolved_handler == nullptr) {
+            throw std::logic_error{"a registered descriptor class has no cached Python-to-scalar handler"};
+        }
+        auto cached_unresolved_value =
+            unresolved_handler(unresolved_type, unresolved_source, memory, conversions);
+        const auto cached_unresolved_expected_reached_family = &cached_unresolved_value.type() == &integer_type;
+
+        auto lifetime = std::make_shared<hg::python::CallbackLifetime>();
+        auto borrowed_view = nanobind::object{};
+        auto generation = std::uint64_t{};
+        {
+            const auto callback = hg::python::CallbackScope{*lifetime};
+            generation = callback.generation();
+            borrowed_view = conversions.to_python_view(floating_value.view(), lifetime, generation);
+        }
+
+        const auto &nested_type = hg::list_scalar_type(floating_type);
+        const auto nested_source = nanobind::make_tuple(3.5, 4.5);
+        auto nested = conversions.from_python(nested_type, nested_source, memory);
+        const auto nested_python = conversions.to_python(nested.view());
+
+        const auto tuple_item_types = std::array<const hg::ScalarType *, 2>{&floating_type, &hg::int64_type()};
+        const auto &tuple_type = hg::tuple_scalar_type(tuple_item_types);
+        const auto tuple_source = nanobind::make_tuple(6.5, 7);
+        auto tuple = conversions.from_python(tuple_type, tuple_source, memory);
+        const auto tuple_python = conversions.to_python(tuple.view());
+
+        const auto &dictionary_type = hg::dict_scalar_type(integer_type, hg::double_type());
+        auto dictionary_source = nanobind::dict{};
+        dictionary_source[nanobind::int_{8}] = nanobind::float_{2.75};
+        auto dictionary_value = conversions.from_python(dictionary_type, dictionary_source, memory);
+        auto dictionary_lifetime = std::make_shared<hg::python::CallbackLifetime>();
+        auto dictionary_value_from_view = nanobind::object{};
+        {
+            const auto callback = hg::python::CallbackScope{*dictionary_lifetime};
+            auto dictionary_view = conversions.to_python_view(dictionary_value.view(), dictionary_lifetime,
+                                                               callback.generation());
+            auto key = nanobind::int_{8};
+            dictionary_value_from_view = nanobind::steal<nanobind::object>(PyObject_GetItem(dictionary_view.ptr(),
+                                                                                             key.ptr()));
+            if (!dictionary_value_from_view) {
+                nanobind::raise_python_error();
+            }
+        }
+
+        auto copy_conversions = hg::python::PythonScalarConversions{};
+        const auto copy_operations = hg::python::PythonScalarOperations{
+            .to_python = &test_scalar_family_to_python,
+        };
+        const auto copy_family_added = copy_conversions.add<TestScalarFamilyType>(copy_operations);
+        const auto view_without_callback = copy_conversions.to_python_view(floating_value.view(), lifetime, generation);
+
+        auto result = nanobind::dict{};
+        result["registered"] = registered;
+        result["duplicate_rejected"] = !duplicate_registered;
+        result["from_python_handler_matches_class"] = from_python_handler_matches_class;
+        result["family_can_convert_integer"] = family_can_convert_integer;
+        result["family_can_convert_floating"] = family_can_convert_floating;
+        result["expected_types_preserved"] = expected_types_preserved;
+        result["runtime_sizes_differ"] = runtime_sizes_differ;
+        result["integer_python"] = integer_python;
+        result["boxed_integer_python"] = boxed_integer_python;
+        result["floating_python"] = floating_python;
+        result["unresolved_expected_reached_family"] = unresolved_expected_reached_family;
+        result["cached_unresolved_expected_reached_family"] = cached_unresolved_expected_reached_family;
+        result["borrowed_view"] = borrowed_view;
+        result["borrowed_lifetime_active_after"] = lifetime->active(generation);
+        result["copy_family_added"] = copy_family_added;
+        result["view_without_callback"] = view_without_callback;
+        result["nested_python"] = nested_python;
+        result["tuple_python"] = tuple_python;
+        result["dictionary_view_key_lookup"] = dictionary_value_from_view;
+        return result;
     });
     module.def("evaluation_time_microseconds", [](hg::EvaluationTime value) {
         return value.time_since_epoch().count();

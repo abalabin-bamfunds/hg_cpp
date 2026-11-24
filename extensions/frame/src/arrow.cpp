@@ -86,11 +86,16 @@ class RuntimeSchemaFrameScalarRuntime final : public FrameScalarRuntimeType {
     }
 };
 
-} // namespace
+const auto registered_literal_operations = []<typename... T>() {
+    (static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance()
+                          .add<ArrowScalarRuntime<Column<T>, ArrowColumnReadSource<T>, ColumnView<T>>>(
+                              ScalarLiteralOperations{&construct_arrow_column_literal})), ...);
+    static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance().add<RuntimeSchemaFrameScalarRuntime>(
+        ScalarLiteralOperations{&construct_arrow_frame_literal}));
+    return true;
+}.operator()<bool, i64, double, string, symbol>();
 
-void register_arrow_column_literal_runtime(const ScalarRuntimeType &runtime) {
-    hg::frame::details::register_literal_runtime(runtime, ScalarLiteralOperations{&construct_arrow_column_literal});
-}
+} // namespace
 
 const ScalarRuntimeType &canonical_scalar_runtime(const ScalarType &type, const std::type_info &identity,
                                                   scalar_runtime_factory factory) {
@@ -110,11 +115,7 @@ const ScalarRuntimeType &runtime_schema_frame_scalar_runtime(const FrameType &ty
 
     return RuntimeTypeRegistry::instance()
         .get_or_create<ScalarRuntimeType, const FrameType *, std::hash<const FrameType *>>(
-            std::addressof(type), [&] { return std::make_unique<RuntimeSchemaFrameScalarRuntime>(type); },
-            [](ScalarRuntimeType &runtime) {
-                hg::frame::details::register_literal_runtime(
-                    runtime, ScalarLiteralOperations{&construct_arrow_frame_literal});
-            });
+            std::addressof(type), [&] { return std::make_unique<RuntimeSchemaFrameScalarRuntime>(type); });
 }
 
 } // namespace hg::frame::arrow_details

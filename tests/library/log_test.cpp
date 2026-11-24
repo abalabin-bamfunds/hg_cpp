@@ -109,7 +109,7 @@ std::atomic_size_t &discarded_extension_values() {
     return discarded;
 }
 
-void discard_extension_scalar(util::buffer_reader &reader) {
+void discard_extension_scalar(const ScalarType &, util::buffer_reader &reader) {
     reader.skip<ScalarValue<>>();
     discarded_extension_values().fetch_add(1, std::memory_order_relaxed);
 }

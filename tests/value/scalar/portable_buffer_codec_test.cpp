@@ -43,6 +43,7 @@ enum class PortableByteEnum : std::int8_t { LOW = -128 };
 enum class PortableShortEnum : std::uint16_t { HIGH = 0xffff };
 enum class PortableWordEnum : std::int32_t { LOW = -1000000 };
 enum class PortableWideEnum : std::uint64_t { HIGH = UINT64_MAX };
+enum class PartialNativeEnum : std::uint32_t { VALUE = 73 };
 
 template <> struct hg::enum_traits<PortableBoolEnum>
     : hg::enum_members<PortableBoolEnum::OFF, PortableBoolEnum::ON> {};
@@ -50,6 +51,7 @@ template <> struct hg::enum_traits<PortableByteEnum> : hg::enum_members<Portable
 template <> struct hg::enum_traits<PortableShortEnum> : hg::enum_members<PortableShortEnum::HIGH> {};
 template <> struct hg::enum_traits<PortableWordEnum> : hg::enum_members<PortableWordEnum::LOW> {};
 template <> struct hg::enum_traits<PortableWideEnum> : hg::enum_members<PortableWideEnum::HIGH> {};
+template <> struct hg::enum_traits<PartialNativeEnum> : hg::enum_members<PartialNativeEnum::VALUE> {};
 
 namespace portable_buffer_schemas {
 
@@ -106,6 +108,7 @@ struct ProviderCounts {
     int semantic_reads{};
     int native_writes{};
     int native_reads{};
+    int native_discards{};
     int provider_view_writes{};
 };
 
@@ -135,7 +138,7 @@ bool register_provider_operations() {
             writer.write_integer(std::uint8_t{0xa1});
             writer.write_integer(value.value().number);
         });
-        runtime.set_wire_read<RuntimeScalar>([](auto &reader, auto consume) {
+        runtime.set_wire_read<RuntimeScalar>([](const ScalarType &, auto &reader, auto consume) {
             read_provider<RuntimeScalar, RuntimeValue>(reader, 0xa1, consume, provider_counts().runtime_reads);
         });
         runtime.set_write<RuntimeScalar>([](Scalar<RuntimeScalar> value, auto &writer, allocator &) {
@@ -143,7 +146,8 @@ bool register_provider_operations() {
             writer.write(std::uint8_t{0xc1});
             writer.write(value.value().number);
         });
-        runtime.set_read<RuntimeScalar>([](auto &reader, auto consume) {
+        runtime.set_read<RuntimeScalar>([](const ScalarType &type, auto &reader, auto consume) {
+            CHECK(&type == &cpp_scalar_type<RuntimeScalar>());
             ++provider_counts().native_reads;
             if (reader.template read<std::uint8_t>() != 0xc1) {
                 throw std::invalid_argument{"native provider marker does not match"};
@@ -158,8 +162,15 @@ bool register_provider_operations() {
             writer.write_integer(std::uint8_t{0xa2});
             writer.write_integer(value.value().number);
         });
-        semantic.set_wire_read<RuntimeScalar>([](auto &reader, auto consume) {
+        semantic.set_wire_read<RuntimeScalar>([](const ScalarType &, auto &reader, auto consume) {
             read_provider<RuntimeScalar, RuntimeValue>(reader, 0xa2, consume, provider_counts().semantic_reads);
+        });
+
+        semantic.set_discard([](const ScalarType &type, util::buffer_reader &reader) {
+            CHECK(&type == &cpp_scalar_type<RuntimeScalar>());
+            ++provider_counts().native_discards;
+            reader.skip<std::uint8_t>();
+            reader.skip<std::uint32_t>();
         });
 
         auto semantic_scalar = ScalarBufferOperations{};
@@ -168,7 +179,7 @@ bool register_provider_operations() {
             writer.write_integer(std::uint8_t{0xb1});
             writer.write_integer(value.value().number);
         });
-        semantic_scalar.set_wire_read<SemanticScalar>([](auto &reader, auto consume) {
+        semantic_scalar.set_wire_read<SemanticScalar>([](const ScalarType &, auto &reader, auto consume) {
             read_provider<SemanticScalar, SemanticValue>(reader, 0xb1, consume, provider_counts().semantic_reads);
         });
 
@@ -187,7 +198,8 @@ bool register_provider_operations() {
                 writer.write_scalar<symbol>(value.value().name);
                 writer.write_integer(value.value().number);
             });
-        symbol_provider.set_wire_read<SymbolProviderScalar>([](WireTickReadContext &reader, auto consume) {
+        symbol_provider.set_wire_read<SymbolProviderScalar>([](const ScalarType &, WireTickReadContext &reader,
+                                                               auto consume) {
             if (reader.read_integer<std::uint8_t>() != 0xe1) {
                 throw std::invalid_argument{"portable symbol provider marker does not match"};
             }
@@ -199,7 +211,7 @@ bool register_provider_operations() {
 
         return dispatch.add(cpp_scalar_type<RuntimeScalar>(), std::move(semantic)) &&
                dispatch.add(cpp_scalar_type<SemanticScalar>(), std::move(semantic_scalar)) &&
-               dispatch.add(cpp_scalar_runtime_type<RuntimeScalar>(), std::move(runtime)) &&
+               dispatch.add<details::CppScalarRuntimeType<RuntimeScalar>>(std::move(runtime)) &&
                dispatch.add(test_scalar_provider::immutable_snapshot_runtime_type(), std::move(provider_runtime)) &&
                dispatch.add(cpp_scalar_type<SymbolProviderScalar>(), std::move(symbol_provider));
     }();
@@ -803,7 +815,7 @@ TEST_CASE("wire scalar payloads cannot cross list entries",
     CHECK_THROWS_AS(replay.apply_erased(TS<i64>::type(), output), std::out_of_range);
 }
 
-TEST_CASE("portable scalar codecs use exact-runtime handlers before semantic handlers",
+TEST_CASE("portable scalar codecs use runtime-class handlers before semantic handlers",
           "[feature:scalar-storage][scalar:generic][declaration:runtime]") {
     REQUIRE(register_provider_operations());
     provider_counts() = {};
@@ -896,6 +908,209 @@ TEST_CASE("native raw extension values use registered native handlers",
     CHECK(reader.readable().empty());
     CHECK(provider_counts().native_writes == 1);
     CHECK(provider_counts().native_reads == 1);
+}
+
+TEST_CASE("consuming native scalar reads select semantic discard after a runtime-class read",
+          "[feature:scalar-storage][scalar:generic][declaration:runtime]") {
+    REQUIRE(register_provider_operations());
+    provider_counts() = {};
+
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    auto buffer_context = ScalarBufferWriteContext{writer};
+    auto memory = allocator{};
+    auto write_context = NativeTickWriteContext{buffer_context, memory};
+    write_context.write_scalar<RuntimeScalar>(RuntimeValue{91});
+    writer.commit();
+
+    auto reader = util::buffer_reader{encoded};
+    auto read_context = NativeTickReadContext{reader, true};
+    read_context.visit_scalar<RuntimeScalar>([](Scalar<RuntimeScalar> value, auto *) {
+        CHECK(value.value().number == 91);
+    });
+
+    CHECK(reader.readable().empty());
+    CHECK(provider_counts().native_reads == 1);
+    CHECK(provider_counts().native_discards == 1);
+}
+
+TEST_CASE("native enum reads select class discard after an exact read-only record",
+          "[feature:scalar-storage][scalar:enum][declaration:runtime]") {
+    static const auto registered = [] {
+        auto operations = ScalarBufferOperations::for_read<PartialNativeEnum>(
+            [](const ScalarType &type, util::buffer_reader &reader, auto consume) {
+                CHECK(&type == &cpp_scalar_type<PartialNativeEnum>());
+                const auto value = static_cast<PartialNativeEnum>(reader.read<std::uint32_t>());
+                consume(Scalar<PartialNativeEnum>::from(value));
+            });
+        return ScalarDispatch<ScalarBufferOperations>::instance().add(
+            cpp_scalar_type<PartialNativeEnum>(), std::move(operations));
+    }();
+    REQUIRE(registered);
+
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    auto buffer_context = ScalarBufferWriteContext{writer};
+    auto memory = allocator{};
+    auto write_context = NativeTickWriteContext{buffer_context, memory};
+    write_context.write_scalar<PartialNativeEnum>(PartialNativeEnum::VALUE);
+    writer.commit();
+
+    auto reader = util::buffer_reader{encoded};
+    SECTION("typed read") {
+        auto read_context = NativeTickReadContext{reader, true};
+        read_context.visit_scalar<PartialNativeEnum>([](Scalar<PartialNativeEnum> value, auto *) {
+            CHECK(value.value() == PartialNativeEnum::VALUE);
+        });
+    }
+    SECTION("erased read") {
+        CHECK(details::TimeSeriesTickScalarRead::visit(
+            reader, cpp_scalar_type<PartialNativeEnum>(), [](Scalar<> value) {
+                CHECK(scalar_cast<PartialNativeEnum>(value).value() == PartialNativeEnum::VALUE);
+            }, true));
+    }
+    CHECK(reader.readable().empty());
+}
+
+TEST_CASE("scalar encoding preserves the declared type after partial runtime registrations",
+          "[feature:scalar-storage][scalar:generic][declaration:runtime]") {
+    class EncodingType final : public ScalarType {
+      public:
+        explicit EncodingType(const EncodingType *base = nullptr) : base_{base} {}
+        bool is_resolved() const noexcept override { return true; }
+        const Type &resolve(const TypeMap &) const override { return *this; }
+        bool do_match(const Type &supplied, TypeMap &) const override {
+            const auto *actual = dynamic_cast<const EncodingType *>(&supplied);
+            return actual != nullptr && (actual == this || actual->base_ == this);
+        }
+
+      private:
+        const EncodingType *base_;
+    };
+    using Runtime = details::CppScalarRuntimeTypeBase<SemanticScalar, ScalarRuntimeType>;
+    static const auto &declared = TypeRegistry::instance().register_owned(std::make_unique<EncodingType>());
+    static const auto &actual = TypeRegistry::instance().register_owned(std::make_unique<EncodingType>(&declared));
+    static const auto runtime = Runtime{actual};
+    static const auto registered = [] {
+        auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
+        auto partial = ScalarBufferOperations{};
+        partial.set_project([](Scalar<>, ScalarBufferProjectionContext &) {});
+        auto declared_operations = ScalarBufferOperations{};
+        declared_operations.set_write([](Scalar<>, ScalarBufferWriteContext &writer, allocator &) {
+            writer.write(std::uint8_t{0xb1});
+        });
+        declared_operations.set_wire_write([](Scalar<>, WireTickWriteContext &writer, allocator &) {
+            writer.write_integer(std::uint8_t{0xb2});
+        });
+        auto actual_operations = ScalarBufferOperations{};
+        actual_operations.set_write([](Scalar<>, ScalarBufferWriteContext &writer, allocator &) {
+            writer.write(std::uint8_t{0xa1});
+        });
+        actual_operations.set_wire_write([](Scalar<>, WireTickWriteContext &writer, allocator &) {
+            writer.write_integer(std::uint8_t{0xa2});
+        });
+        return dispatch.add(runtime, ScalarBufferOperations{}) && dispatch.add<Runtime>(std::move(partial)) &&
+               dispatch.add(declared, std::move(declared_operations)) &&
+               dispatch.add(actual, std::move(actual_operations));
+    }();
+    REQUIRE(registered);
+    REQUIRE(declared.accepts(actual));
+    CHECK_FALSE(actual.accepts(declared));
+
+    const auto storage = SemanticValue{73};
+    const auto value = Scalar<>::from(runtime, &storage);
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    auto buffer_context = ScalarBufferWriteContext{writer};
+    auto memory = allocator{};
+    SECTION("native") {
+        auto context = NativeTickWriteContext{buffer_context, memory};
+        context.write_scalar(value, declared);
+        writer.commit();
+        CHECK(read_bytes(encoded) == std::vector{std::byte{0xb1}});
+    }
+    SECTION("wire") {
+        auto symbols = util::hash_set<symbol, details::SymbolIdHash>{};
+        auto release_symbols = util::scope_exit{[&]() noexcept { symbols.release(memory.memory_resource()); }};
+        auto context = WireTickWriteContext{buffer_context, memory, symbols};
+        context.write_scalar(value, declared);
+        writer.commit();
+        CHECK(read_bytes(encoded) == std::vector{std::byte{0xb2}});
+    }
+}
+
+TEST_CASE("native scalar discard rejects a custom encoding without cleanup before advancing",
+          "[feature:scalar-storage][scalar:generic][declaration:runtime]") {
+    struct ReadValue { i64 number; };
+    struct WriteValue { i64 number; };
+    using ReadScalar = Opaque<ReadValue>;
+    using WriteScalar = Opaque<WriteValue>;
+    static const auto registered = [] {
+        auto read = ScalarBufferOperations::for_read<ReadScalar>(
+            [](const ScalarType &, util::buffer_reader &reader, auto consume) {
+                const auto value = ReadValue{reader.read_raw<i64>()};
+                consume(Scalar<ReadScalar>::from(value));
+            });
+        auto write = ScalarBufferOperations{};
+        write.set_write<WriteScalar>([](Scalar<WriteScalar> value, ScalarBufferWriteContext &writer, allocator &) {
+            const auto number = value.value().number;
+            writer.write_bytes(std::as_bytes(std::span{&number, std::size_t{1}}));
+        });
+        auto &dispatch = ScalarDispatch<ScalarBufferOperations>::instance();
+        return dispatch.add(cpp_scalar_type<ReadScalar>(), std::move(read)) &&
+               dispatch.add(cpp_scalar_type<WriteScalar>(), std::move(write));
+    }();
+    REQUIRE(registered);
+
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    const auto number = i64{73};
+    writer.write_bytes(std::as_bytes(std::span{&number, std::size_t{1}}));
+    writer.commit();
+    auto reader = util::buffer_reader{encoded};
+
+    SECTION("typed read-only encoding") {
+        auto context = NativeTickReadContext{reader, true};
+        CHECK_THROWS_AS(context.discard_scalar<ReadScalar>(), std::invalid_argument);
+    }
+    SECTION("typed write-only encoding") {
+        auto context = NativeTickReadContext{reader, true};
+        CHECK_THROWS_AS(context.discard_scalar<WriteScalar>(), std::invalid_argument);
+    }
+    SECTION("erased read-only encoding") {
+        auto discard = details::TimeSeriesTickDiscard{reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+        CHECK_THROWS_AS(discard.discard_scalar(cpp_scalar_type<ReadScalar>()), std::invalid_argument);
+    }
+    SECTION("erased write-only encoding") {
+        auto discard = details::TimeSeriesTickDiscard{reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+        CHECK_THROWS_AS(discard.discard_scalar(cpp_scalar_type<WriteScalar>()), std::invalid_argument);
+    }
+    CHECK(reader.read_raw<i64>() == 73);
+    CHECK(reader.readable().empty());
+}
+
+TEST_CASE("native scalar discard retains owning fallback when only wire actions are registered",
+          "[feature:scalar-storage][scalar:generic][declaration:runtime]") {
+    REQUIRE(register_provider_operations());
+    const auto source = ScalarValue<SemanticScalar>{SemanticValue{73}};
+    auto encoded = util::buffer::chain(2);
+    auto writer = util::buffer_writer{encoded};
+    auto buffer_context = ScalarBufferWriteContext{writer};
+    auto memory = allocator{};
+    auto write_context = NativeTickWriteContext{buffer_context, memory};
+    write_context.write_scalar(source.view());
+    writer.commit();
+
+    auto reader = util::buffer_reader{encoded};
+    SECTION("typed") {
+        auto context = NativeTickReadContext{reader, true};
+        context.discard_scalar<SemanticScalar>();
+    }
+    SECTION("erased") {
+        auto discard = details::TimeSeriesTickDiscard{reader, TimeSeriesDispatch<TimeSeriesTickOperations>::instance()};
+        discard.discard_scalar(cpp_scalar_type<SemanticScalar>());
+    }
+    CHECK(reader.readable().empty());
 }
 
 TEST_CASE("portable scalar decoding rejects truncated and invalid payloads",

@@ -591,8 +591,8 @@ template <typename Encoding> class TimeSeriesTickReplay {
         }
         const auto &runtime_type = output.runtime_type();
         if (context_->consuming()) {
-            const auto *operations = queue_dispatch_->find_exact(runtime_type);
-            if (operations == nullptr || !operations->has_apply()) {
+            const auto *operations = queue_dispatch_->find(runtime_type, &TimeSeriesQueueOperations::has_apply);
+            if (operations == nullptr) {
                 throw std::invalid_argument{"no queue apply operation is registered for this time series runtime"};
             }
             mutate([&] { operations->apply(Encoding::reader(*context_), output.output_state()); });

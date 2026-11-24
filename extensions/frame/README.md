@@ -1153,6 +1153,13 @@ directly.
 
 ## Build against an installed HG package
 
+The frame Python module is a separate target, disabled by default. C++-only
+frame builds do not discover Python or nanobind. Enable the module with
+`-DHG_FRAME_BUILD_PYTHON=ON`; the source superbuild also enables HG's Python
+target, while a standalone extension build requires an installed HG package
+that provides the `python` component. The build-tree package is written under
+`<build-dir>/python`.
+
 Configure the extension with a HG installation prefix. The package config also
 finds its `ddvisitor` dependency. Set `HG_INSTALL_PREFIX` to the directory
 containing the installed `lib64/cmake/hg/hgConfig.cmake`.
@@ -1169,6 +1176,9 @@ cmake -S extensions/frame -B extensions/frame/build-installed \
 cmake --build extensions/frame/build-installed -j12
 ctest --test-dir extensions/frame/build-installed --output-on-failure
 ```
+
+Add `-DHG_FRAME_BUILD_PYTHON=ON` to that configure command to build the Python
+module. The installed HG package must have been built with Python support.
 
 Enable Arrow support with `-DHG_FRAME_BUILD_ARROW=ON` and add the Arrow
 installation prefix to `CMAKE_PREFIX_PATH`:

@@ -172,7 +172,8 @@ inline bool literal_matches_scalar(const literal::TimeSeriesLiteral &value, cons
         return false;
     }
     const auto &runtime_type = resolve_default_scalar_runtime_type(type);
-    return ScalarDispatch<ScalarLiteralOperations>::instance().find(runtime_type) != nullptr;
+    return ScalarDispatch<ScalarLiteralOperations>::instance().find(
+        runtime_type, &ScalarLiteralOperations::construct) != nullptr;
 }
 
 inline bool literal_matches_time_series(const literal::TimeSeriesLiteral &value, const TimeSeriesType &type) {
@@ -266,7 +267,8 @@ inline bool literal_matches_time_series(const literal::TimeSeriesLiteral &value,
             return false;
         });
     }
-    return TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().find(type) != nullptr;
+    return TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().find(
+        type, &TimeSeriesLiteralOperations::apply) != nullptr;
 }
 
 } // namespace hg::details

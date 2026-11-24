@@ -23,7 +23,7 @@ struct TimeSeriesTickOperations {
     using WireWrite = std::function<void(const In<TS_T> &, WireTickWriteContext &, allocator &)>;
     using NativeReplay = std::function<void(NativeTickReadContext &, OutputState &)>;
     using WireReplay = std::function<void(WireTickReadContext &, OutputState &)>;
-    using NativeDiscard = std::function<void(NativeTickReadContext &)>;
+    using NativeDiscard = std::function<void(const TimeSeriesType &, NativeTickReadContext &)>;
 
     template <typename Series, typename Function> static TimeSeriesTickOperations for_write(Function &&function) {
         auto operations = TimeSeriesTickOperations{};
@@ -102,7 +102,7 @@ struct TimeSeriesTickOperations {
 
     void replay(NativeTickReadContext &reader, OutputState &state) const { native_replay_(reader, state); }
     void replay_wire(WireTickReadContext &reader, OutputState &state) const { wire_replay_(reader, state); }
-    void discard(NativeTickReadContext &reader) const { native_discard_(reader); }
+    void discard(const TimeSeriesType &type, NativeTickReadContext &reader) const { native_discard_(type, reader); }
 
   private:
     template <typename Series, typename Context, typename Function> static auto typed_write(Function function) {

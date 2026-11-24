@@ -64,7 +64,6 @@ inline arrow::Status check_length(std::size_t size) {
 class ArrowRuntimeFrameStorage;
 FrameReadStorage frame_read_storage(const ArrowRuntimeFrameStorage &storage, const RuntimeType *runtime);
 const ScalarRuntimeType &runtime_schema_frame_scalar_runtime(const FrameType &type);
-void register_arrow_column_literal_runtime(const ScalarRuntimeType &runtime);
 
 template <typename Semantic> class ArrowScalarRuntimeBase : public ScalarRuntimeType {
   protected:
@@ -766,9 +765,7 @@ const ArrowScalarRuntime<Semantic, Storage, Value> &scalar_runtime() {
 template <arrow_cell_type T>
 const ArrowScalarRuntime<Column<T>, ArrowColumnReadSource<T>, ColumnView<T>> &column_scalar_runtime() {
     static_cast<void>(cpp_scalar_runtime_type<Column<T>>());
-    const auto &runtime = scalar_runtime<Column<T>, ArrowColumnReadSource<T>, ColumnView<T>>();
-    register_arrow_column_literal_runtime(runtime);
-    return runtime;
+    return scalar_runtime<Column<T>, ArrowColumnReadSource<T>, ColumnView<T>>();
 }
 
 using ArrowRuntimeFrameColumn =

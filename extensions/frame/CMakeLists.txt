@@ -6,8 +6,11 @@ include(CTest)
 
 option(HG_FRAME_BUILD_ARROW "Build the optional Arrow adapter" OFF)
 option(HG_FRAME_BUILD_BENCHMARKS "Build optional frame benchmarks" OFF)
+option(HG_FRAME_BUILD_PYTHON "Build the optional Python frame module" OFF)
 
-if(NOT TARGET hg::hg)
+if(HG_FRAME_BUILD_PYTHON AND NOT TARGET hg::python)
+    find_package(hg CONFIG REQUIRED COMPONENTS python)
+elseif(NOT TARGET hg::hg)
     find_package(hg CONFIG REQUIRED)
 endif()
 
@@ -59,6 +62,68 @@ if(HG_FRAME_BUILD_ARROW)
     target_include_directories(hg_frame_arrow PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
     set_target_properties(hg_frame_arrow PROPERTIES CXX_EXTENSIONS OFF WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
+endif()
+
+if(HG_FRAME_BUILD_PYTHON)
+    find_package(Python 3.12 COMPONENTS Interpreter Development.Module Development.SABIModule REQUIRED)
+    nanobind_add_module(_hg_frame STABLE_ABI NB_SHARED python/src/python.cpp)
+    target_compile_features(_hg_frame PRIVATE cxx_std_23)
+    target_link_libraries(_hg_frame PRIVATE hg::python hg::frame)
+
+    set(frame_python_package_dir "${CMAKE_CURRENT_BINARY_DIR}/python/hg_frame")
+    file(MAKE_DIRECTORY "${frame_python_package_dir}")
+    configure_file(python/hg_frame/__init__.py "${frame_python_package_dir}/__init__.py" COPYONLY)
+    if(APPLE)
+        set(frame_python_build_rpath "@loader_path/../..;@loader_path/../../hg")
+    elseif(WIN32)
+        set(frame_python_build_rpath "")
+    else()
+        set(frame_python_build_rpath "$ORIGIN/../..;$ORIGIN/../../hg")
+    endif()
+    set_target_properties(
+        _hg_frame
+        PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY "${frame_python_package_dir}"
+            RUNTIME_OUTPUT_DIRECTORY "${frame_python_package_dir}"
+            BUILD_RPATH "${frame_python_build_rpath}"
+    )
+
+    if(WIN32)
+        add_custom_command(
+            TARGET _hg_frame POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    $<TARGET_RUNTIME_DLLS:_hg_frame> "$<TARGET_FILE_DIR:_hg_frame>"
+            COMMAND_EXPAND_LISTS
+            VERBATIM
+        )
+    endif()
+
+    if(BUILD_TESTING)
+        set(frame_python_import_environment
+            "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}/python"
+        )
+        if(TARGET hg_python)
+            get_target_property(hg_python_binary_dir hg_python BINARY_DIR)
+            list(APPEND frame_python_import_environment "PYTHONPATH=path_list_prepend:${hg_python_binary_dir}")
+        endif()
+
+        foreach(import_order IN ITEMS frame_first hg_first)
+            if(import_order STREQUAL "frame_first")
+                set(imports "import hg_frame; import hgraph")
+            else()
+                set(imports "import hgraph; import hg_frame")
+            endif()
+
+            add_test(
+                NAME hg_frame_python_import_${import_order}
+                COMMAND "${Python_EXECUTABLE}" -c "${imports}"
+            )
+            set_tests_properties(
+                hg_frame_python_import_${import_order}
+                PROPERTIES ENVIRONMENT_MODIFICATION "${frame_python_import_environment}"
+            )
+        endforeach()
+    endif()
 endif()
 
 if(HG_FRAME_BUILD_BENCHMARKS)

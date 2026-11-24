@@ -92,6 +92,9 @@ inline bool throw_after_bundle_key_read_callback{};
 inline int bundle_key_read_count{};
 inline int bundle_key_discard_count{};
 struct QueueOperationState {
+    const hg::TimeSeriesRuntimeType *projected_type{};
+    const hg::TimeSeriesRuntimeType *written_type{};
+    const hg::TimeSeriesType *discarded_type{};
     int project_calls{};
     int write_calls{};
     int conflict_calls{};
@@ -348,12 +351,15 @@ void register_queue_operations(const hg::TimeSeriesRuntimeType &runtime_type) {
     auto &dispatch = hg::TimeSeriesDispatch<hg::TimeSeriesQueueOperations>::instance();
     if (dispatch.find_exact(runtime_type) == nullptr) {
         auto operations = hg::TimeSeriesQueueOperations::for_runtime(
-            [](const literal::TimeSeriesLiteral &, hg::ScalarBufferProjectionContext &projection) {
+            [](const hg::TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &,
+               hg::ScalarBufferProjectionContext &projection) {
+                queue_operation_state.projected_type = &type;
                 ++queue_operation_state.project_calls;
                 projection.write_bytes(sizeof(hg::i64));
             },
-            [](const literal::TimeSeriesLiteral &literal, hg::ScalarBufferWriteContext &writer,
-               hg::allocator &memory) {
+            [](const hg::TimeSeriesRuntimeType &type, const literal::TimeSeriesLiteral &literal,
+               hg::ScalarBufferWriteContext &writer, hg::allocator &memory) {
+                queue_operation_state.written_type = &type;
                 ++queue_operation_state.write_calls;
                 auto value_owner = hg::ScalarValue<hg::i64>::from_literal(literal, memory);
                 const auto value = value_owner.view().value();
@@ -385,10 +391,12 @@ void register_queue_operations(const hg::TimeSeriesRuntimeType &runtime_type) {
     }
 
     if (dispatch.find_exact(runtime_type.type()) == nullptr) {
-        auto operations = hg::TimeSeriesQueueOperations::for_type([](hg::util::buffer_reader &reader) {
-            queue_operation_state.last_discarded_value = reader.read_raw<hg::i64>();
-            ++queue_operation_state.discard_calls;
-        });
+        auto operations = hg::TimeSeriesQueueOperations::for_type(
+            [](const hg::TimeSeriesType &type, hg::util::buffer_reader &reader) {
+                queue_operation_state.discarded_type = &type;
+                queue_operation_state.last_discarded_value = reader.read_raw<hg::i64>();
+                ++queue_operation_state.discard_calls;
+            });
         if (!dispatch.add(runtime_type.type(), std::move(operations))) {
             throw std::logic_error{"provider queue semantic operations were already registered"};
         }
@@ -1050,7 +1058,7 @@ inline constexpr auto replay_tick_view_override = [](auto &reader, const auto &o
     output.set(reader.template read_integer<hg::i64>() + 100);
 };
 
-void discard_tick(hg::NativeTickReadContext &reader) {
+void discard_tick(const hg::TimeSeriesType &, hg::NativeTickReadContext &reader) {
     reader.discard_scalar<hg::i64>();
     ++discarded_tick_count;
 }
@@ -1120,13 +1128,13 @@ inline constexpr auto replay_owned_payload_then_fail = [](auto &reader, const au
     throw std::runtime_error{"provider replay failed after reading its payload"};
 };
 
-void discard_owned_payload(hg::NativeTickReadContext &reader) {
+void discard_owned_payload(const hg::TimeSeriesType &, hg::NativeTickReadContext &reader) {
     (void)reader.read_integer<std::uint32_t>();
     (void)reader.read_integer<hg::i64>();
     reader.visit_scalar<hg::string>([](const auto &, auto *) {});
 }
 
-void discard_owned_payload_record(hg::NativeTickReadContext &reader) {
+void discard_owned_payload_record(const hg::TimeSeriesType &, hg::NativeTickReadContext &reader) {
     const auto count = reader.read_integer<std::uint32_t>();
     (void)reader.read_integer<hg::i64>();
     for (auto index = std::uint32_t{}; index < count; ++index) {
@@ -1219,7 +1227,7 @@ void read_provider_scalar(hg::util::buffer_reader &reader, auto consume) {
     consume(hg::Scalar<test_scalar_provider::value>::from(storage));
 }
 
-void discard_provider_scalar(hg::util::buffer_reader &reader) {
+void discard_provider_scalar(const hg::ScalarType &, hg::util::buffer_reader &reader) {
     const auto number = reader.read_raw<int>();
     if (number == 73 || number == 79 || number == 91) {
         reader.skip<owned_provider_payload>();
@@ -1227,8 +1235,8 @@ void discard_provider_scalar(hg::util::buffer_reader &reader) {
     ++scalar_tick_state.discards;
 }
 
-void discard_owned_payload_and_count(hg::NativeTickReadContext &reader) {
-    discard_owned_payload_record(reader);
+void discard_owned_payload_and_count(const hg::TimeSeriesType &type, hg::NativeTickReadContext &reader) {
+    discard_owned_payload_record(type, reader);
     ++discarded_tick_count;
 }
 
@@ -1239,7 +1247,7 @@ inline constexpr auto fail_incompatible_replay = [](auto &, const auto &) {
 bool register_provider_scalar_buffer_handlers() {
     static const auto registered = [] {
         auto semantic = hg::ScalarBufferOperations::for_read<test_scalar_provider::value>(
-            [](auto &reader, auto consume) { read_provider_scalar(reader, consume); });
+            [](const hg::ScalarType &, auto &reader, auto consume) { read_provider_scalar(reader, consume); });
         semantic.set_discard(discard_provider_scalar);
         semantic.set_project<test_scalar_provider::value>(project_provider_scalar_semantic);
         auto runtime = hg::ScalarBufferOperations{};
@@ -1259,13 +1267,14 @@ void register_owned_queue_operations(const hg::TimeSeriesRuntimeType &runtime_ty
     auto &dispatch = hg::TimeSeriesDispatch<hg::TimeSeriesQueueOperations>::instance();
     if (dispatch.find_exact(runtime_type) == nullptr) {
         auto operations = hg::TimeSeriesQueueOperations::for_runtime(
-            [](const literal::TimeSeriesLiteral &, hg::ScalarBufferProjectionContext &projection) {
+            [](const hg::TimeSeriesRuntimeType &, const literal::TimeSeriesLiteral &,
+               hg::ScalarBufferProjectionContext &projection) {
                 ++queue_owned_operation_state.project_calls;
                 projection.write_bytes(sizeof(hg::i64) + sizeof(std::uint32_t));
                 projection.emplace<hg::ScalarValue<>>();
             },
-            [](const literal::TimeSeriesLiteral &literal, hg::ScalarBufferWriteContext &writer,
-               hg::allocator &memory) {
+            [](const hg::TimeSeriesRuntimeType &, const literal::TimeSeriesLiteral &literal,
+               hg::ScalarBufferWriteContext &writer, hg::allocator &memory) {
                 ++queue_owned_operation_state.write_calls;
                 auto value_owner = hg::ScalarValue<hg::i64>::from_literal(literal, memory);
                 const auto value = value_owner.view().value();
@@ -1313,14 +1322,15 @@ void register_owned_queue_operations(const hg::TimeSeriesRuntimeType &runtime_ty
     }
 
     if (dispatch.find_exact(runtime_type.type()) == nullptr) {
-        auto operations = hg::TimeSeriesQueueOperations::for_type([](hg::util::buffer_reader &reader) {
-            (void)reader.read_raw<hg::i64>();
-            const auto count = reader.read_raw<std::uint32_t>();
-            for (auto index = std::uint32_t{}; index < count; ++index) {
-                reader.skip<hg::ScalarValue<>>();
-                ++queue_owned_operation_state.discard_calls;
-            }
-        });
+        auto operations = hg::TimeSeriesQueueOperations::for_type(
+            [](const hg::TimeSeriesType &, hg::util::buffer_reader &reader) {
+                (void)reader.read_raw<hg::i64>();
+                const auto count = reader.read_raw<std::uint32_t>();
+                for (auto index = std::uint32_t{}; index < count; ++index) {
+                    reader.skip<hg::ScalarValue<>>();
+                    ++queue_owned_operation_state.discard_calls;
+                }
+            });
         if (!dispatch.add(runtime_type.type(), std::move(operations))) {
             throw std::logic_error{"owned provider queue semantic operations were already registered"};
         }
@@ -2207,6 +2217,8 @@ TEST_CASE("queue providers project, inspect, and apply their payloads",
     const auto buffer = util::buffer::concurrent_chain(128, 4);
     auto writer = details::QueueMessageWriter{buffer, 43, runtime_type};
     REQUIRE(writer.write(literal::TimeSeriesLiteral(i64{37})));
+    CHECK(provider::queue_operation_state.projected_type == &runtime_type);
+    CHECK(provider::queue_operation_state.written_type == &runtime_type);
     CHECK(provider::queue_operation_state.project_calls == 2);
     CHECK(provider::queue_operation_state.write_calls == 1);
 
@@ -2260,6 +2272,7 @@ TEST_CASE("queue providers apply invalidation and discard encoded payloads",
     REQUIRE(discard_writer.write(literal::TimeSeriesLiteral(i64{91})));
     auto discard_reader = details::QueueMessageReader{discard_buffer};
     REQUIRE(discard_reader.discard(Series::type()));
+    CHECK(provider::queue_operation_state.discarded_type == &Series::type());
     CHECK(provider::queue_operation_state.discard_calls == 1);
     CHECK(provider::queue_operation_state.last_discarded_value == 91);
     CHECK_FALSE(discard_reader.next_target());
@@ -2282,6 +2295,85 @@ TEST_CASE("queue providers use exact runtime registrations",
     const auto &unsupported_runtime_type = provider::series_runtime_type(provider::Series<double>::type());
     CHECK_THROWS_AS((details::QueueMessageWriter{buffer, 47, unsupported_runtime_type}), std::invalid_argument);
     CHECK(reader.readable().empty());
+}
+
+TEST_CASE("queue validation and replay select partial runtime-class actions independently",
+          "[feature:time-series-storage][series:generic][declaration:runtime][queue]") {
+    using Series = provider::Series<provider::Number<hg::buffer>>;
+    const auto &runtime_type = provider::series_runtime_type(Series::type());
+    auto &dispatch = TimeSeriesDispatch<TimeSeriesQueueOperations>::instance();
+
+    auto runtime_class = TimeSeriesQueueOperations{};
+    REQUIRE(runtime_class.set_project([](const TimeSeriesRuntimeType &, const literal::TimeSeriesLiteral &,
+                                         ScalarBufferProjectionContext &projection) {
+        projection.write_bytes(sizeof(i64));
+    }));
+    REQUIRE(runtime_class.set_conflicts([](const TimeSeriesRuntimeType::ConstItem &, EvaluationTime, bool valid,
+                                           util::buffer_reader &reader) {
+        if (valid) {
+            (void)reader.read_raw<i64>();
+        }
+        return false;
+    }));
+    REQUIRE(runtime_class.set_apply([](util::buffer_reader &reader, OutputState &output) {
+        *static_cast<i64 *>(output.mutable_data()) = reader.read_raw<i64>();
+        output.publish();
+    }));
+    REQUIRE(dispatch.add<provider::SeriesRuntimeType>(std::move(runtime_class)));
+
+    auto encoding = TimeSeriesQueueOperations{};
+    REQUIRE(encoding.set_project([](const TimeSeriesRuntimeType &actual, const literal::TimeSeriesLiteral &,
+                                    ScalarBufferProjectionContext &projection) {
+        CHECK(&actual == &provider::series_runtime_type(Series::type()));
+        projection.write_bytes(sizeof(i64));
+    }));
+    REQUIRE(encoding.set_write([](const TimeSeriesRuntimeType &actual, const literal::TimeSeriesLiteral &literal,
+                                  ScalarBufferWriteContext &writer, allocator &memory) {
+        CHECK(&actual == &provider::series_runtime_type(Series::type()));
+        const auto owner = ScalarValue<i64>::from_literal(literal, memory);
+        const auto value = owner.view().value();
+        writer.write_bytes(std::as_bytes(std::span{&value, std::size_t{1}}));
+    }));
+    REQUIRE(dispatch.add(runtime_type, std::move(encoding)));
+    auto semantic = TimeSeriesQueueOperations::for_type([](const TimeSeriesType &actual, util::buffer_reader &reader) {
+        CHECK(&actual == &Series::type());
+        (void)reader.read_raw<i64>();
+    });
+    REQUIRE(dispatch.add(Series::type(), std::move(semantic)));
+
+    const auto buffer = util::buffer::concurrent_chain(128, 4);
+    auto writer = details::QueueMessageWriter{buffer, 48, runtime_type};
+    REQUIRE(writer.write(literal::TimeSeriesLiteral(i64{73})));
+
+    auto output_time = TimeSeriesState{};
+    auto output_value = i64{};
+    auto output_state = OutputState{runtime_type};
+    const auto evaluation_time = MIN_DT + std::chrono::microseconds{1};
+    output_state.bind(output_time, &output_value, evaluation_time);
+    auto reader = details::QueueMessageReader{buffer};
+    REQUIRE(reader.apply(output_state, QueueMode::standard));
+    CHECK(output_value == 73);
+    CHECK(output_time.valid());
+    CHECK_FALSE(reader.next_target());
+
+    REQUIRE(writer.write(literal::TimeSeriesLiteral(literal::INVALID)));
+    REQUIRE(reader.apply(output_state, QueueMode::standard));
+    CHECK_FALSE(output_time.valid());
+    CHECK_FALSE(reader.next_target());
+
+    REQUIRE(writer.write(literal::TimeSeriesLiteral(i64{91})));
+    REQUIRE(reader.discard(Series::type()));
+    CHECK_FALSE(reader.next_target());
+
+    static const auto unprojected_runtime = provider::SeriesRuntimeType{Series::type()};
+    auto unprojected = TimeSeriesQueueOperations{};
+    REQUIRE(unprojected.set_write([](const TimeSeriesRuntimeType &, const literal::TimeSeriesLiteral &,
+                                     ScalarBufferWriteContext &, allocator &) {}));
+    REQUIRE(dispatch.add(unprojected_runtime, std::move(unprojected)));
+    CHECK_THROWS_AS((details::QueueMessageWriter{buffer, 49, unprojected_runtime}), std::invalid_argument);
+
+    const auto &view_runtime = provider::series_view_runtime_type(Series::type());
+    CHECK_THROWS_AS((details::QueueMessageWriter{buffer, 49, view_runtime}), std::invalid_argument);
 }
 
 TEST_CASE("queue provider replay consumes a failing payload and discards later siblings",
@@ -2680,7 +2772,7 @@ TEST_CASE("a custom TSD key hook that throws after its callback does not discard
     using Dictionary = TSD<Key, TS<i64>>;
     const auto register_bundle_key_read_hook = [] {
         static const auto registered = [] {
-            auto operations = ScalarBufferOperations::for_read<Key>([](auto &reader, auto consume) {
+            auto operations = ScalarBufferOperations::for_read<Key>([](const ScalarType &, auto &reader, auto consume) {
                 auto value_reader = reader.fork();
                 const auto &value = value_reader.template peek<ScalarValue<>>();
                 reader.template consume<ScalarValue<>>();
@@ -2691,7 +2783,7 @@ TEST_CASE("a custom TSD key hook that throws after its callback does not discard
                     throw std::runtime_error{"bundle key read failed after callback"};
                 }
             });
-            operations.set_discard([](auto &reader) {
+            operations.set_discard([](const ScalarType &, auto &reader) {
                 reader.template skip<ScalarValue<>>();
                 ++provider::bundle_key_discard_count;
             });
@@ -2863,11 +2955,11 @@ TEST_CASE("a provider scalar write handler uses a concurrent reservation context
     const auto consume = [](void *context, Scalar<> value) {
         *static_cast<int *>(context) = scalar_cast<Value>(value).value().get();
     };
-    semantic->read(replay, {&observed, consume});
+    semantic->read(cpp_scalar_type<Value>(), replay, {&observed, consume});
     CHECK(observed == 17);
 
-    semantic->discard(reader);
-    semantic->discard(reader);
+    semantic->discard(cpp_scalar_type<Value>(), reader);
+    semantic->discard(cpp_scalar_type<Value>(), reader);
     CHECK(provider::scalar_tick_state.writes == 2);
     CHECK(provider::scalar_tick_state.discards == 2);
     CHECK(reader.readable().empty());
@@ -3205,7 +3297,7 @@ TEST_CASE("failed wire tick writes roll back bytes without native discard callba
     provider::wire_tick_discard_count = 0;
     auto operations = TimeSeriesTickOperations::for_type<Series>(
         provider::write_two_owned_payloads_then_fail, provider::replay_owned_payload_record,
-        [](NativeTickReadContext &) { ++provider::wire_tick_discard_count; });
+        [](const TimeSeriesType &, NativeTickReadContext &) { ++provider::wire_tick_discard_count; });
     REQUIRE(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add(Series::type(), std::move(operations)));
 
     const auto buffer = util::buffer::contiguous(256);
@@ -3232,7 +3324,7 @@ TEST_CASE("wire replay preserves provider errors and leaves the unread suffix un
             (void)reader.template read_integer<std::uint32_t>();
             throw std::runtime_error{"wire provider replay failed before reading the payload"};
         },
-        [](NativeTickReadContext &) { ++provider::wire_tick_discard_count; });
+        [](const TimeSeriesType &, NativeTickReadContext &) { ++provider::wire_tick_discard_count; });
     REQUIRE(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add(Series::type(), std::move(operations)));
 
     const auto buffer = util::buffer::contiguous(256);
@@ -3362,6 +3454,92 @@ TEST_CASE("tick replay registration is unique per semantic time series type",
     CHECK(dispatch.add(OtherSeries::type(), TimeSeriesTickOperations{}));
     CHECK(dispatch.find_exact(Series::type()) == semantic_entry);
     CHECK(dispatch.find_exact(provider::series_runtime_type(Series::type())) == runtime_entry);
+}
+
+TEST_CASE("time series dispatch matches exact provider descriptor classes across semantic types",
+          "[feature:type-system][feature:time-series-provider][series:generic][declaration:runtime]") {
+    const auto &type = provider::ReplayRegistrationSeries::type();
+    const auto &other_type = provider::OwnedPayloadSeries::type();
+    const auto &runtime = provider::series_runtime_type(type);
+    const auto &other_runtime = provider::series_runtime_type(other_type);
+    auto dispatch = TimeSeriesDispatch<int>{};
+    REQUIRE(&type != &other_type);
+    CHECK(dispatch.find(runtime) == nullptr);
+
+    REQUIRE(dispatch.add<TimeSeriesType>(1));
+    REQUIRE(dispatch.add<TimeSeriesRuntimeType>(2));
+    CHECK(dispatch.find(type) == nullptr);
+    CHECK(dispatch.find(runtime) == nullptr);
+
+    REQUIRE(dispatch.add<provider::SeriesType>(3));
+    CHECK_FALSE(dispatch.add<provider::SeriesType>(4));
+    const auto *semantic_class = dispatch.find(type);
+    REQUIRE(semantic_class != nullptr);
+    CHECK(*semantic_class == 3);
+    CHECK(dispatch.find(other_type) == semantic_class);
+    CHECK(dispatch.find(runtime) == semantic_class);
+    CHECK(dispatch.find_exact(type) == nullptr);
+
+    REQUIRE(dispatch.add(type, 5));
+    CHECK(dispatch.find(runtime) == dispatch.find_exact(type));
+    REQUIRE(dispatch.add<provider::SeriesRuntimeType>(6));
+    CHECK_FALSE(dispatch.add<provider::SeriesRuntimeType>(7));
+    const auto *runtime_class = dispatch.find(runtime);
+    REQUIRE(runtime_class != nullptr);
+    CHECK(*runtime_class == 6);
+    CHECK(dispatch.find(other_runtime) == runtime_class);
+    CHECK(dispatch.find_exact(runtime) == nullptr);
+
+    REQUIRE(dispatch.add(runtime, 8));
+    CHECK(dispatch.find(runtime) == dispatch.find_exact(runtime));
+    CHECK(*dispatch.find(runtime) == 8);
+    CHECK(dispatch.find(other_runtime) == runtime_class);
+    CHECK(dispatch.find(other_type) == semantic_class);
+}
+
+TEST_CASE("time series dispatch selects optional actions through provider descriptor fallbacks",
+          "[feature:type-system][feature:time-series-provider][series:generic][declaration:runtime]") {
+    using Series = provider::ReplayRegistrationSeries;
+    const auto &type = Series::type();
+    const auto &runtime = provider::series_runtime_type(type);
+    const auto other_runtime = provider::SeriesRuntimeType{type};
+    auto dispatch = TimeSeriesDispatch<TimeSeriesTickOperations>{};
+    REQUIRE(dispatch.add<provider::SeriesType>(TimeSeriesTickOperations::for_type<Series>(
+        provider::write_tick, provider::replay_tick_default, provider::discard_tick)));
+    const auto *semantic_class = dispatch.find(type);
+    REQUIRE(semantic_class != nullptr);
+
+    auto semantic = TimeSeriesTickOperations::for_replay<Out<Series>>(provider::replay_tick_default);
+    REQUIRE(semantic.set_discard(provider::discard_tick));
+    REQUIRE(dispatch.add(type, std::move(semantic)));
+    const auto *semantic_instance = dispatch.find_exact(type);
+    REQUIRE(dispatch.add<provider::SeriesRuntimeType>(
+        TimeSeriesTickOperations::for_replay<Out<Series>>(provider::replay_tick_default)));
+    const auto *runtime_class = dispatch.find(runtime);
+    REQUIRE(runtime_class != nullptr);
+    REQUIRE(dispatch.add(runtime, TimeSeriesTickOperations::for_discard(provider::discard_tick)));
+    const auto *runtime_instance = dispatch.find_exact(runtime);
+    REQUIRE(runtime_instance != nullptr);
+
+    CHECK(dispatch.find(runtime) == runtime_instance);
+    CHECK(dispatch.find(runtime, &TimeSeriesTickOperations::has_discard) == runtime_instance);
+    CHECK(dispatch.find(runtime, &TimeSeriesTickOperations::has_replay) == runtime_class);
+    CHECK(dispatch.find(runtime, &TimeSeriesTickOperations::has_write) == semantic_class);
+    CHECK(dispatch.find(runtime, &TimeSeriesTickOperations::has_wire_replay) == runtime_class);
+    CHECK(dispatch.find(runtime, &TimeSeriesTickOperations::has_wire_write) == semantic_class);
+    CHECK(dispatch.find(other_runtime, &TimeSeriesTickOperations::has_discard) == semantic_instance);
+    CHECK(dispatch.find(type, &TimeSeriesTickOperations::has_replay) == semantic_instance);
+    CHECK(dispatch.find(type, &TimeSeriesTickOperations::has_write) == semantic_class);
+    CHECK(dispatch.find_exact(other_runtime) == nullptr);
+
+    auto unsupported = TimeSeriesDispatch<TimeSeriesTickOperations>{};
+    REQUIRE(unsupported.add<provider::SeriesType>(TimeSeriesTickOperations{}));
+    REQUIRE(unsupported.add(type, TimeSeriesTickOperations{}));
+    REQUIRE(unsupported.add<provider::SeriesRuntimeType>(TimeSeriesTickOperations{}));
+    REQUIRE(unsupported.add(runtime, TimeSeriesTickOperations{}));
+    CHECK(unsupported.find(runtime) != nullptr);
+    CHECK(unsupported.find(runtime, &TimeSeriesTickOperations::has_write) == nullptr);
+    CHECK(unsupported.find(type, &TimeSeriesTickOperations::has_write) == nullptr);
 }
 
 TEST_CASE("nested generic TSD replay selects the handler by item runtime representation",

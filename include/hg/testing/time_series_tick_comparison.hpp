@@ -33,7 +33,7 @@ struct TickLiteralComparison {
     using Compare = std::function<bool(util::buffer_reader &, const TimeSeriesType &,
                                       const literal::TimeSeriesLiteral &)>;
 
-    using CreateState = std::function<std::unique_ptr<TickLiteralComparisonState>()>;
+    using CreateState = std::function<std::unique_ptr<TickLiteralComparisonState>(const TimeSeriesType &)>;
 
     Compare compare;
     CreateState create_state;
