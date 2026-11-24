@@ -204,6 +204,49 @@ struct merge_overloads {
 
     overload<merge> merge_tsd{graph<merge_tsd_graph>()};
 
+    struct merge_disjoint_tsd_impl {
+        In<TSL<TSD<SCALAR, REF<TS_T>>, SIZE>, optional> values;
+        Out<TSD<SCALAR, REF<TS_T>>> output;
+
+        void evaluate() const {
+            if (!values.valid()) {
+                if (output.valid()) {
+                    output.clear();
+                }
+                return;
+            }
+
+            values.for_each_updated_value([&](const auto &dictionary) {
+                if (dictionary.valid() && !output.valid()) {
+                    output.clear();
+                }
+                dictionary.for_each_removed([&](const auto &key) { output.erase(key); });
+            });
+
+            values.for_each_updated_value([&](const auto &dictionary) {
+                dictionary.for_each_modified([&](const auto &key) { output[key].copy(dictionary[key]); });
+            });
+        }
+    };
+
+    struct merge_disjoint_tsd_graph {
+        wp<TSL<TSD<SCALAR, REF<TS_T>>, SIZE>, optional> values;
+        bool disjoint;
+
+        static RequirementResult require(const WiringArguments &arguments) {
+            return scalar_cast<bool>(*arguments.scalar("disjoint")).value()
+                       ? accept
+                       : reject("disjoint dictionary merge requires disjoint=true");
+        }
+
+        wp<TSD<SCALAR, REF<TS_T>>> wire() const {
+            static const auto implementation = node<merge_disjoint_tsd_impl>();
+            return implementation(values);
+        }
+    };
+
+    overload<merge> merge_disjoint_tsd{graph<merge_disjoint_tsd_graph>()};
+
     struct merge_tss_impl {
         In<TSL<TSS<SCALAR>, SIZE>, var_args, optional> values;
         Out<TSS<SCALAR>> output;

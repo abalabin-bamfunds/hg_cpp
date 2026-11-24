@@ -145,9 +145,7 @@ std::string type_map_value_name(const TypeMapValue &value) {
     return std::visit([](const auto &mapped) {
         using T = std::remove_cvref_t<decltype(mapped)>;
         if constexpr (std::same_as<T, const Type *>) {
-            auto result = std::string{};
-            mapped->format_qualified_name(result);
-            return result;
+            return std::string{mapped->format_qualified_name()};
         } else if constexpr (std::same_as<T, TimeSeriesGuarantee>) {
             auto result = std::string{};
             append_guarantee_name(result, mapped);
@@ -242,7 +240,7 @@ util::symbol concrete_schema_qualified_name(util::symbol declaration_name, const
             if (result.back() != '<') {
                 result += ',';
             }
-            argument->format_qualified_name(result);
+            result += argument->format_qualified_name();
         }
         result += '>';
     }
@@ -297,8 +295,7 @@ std::string details::normalize_schema_qualified_name(std::string_view name) {
     };
 
     const auto replacement = []<typename T>(std::string_view source) {
-        auto target = std::string{};
-        cpp_scalar_type<T>().format_name(target);
+        auto target = std::string{cpp_scalar_type<T>().format_name()};
         return Replacement{source, std::move(target)};
     };
     const auto replacements = std::array{
@@ -660,6 +657,8 @@ void Schema::bind_qualified_name(util::symbol qualified_name) const {
     TypeRegistry::instance().bind_scalar_schema_name(*this, concrete_name);
     declaration_qualified_name_ = qualified_name;
     concrete_qualified_name_ = concrete_name;
+    invalidate_qualified_name_cache();
+    TypeRegistry::instance().invalidate_qualified_name_caches();
 }
 
 const SchemaField *Schema::find(util::symbol name) const noexcept {

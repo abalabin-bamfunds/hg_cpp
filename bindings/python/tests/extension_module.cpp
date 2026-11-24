@@ -20,6 +20,7 @@
 #include <hg/library/operators.hpp>
 #include <hg/scalar/builtins.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
+#include <hg/scalar/buffer.hpp>
 #include <hg/scalar/declaration.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
@@ -747,6 +748,16 @@ NB_MODULE(_hg_test_extension, module) {
         auto &conversions = hg::python::scalar_conversions();
         const auto converted = conversions.from_python(hg::bytes_type(), value, memory);
         return conversions.to_python(converted.view());
+    });
+    module.def("native_buffer_chain", [] {
+        constexpr auto payload = std::string_view{"native chained buffer payload"};
+        auto value = hg::buffer::chain(8);
+        auto writer = hg::util::buffer_writer{value};
+        writer.write_bytes(std::span<const std::byte>{reinterpret_cast<const std::byte *>(payload.data()),
+                                                      payload.size()});
+        writer.commit();
+        const auto scalar = hg::ScalarValue<hg::buffer>{std::move(value)};
+        return hg::python::scalar_conversions().to_python(hg::Scalar<>::from(scalar));
     });
     module.def("scalar_conversions_address",
                [] { return reinterpret_cast<std::uintptr_t>(&hg::python::scalar_conversions()); });

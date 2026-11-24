@@ -371,6 +371,7 @@ catalogue.register_impl(hg::web::websocket_client, hg::web::websocket_client_imp
 
 `WebSocketClientOptions` configures the timeout for resolve, connect, and
 handshake, the maximum received message size, and an optional `ca_file`. By
-default, WSS uses system CA trust. When set, `ca_file` is the only trusted CA
-file. WSS verifies the server certificate and hostname. The client supports binary messages and one
+default, Python WSS clients use certifi's CA bundle and C++ WSS clients use OpenSSL's
+configured CA paths. When set, `ca_file` is the only trusted CA file. WSS verifies
+the server certificate and hostname. The client supports binary messages and one
 active connection per service client.

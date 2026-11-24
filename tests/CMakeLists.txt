@@ -177,6 +177,7 @@ add_executable(
     utils/sparse_bunch_test.cpp
     utils/symbol_test.cpp
     utils/tagged_ptr_test.cpp
+    utils/to_vector_emplace_test.cpp
     utils/version_test.cpp
     value/global_state_test.cpp
     value/scalar/builtins_test.cpp
@@ -301,6 +302,10 @@ add_executable(
     value/scalar/test_scalar_provider.cpp
     library/tick_selection_test.cpp
     library/tick_serialization_test.cpp
+    library/protocol_framing_test.cpp
+    library/protocol_connection_test.cpp
+    library/remote_service_test.cpp
+    library/remote_service_connection_test.cpp
     library/timed_test.cpp
     library/window_test.cpp
     library/window_reference_test.cpp

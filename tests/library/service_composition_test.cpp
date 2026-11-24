@@ -26,6 +26,40 @@ using namespace hg;
 using namespace hg::literals;
 using namespace hg::util::literals;
 
+TEST_CASE("a multiservice binds request clients discovered after a reference service",
+          "[feature:service][feature:multiservice][series:tsd][shape:nested]") {
+    const auto ready = reference_service<auto()->TS<bool>>{"multiservice_ready_first"};
+    const auto request = service<auto(TS<i64>)->void>{"multiservice_request_after_ready", {"value"}};
+    const auto outer = service<auto(TS<i64>)->TS<i64>>{"multiservice_outer_request", {"value"}};
+
+    const auto implementation = graph("name"_n = "ready_and_request_multiservice", [&] {
+        ready.implementation_replies(operators::const_(true));
+        (void)request.implementation_requests();
+    });
+    const auto call_request = graph([&](wp<TS<i64>> value) {
+        request(value);
+        return value;
+    });
+    const auto outer_implementation = graph(
+        "name"_n = "outer_request_service",
+        [&](wp<TSD<service_client_id_t, TS<i64>>, "value"_n> values) { return map(call_request, values); });
+
+    auto catalogue = ServiceCatalogue{};
+    auto registration = catalogue.register_multiservice(implementation);
+    registration.register_impl(ready);
+    registration.register_impl(request);
+    catalogue.register_impl(outer, outer_implementation);
+
+    const auto client = [&] {
+        const auto connected = ready();
+        const auto reply = outer(operators::const_(i64{1}));
+        operators::null_sink(connected);
+        return reply;
+    };
+
+    CHECK(run_graph(client, GraphRunOptions{.services = &catalogue}).equals({1}));
+}
+
 TEST_CASE("a request reply service can call another service",
           "[feature:service][series:tsd][series:value][shape:nested]") {
     const auto increment = service<auto(TS<i64>)->TS<i64>>{"increment", {"value"}};

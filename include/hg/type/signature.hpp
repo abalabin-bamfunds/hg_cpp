@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <utility>
 #include <vector>
@@ -79,6 +80,16 @@ struct ResolvedSignature {
     util::symbol name;
     std::vector<ResolvedParameter> parameters;
     const TimeSeriesType *output;
+
+    auto scalar_parameters() const noexcept {
+        return std::span<const ResolvedParameter>{parameters} |
+               std::views::filter([](const auto &parameter) { return parameter.type->is_scalar(); });
+    }
+
+    auto time_series_parameters() const noexcept {
+        return std::span<const ResolvedParameter>{parameters} |
+               std::views::filter([](const auto &parameter) { return parameter.type->is_time_series(); });
+    }
 };
 
 struct SignatureResolution {
@@ -182,6 +193,17 @@ class Signature {
     const WiringArgument *default_argument(std::size_t index) const noexcept;
 
     std::size_t parameter_count() const noexcept { return parameters_.size(); }
+
+    std::span<const Parameter> parameters() const noexcept { return parameters_; }
+
+    auto scalar_parameters() const noexcept {
+        return parameters() | std::views::filter([](const auto &parameter) { return parameter.type->is_scalar(); });
+    }
+
+    auto time_series_parameters() const noexcept {
+        return parameters() |
+               std::views::filter([](const auto &parameter) { return parameter.type->is_time_series(); });
+    }
 
     const Parameter &parameter(std::size_t index) const noexcept { return parameters_[index]; }
     [[nodiscard]] bool is_union_parameter(std::size_t index) const noexcept;

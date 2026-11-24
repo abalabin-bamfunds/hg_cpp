@@ -549,10 +549,10 @@ std::optional<WiringPoint> GraphWiring::validate_resolved_result(
             mismatch.expected_type = output_contract == nullptr ? "no output" : std::string{};
             mismatch.actual_type = has_result ? std::string{} : "no output";
             if (output_contract != nullptr) {
-                output_contract->format_name(mismatch.expected_type);
+                mismatch.expected_type = output_contract->format_name();
             }
             if (has_result) {
-                output->type().format_name(mismatch.actual_type);
+                mismatch.actual_type = output->type().format_name();
             }
             throw WiringError{"a wiring-template result does not match its output declaration"}
                 .with_context(std::move(mismatch));
@@ -574,8 +574,8 @@ std::optional<WiringPoint> GraphWiring::validate_resolved_result(
 
         if (expected_output != nullptr && !expected_output->accepts(output->type())) {
             auto mismatch = call_context;
-            expected_output->format_name(mismatch.expected_type);
-            output->type().format_name(mismatch.actual_type);
+            mismatch.expected_type = expected_output->format_name();
+            mismatch.actual_type = output->type().format_name();
             throw WiringError{"a wiring-template result does not satisfy its resolved output type"}
                 .with_context(std::move(mismatch));
         }

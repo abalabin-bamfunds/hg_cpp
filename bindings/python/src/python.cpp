@@ -24,6 +24,7 @@
 #include <hg/service_catalogue.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/bundle/value.hpp>
+#include <hg/scalar/buffer.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/runtime_type.hpp>
@@ -51,6 +52,7 @@
 #include <hg/type/variable_registry.hpp>
 #include <hg/type/window_period.hpp>
 #include <hg/util/scope_exit.hpp>
+#include <hg/util/buffer.hpp>
 #include <hg/version.hpp>
 
 #include "delta.hpp"
@@ -79,10 +81,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <limits>
 #include <memory_resource>
 #include <optional>
+#include <new>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -267,6 +271,77 @@ PeriodicCallback python_periodic_callback() {
             Object::drain_deferred_releases();
         },
     };
+}
+
+util::buffer python_buffer_from_python(nb::handle value) {
+    auto view = Py_buffer{};
+    if (PyObject_GetBuffer(value.ptr(), &view, PyBUF_CONTIG_RO) < 0) {
+        if (PyErr_ExceptionMatches(PyExc_BufferError)) {
+            PyErr_Clear();
+            PyErr_SetString(PyExc_TypeError, "hgraph.Buffer requires a contiguous bytes-like value");
+        }
+        nb::raise_python_error();
+    }
+    auto release_view = util::scope_exit{[&]() noexcept { PyBuffer_Release(&view); }};
+
+    if (view.len == 0) {
+        return {};
+    }
+
+    auto storage = util::buffer::contiguous(static_cast<std::size_t>(view.len));
+    auto result = storage;
+    auto writer = util::buffer_writer{std::move(storage)};
+    writer.write_bytes(std::span<const std::byte>{static_cast<const std::byte *>(view.buf),
+                                                  static_cast<std::size_t>(view.len)});
+    writer.commit();
+    return result;
+}
+
+std::size_t python_buffer_size(const util::buffer &value) {
+    if (value.type() == util::buffer_type::contiguous) {
+        return value.size();
+    }
+
+    auto result = std::size_t{};
+    auto reader = util::buffer_reader{value};
+    while (true) {
+        const auto data = reader.readable();
+        if (data.empty()) {
+            return result;
+        }
+        result += data.size();
+        reader.consume(data.size());
+    }
+}
+
+nb::bytes python_buffer_bytes(const util::buffer &value) {
+    const auto size = python_buffer_size(value);
+    if (size > static_cast<std::size_t>(PY_SSIZE_T_MAX)) {
+        throw std::overflow_error{"hgraph.Buffer is too large for Python"};
+    }
+    auto result = nb::steal<nb::bytes>(PyBytes_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(size)));
+    if (!result) {
+        nb::raise_python_error();
+    }
+    char *output{};
+    Py_ssize_t output_size{};
+    if (PyBytes_AsStringAndSize(result.ptr(), &output, &output_size) < 0) {
+        nb::raise_python_error();
+    }
+
+    auto offset = std::size_t{};
+    auto reader = util::buffer_reader{value};
+    while (offset < size) {
+        const auto data = reader.readable();
+        if (data.empty()) {
+            return result;
+        }
+        const auto count = std::min(data.size(), size - offset);
+        std::memcpy(output + offset, data.data(), count);
+        offset += count;
+        reader.consume(count);
+    }
+    return result;
 }
 
 using PythonParameter = std::tuple<std::string, TypeDescriptor, std::string>;
@@ -963,9 +1038,9 @@ nb::object wire_node(const PythonNodeDefinition &definition, nb::sequence fixed_
                        std::string{error.subject().text()} + "'";
         if (error.expected() != nullptr && error.supplied() != nullptr) {
             message += " (expected ";
-            error.expected()->format_name(message);
+            message += error.expected()->format_name();
             message += ", received ";
-            error.supplied()->format_name(message);
+            message += error.supplied()->format_name();
             message += ')';
         }
         throw std::invalid_argument{std::move(message)};
@@ -996,9 +1071,9 @@ nb::object wire_graph(const PythonGraphDefinition &definition, nb::sequence fixe
                        std::string{error.subject().text()} + "'";
         if (error.expected() != nullptr && error.supplied() != nullptr) {
             message += " (expected ";
-            error.expected()->format_name(message);
+            message += error.expected()->format_name();
             message += ", received ";
-            error.supplied()->format_name(message);
+            message += error.supplied()->format_name();
             message += ')';
         }
         throw std::invalid_argument{std::move(message)};
@@ -1160,6 +1235,21 @@ void bind_core(nb::module_ &module) {
         .def("get_token", &std::stop_source::get_token)
         .def("request_stop", &std::stop_source::request_stop)
         .def("stop_requested", &std::stop_source::stop_requested);
+
+    nb::class_<util::buffer>(module, "Buffer")
+        .def(nb::init<>())
+        .def(nb::init<const util::buffer &>())
+        .def("__init__", [](util::buffer *self, nb::handle value) {
+            new (self) util::buffer{python_buffer_from_python(value)};
+        }, "data"_a)
+        .def("__bytes__", &python_buffer_bytes)
+        .def("__len__", [](const util::buffer &value) {
+            const auto size = python_buffer_size(value);
+            if (size > static_cast<std::size_t>(PY_SSIZE_T_MAX)) {
+                throw std::overflow_error{"hgraph.Buffer is too large for Python"};
+            }
+            return static_cast<Py_ssize_t>(size);
+        });
 
     module.def("version", [] { return std::string{hg::version()}; });
     module.def("_clear_python_type_annotations", [] { scalar_conversions().clear_python_type_annotations(); });
@@ -1906,6 +1996,9 @@ void bind_core(nb::module_ &module) {
         Object::drain_deferred_releases();
     });
     module.def("_make_symbol", [](nb::handle value) { return scalar_conversions().make_symbol(value); }, "value"_a.none());
+    module.def("_register_buffer_type", [](nb::handle python_type) {
+        return scalar_conversions().add_python_type(python_type, hg::details::scalar_type_for<hg::buffer>());
+    });
 
     details::bind_operators(module);
     const auto add_operator = details::PythonOperator{operators::add};
@@ -2150,9 +2243,7 @@ void bind_core(nb::module_ &module) {
         .def("copy_with", &PythonWiringPoint::copy_with)
         .def_prop_ro("type_name",
                      [](const PythonWiringPoint &point) {
-                         auto result = std::string{};
-                         point.type().format_name(result);
-                         return result;
+                         return std::string{point.type().format_name()};
                      })
         .def("__bool__", [](const PythonWiringPoint &) -> bool {
             throw nb::type_error("A wiring point has no Python truth value; use 'has_output' for output presence.");

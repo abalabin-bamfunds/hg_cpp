@@ -802,6 +802,10 @@ struct stream_overloads {
     overload<lag> lag_duration{graph([](wp<TS_T> value, timedelta_t n) -> wp<OUT> {
         return operators::delay(value, n).template as<OUT>();
     })};
+
+    overload<lag> lag_series_duration{graph([](wp<TS_T> value, wp<TS<timedelta_t>> n) -> wp<OUT> {
+        return operators::delay(value, n).template as<OUT>();
+    })};
 };
 
 } // namespace

@@ -10,6 +10,28 @@ namespace hg {
 
 Type::~Type() = default;
 
+std::string_view Type::format_name() const {
+    auto name = formatted_name_.load(std::memory_order_acquire);
+    if (!name.has_value()) {
+        auto text = std::string{};
+        append_name(text);
+        name = util::symbol{text};
+        formatted_name_.store(name, std::memory_order_release);
+    }
+    return name.text();
+}
+
+std::string_view Type::format_qualified_name() const {
+    auto name = formatted_qualified_name_.load(std::memory_order_acquire);
+    if (!name.has_value()) {
+        auto text = std::string{};
+        append_qualified_name(text);
+        name = util::symbol{text};
+        formatted_qualified_name_.store(name, std::memory_order_release);
+    }
+    return name.text();
+}
+
 bool Type::accepts(const Type &supplied) const {
     auto type_map = TypeMap{};
     return match(supplied, type_map);

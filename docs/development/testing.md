@@ -24,7 +24,7 @@ Use `[dimension:value]` for each applicable dimension:
   `invalidation`, `operator`, `merge`, `constant`, `graph-argument`, `map`, `switch`, `dispatch`,
   `wiring-defaults`,
   `time-series-storage`, `time-series-view`, `time-series-provider`, `collection-change`, `reference`, `sampling`, `feedback`,
-  `item-id-remapping`, `service`, `getitem`, `getattr`, `nested-graph`, `mesh`,
+  `item-id-remapping`, `service`, `remote-service`, `protocol`, `getitem`, `getattr`, `nested-graph`, `mesh`,
   `multiservice`, `reduce`, `late-bound-wiring`, `http`, `websocket`,
   `variadic-wiring`, or `wiring-materialisation`
 - `series`: `value`, `fixed-tsl`, `sparse-tsl`, `tss`, `tsd`, `tsb`, `tsw`, `reference`, or `generic`
@@ -800,6 +800,8 @@ For each reusable node and graph, test:
   guarantees, references, and nested graph instances
 - scalar `merge` selection, optional and empty inputs, compatible shapes,
   collection merging, fixed TSL constraints, and guarantee propagation
+- disjoint dictionary `merge` reference forwarding, nested values, same-cycle
+  key transfers, invalidation, revalidation, and dictionary item ID changes
 - analytical `diff`, `clip`, and `ewma`, including integer wraparound,
   deduplicated inputs and outputs, changing bounds, floating-point infinities,
   warmup, invalidation, configuration errors, guarantees, and nested graph state
@@ -963,6 +965,15 @@ For each reusable node and graph, test:
   independent handles and runs, guarantee compatibility, reference sampling, and
   duplicate, cross-graph, and expired-handle rejection
 
+### Remote request/reply services
+
+- handler construction rejects later publication through any shared registry handle;
+  failed construction with an empty registry leaves publication open
+- binding identity includes resolved types and scalar arguments, including named scalar binding
+- reply-driven calls to the same remote service instance and routing multiple bindings over one connection
+- generic request/reply round trips, declared request guarantees, repeated client IDs on separate connections,
+  and connection withdrawal
+
 ### HTTP extension
 
 - client service registration, concurrent clients, repeated requests, and completion delivery
@@ -983,6 +994,7 @@ For each reusable node and graph, test:
 - Python native schema conversion and request/reply wiring
 - WebSocket server and client schema wiring, binary message exchange, subprotocol negotiation, and reconnect
 - WebSocket rejected handshakes, pending-handshake cancellation, URL validation, and transport failures
+- protocol graph composition, symbol-valued roundtrips between graphs, and reply-driven clients sharing one connection
 
 Windows TLS tests scope fixture trust to client options through `ca_file`.
 They must not add fixture certificates to Windows certificate stores.

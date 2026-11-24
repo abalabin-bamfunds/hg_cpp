@@ -67,16 +67,16 @@ struct GenericTimeSeriesSetTypeKeyHash {
 
 } // namespace
 
-void TimeSeriesSetType::format_name(std::string &result) const {
+void TimeSeriesSetType::append_name(std::string &result) const {
     result += "TSS<";
-    item_type().format_name(result);
+    result += item_type().format_name();
     append_guarantee(result);
     result += '>';
 }
 
-void TimeSeriesSetType::format_qualified_name(std::string &result) const {
+void TimeSeriesSetType::append_qualified_name(std::string &result) const {
     result += "TSS<";
-    item_type().format_qualified_name(result);
+    result += item_type().format_qualified_name();
     append_guarantee(result);
     result += '>';
 }

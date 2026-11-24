@@ -64,21 +64,16 @@ TEST_CASE("built-in scalar aliases retain their semantic type identities",
 TEST_CASE("built-in scalar types have diagnostic names",
           "[feature:type-system][declaration:concrete][scalar:byte][scalar:i64][scalar:evaluation-time]"
           "[scalar:timedelta]") {
-    auto byte_text = std::string{};
-    byte_type().format_name(byte_text);
-    auto integer_text = std::string{};
-    int64_type().format_name(integer_text);
-    auto date_time_text = std::string{};
-    evaluation_time_type().format_name(date_time_text);
-    auto timedelta_text = std::string{};
-    timedelta_type().format_name(timedelta_text);
+    const auto byte_text = byte_type().format_name();
+    const auto integer_text = int64_type().format_name();
+    const auto date_time_text = evaluation_time_type().format_name();
+    const auto timedelta_text = timedelta_type().format_name();
 
     CHECK(byte_text == "byte");
     CHECK(integer_text == "i64");
     CHECK(date_time_text == "date_time_t");
     CHECK(timedelta_text == "timedelta_t");
-    auto date_text = std::string{};
-    date_type().format_name(date_text);
+    const auto date_text = date_type().format_name();
     CHECK(date_text == "date_t");
 }
 

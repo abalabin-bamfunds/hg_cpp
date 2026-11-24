@@ -79,20 +79,20 @@ struct GenericTimeSeriesDictionaryTypeKeyHash {
 
 } // namespace
 
-void TimeSeriesDictionaryType::format_name(std::string &result) const {
+void TimeSeriesDictionaryType::append_name(std::string &result) const {
     result += "TSD<";
-    key_type().format_name(result);
+    result += key_type().format_name();
     result += ", ";
-    value_type().format_name(result);
+    result += value_type().format_name();
     append_guarantee(result);
     result += '>';
 }
 
-void TimeSeriesDictionaryType::format_qualified_name(std::string &result) const {
+void TimeSeriesDictionaryType::append_qualified_name(std::string &result) const {
     result += "TSD<";
-    key_type().format_qualified_name(result);
+    result += key_type().format_qualified_name();
     result += ", ";
-    value_type().format_qualified_name(result);
+    result += value_type().format_qualified_name();
     append_guarantee(result);
     result += '>';
 }

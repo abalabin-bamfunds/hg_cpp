@@ -147,8 +147,7 @@ struct type_argument_node_definition {
     static constexpr bool schedule_on_start = true;
 
     void evaluate() const {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         output.set(name);
     }
 };
@@ -163,8 +162,7 @@ struct defaulted_type_argument_node_definition {
     };
 
     void evaluate() const {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         output.set(name);
     }
 };
@@ -186,8 +184,7 @@ struct type_argument_graph_definition {
 TEST_CASE("native callable nodes infer a defaulted type argument from their input",
           "[feature:wiring][feature:type-system]") {
     const auto describe = node({"input"_n, "type"_n = AUTO_RESOLVE}, [](In<TS<SCALAR>>, TypeOf<SCALAR> type) {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         return name;
     });
 
@@ -200,8 +197,7 @@ TEST_CASE("native callable nodes infer a defaulted type argument from their inpu
 TEST_CASE("native AUTO_RESOLVE defaults resolve from an output-only specialization",
           "[feature:wiring][feature:type-system]") {
     const auto describe = node<SCALAR>({"type"_n = AUTO_RESOLVE}, [](TypeOf<SCALAR> type) {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         return name;
     });
 
@@ -263,8 +259,7 @@ TEST_CASE("native type values have value equality and hashing", "[feature:wiring
 TEST_CASE("native type values deduplicate nodes only when their descriptors match",
           "[feature:wiring][feature:type-system]") {
     const auto describe = node([](TypeOf<SCALAR> type) {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         return name;
     });
     auto wiring = GraphWiring{};
@@ -283,13 +278,11 @@ TEST_CASE("native type values deduplicate nodes only when their descriptors matc
 TEST_CASE("native graph bodies receive explicit and inferred scalar and series types",
           "[feature:wiring][feature:type-system]") {
     const auto describe_scalar = node([](TypeOf<SCALAR> type) {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         return name;
     });
     const auto describe_series = node([](TypeOf<TS<SCALAR>> type) {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         return name;
     });
 
@@ -559,8 +552,7 @@ TEST_CASE("native AUTO_RESOLVE is a scalar wiring argument", "[feature:wiring][f
 TEST_CASE("native AUTO_RESOLVE forwards a type inferred from a time-series input",
           "[feature:wiring][feature:type-system]") {
     const auto describe = node([](In<TS<SCALAR>>, TypeOf<SCALAR> type) {
-        auto name = std::string{};
-        type.type().format_name(name);
+        const auto name = std::string{type.type().format_name()};
         return name;
     });
 
@@ -576,8 +568,7 @@ TEST_CASE("native AUTO_RESOLVE defaults deduplicate with equivalent explicit typ
 
     const auto describe = node({"input"_n, "type"_n = AUTO_RESOLVE},
                                [](In<TS<SCALAR>>, TypeOf<SCALAR> type) {
-                                   auto name = std::string{};
-                                   type.type().format_name(name);
+                                   const auto name = std::string{type.type().format_name()};
                                    return name;
                                });
     auto wiring = GraphWiring{};

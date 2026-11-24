@@ -603,7 +603,7 @@ std::optional<WiringPoint> wire_dispatch(GraphWiring &wiring, const Signature &d
                 if (!dispatch_type_names.empty()) {
                     dispatch_type_names += ", ";
                 }
-                dispatch_type->format_name(dispatch_type_names);
+                dispatch_type_names += dispatch_type->format_name();
             }
             for (auto &failure : resolution.failures) {
                 failure.message = "dispatch input candidates [" + dispatch_type_names + "]: " + failure.message;

@@ -299,10 +299,17 @@ retries are disabled.
 
 ## Client TLS trust
 
-HTTPS and WSS clients verify certificate chains and hostnames. By default they use
-system CA trust. On Linux, they honor `SSL_CERT_FILE` and `SSL_CERT_DIR` and use common
-system certificate paths when those variables are unset. WSS uses the native Windows
-and macOS trust stores; HTTP uses the trust facilities of its libcurl TLS backend.
+HTTPS and WSS clients verify certificate chains and hostnames. Python WSS clients
+use `SSL_CERT_FILE` when set, otherwise certifi's CA bundle. C++ WSS clients use
+OpenSSL's configured CA paths; on Linux, they honor `SSL_CERT_FILE` and
+`SSL_CERT_DIR` and use common system certificate paths when those variables are
+unset. WSS does not use the native
+Windows or macOS trust stores. To trust an enterprise CA, supply a PEM CA bundle
+through `ca_file`.
+
+HTTPS uses the trust facilities of its libcurl TLS backend. On Linux it honors
+`SSL_CERT_FILE` and `SSL_CERT_DIR` and uses common system certificate paths when
+those variables are unset.
 
 Set `ca_file` to trust only the CA certificates in that PEM file. This option is
 available on `http_client_impl(...)` and `websocket_client_impl(...)`. The

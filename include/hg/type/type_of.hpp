@@ -18,8 +18,8 @@ class TypeScalarType : public ScalarType {
   public:
     VISITOR_SUPPORT()
 
-    void format_name(std::string &result) const override;
-    void format_qualified_name(std::string &result) const override;
+    void append_name(std::string &result) const override;
+    void append_qualified_name(std::string &result) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;
     bool supports_equality() const noexcept override { return true; }
     bool supports_hash() const noexcept override { return true; }

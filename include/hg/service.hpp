@@ -4,6 +4,7 @@
 #include <hg/graph/service.hpp>
 #include <hg/graph/type_mapping.hpp>
 #include <hg/time_series/time_series_type.hpp>
+#include <hg/graph/wiring_parameter.hpp>
 #include <hg/type/type_parameter.hpp>
 
 #include <array>
@@ -33,6 +34,12 @@ class ServiceTemplate final
 
     ServiceTemplate(std::string_view name, std::initializer_list<std::string_view> parameter_names)
         : ServiceTemplate{name, std::span<const std::string_view>{parameter_names}} {}
+
+    ServiceTemplate(std::string_view name, std::initializer_list<std::string_view> parameter_names,
+                    std::span<const WiringParameter> defaults)
+        : Definition{details::typed_prototype<Prototype>::signature(
+                         util::symbol{name}, std::span<const std::string_view>{parameter_names})
+                         .with_defaults(defaults)} {}
 
     template <typename... Arguments> auto operator()(Arguments &&...arguments) const & {
         return public_result(WiringTemplate::operator()(std::forward<Arguments>(arguments)...));

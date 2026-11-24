@@ -222,7 +222,9 @@ Dict results publish even when insertion leaves the value unchanged;
 deduplicated results suppress equal snapshots. TSS and TSD results publish
 their normal membership and item changes.
 
-`emit(value)` publishes collection items as successive ordinary ticks:
+`emit(value, reset=...)` publishes collection items as successive ordinary ticks.
+The optional reset input discards pending items on a valid tick before accepting
+the current input's new items. Reset alone publishes no event.
 
 | Source | Events |
 | --- | --- |
@@ -347,6 +349,14 @@ keys and merge the corresponding values. TSB fields merge by name. TSL inputs
 merge corresponding items and must have fixed size; sparse TSL inputs are not
 supported. A named `values` argument can supply a prebuilt TSL of inputs.
 
+The dictionary overload with `disjoint=true` requires distinct keys across its
+inputs. It returns `TSD<K, REF<V>>` and forwards item references instead of
+recursively merging values. One node processes membership and reference changes;
+updates to referenced values reach consumers directly. Removals are processed
+before assignments, including when a key moves between inputs in one cycle.
+Invalidating an input withdraws its keys. The output becomes valid when an input
+first becomes valid and remains valid when empty.
+
 ## Counting and lag
 
 `count(value)` publishes `1` on the first valid input tick and increments on
@@ -364,6 +374,13 @@ event-counted lag, including invalidation. Wiring returns the input for zero
 lag and uses the single-value implementation for one-event scalar lag.
 Collection lag counts root ticks. Other positive lags reuse tick capture and
 replay to retain bounded event history without shifting stored values.
+
+`random(trigger, seed)` emits one `double` in `[0, 1)` for each valid trigger
+tick. Trigger invalidation invalidates the output without advancing the node's
+generator. A supplied seed initializes a repeatable per-node sequence; an
+omitted seed initializes from system entropy. Random calls do not
+wiring-deduplicate, so each call owns an independent generator. Exact seeded
+values are specific to the standard-library implementation.
 
 ## Analytical operators
 
@@ -441,12 +458,12 @@ Input invalidation resets the baseline and invalidates the output; the next
 valid event establishes a new baseline. The output retains the input guarantee
 up to final.
 
-`delay(value, duration)` publishes each input event at its original evaluation
-time plus `duration`. It retains ticks, including invalidation and collection
-deltas, rather than sampling the value later. Equal ordinary ticks remain
-separate events. Zero duration returns the input; negative duration is a wiring
-error. Positive delay limits const guarantees to final, including contained
-time series. Contained references are dereferenced before ticks reach delay, so
+The [delay reference](../../user/reference/library-time.md#delay) defines scalar
+and time-series durations, event ordering, validity, and output guarantees.
+Both overloads use the same retained-tick implementation. Duration changes do
+not subscribe the node to ordinary updates. Retained events have strictly
+increasing deadlines, separated by at least the minimum tick interval.
+Contained references are dereferenced before ticks reach delay, so
 it retains target values and collection deltas rather than reference bindings.
 If a referenced TSS or TSD target becomes invalid, delay retains and replays
 its invalidation. Delay rejects sparse TSL values.

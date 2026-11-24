@@ -38,6 +38,56 @@ Python passes `catalogue=catalogue` to the runner. C++ uses `GraphRunOptions{.se
 &catalogue}`. Keep the catalogue and its definitions alive through graph construction
 and execution.
 
+## Remote request/reply implementations
+
+To call a service in another graph from C++, include `<hg/remote_service.hpp>`,
+link `hg::library`, and publish the server's resolved service instance:
+
+```cpp
+RemoteServices published;
+published.publish("quotes", quote[type<PRICE> = type<double>],
+                  "venue"_n = symbol{"LSE"});
+```
+
+Pass `remote_service_handler(published)` to the protocol transport handler. For the
+WebSocket transport, this is
+`web::websocket_handler("/services", web::protocol_handler(remote_service_handler(published)))()`.
+The server catalogue supplies the ordinary local implementation of `quote`.
+
+Register the consumer's implementation with the same public name, resolved types,
+and scalar arguments:
+
+```cpp
+remote_service(catalogue, quote[type<PRICE> = type<double>],
+               "wss://host/services", "quotes", "venue"_n = symbol{"LSE"});
+```
+
+Install the transport in that catalogue for the destination endpoint. For WebSocket,
+use `web::register_websocket_protocol_client(catalogue, endpoint, url)` and register
+the existing WebSocket client transport. Client graph code then calls `quote(...)` normally.
+The public name can be reused for different resolved types or scalar arguments.
+Publish all instances during ordinary graph wiring, before constructing the handler.
+Constructing the handler closes publication on that registry, including its copies;
+later `publish()` calls throw. Service implementations must not publish remote services.
+
+To keep the last reply visible during reconnects, pass `retain_replies` to
+`remote_service`. The proxy switches each client's reply when its replacement becomes valid.
+Without this flag, disconnect invalidates the reply.
+
+To send current requests automatically on reconnect, pass `resend_requests`.
+Without this flag, each client waits for a new request tick after reconnect,
+including when its request changed while disconnected. That first tick sends the
+complete current request; subsequent ticks send deltas. Requests waiting for the
+first connection are sent when it becomes ready.
+
+The flags are independent and can accompany scalar filters:
+
+```cpp
+remote_service(catalogue, quote[type<PRICE> = type<double>],
+               "wss://host/services", "quotes", retain_replies, resend_requests,
+               "venue"_n = symbol{"LSE"});
+```
+
 ## Feedback implementations
 
 If service requests need to cross into a later cycle, use

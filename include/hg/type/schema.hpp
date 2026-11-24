@@ -92,8 +92,8 @@ class Schema final : public SchemaType {
     std::size_t field_count() const noexcept override { return fields_.size(); }
     bool is_finalized() const noexcept { return finalized_; }
     void finalize(std::span<const SchemaField> fields);
-    void format_name(std::string &result) const override { result += name_.text(); }
-    void format_qualified_name(std::string &result) const override {
+    void append_name(std::string &result) const override { result += name_.text(); }
+    void append_qualified_name(std::string &result) const override {
         const auto name = qualified_name();
         result += name.has_value() ? name.text() : name_.text();
     }

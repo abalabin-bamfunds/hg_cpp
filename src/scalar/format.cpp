@@ -10,13 +10,17 @@
 #include <hg/util/static_storage.hpp>
 
 #include <fmt/chrono.h>
+#include <fmt/ranges.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 namespace hg {
 namespace {
@@ -118,30 +122,21 @@ void format_value(Scalar<SCALAR> value, fmt::format_context &context) {
                 write(context, "set()");
                 return;
             }
-            write(context, "{{");
-            auto first = true;
-            items->for_each([&](Scalar<SCALAR> item) {
-                if (!first) {
-                    write(context, ", ");
-                }
-                format_value(item, context);
-                first = false;
-            });
-            write(context, "}}");
+
+            auto values = std::vector<std::string>{};
+            values.reserve(items->size());
+            items->for_each([&](Scalar<SCALAR> item) { values.push_back(fmt::format("{}", item)); });
+            std::ranges::sort(values);
+            write(context, "{{{}}}", fmt::join(values, ", "));
         },
         [&](const Scalar<Dict<SCALAR, SCALAR>> *items) {
-            write(context, "{{");
-            auto first = true;
+            auto entries = std::vector<std::string>{};
+            entries.reserve(items->size());
             items->for_each([&](Scalar<SCALAR> key, Scalar<SCALAR> item) {
-                if (!first) {
-                    write(context, ", ");
-                }
-                format_value(key, context);
-                write(context, ": ");
-                format_value(item, context);
-                first = false;
+                entries.push_back(fmt::format("{}: {}", key, item));
             });
-            write(context, "}}");
+            std::ranges::sort(entries);
+            write(context, "{{{}}}", fmt::join(entries, ", "));
         },
         [&](const Scalar<TUPLE> *items) {
             write(context, "(");
@@ -193,8 +188,7 @@ void format_value(Scalar<SCALAR> value, fmt::format_context &context) {
                 operations = dispatch.find(extension->type());
             }
             if (operations == nullptr || operations->format == nullptr) {
-                auto name = std::string{};
-                extension->type().format_name(name);
+                const auto name = extension->type().format_name();
                 throw fmt::format_error{fmt::format("no scalar formatter registered for `{}`", name)};
             }
             operations->format(*extension, context);

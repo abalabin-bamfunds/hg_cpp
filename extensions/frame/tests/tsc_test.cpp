@@ -721,8 +721,7 @@ void test_column_descriptor_resolution() {
             "column descriptor factory did not canonicalize concrete cell types");
     require(&hg::cpp_scalar_type<hg::frame::Column<hg::i64>>() == &integer_column,
             "Column<T> did not use the canonical column descriptor factory");
-    auto column_name = std::string{};
-    integer_column.format_name(column_name);
+    const auto column_name = integer_column.format_name();
     require(column_name == "Column<i64>", "column descriptor formatted with the wrong name");
 
     auto column_map = hg::TypeMap{};
@@ -735,8 +734,7 @@ void test_column_descriptor_resolution() {
     const auto &generic_series = hg::frame::column_series_type(
         hg::cpp_scalar_type<CELL>(), hg::TimeSeriesGuarantee::ordinary);
     const auto &integer_series = hg::frame::TSC<hg::i64>::type();
-    auto series_name = std::string{};
-    integer_series.format_name(series_name);
+    const auto series_name = integer_series.format_name();
     require(series_name == "TSC<i64>", "column series descriptor formatted with the wrong name");
     auto series_map = hg::TypeMap{};
     require(!generic_series.is_resolved(), "generic column series descriptor resolved before its cell type");

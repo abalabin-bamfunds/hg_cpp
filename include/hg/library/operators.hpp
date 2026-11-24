@@ -68,7 +68,7 @@ template <template <typename, auto...> typename Field> struct SerialisedMessage 
 
 template <template <typename, auto...> typename Field> struct ReceivedMessage {
     Field<TS<List<buffer>>> buffers;
-    Field<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>> symbols;
+    Field<TSD<i64, TS<symbol>>> symbols;
 };
 
 // Arithmetic and unary operators.
@@ -96,7 +96,7 @@ extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> TSB<SerialisedMessage>> seriali
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TSB<ReceivedMessage>) -> OUT> deserialise;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT> combine;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T, Union<"reset", SIGNAL>) -> OUT> collect;
-extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT> emit;
+extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T, Union<"reset", SIGNAL>) -> OUT> emit;
 
 // Text.
 extern HG_LIBRARY_EXPORT operator_<auto(TEXT, i64, i64) -> string> substr;
@@ -170,6 +170,7 @@ extern HG_LIBRARY_EXPORT operator_<auto(TS_T, Union<"n", i64, timedelta_t>) -> O
 extern HG_LIBRARY_EXPORT operator_<auto(TS<NUMERIC>) -> OUT> diff;
 extern HG_LIBRARY_EXPORT operator_<auto(NUMERIC, NUMERIC, NUMERIC) -> NUMERIC> clip;
 extern HG_LIBRARY_EXPORT operator_<auto(TS<double>, double, i64) -> OUT> ewma;
+extern HG_LIBRARY_EXPORT operator_<auto(SIGNAL, i64) -> TS<double>> random;
 
 // Time observations.
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> date_time_t> last_modified_time;

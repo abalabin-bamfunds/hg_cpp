@@ -19,7 +19,9 @@ struct WebSocketClientOptions {
     std::optional<std::string> ca_file;
 };
 
-extern HG_WEB_EXPORT const service<auto(TSB<BinaryWebSocketClientRequest>) -> TSB<BinaryWebSocketClientReply>>
+extern HG_WEB_EXPORT const service<WEBSOCKET_PAYLOAD,
+                                   auto(TSB<WebSocketClientRequest<WEBSOCKET_PAYLOAD>::template schema>) ->
+                                       TSB<WebSocketClientReply<WEBSOCKET_PAYLOAD>::template schema>>
     websocket_client;
 
 // Builds a request/reply service implementation for binary ws:// and wss:// connections.

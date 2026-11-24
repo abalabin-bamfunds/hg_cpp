@@ -172,7 +172,7 @@ WindowPeriodParameter WindowPeriodParameter::resolve(const TypeMap &type_map) co
     return variable()->resolve(type_map);
 }
 
-void TimeSeriesWindowType::format_name(std::string &result) const {
+void TimeSeriesWindowType::append_name(std::string &result) const {
     const auto append_period = [&](const WindowPeriodParameter &period) {
         if (const auto value = period.value()) {
             if (value->is_duration()) {
@@ -187,7 +187,7 @@ void TimeSeriesWindowType::format_name(std::string &result) const {
     };
 
     result += "TSW<";
-    item_type().format_name(result);
+    result += item_type().format_name();
     result += ", ";
     append_period(period());
     if (minimum() != period()) {
@@ -198,7 +198,7 @@ void TimeSeriesWindowType::format_name(std::string &result) const {
     result += '>';
 }
 
-void TimeSeriesWindowType::format_qualified_name(std::string &result) const {
+void TimeSeriesWindowType::append_qualified_name(std::string &result) const {
     const auto append_period = [&](const WindowPeriodParameter &period) {
         if (const auto value = period.value()) {
             if (value->is_duration()) {
@@ -213,7 +213,7 @@ void TimeSeriesWindowType::format_qualified_name(std::string &result) const {
     };
 
     result += "TSW<";
-    item_type().format_qualified_name(result);
+    result += item_type().format_qualified_name();
     result += ", ";
     append_period(period());
     if (minimum() != period()) {

@@ -110,6 +110,21 @@ TEST_CASE("scalar formatting recursively formats collections",
     CHECK(fmt::format("{}", dictionary.view()) == "{1: \"one\"}");
 }
 
+TEST_CASE("scalar formatting sorts sets and dictionaries",
+          "[feature:scalar-collection][scalar:set][scalar:dict]") {
+    const auto first_set = ScalarValue<Set<i64>>{std::vector<i64>{3, 1, 2}};
+    const auto second_set = ScalarValue<Set<i64>>{std::vector<i64>{2, 3, 1}};
+    const auto first_dictionary = ScalarValue<Dict<i64, string>>{
+        std::vector<std::pair<i64, std::string_view>>{{2, "two"}, {1, "one"}}};
+    const auto second_dictionary = ScalarValue<Dict<i64, string>>{
+        std::vector<std::pair<i64, std::string_view>>{{1, "one"}, {2, "two"}}};
+
+    CHECK(fmt::format("{}", first_set.view()) == "{1, 2, 3}");
+    CHECK(fmt::format("{}", first_set.view()) == fmt::format("{}", second_set.view()));
+    CHECK(fmt::format("{}", first_dictionary.view()) == "{1: \"one\", 2: \"two\"}");
+    CHECK(fmt::format("{}", first_dictionary.view()) == fmt::format("{}", second_dictionary.view()));
+}
+
 TEST_CASE("scalar formatting handles tuples, collections, and hierarchical values",
           "[feature:scalar-api][scalar:tuple][scalar:compound]") {
     const auto tuple = ScalarValue<FormattedTuple>::from_literal(literal::ScalarLiteral{42, "item"});

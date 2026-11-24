@@ -3,6 +3,7 @@
 #include <hg/service_feedback.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
+#include <hg/time_series/tsl/tsl.hpp>
 
 #include <utility>
 
@@ -173,8 +174,9 @@ TEST_CASE("service keeps a client active while any input is valid",
 }
 
 TEST_CASE("service arguments bind by implementation signature before wiring",
-          "[feature:service][feature:variadic-wiring][series:tsd][shape:multiple]") {
-    const auto service = hg::service<auto(TS<i64>, TS<i64>)->TS<i64>>{"sum_with_offset", {"first", "second"}};
+          "[feature:service][feature:variadic-wiring][series:tsd][scalar:i64][shape:multiple]") {
+    const auto service = hg::service<auto(TS<i64>, i64, TS<i64>)->TS<i64>>{
+        "sum_with_offset", {"first", "offset", "second"}};
     const auto add = node([](In<TSD<service_client_id_t, TS<i64>>> second, i64 offset,
                              In<TSD<service_client_id_t, TS<i64>>> first,
                              Out<TSD<service_client_id_t, TS<i64>>> output) {
@@ -188,12 +190,14 @@ TEST_CASE("service arguments bind by implementation signature before wiring",
               [&](wp<TSD<service_client_id_t, TS<i64>>, "second"_n> second, i64 offset,
                   wp<TSD<service_client_id_t, TS<i64>>, "first"_n> first) { return add(second, offset, first); });
 
-    const auto tested = [&](wp<TS<i64>> first, wp<TS<i64>> second) { return service(first, second); };
+    const auto tested = [&](wp<TS<i64>> first, wp<TS<i64>> second) {
+        return tsl(service(first, i64{10}, second), service(first, i64{20}, second));
+    };
 
     auto direct_catalogue = ServiceCatalogue{};
-    direct_catalogue.register_impl(service, implementation, 10);
+    direct_catalogue.register_impl(service, implementation);
     CHECK(hg::run_graph(tested, GraphRunOptions{.services = &direct_catalogue}, {2, 5}, {3, 7})
-              .equals<i64>({15, 22}));
+              .equals({{{0, 15}, {1, 25}}, {{0, 22}, {1, 32}}}));
 
     const auto wrapper =
         graph("name"_n = "sum_with_offset_wrapper",
@@ -208,9 +212,9 @@ TEST_CASE("service arguments bind by implementation signature before wiring",
                   return output->as<TSD<service_client_id_t, TS<i64>>>();
               });
     auto wrapped_catalogue = ServiceCatalogue{};
-    wrapped_catalogue.register_impl(service, wrapper, 10);
+    wrapped_catalogue.register_impl(service, wrapper);
     CHECK(hg::run_graph(tested, GraphRunOptions{.services = &wrapped_catalogue}, {2, 5}, {3, 7})
-              .equals<i64>({15, 22}));
+              .equals({{{0, 15}, {1, 25}}, {{0, 22}, {1, 32}}}));
 }
 
 TEST_CASE("feedback service wrapper delays requests into its nested implementation",

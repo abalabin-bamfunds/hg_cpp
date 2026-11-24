@@ -78,6 +78,59 @@ def test_duration_lag_and_predicate_operators_are_available_to_python_graphs():
     assert hg.run_graph(until_true, [False, hg.INVALID, True, False]) == [False, None, True, None]
 
 
+def test_dynamic_delay_and_lag_preserve_separate_events_in_input_order():
+    @hg.graph
+    def delayed(value: hg.TS[int], duration: hg.TS[timedelta]) -> hg.TS[int]:
+        return hg.operators.delay(value, duration)
+
+    @hg.graph
+    def lagged(value: hg.TS[int], duration: hg.TS[timedelta]) -> hg.TS[int]:
+        return hg.operators.lag(value, duration)
+
+    durations = [timedelta(microseconds=3), timedelta(0)]
+    expected = [None, None, None, 10, 20]
+    assert hg.run_graph(delayed, [10, 20], durations) == expected
+    assert hg.run_graph(lagged, [10, 20], durations) == expected
+    assert hg.run_graph(delayed, [10, 20], [timedelta(microseconds=1), timedelta(0)]) == [None, 10, 20]
+
+
+def test_dynamic_delay_releases_retained_events_with_an_invalid_duration():
+    @hg.graph
+    def delayed(value: hg.TS[int], duration: hg.TS[timedelta]) -> hg.TS[int]:
+        return hg.operators.delay(value, duration)
+
+    assert hg.run_graph(delayed, [10, 20], [timedelta(microseconds=3), hg.INVALID]) == [None, None, None, 10]
+
+
+def test_random_is_seeded_and_does_not_advance_on_invalidation():
+    @hg.graph
+    def seeded(trigger: hg.TS[bool]) -> hg.TS[float]:
+        return hg.operators.random(trigger, seed=-42)
+
+    with_invalidation = hg.run_graph(seeded, [True, hg.INVALID, False])
+    continuous = hg.run_graph(seeded, [True, False])
+    repeated = hg.run_graph(seeded, [True, hg.INVALID, False])
+    first_only = hg.run_graph(seeded, [True])
+    after_idle = hg.run_graph(seeded, [None, False])
+    after_invalidation = hg.run_graph(seeded, [hg.INVALID, False])
+
+    assert with_invalidation == repeated
+    assert with_invalidation[1] is None
+    assert with_invalidation[0] == continuous[0]
+    assert with_invalidation[2] == continuous[1]
+    assert all(value is None or 0 <= value < 1 for value in with_invalidation)
+    assert after_idle[-1] == first_only[0]
+    assert after_invalidation[-1] == first_only[0]
+
+
+def test_random_without_seed_returns_uniform_range_values():
+    @hg.graph
+    def unseeded(trigger: hg.TS[bool]) -> hg.TS[float]:
+        return hg.operators.random(trigger)
+
+    assert all(0 <= value < 1 for value in hg.run_graph(unseeded, [True] * 8))
+
+
 def test_freeze_snapshots_the_terminating_tick_and_retains_it_after_source_invalidation():
     @hg.graph
     def frozen(condition: hg.TS[bool], value: hg.TS[int], signal: hg.TS[int]) -> hg.TS[int]:

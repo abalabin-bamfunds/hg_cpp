@@ -14,6 +14,8 @@
 #include <hg/type/time_series_type.hpp>
 #include <hg/util/buffer.hpp>
 
+#include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -110,7 +112,7 @@ struct timed_overloads {
     overload<elapsed, elapsed_impl> elapsed_impl;
 
     // Delay retains each changed input tick until its due evaluation time.
-    struct delay_node {
+    template <typename Duration> struct delay_node {
         struct retained_ticks {
             retained_ticks(util::buffer buffer, allocator memory, const TimeSeriesType &type)
                 : writer{buffer, memory}, reader{std::move(buffer), type}, due_times{&memory.memory_resource()} {}
@@ -123,7 +125,7 @@ struct timed_overloads {
         static constexpr bool uses_timed_scheduling = true;
 
         In<TS_T, optional> value;
-        Scalar<timedelta_t> duration;
+        Duration duration;
         State<retained_ticks *> retained;
         Out<OUT> output;
 
@@ -134,7 +136,21 @@ struct timed_overloads {
 
         void evaluate(EvaluationContext *context) const {
             const auto now = context->evaluation_time();
-            const auto has_current_tick = value.modified();
+            auto has_current_tick = value.modified();
+            auto current_duration = timedelta_t{};
+            if (has_current_tick) {
+                if constexpr (!std::same_as<Duration, Scalar<timedelta_t>>) {
+                    has_current_tick = duration.valid();
+                }
+                if (has_current_tick) {
+                    current_duration = duration.value();
+                    if constexpr (!std::same_as<Duration, Scalar<timedelta_t>>) {
+                        if (current_duration < timedelta_t{}) {
+                            throw std::invalid_argument{"delay duration must be nonnegative"};
+                        }
+                    }
+                }
+            }
 
             if (*retained == nullptr) {
                 if (!has_current_tick) {
@@ -155,9 +171,23 @@ struct timed_overloads {
 
             const auto had_retained_ticks = !ticks.due_times.empty();
             if (has_current_tick) {
-                const auto due = now + duration.value();
+                auto due = now + current_duration;
+                if constexpr (!std::same_as<Duration, Scalar<timedelta_t>>) {
+                    if (!ticks.due_times.empty()) {
+                        due = std::max(due, ticks.due_times.back() + timedelta_t{1});
+                    } else if (replayed) {
+                        due = std::max(due, now + timedelta_t{1});
+                    }
+                }
                 if (ticks.writer.write(value, now)) {
                     ticks.due_times.push_back(due);
+                    if constexpr (!std::same_as<Duration, Scalar<timedelta_t>>) {
+                        if (due == now) {
+                            ticks.reader.replay(output);
+                            ticks.due_times.pop_front();
+                            replayed = true;
+                        }
+                    }
                 }
             }
 
@@ -199,12 +229,17 @@ struct timed_overloads {
                 return wp<OUT>{value};
             }
 
-            static const auto delay = node<delay_node>();
+            static const auto delay = node<delay_node<Scalar<timedelta_t>>>();
             return delay(value, duration);
         }
     };
 
     overload<delay> delay_impl{graph<delay_graph>()};
+
+    overload<delay> delay_series_impl{graph([](wp<TS_T> value, wp<TS<timedelta_t>> duration) -> wp<OUT> {
+        static const auto delay = node<delay_node<In<TS<timedelta_t>, optional, passive>>>();
+        return delay(value, duration);
+    })};
 
     // Schedule emits a bounded sequence of true ticks.
     struct schedule_node {

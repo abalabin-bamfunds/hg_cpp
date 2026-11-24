@@ -27,8 +27,8 @@ class StructScalarType : public ScalarType {
 
     VISITOR_SUPPORT()
 
-    void format_name(std::string &result) const override { result += name_.text(); }
-    void format_qualified_name(std::string &result) const override;
+    void append_name(std::string &result) const override { result += name_.text(); }
+    void append_qualified_name(std::string &result) const override;
     util::symbol full_name() const noexcept { return full_name_; }
     util::symbol name() const noexcept { return name_; }
     std::size_t size() const noexcept { return size_; }

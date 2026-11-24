@@ -5,6 +5,7 @@
 #include <hg/operators.hpp>
 #include <hg/reduce.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/scalar/bundle/value.hpp>
 #include <hg/switch.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
@@ -29,6 +30,14 @@ namespace {
 using namespace hg;
 using namespace hg::literals;
 
+template <template <typename, auto...> typename Field> struct SwitchBase {
+    Field<symbol> name;
+};
+
+template <template <typename, auto...> typename Field> struct SwitchDerived : schema_extends<SwitchBase, Field> {
+    Field<i64> value;
+};
+
 const auto add = node([](i64 value, int amount) { return value + amount; });
 
 TEST_CASE("switch selects a case graph from its key",
@@ -47,6 +56,20 @@ TEST_CASE("switch selects a case graph from its key",
     const auto actual = hg::run_graph(tested, {1, 2, 2, 1}, {3, 3, 4, 5});
 
     CHECK(actual.equals<i64>({13, 23, 24, 15}));
+}
+
+TEST_CASE("switch accepts a hierarchical case key derived from the key type",
+          "[feature:switch][feature:nested-graph][feature:type-system][scalar:hierarchical]") {
+    auto memory = allocator{};
+    const auto derived_key = bundle<SwitchDerived>(memory, symbol{"item"}, i64{42});
+    const auto publish_key = node([](In<TS<i64>>, Scalar<Bundle<SwitchDerived>> key,
+                                     Out<TS<Bundle<SwitchBase>>> output) { output.set(key); });
+    const auto tested = [&](wp<TS<i64>> trigger, wp<TS<i64>> value) {
+        const auto key = publish_key(trigger, derived_key).as<TS<Bundle<SwitchBase>>>();
+        return switch_(key, cases{case_(derived_key.view(), [](auto input) { return add(input, 10); })}, value);
+    };
+
+    CHECK(hg::run_graph(tested, {1, 1}, {3, 4}).equals<i64>({13, 14}));
 }
 
 TEST_CASE("switch accepts case graphs with inferred output types",

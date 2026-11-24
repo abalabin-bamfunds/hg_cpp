@@ -131,7 +131,7 @@ TEST_CASE("a graph can map its output type into a nested implementation",
     const auto output = wrapper[type<NESTED_OUTPUT> = type<TS<i64>>](run());
 
     auto output_name = std::string{};
-    output.type().format_name(output_name);
+    output_name = output.type().format_name();
     CHECK(output_name == "REF<TS<i64>, deduplicated>");
 }
 
@@ -278,8 +278,7 @@ TEST_CASE("callable graph labels receive resolved type arguments", "[graph_templ
     const auto inspect = graph(
         "name"_n = "inspect_type_label",
         "label"_n = [](wp<TS<GRAPH_LABEL_VALUE>>, TypeOf<GRAPH_LABEL_VALUE> type) {
-            auto name = std::string{};
-            type.type().format_name(name);
+            const auto name = std::string{type.type().format_name()};
             return name;
         },
         [=](wp<TS<GRAPH_LABEL_VALUE>> input, TypeOf<GRAPH_LABEL_VALUE>) { sink(input); });

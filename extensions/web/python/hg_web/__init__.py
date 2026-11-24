@@ -2,8 +2,11 @@
 
 from datetime import timedelta
 import inspect
+import os
 from functools import update_wrapper
+from typing import Generic, TypeVar
 
+import certifi
 import hgraph as hg
 
 from ._hg_web import (
@@ -12,7 +15,7 @@ from ._hg_web import (
     _http_handler_input_is_dictionary,
     _http_merge_responses,
     _http_response_field,
-    _http_server_impl,
+    _register_http_server,
     _websocket_client_impl,
     _websocket_handler,
     _normalize_client_auth_origin,
@@ -136,26 +139,29 @@ _register_schemas(
 )
 
 
-class WebSocketServerRequest:
+PAYLOAD = TypeVar("PAYLOAD", str, bytes, tuple[hg.Buffer, ...])
+
+
+class WebSocketServerRequest(Generic[PAYLOAD]):
     connect_request: hg.TS[HttpServerRequest]
-    messages: hg.TS[tuple[bytes, ...]]
+    messages: hg.TS[tuple[PAYLOAD, ...]]
 
 
-class WebSocketResponse:
+class WebSocketResponse(Generic[PAYLOAD]):
     connect_response: hg.TS[HttpResponse]
-    message: hg.TS[bytes]
+    message: hg.TS[PAYLOAD]
     close: hg.TS[WebSocketClose]
 
 
-class WebSocketClientRequest:
+class WebSocketClientRequest(Generic[PAYLOAD]):
     connect_request: hg.TS[WebSocketConnectRequest]
-    message: hg.TS[bytes]
+    message: hg.TS[PAYLOAD]
     close: hg.TS[WebSocketClose]
 
 
-class WebSocketClientReply:
+class WebSocketClientReply(Generic[PAYLOAD]):
     connect_response: hg.TS[HttpResponse]
-    messages: hg.TS[tuple[bytes, ...]]
+    messages: hg.TS[tuple[PAYLOAD, ...]]
     close: hg.TS[WebSocketClose]
 
 
@@ -165,6 +171,11 @@ _register_websocket_time_series_schemas(
     WebSocketClientRequest,
     WebSocketClientReply,
 )
+
+BinaryWebSocketServerRequest = WebSocketServerRequest[bytes]
+BinaryWebSocketResponse = WebSocketResponse[bytes]
+BinaryWebSocketClientRequest = WebSocketClientRequest[bytes]
+BinaryWebSocketClientReply = WebSocketClientReply[bytes]
 
 from .auth import AuthDecision, _policy_graphs
 
@@ -181,8 +192,8 @@ def _http_handler_service(
 @hg.service
 def _websocket_handler_service(
     route: hg.TS[str, hg.final],
-    responses: hg.TSD[int, hg.TSB[WebSocketResponse]],
-) -> hg.TSD[int, hg.TSB[WebSocketServerRequest]]:
+    responses: hg.TSD[int, hg.TSB[WebSocketResponse[PAYLOAD]]],
+) -> hg.TSD[int, hg.TSB[WebSocketServerRequest[PAYLOAD]]]:
     """Request/reply boundary used by one WebSocket handler client."""
     raise RuntimeError("the WebSocket handler service is a declaration")
 
@@ -266,35 +277,7 @@ def register_http_server(
     """Register an HTTP or HTTPS server implementation in a service catalogue."""
     if (certificate_chain_file is None) != (private_key_file is None):
         raise ValueError("HTTPS requires both certificate_chain_file and private_key_file")
-
-    @hg.graph
-    def implementation():
-        service_requests = _http_handler_service.implementation_requests()
-        routes = hg.operators.getattr(service_requests, hg.Symbol("route"))
-        responses = hg.operators.getattr(service_requests, hg.Symbol("responses"))
-        websocket_service_requests = _websocket_handler_service.implementation_requests()
-        websocket_routes = hg.operators.getattr(websocket_service_requests, hg.Symbol("route"))
-        websocket_responses = hg.operators.getattr(websocket_service_requests, hg.Symbol("responses"))
-        outputs = _http_server_impl(
-            routes,
-            responses,
-            websocket_routes,
-            websocket_responses,
-            host,
-            port,
-            certificate_chain_file,
-            private_key_file,
-        )
-        _http_handler_service.implementation_replies(hg.operators.getattr(outputs, hg.Symbol("requests")))
-        _websocket_handler_service.implementation_replies(
-            hg.operators.getattr(outputs, hg.Symbol("websocket_requests"))
-        )
-        _http_server_port_service.implementation_replies(hg.operators.getattr(outputs, hg.Symbol("port")))
-
-    registration = catalogue.register_multiservice(implementation)
-    registration.register_impl(_http_handler_service)
-    registration.register_impl(_websocket_handler_service)
-    registration.register_impl(_http_server_port_service)
+    _register_http_server(catalogue._native_catalogue, host, port, certificate_chain_file, private_key_file)
 
 
 def http_server():
@@ -354,8 +337,8 @@ def http_client(request: hg.TS[HttpClientRequest]) -> hg.TS[HttpResponse]:
 
 
 @hg.service
-def websocket_client(request: hg.TSB[WebSocketClientRequest]) -> hg.TSB[WebSocketClientReply]:
-    """Send connection, message, and close updates over a binary WebSocket."""
+def websocket_client(request: hg.TSB[WebSocketClientRequest[PAYLOAD]]) -> hg.TSB[WebSocketClientReply[PAYLOAD]]:
+    """Send connection, message, and close updates over a WebSocket."""
     raise RuntimeError("websocket_client is a service declaration")
 
 
@@ -397,11 +380,13 @@ def websocket_client_impl(
         raise ValueError("max_message_size must be a positive integer")
     if ca_file is not None and not isinstance(ca_file, str):
         raise TypeError("ca_file must be a path string or None")
+    if ca_file is None:
+        ca_file = os.environ.get("SSL_CERT_FILE") or certifi.where()
 
     @hg.graph
     def implementation(
-        request: hg.TSD[int, hg.TSB[WebSocketClientRequest]],
-    ) -> hg.TSD[int, hg.TSB[WebSocketClientReply]]:
+        request: hg.TSD[int, hg.TSB[WebSocketClientRequest[PAYLOAD]]],
+    ) -> hg.TSD[int, hg.TSB[WebSocketClientReply[PAYLOAD]]]:
         return _websocket_client_impl(request, handshake_timeout_ms, max_message_size, ca_file)
 
     return implementation
@@ -421,8 +406,10 @@ def client_credential_submission(credentials: hg.TSD[str, hg.TS[Auth]], scope: s
 
 _register_services(
     http_client,
+    _http_handler_service,
     websocket_client,
     _websocket_handler_service,
+    _http_server_port_service,
     client_auth_registration,
     client_credential_submission,
 )
@@ -510,6 +497,7 @@ def register_client_transports(
         raise ValueError("max_message_size must be a positive integer")
     if ca_file is not None and not isinstance(ca_file, str):
         raise TypeError("ca_file must be a path string or None")
+    websocket_ca_file = ca_file if ca_file is not None else os.environ.get("SSL_CERT_FILE") or certifi.where()
 
     _register_client_transports(
         catalogue._native_catalogue,
@@ -519,6 +507,7 @@ def register_client_transports(
         handshake_timeout_ms=handshake_timeout_ms,
         max_message_size=max_message_size,
         ca_file=ca_file,
+        websocket_ca_file=websocket_ca_file,
     )
 
 __all__ = [
@@ -532,6 +521,10 @@ __all__ = [
     "WebSocketResponse",
     "WebSocketClientRequest",
     "WebSocketClientReply",
+    "BinaryWebSocketServerRequest",
+    "BinaryWebSocketResponse",
+    "BinaryWebSocketClientRequest",
+    "BinaryWebSocketClientReply",
     "Auth",
     "AnonymousAuth",
     "BasicAuth",

@@ -7,6 +7,7 @@
 #include <hg/queue_node.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/web/websocket_client.hpp>
 
@@ -29,8 +30,10 @@ using namespace hg::literals;
 
 } // namespace
 
-const service<auto(TSB<BinaryWebSocketClientRequest>) -> TSB<BinaryWebSocketClientReply>> websocket_client{
-    "websocket_client", {"request"}};
+const service<WEBSOCKET_PAYLOAD,
+              auto(TSB<WebSocketClientRequest<WEBSOCKET_PAYLOAD>::template schema>) ->
+                  TSB<WebSocketClientReply<WEBSOCKET_PAYLOAD>::template schema>>
+    websocket_client{"websocket_client", {"request"}};
 
 namespace {
 
@@ -51,34 +54,22 @@ struct WebSocketClientSource {
     void finalize() const noexcept { delete std::exchange(*runtime_state, nullptr); }
 };
 
-struct WebSocketClientMessagesSource {
-    In<TS<Opaque<WebSocketClientRuntime *>>, passive> runtime;
-    Out<TSD<i64, TSD<i64, TS<List<bytes>>>>> messages;
-
-    static constexpr bool deduplicate_wiring = false;
-    static constexpr auto queue_mode = QueueMode::batch;
-
-    void start(Queue messages_queue) const {
-        runtime.value()->attach_message_queue(std::move(messages_queue));
-    }
-};
-
 const auto websocket_client_source = node<WebSocketClientSource>();
-const auto websocket_client_messages_source = node<WebSocketClientMessagesSource>();
 } // namespace
 
 std::shared_ptr<const WiringTemplate> websocket_client_impl(WebSocketClientOptions options) {
     auto implementation = graph(
         "name"_n = "websocket_client_impl",
-        [options = std::move(options)](
-            wp<TSD<service_client_id_t, TSB<BinaryWebSocketClientRequest>>, "request"_n> requests)
-            -> wp<TSD<service_client_id_t, TSB<BinaryWebSocketClientReply>>> {
-            const auto source = details::wire_websocket_client_source_replies(options);
+        [options = std::move(options)](const WiringArguments &arguments,
+            wp<TSD<service_client_id_t,
+                   TSB<WebSocketClientRequest<WEBSOCKET_PAYLOAD>::template schema>>, "request"_n> requests)
+            -> wp<TSD<service_client_id_t, TSB<WebSocketClientReply<WEBSOCKET_PAYLOAD>::template schema>>> {
+            const auto source = details::wire_websocket_client_source_replies(arguments.type_map(), options);
 
             const auto request_sink = graph(
                 "name"_n = "websocket_client_request_sink",
                 [options](wp<TS<service_client_id_t>, "key"_n> client_id,
-                   wp<TSB<BinaryWebSocketClientRequest>, "request"_n> request,
+                   wp<TSB<WebSocketClientRequest<WEBSOCKET_PAYLOAD>::template schema>, "request"_n> request,
                    wp<TS<Opaque<WebSocketClientRuntime *>>, "runtime"_n> runtime) {
                     const auto connect = request->connect_request;
                     details::websocket_client_update_sink(
@@ -88,38 +79,24 @@ std::shared_ptr<const WiringTemplate> websocket_client_impl(WebSocketClientOptio
                 });
 
             map(request_sink, requests, source->runtime);
-            return wp<TSD<service_client_id_t, TSB<BinaryWebSocketClientReply>>>{source->replies};
+            return wp<TSD<service_client_id_t, TSB<WebSocketClientReply<WEBSOCKET_PAYLOAD>::template schema>>>{
+                source->replies};
         });
     return std::make_shared<decltype(implementation)>(std::move(implementation));
 }
 
-wp<TSB<details::WebSocketClientSourceReplies>>
-details::wire_websocket_client_source_replies(WebSocketClientOptions options) {
-    const auto source = websocket_client_source(std::move(options));
-    const auto messages = websocket_client_messages_source(source->runtime);
+wp<TSB<details::WebSocketClientSourceReplies<WEBSOCKET_PAYLOAD>::template schema>>
+details::wire_websocket_client_source_replies(
+    const TypeMap &type_map,
+    WebSocketClientOptions options) {
+    const auto source = details::wire_websocket_client_source(std::move(options));
+    const auto messages = details::websocket_client_messages<WEBSOCKET_PAYLOAD>(type_map, source->runtime);
+    return details::wire_websocket_client_replies<WEBSOCKET_PAYLOAD>(source, messages);
+}
 
-    const auto replies = graph(
-        "name"_n = "websocket_client_replies",
-        [](wp<TS<service_client_id_t>, "key"_n> client_id,
-           wp<TS<i64>, "sequence"_n> sequence,
-           wp<TSD<i64, TSD<i64, TS<Bundle<HttpResponse>>>>, "connect_responses"_n> connect_responses,
-           wp<TSD<i64, TSD<i64, TS<List<bytes>>>>, "messages"_n> messages,
-           wp<TSD<i64, TSD<i64, TS<Bundle<WebSocketClose>>>>, "closes"_n> closes)
-            -> wp<TSB<BinaryWebSocketClientReply>> {
-            const auto current = [&](auto dictionary) {
-                const auto values = dictionary[client_id];
-                return values[sequence];
-            };
-            return bundle<BinaryWebSocketClientReply>(
-                "connect_response"_n = current(connect_responses), "messages"_n = current(messages),
-                "close"_n = current(closes));
-        });
-
-    const auto reply_values = map(replies, source->current_sequences,
-                                  pass_through(source->connect_responses), pass_through(messages),
-                                  pass_through(source->closes));
-    return bundle<details::WebSocketClientSourceReplies>("runtime"_n = source->runtime,
-                                                          "replies"_n = reply_values);
+wp<TSB<details::WebSocketClientOutput>>
+details::wire_websocket_client_source(WebSocketClientOptions options) {
+    return websocket_client_source(std::move(options));
 }
 
 } // namespace hg::web

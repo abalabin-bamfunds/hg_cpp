@@ -133,9 +133,9 @@ class ColumnType final : public ScalarType {
   public:
     explicit ColumnType(const ScalarType &cell_type) noexcept : cell_type_{cell_type} {}
 
-    void format_name(std::string &result) const override {
+    void append_name(std::string &result) const override {
         result += "Column<";
-        cell_type().format_name(result);
+        result += cell_type().format_name();
         result += '>';
     }
     const ScalarType &cell_type() const noexcept { return cell_type_; }

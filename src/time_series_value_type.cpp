@@ -62,16 +62,16 @@ struct GenericTimeSeriesValueTypeKeyHash {
 
 } // namespace
 
-void TimeSeriesValueType::format_name(std::string &result) const {
+void TimeSeriesValueType::append_name(std::string &result) const {
     result += "TS<";
-    value_type().format_name(result);
+    result += value_type().format_name();
     append_guarantee(result);
     result += '>';
 }
 
-void TimeSeriesValueType::format_qualified_name(std::string &result) const {
+void TimeSeriesValueType::append_qualified_name(std::string &result) const {
     result += "TS<";
-    value_type().format_qualified_name(result);
+    result += value_type().format_qualified_name();
     append_guarantee(result);
     result += '>';
 }

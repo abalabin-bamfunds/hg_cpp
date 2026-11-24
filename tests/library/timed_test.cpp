@@ -225,6 +225,69 @@ TEST_CASE("delay publishes each retained input event after its duration",
               .equals<bool>({false, std::nullopt, true, false, std::nullopt, true}));
 }
 
+TEST_CASE("dynamic delay preserves separate events when deadlines decrease",
+          "[feature:operator][feature:timed-scheduling][series:value][transition:update]") {
+    const auto delayed = [](wp<TS<i64>> value, wp<TS<timedelta_t>> duration) {
+        return operators::delay(value, duration);
+    };
+
+    CHECK(hg::run_graph(delayed, {10, 20}, {timedelta_t{5}, timedelta_t{1}})
+              .equals<i64>({std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, 10, 20}));
+    CHECK(hg::run_graph(delayed, {10, 20, 30}, {timedelta_t{1}, timedelta_t{4}, timedelta_t{0}})
+              .equals<i64>({std::nullopt, 10, std::nullopt, std::nullopt, std::nullopt, 20, 30}));
+}
+
+TEST_CASE("dynamic delay zero publishes immediately or after this cycle's older event",
+          "[feature:operator][feature:timed-scheduling][series:value][transition:update]") {
+    const auto delayed = [](wp<TS<i64>> value, wp<TS<timedelta_t>> duration) {
+        return operators::delay(value, duration);
+    };
+
+    CHECK(hg::run_graph(delayed, {10, 20}, {timedelta_t{0}}).equals<i64>({10, 20}));
+    CHECK(hg::run_graph(delayed, {10, 20}, {timedelta_t{1}, timedelta_t{0}})
+              .equals<i64>({std::nullopt, 10, 20}));
+}
+
+TEST_CASE("dynamic delay samples valid durations only on input events",
+          "[feature:operator][feature:timed-scheduling][series:value][transition:invalidation]"
+          "[transition:revalidation]") {
+    const auto delayed = [](wp<TS<i64>> value, wp<TS<timedelta_t>> duration) {
+        return operators::delay(value, duration);
+    };
+
+    CHECK(hg::run_graph(delayed, {10, 20, 30, literal::SKIP, 40},
+                        {timedelta_t{3}, literal::INVALID, timedelta_t{0}, timedelta_t{5}, timedelta_t{0}})
+              .equals<i64>({std::nullopt, std::nullopt, std::nullopt, 10, 30, 40}));
+    CHECK(hg::run_graph(delayed, {10, literal::SKIP}, {literal::SKIP, timedelta_t{0}})
+              .equals<i64>({std::nullopt, std::nullopt}));
+    CHECK_THROWS_AS(hg::run_graph(delayed, {10}, {timedelta_t{-1}}), std::invalid_argument);
+}
+
+TEST_CASE("dynamic delay releases retained events while the duration is invalid",
+          "[feature:operator][feature:timed-scheduling][series:value][transition:invalidation]") {
+    const auto delayed = [](wp<TS<i64>> value, wp<TS<timedelta_t>> duration) {
+        return operators::delay(value, duration);
+    };
+    const auto valid = [](wp<TS<i64>> value, wp<TS<timedelta_t>> duration) {
+        return operators::valid(operators::delay(value, duration));
+    };
+
+    CHECK(hg::run_graph(delayed, {10, literal::SKIP}, {timedelta_t{3}, literal::INVALID})
+              .equals<i64>({std::nullopt, std::nullopt, std::nullopt, 10}));
+    CHECK(hg::run_graph(valid, {10, literal::INVALID, 20}, {timedelta_t{3}, timedelta_t{0}, timedelta_t{0}})
+              .equals<bool>({false, std::nullopt, std::nullopt, true, false, true}));
+}
+
+TEST_CASE("dynamic duration lag forwards collection events through delay",
+          "[feature:operator][feature:timed-scheduling][series:tsd][transition:addition][transition:removal]") {
+    const auto delayed_sum = [](wp<TSD<i64, TS<i64>>> value, wp<TS<timedelta_t>> duration) {
+        return operators::sum_(operators::lag(value, duration));
+    };
+
+    CHECK(hg::run_graph(delayed_sum, {{{1, 10}}, {{1, literal::REMOVE}}}, {timedelta_t{3}, timedelta_t{0}})
+              .equals<i64>({std::nullopt, std::nullopt, std::nullopt, 10, 0}));
+}
+
 TEST_CASE("delay starts with an unbound reference input",
           "[feature:operator][feature:timed-scheduling][series:reference][binding:reference-to-value]") {
     const auto source = node([](Out<REF<TS<i64>>>) {});

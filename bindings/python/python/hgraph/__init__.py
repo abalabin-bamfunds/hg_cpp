@@ -24,6 +24,7 @@ from ._hg import (
     Feedback,
     EvaluationEngine,
     EvaluationClock,
+    Buffer,
     Queue,
     QueueMode,
     Dict,
@@ -66,6 +67,7 @@ from ._hg import (
     _register_delta_types,
     _register_symbol_type,
     _make_symbol,
+    _register_buffer_type,
     _run_graph,
     _shutdown as _native_shutdown,
     _scalar_type,
@@ -160,6 +162,7 @@ class Symbol(str):
 
 
 _register_symbol_type(Symbol)
+_register_buffer_type(Buffer)
 symbol = Symbol
 
 

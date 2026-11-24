@@ -799,7 +799,7 @@ class ReferenceContainingExtensionType final : public TimeSeriesType {
   public:
     bool is_resolved() const noexcept override { return true; }
     const hg::Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += "ReferenceContainingExtension"; }
+    void append_name(std::string &result) const override { result += "ReferenceContainingExtension"; }
     bool contains_reference() const override { return true; }
 };
 

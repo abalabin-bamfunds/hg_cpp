@@ -49,24 +49,17 @@ void export_native_time_series_schema(nb::handle python_type) {
     python::export_schema(python_type, time_series_schema, nullptr);
 }
 
-python::PythonWiringPoint make_http_server_implementation(const python::PythonWiringPoint &routes,
-                                                           const python::PythonWiringPoint &responses,
-                                                           const python::PythonWiringPoint &websocket_routes,
-                                                           const python::PythonWiringPoint &websocket_responses,
-                                                           std::string host, std::uint16_t port,
-                                                           std::optional<std::string> certificate_chain_file,
-                                                           std::optional<std::string> private_key_file) {
+void register_python_http_server(nb::handle catalogue, std::string host, std::uint16_t port,
+                                 std::optional<std::string> certificate_chain_file,
+                                 std::optional<std::string> private_key_file) {
     if (certificate_chain_file.has_value() != private_key_file.has_value()) {
         throw std::invalid_argument{"HTTPS requires both certificate_chain_file and private_key_file"};
     }
-    auto &wiring = WiringContext::current().wiring();
     auto options = ServerOptions{.host = std::move(host), .port = port};
     if (certificate_chain_file) {
         options.tls = ServerTlsOptions{std::move(*certificate_chain_file), std::move(*private_key_file)};
     }
-    const auto output = details::wire_http_server(std::move(options), routes.get(wiring), responses.get(wiring),
-                                                  websocket_routes.get(wiring), websocket_responses.get(wiring));
-    return python::PythonWiringPoint{output, python::PythonWiringScope::current()};
+    hg::web::register_http_server(python::service_catalogue(catalogue), std::move(options));
 }
 
 python::PythonWiringPoint make_websocket_client_impl(const python::PythonWiringPoint &requests,
@@ -182,23 +175,30 @@ NB_MODULE(_hg_web, module) {
                                                                 nb::handle websocket_server_response,
                                                                 nb::handle websocket_client_request,
                                                                 nb::handle websocket_client_reply) {
-        hg::web::export_native_time_series_schema<hg::web::BinaryWebSocketServerRequest>(websocket_server_request);
-        hg::web::export_native_time_series_schema<hg::web::BinaryWebSocketResponse>(websocket_server_response);
-        hg::web::export_native_time_series_schema<hg::web::BinaryWebSocketClientRequest>(websocket_client_request);
-        hg::web::export_native_time_series_schema<hg::web::BinaryWebSocketClientReply>(websocket_client_reply);
+        hg::web::export_native_time_series_schema<
+            hg::web::WebSocketServerRequest<hg::SCALAR>::template schema>(websocket_server_request);
+        hg::web::export_native_time_series_schema<
+            hg::web::WebSocketResponse<hg::SCALAR>::template schema>(websocket_server_response);
+        hg::web::export_native_time_series_schema<
+            hg::web::WebSocketClientRequest<hg::SCALAR>::template schema>(websocket_client_request);
+        hg::web::export_native_time_series_schema<
+            hg::web::WebSocketClientReply<hg::SCALAR>::template schema>(websocket_client_reply);
     });
-    module.def("_register_services", [](nb::handle client, nb::handle websocket_client,
+    module.def("_register_services", [](nb::handle client, nb::handle http_handler,
+                                          nb::handle websocket_client,
                                           nb::handle websocket_handler,
+                                          nb::handle http_server_port,
                                           nb::handle auth_registration,
                                           nb::handle credential_submission) {
         hg::python::export_service(client, hg::web::http_client);
+        hg::python::export_service(http_handler, hg::web::http_handler_service);
         hg::python::export_service(websocket_client, hg::web::websocket_client);
         hg::python::export_service(websocket_handler, hg::web::websocket_handler_service);
+        hg::python::export_service(http_server_port, hg::web::http_server_port_service);
         hg::python::export_service(auth_registration, hg::web::details::client_auth_registration_service);
         hg::python::export_service(credential_submission, hg::web::details::client_credential_submission_service);
     });
-    module.def("_http_server_impl", &hg::web::make_http_server_implementation, nb::arg("routes"),
-               nb::arg("responses"), nb::arg("websocket_routes"), nb::arg("websocket_responses"),
+    module.def("_register_http_server", &hg::web::register_python_http_server, nb::arg("catalogue"),
                nb::arg("host") = "127.0.0.1", nb::arg("port") = 0,
                nb::arg("certificate_chain_file") = nb::none(), nb::arg("private_key_file") = nb::none());
     module.def("_websocket_handler", &hg::web::make_websocket_handler, nb::arg("path"), nb::arg("handler"),
@@ -221,7 +221,8 @@ NB_MODULE(_hg_web, module) {
                                                   std::size_t max_response_body_size,
                                                   std::int64_t handshake_timeout_ms,
                                                   std::size_t max_message_size,
-                                                  std::optional<std::string> ca_file) {
+                                                  std::optional<std::string> ca_file,
+                                                  std::optional<std::string> websocket_ca_file) {
         hg::web::register_client_transports(
             hg::python::service_catalogue(catalogue), std::move(scope),
             hg::web::HttpClientOptions{.timeout = std::chrono::milliseconds{timeout_ms},
@@ -229,10 +230,11 @@ NB_MODULE(_hg_web, module) {
                                        .ca_file = ca_file},
             hg::web::WebSocketClientOptions{.handshake_timeout = std::chrono::milliseconds{handshake_timeout_ms},
                                             .max_message_size = max_message_size,
-                                            .ca_file = ca_file});
+                                            .ca_file = std::move(websocket_ca_file)});
     }, nb::arg("catalogue"), nb::arg("scope"), nb::arg("timeout_ms"), nb::arg("max_response_body_size"),
        nb::kw_only(), nb::arg("handshake_timeout_ms") = 30'000,
-       nb::arg("max_message_size") = 8 * 1024 * 1024, nb::arg("ca_file") = nb::none());
+       nb::arg("max_message_size") = 8 * 1024 * 1024, nb::arg("ca_file") = nb::none(),
+       nb::arg("websocket_ca_file") = nb::none());
     module.def("_normalize_client_auth_origin", &hg::web::details::normalize_client_auth_origin,
                nb::arg("origin"));
     module.def("_validate_client_auth_regex", &hg::web::details::validate_client_auth_regex,

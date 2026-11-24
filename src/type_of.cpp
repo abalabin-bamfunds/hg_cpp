@@ -24,14 +24,14 @@ class AutoResolveScalarType final : public ScalarType {
   public:
     bool is_resolved() const noexcept override { return true; }
     const Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += "AUTO_RESOLVE"; }
+    void append_name(std::string &result) const override { result += "AUTO_RESOLVE"; }
 };
 
 class UntypedAbsentScalarType final : public ScalarType {
   public:
     bool is_resolved() const noexcept override { return true; }
     const Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += "std::nullopt"; }
+    void append_name(std::string &result) const override { result += "std::nullopt"; }
 };
 
 class TypeScalarRuntimeType final : public ScalarRuntimeType {
@@ -128,15 +128,15 @@ TypeScalarType::TypeScalarType(const Type &type) : type_(&type) {
     set_default_runtime_type_factory(&type_scalar_runtime_type);
 }
 
-void TypeScalarType::format_name(std::string &result) const {
+void TypeScalarType::append_name(std::string &result) const {
     result += "Type<";
-    type().format_name(result);
+    result += type().format_name();
     result += '>';
 }
 
-void TypeScalarType::format_qualified_name(std::string &result) const {
+void TypeScalarType::append_qualified_name(std::string &result) const {
     result += "Type<";
-    type().format_qualified_name(result);
+    result += type().format_qualified_name();
     result += '>';
 }
 

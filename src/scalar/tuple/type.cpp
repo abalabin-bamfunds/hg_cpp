@@ -38,24 +38,24 @@ struct GenericTupleScalarTypeKeyHash {
 
 } // namespace
 
-void TupleScalarType::format_name(std::string &result) const {
+void TupleScalarType::append_name(std::string &result) const {
     result += "Tuple<";
     for (auto index = std::size_t{}; index < size(); ++index) {
         if (index != 0) {
             result += ", ";
         }
-        item_type(index).format_name(result);
+        result += item_type(index).format_name();
     }
     result += '>';
 }
 
-void TupleScalarType::format_qualified_name(std::string &result) const {
+void TupleScalarType::append_qualified_name(std::string &result) const {
     result += "Tuple<";
     for (auto index = std::size_t{}; index < size(); ++index) {
         if (index != 0) {
             result += ", ";
         }
-        item_type(index).format_qualified_name(result);
+        result += item_type(index).format_qualified_name();
     }
     result += '>';
 }

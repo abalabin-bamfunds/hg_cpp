@@ -6,7 +6,7 @@ requirements and provides types and operations for its use case.
 
 | Extension | Use | Python | C++ |
 | --- | --- | --- | --- |
-| [Web](web.md) | HTTP services, requests, authentication, and binary WebSocket connections | [HTTP](web.md) and [WebSocket](websocket.md) | HTTP and WebSocket |
+| [Web](web.md) | HTTP services, requests, authentication, and WebSocket connections | [HTTP](web.md) and [WebSocket](websocket.md) | HTTP and WebSocket |
 | [Frame](frame.md) | Nullable columns, keyed tables, row updates, expressions, and grouped totals | — | Supported |
 
 The web extension uses [services](../reference/services.md) to connect transport
@@ -34,12 +34,13 @@ cmake --build build/web --config Release
 cmake --install build/web --config Release
 ```
 
-Source configuration requires libcurl 7.85 or later, Boost 1.87 or later, OpenSSL,
-and downloads the pinned Boost.Certify headers. CMake can download the required Boost
+Source configuration requires libcurl 7.85 or later, Boost 1.87 or later, and OpenSSL.
+CMake can download the required Boost
 components when a suitable installation is unavailable.
 The installation includes `hg_web`, `<hg/web/...>` headers, and the `hg::web` target
 in the HG CMake package. Python must be able to import packages from the installation
-prefix.
+prefix and requires `certifi` for the default WSS CA bundle. Installing the wheel
+installs this dependency; a direct CMake installation requires `python -m pip install certifi`.
 
 The [C++ example project](../guide/installation.md#c-example-project) uses this target
 for web examples:

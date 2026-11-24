@@ -29,7 +29,7 @@ history and are marked `superseded`.
 | Types and scalar values | [Type system](design/type-system.md), [scalar API](design/scalar-api.md) |
 | Time series | [Types](design/time-series-types.md), [TSW](design/time-series-window.md), [validity](design/time-series-validity.md), [references](design/time-series-references.md), [providers](design/time-series-providers.md), [dictionary layout](design/tsd-layout.md) |
 | Nested graphs | [Boundaries and lifecycle](design/nested-graphs.md), [map](design/map.md), [reduce](design/reduce.md), [mesh](design/mesh.md), [switch](design/switch.md) |
-| Shared state and services | [Global state](design/global-state.md), [services](design/services.md) |
+| Shared state and services | [Global state](design/global-state.md), [services](design/services.md), [protocol framing](design/protocol-framing.md) |
 | Authoring integration | [Python](design/python.md), [library contracts](design/library.md) |
 | Extensions | [Grouped frame aggregation](design/frame-group-by.md), [frame storage and operations](../../extensions/frame/docs/design/index.md) |
 

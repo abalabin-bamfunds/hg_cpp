@@ -254,6 +254,9 @@ add_library(
     src/library/temporal.cpp
     src/library/conversion.cpp
     src/library/tick_serialization.cpp
+    src/library/protocol_framing.cpp
+    src/library/protocol.cpp
+    src/library/remote_service.cpp
     src/library/collect.cpp
     src/library/emit.cpp
     src/library/operators.cpp
@@ -271,6 +274,7 @@ add_library(
     src/library/buffering.cpp
     src/library/merge.cpp
     src/library/analytical.cpp
+    src/library/random.cpp
     src/library/timed.cpp
     src/library/window.cpp
     src/library/running.cpp

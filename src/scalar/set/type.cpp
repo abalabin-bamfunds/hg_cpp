@@ -30,15 +30,15 @@ class ResolvedSetScalarType final : public SetScalarType {
 
 } // namespace
 
-void SetScalarType::format_name(std::string &result) const {
+void SetScalarType::append_name(std::string &result) const {
     result += "Set<";
-    item_type().format_name(result);
+    result += item_type().format_name();
     result += '>';
 }
 
-void SetScalarType::format_qualified_name(std::string &result) const {
+void SetScalarType::append_qualified_name(std::string &result) const {
     result += "Set<";
-    item_type().format_qualified_name(result);
+    result += item_type().format_qualified_name();
     result += '>';
 }
 

@@ -1940,11 +1940,9 @@ void test_frame_scalar_views_and_snapshots() {
     require(&series_type == &frame_time_series_type<Quotes>(TimeSeriesGuarantee::ordinary),
             "frame schema time series identity is not canonical");
     require(TypeRegistry::instance().contains(series_type), "frame time series semantic type was not registered");
-    auto scalar_type_name = std::string{};
-    cpp_scalar_type<Frame<Quotes>>().format_name(scalar_type_name);
+    const auto scalar_type_name = cpp_scalar_type<Frame<Quotes>>().format_name();
     require(scalar_type_name == "Frame<Quotes>", "frame scalar type formatted with the wrong name");
-    auto series_type_name = std::string{};
-    series_type.format_name(series_type_name);
+    const auto series_type_name = series_type.format_name();
     require(series_type_name == "TSF<Quotes>", "frame time series type formatted with the wrong name");
     require(&frame_time_series_runtime_type<Quotes>(series_type) ==
                 &frame_time_series_runtime_type<Quotes>(series_type),
@@ -2043,8 +2041,7 @@ void test_frame_scalar_views_and_snapshots() {
 
     const auto &generic_frame_type = frame_type(frame_schema_type<hg::SCHEMA>());
     const auto &concrete_frame_type = frame_type(frame_schema_type<Quotes>());
-    auto generic_frame_name = std::string{};
-    generic_frame_type.format_name(generic_frame_name);
+    const auto generic_frame_name = generic_frame_type.format_name();
     require(generic_frame_name == "Frame<SCHEMA>", "generic frame type formatted with the wrong name");
     auto frame_type_map = TypeMap{};
     require(generic_frame_type.match(concrete_frame_type, frame_type_map),
@@ -2120,8 +2117,7 @@ void test_frame_scalar_views_and_snapshots() {
 
     const auto &generic_series_type = frame_series_type(frame_schema_type<hg::SCHEMA>(),
                                                         TimeSeriesGuarantee::ordinary);
-    auto generic_series_name = std::string{};
-    generic_series_type.format_name(generic_series_name);
+    const auto generic_series_name = generic_series_type.format_name();
     require(generic_series_name == "TSF<SCHEMA>", "generic frame time series type formatted with the wrong name");
     auto series_type_map = TypeMap{};
     require(generic_series_type.match(series_type, series_type_map),

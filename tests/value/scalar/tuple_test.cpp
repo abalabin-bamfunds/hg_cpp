@@ -117,7 +117,7 @@ TEST_CASE("a positional scalar tuple has canonical ordered type identity",
     CHECK(type.is_resolved());
 
     auto text = std::string{};
-    type.format_name(text);
+    text = type.format_name();
     CHECK(text == "Tuple<string, i64, symbol>");
 }
 

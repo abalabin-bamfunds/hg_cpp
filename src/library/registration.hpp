@@ -20,6 +20,7 @@ void register_graph_utility_operators();
 void register_buffering_operators();
 void register_merge_operators();
 void register_analytical_operators();
+void register_random_operators();
 void register_running_operators();
 void register_timed_operators();
 void register_window_operators();

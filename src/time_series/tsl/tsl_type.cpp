@@ -78,9 +78,9 @@ struct GenericListTypeKeyHash {
 
 } // namespace
 
-void TimeSeriesListType::format_name(std::string &result) const {
+void TimeSeriesListType::append_name(std::string &result) const {
     result += "TSL<";
-    item_type().format_name(result);
+    result += item_type().format_name();
     if (const auto size_value = size().value(); size_value && *size_value != std::dynamic_extent) {
         result += ", ";
         result += std::to_string(*size_value);
@@ -92,10 +92,10 @@ void TimeSeriesListType::format_name(std::string &result) const {
     result += '>';
 }
 
-void TimeSeriesListType::format_qualified_name(std::string &result) const {
+void TimeSeriesListType::append_qualified_name(std::string &result) const {
     const auto size_value = size().value();
     result += "TSL<";
-    item_type().format_qualified_name(result);
+    result += item_type().format_qualified_name();
     if (size_value && *size_value != std::dynamic_extent) {
         result += ", ";
         result += std::to_string(*size_value);

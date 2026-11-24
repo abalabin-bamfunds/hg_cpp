@@ -787,8 +787,9 @@ TSD contributes added or modified valid entries.
 The first pending event publishes immediately. Further events publish one microsecond
 apart. New events append to the pending queue. Lists preserve index order; set and
 dictionary order is unspecified. Empty inputs, invalidations, and removals add no
-events. Invalidation preserves pending events. Stopping the owning graph releases
-them.
+events. Invalidation preserves pending events. Supply `reset` to discard pending
+events on a valid reset tick. New items from the same cycle append after the reset;
+reset alone publishes no event. Stopping the owning graph releases pending events.
 
 <!-- runnable-example -->
 ::::::{tab-set}

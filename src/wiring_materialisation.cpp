@@ -193,7 +193,7 @@ namespace {
 WiringErrorContext request_context(const WiringRequestOrigin &origin, const TimeSeriesType *requested_type) {
     auto requested_text = std::string{};
     if (requested_type != nullptr) {
-        requested_type->format_name(requested_text);
+        requested_text = requested_type->format_name();
     }
     return {.stage = WiringFailureStage::requirement,
             .path = origin.path,
@@ -205,7 +205,7 @@ WiringErrorContext request_context(const WiringRequestOrigin &origin, const Time
 WiringErrorContext dependency_context(const details::MaterialisationDependency &dependency) {
     auto requested_text = std::string{};
     if (dependency.target_type != nullptr) {
-        dependency.target_type->format_name(requested_text);
+        requested_text = dependency.target_type->format_name();
     }
     return {.stage = WiringFailureStage::requirement,
             .path = dependency.path,
@@ -273,8 +273,7 @@ class DeferredWiringRecord final : public details::WiringRecord {
         if (option == options_.end()) {
             return std::nullopt;
         }
-        auto requested_text = std::string{};
-        target_type.format_name(requested_text);
+        auto requested_text = std::string{target_type.format_name()};
         return WiringErrorContext{.stage = WiringFailureStage::callback,
                                   .path = path_ == nullptr ? std::string{} : path_->text(),
                                   .operation = option->input_signature.name(),
@@ -759,8 +758,7 @@ WiringPoint GraphWiring::expand_materialisation(WiringPoint point, const TimeSer
     auto remove_active_request =
         util::scope_exit{[&]() noexcept { active_materialisation_expansions_.pop_back(); }};
 
-    auto requested_text = std::string{};
-    target_type.format_name(requested_text);
+    auto requested_text = std::string{target_type.format_name()};
     auto expansion_context = record->materialisation_context(target_type).value_or(
         WiringErrorContext{.stage = WiringFailureStage::callback, .requested_type = std::move(requested_text)});
     auto diagnostic_context = details::WiringDiagnosticContext{*this, std::span{&expansion_context, std::size_t{1}}};
@@ -816,8 +814,8 @@ WiringPoint GraphWiring::expand_materialisation(WiringPoint point, const TimeSer
     }
     if (!target_type.accepts(result.type())) {
         auto context = expansion_context;
-        target_type.format_name(context.expected_type);
-        result.type().format_name(context.actual_type);
+        context.expected_type = target_type.format_name();
+        context.actual_type = result.type().format_name();
         throw WiringError{"materialisation expansion returned an incompatible type"}.with_context(std::move(context));
     }
 

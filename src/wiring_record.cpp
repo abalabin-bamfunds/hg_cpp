@@ -169,10 +169,8 @@ WiringPoint GraphWiring::materialize(WiringPoint point, const TimeSeriesType &ty
         throw WiringError{"wiring-point materialization returned a temporary wiring record"};
     }
     if (!type.accepts(result.type())) {
-        auto requested = std::string{};
-        auto produced = std::string{};
-        type.format_name(requested);
-        result.type().format_name(produced);
+        const auto requested = std::string{type.format_name()};
+        const auto produced = std::string{result.type().format_name()};
         throw WiringError{"wiring-point materialization requested " + requested + " but produced " + produced};
     }
 

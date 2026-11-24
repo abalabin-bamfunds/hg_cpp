@@ -577,18 +577,13 @@ class SubscriptionServiceWiringDefinition final : public ServiceWiringDefinition
 } // namespace details
 
 ServiceWiringDefinition::ServiceWiringDefinition(Signature signature) : signature_{std::move(signature)} {
-    auto scalar_parameters_started = false;
     for (auto index = std::size_t{}; index < signature_.parameter_count(); ++index) {
         const auto &type = *signature_.parameter(index).type;
         if (type.is_scalar()) {
-            scalar_parameters_started = true;
             continue;
         }
         if (!type.is_time_series()) {
             throw std::invalid_argument{"a service parameter must be a time series or scalar"};
-        }
-        if (scalar_parameters_started) {
-            throw std::invalid_argument{"a service time series parameter cannot follow a scalar parameter"};
         }
         if (static_cast<const TimeSeriesType &>(type).contains_reference()) {
             throw std::invalid_argument{"service signatures cannot contain reference types"};
@@ -855,8 +850,7 @@ std::optional<WiringPoint> Service::wire_client_replies(GraphWiring &wiring, det
                                                         WiringPoint client_id) const {
     const auto &required_client_id_type = TS<service_client_id_t, TimeSeriesGuarantee::const_>::type();
     if (!required_client_id_type.accepts(client_id.type())) {
-        auto actual_type = std::string{};
-        client_id.type().format_name(actual_type);
+        const auto actual_type = std::string{client_id.type().format_name()};
         throw WiringError{"a service client ID must be TS<service_client_id_t, const_>, got " + actual_type};
     }
 

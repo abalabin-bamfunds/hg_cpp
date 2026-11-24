@@ -14,7 +14,7 @@ class LiteralScalarType final : public ScalarType {
     explicit LiteralScalarType(std::string_view name) noexcept : name_{name} {}
     bool is_resolved() const noexcept override { return true; }
     const Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += name_; }
+    void append_name(std::string &result) const override { result += name_; }
 
   private:
     std::string_view name_;

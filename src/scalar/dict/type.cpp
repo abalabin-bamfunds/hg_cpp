@@ -49,19 +49,19 @@ struct GenericDictScalarTypeKeyHash {
 
 } // namespace
 
-void DictScalarType::format_name(std::string &result) const {
+void DictScalarType::append_name(std::string &result) const {
     result += "Dict<";
-    key_type().format_name(result);
+    result += key_type().format_name();
     result += ", ";
-    mapped_type().format_name(result);
+    result += mapped_type().format_name();
     result += '>';
 }
 
-void DictScalarType::format_qualified_name(std::string &result) const {
+void DictScalarType::append_qualified_name(std::string &result) const {
     result += "Dict<";
-    key_type().format_qualified_name(result);
+    result += key_type().format_qualified_name();
     result += ", ";
-    mapped_type().format_qualified_name(result);
+    result += mapped_type().format_qualified_name();
     result += '>';
 }
 

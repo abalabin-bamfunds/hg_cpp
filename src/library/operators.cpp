@@ -4,6 +4,7 @@
 #include <hg/library/operators.hpp>
 
 #include <limits>
+#include <optional>
 
 namespace hg {
 decltype(filter_by) filter_by{"filter_by", {"values", "graph", "args", "kwargs"}};
@@ -34,7 +35,7 @@ decltype(combine) combine{"combine", {"values"}};
 decltype(serialise) serialise{"serialise", {"value"}};
 decltype(deserialise) deserialise{"deserialise", {"data"}};
 decltype(collect) collect{"collect", {"value", "reset"}};
-decltype(emit) emit{"emit", {"value"}};
+decltype(emit) emit{"emit", {"value", "reset"}};
 
 // Text.
 decltype(substr) substr{"substr", {"value", "start", "end"}};
@@ -104,6 +105,7 @@ decltype(elapsed) elapsed{"elapsed", {"value"}};
 decltype(diff) diff{"diff", {"value"}};
 decltype(clip) clip{"clip", {"value", "min_", "max_"}};
 decltype(ewma) ewma{"ewma", {"value", "alpha", "min_periods"_n = i64{0}}};
+decltype(random) random{"random", {"trigger", "seed"_n = std::optional<i64>{}}};
 decltype(delay) delay{"delay", {"value", "duration"}};
 decltype(schedule) schedule{"schedule", {"period", "initial_delay", "max_ticks"}};
 decltype(throttle) throttle{"throttle", {"value", "period", "delay_first_tick"}};
@@ -162,6 +164,7 @@ const auto registered = [] {
     details::register_buffering_operators();
     details::register_merge_operators();
     details::register_analytical_operators();
+    details::register_random_operators();
     details::register_running_operators();
     details::register_timed_operators();
     details::register_window_operators();

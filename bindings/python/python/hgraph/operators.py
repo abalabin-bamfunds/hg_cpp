@@ -92,6 +92,7 @@ elapsed = _native.elapsed
 diff = _native.diff
 clip = _native.clip
 ewma = _native.ewma
+random = _native.random
 delay = _native.delay
 schedule = _native.schedule
 throttle = _native.throttle
@@ -215,6 +216,7 @@ __all__ = [
     "try_except",
     "merge",
     "race",
+    "random",
     "match_",
     "matches",
     "modified",

@@ -28,15 +28,15 @@ class ResolvedListScalarType final : public ListScalarType {
 
 } // namespace
 
-void ListScalarType::format_name(std::string &result) const {
+void ListScalarType::append_name(std::string &result) const {
     result += "List<";
-    item_type().format_name(result);
+    result += item_type().format_name();
     result += '>';
 }
 
-void ListScalarType::format_qualified_name(std::string &result) const {
+void ListScalarType::append_qualified_name(std::string &result) const {
     result += "List<";
-    item_type().format_qualified_name(result);
+    result += item_type().format_qualified_name();
     result += '>';
 }
 

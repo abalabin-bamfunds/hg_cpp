@@ -689,9 +689,9 @@ const FrameSeriesType &frame_series_type(const SchemaType &schema, GuaranteePara
     return type;
 }
 
-void FrameType::format_name(std::string &result) const {
+void FrameType::append_name(std::string &result) const {
     result += "Frame<";
-    schema_type().format_name(result);
+    result += schema_type().format_name();
     result += '>';
 }
 
@@ -710,9 +710,9 @@ FrameSeriesType::FrameSeriesType(const SchemaType &schema, GuaranteeParameter gu
     }
 }
 
-void FrameSeriesType::format_name(std::string &result) const {
+void FrameSeriesType::append_name(std::string &result) const {
     result += "TSF<";
-    schema_type().format_name(result);
+    result += schema_type().format_name();
     append_guarantee(result);
     result += '>';
 }

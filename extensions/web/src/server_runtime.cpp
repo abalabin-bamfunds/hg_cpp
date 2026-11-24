@@ -2,6 +2,7 @@
 #include "http_header.hpp"
 #include "runtime_logging.hpp"
 #include "transport_stream.hpp"
+#include "websocket_payload.hpp"
 
 #include <hg/literal/time_series_literal.hpp>
 #include <hg/scalar/bundle/scalar.hpp>
@@ -9,6 +10,10 @@
 #include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/tuple/scalar.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/scalar/list/runtime_type.hpp>
+#include <hg/time_series/time_series_runtime_type.hpp>
+#include <hg/time_series/tsd/tsd_runtime_type.hpp>
+#include <hg/util/symbol.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
@@ -49,6 +54,12 @@ namespace ssl = asio::ssl;
 using tcp = asio::ip::tcp;
 using TransportStream = details::TransportStream;
 using RequestHeaders = std::vector<std::pair<std::string, std::string>>;
+
+struct WebSocketMessageQueue {
+    Queue queue;
+    const ScalarRuntimeType *payload_runtime_type;
+    util::symbol payload_key;
+};
 using namespace hg::literals;
 
 template <typename Target, typename Function>
@@ -177,9 +188,13 @@ class HttpSession final : public std::enable_shared_from_this<HttpSession> {
 class WebSocketSession final : public std::enable_shared_from_this<WebSocketSession> {
   public:
     WebSocketSession(TransportStream socket, ServerImplementation &server, service_client_id_t client_id, i64 id,
-                     http::request<http::string_body> request);
+                     http::request<http::string_body> request, details::WebSocketPayloadCodec payload_codec);
 
     service_client_id_t client_id() const noexcept { return client_id_; }
+    const ScalarType &payload_type() const noexcept { return payload_codec_.payload_type(); }
+    ScalarValue<> decode_message(bool binary, std::span<const std::byte> data) const {
+        return payload_codec_.decode(binary, data);
+    }
     void await_response();
     void apply_update(WebSocketResponseUpdate update);
     void close_for_route_removal();
@@ -188,7 +203,7 @@ class WebSocketSession final : public std::enable_shared_from_this<WebSocketSess
 
   private:
     struct MessageOperation {
-        ScalarValue<bytes> value;
+        details::WebSocketPayload value;
     };
     struct CloseOperation {
         websocket::close_reason reason;
@@ -201,7 +216,7 @@ class WebSocketSession final : public std::enable_shared_from_this<WebSocketSess
     void reject(ScalarValue<Bundle<HttpResponse>> response);
     void reject_with_error(http::status status, std::string body);
     void read_message();
-    void enqueue_message(ScalarValue<bytes> message);
+    void enqueue_message(ScalarValue<> message);
     void enqueue_close(ScalarValue<Bundle<WebSocketClose>> close);
     void run_next_operation();
     void watch_disconnect();
@@ -217,6 +232,7 @@ class WebSocketSession final : public std::enable_shared_from_this<WebSocketSess
     service_client_id_t client_id_;
     i64 id_;
     http::request<http::string_body> request_;
+    details::WebSocketPayloadCodec payload_codec_;
     beast::flat_buffer read_buffer_;
     asio::steady_timer timeout_;
     std::array<std::byte, 1> peek_buffer_{};
@@ -312,12 +328,18 @@ class ServerImplementation final {
         }
     }
 
-    void attach_websocket_queue(Queue messages) {
-        if (started_ || websocket_queue_attached_) {
-            throw std::logic_error{"the WebSocket message queue must be attached once before the server starts"};
+    void attach_websocket_queue(Queue messages, const ScalarRuntimeType &payload_runtime_type) {
+        if (started_) {
+            throw std::logic_error{"WebSocket message queues must be attached before the server starts"};
         }
-        websocket_messages_ = std::move(messages);
-        websocket_queue_attached_ = true;
+        const auto *payload_type = &payload_runtime_type.type();
+        const auto payload_name = payload_type->format_name();
+        if (!websocket_messages_
+                 .emplace(payload_type,
+                          WebSocketMessageQueue{std::move(messages), &payload_runtime_type, util::symbol{payload_name}})
+                 .second) {
+            throw std::logic_error{"a WebSocket payload message queue is already attached"};
+        }
     }
 
     void unregister_route(service_client_id_t client_id) {
@@ -340,15 +362,15 @@ class ServerImplementation final {
         }
     }
 
-    void register_websocket_route(service_client_id_t client_id, std::string route) {
+    void register_websocket_route(service_client_id_t client_id, std::string route, const ScalarType &payload_type) {
         try {
             if (!started_) {
-                add_websocket_route(client_id, std::move(route));
+                add_websocket_route(client_id, std::move(route), payload_type);
                 return;
             }
-            asio::post(io_, [this, client_id, route = std::move(route)]() mutable {
+            asio::post(io_, [this, client_id, route = std::move(route), &payload_type]() mutable {
                 try {
-                    add_websocket_route(client_id, std::move(route));
+                    add_websocket_route(client_id, std::move(route), payload_type);
                 } catch (...) {
                     record_failure(std::current_exception());
                 }
@@ -482,13 +504,17 @@ class ServerImplementation final {
             return;
         }
         const auto client_id = found->second->client_id();
+        const auto payload_type = &found->second->payload_type();
         websocket_sessions_.erase(found);
         try {
-            if (websocket_queue_attached_) {
-                (void)websocket_messages_.write(::literal::TimeSeriesLiteral{{client_id, {{id, ::literal::REMOVE}}}});
+            const auto messages = websocket_messages_.find(payload_type);
+            if (messages != websocket_messages_.end()) {
+                (void)messages->second.queue.write(
+                    ::literal::TimeSeriesLiteral{{client_id, {{id, ::literal::REMOVE}}}});
+                (void)output_.write(::literal::TimeSeriesLiteral{
+                    {util::symbol{"websocket_requests"},
+                     {{messages->second.payload_key, {{client_id, {{id, ::literal::REMOVE}}}}}}}});
             }
-            (void)output_.write(::literal::TimeSeriesLiteral{
-                {util::symbol{"websocket_requests"}, {{client_id, {{id, ::literal::REMOVE}}}}}});
         } catch (...) {
             record_failure(std::current_exception());
         }
@@ -541,7 +567,8 @@ class ServerImplementation final {
             http_session->send_error(http::status::not_found, "Not Found", true);
             return;
         }
-        if (!websocket_queue_attached_) {
+        const auto messages = websocket_messages_.find(route->second.payload_type);
+        if (messages == websocket_messages_.end()) {
             http_session->send_error(http::status::service_unavailable, "Service Unavailable", true);
             return;
         }
@@ -549,15 +576,18 @@ class ServerImplementation final {
             next_id_ = 1;
         }
         const auto id = static_cast<i64>(next_id_++);
-        const auto client_id = route->second;
+        const auto client_id = route->second.client_id;
         auto value = request_value(request, target, peer, request_headers);
         auto session = std::make_shared<WebSocketSession>(http_session->take_stream(), *this, client_id, id,
-                                                         std::move(request));
+                                                         std::move(request),
+                                                         details::WebSocketPayloadCodec{
+                                                             *messages->second.payload_runtime_type});
         session_finished(http_session.get());
         websocket_sessions_.emplace(id, session);
         try {
             if (!output_.write(::literal::TimeSeriesLiteral{
-                    {util::symbol{"websocket_requests"}, {{client_id, {{id, value.view()}}}}}})) {
+                    {util::symbol{"websocket_requests"},
+                     {{messages->second.payload_key, {{client_id, {{id, value.view()}}}}}}}})) {
                 session->close_for_shutdown();
                 return;
             }
@@ -573,14 +603,17 @@ class ServerImplementation final {
         }
     }
 
-    void enqueue_websocket_message(i64 id, std::span<const std::byte> message) noexcept {
+    void enqueue_websocket_message(i64 id, bool binary, std::span<const std::byte> message) noexcept {
         const auto found = websocket_sessions_.find(id);
-        if (found == websocket_sessions_.end() || !websocket_queue_attached_) {
+        if (found == websocket_sessions_.end()) {
             return;
         }
         try {
-            if (!websocket_messages_.write(::literal::TimeSeriesLiteral{
-                    {found->second->client_id(), {{id, literal::ScalarLiteral(message)}}}})) {
+            const auto queue = websocket_messages_.find(&found->second->payload_type());
+            if (queue == websocket_messages_.end()) return;
+            auto value = found->second->decode_message(binary, message);
+            if (!queue->second.queue.write(::literal::TimeSeriesLiteral{
+                    {found->second->client_id(), {{id, literal::ScalarLiteral(value.view())}}}})) {
                 found->second->close_for_shutdown();
             }
         } catch (...) {
@@ -644,10 +677,15 @@ class ServerImplementation final {
         }
     }
 
-    void add_websocket_route(service_client_id_t client_id, std::string route) {
+    struct WebSocketRoute {
+        service_client_id_t client_id;
+        const ScalarType *payload_type;
+    };
+
+    void add_websocket_route(service_client_id_t client_id, std::string route, const ScalarType &payload_type) {
         const auto existing_client = websocket_route_by_client_.find(client_id);
         if (existing_client != websocket_route_by_client_.end()) {
-            if (existing_client->second != route) {
+            if (existing_client->second.first != route || existing_client->second.second != &payload_type) {
                 throw std::logic_error{"a WebSocket handler route changed while its client was active"};
             }
             return;
@@ -655,10 +693,10 @@ class ServerImplementation final {
         if (websocket_routes_.contains(route)) {
             throw std::invalid_argument{"a WebSocket route is already registered"};
         }
-        const auto [position, inserted] = websocket_route_by_client_.emplace(client_id, route);
+        const auto [position, inserted] = websocket_route_by_client_.emplace(client_id, std::pair{route, &payload_type});
         if (!inserted) return;
         try {
-            if (!websocket_routes_.emplace(std::move(route), client_id).second) {
+            if (!websocket_routes_.emplace(std::move(route), WebSocketRoute{client_id, &payload_type}).second) {
                 throw std::invalid_argument{"a WebSocket route is already registered"};
             }
         } catch (...) {
@@ -672,7 +710,9 @@ class ServerImplementation final {
         if (found == websocket_route_by_client_.end()) {
             return;
         }
-        websocket_routes_.erase(found->second);
+        const auto route = found->second.first;
+        const auto payload_type = found->second.second;
+        websocket_routes_.erase(route);
         websocket_route_by_client_.erase(found);
 
         for (auto current = websocket_sessions_.begin(); current != websocket_sessions_.end();) {
@@ -688,11 +728,13 @@ class ServerImplementation final {
         }
 
         try {
-            if (websocket_queue_attached_) {
-                (void)websocket_messages_.write(::literal::TimeSeriesLiteral{{client_id, ::literal::REMOVE}});
+            const auto messages = websocket_messages_.find(payload_type);
+            if (messages != websocket_messages_.end()) {
+                (void)messages->second.queue.write(::literal::TimeSeriesLiteral{{client_id, ::literal::REMOVE}});
+                (void)output_.write(::literal::TimeSeriesLiteral{
+                    {util::symbol{"websocket_requests"},
+                     {{messages->second.payload_key, {{client_id, ::literal::REMOVE}}}}}});
             }
-            (void)output_.write(
-                ::literal::TimeSeriesLiteral{{util::symbol{"websocket_requests"}, {{client_id, ::literal::REMOVE}}}});
         } catch (...) {
             record_failure(std::current_exception());
         }
@@ -757,11 +799,10 @@ class ServerImplementation final {
 
     std::unordered_map<std::string, service_client_id_t> routes_;
     std::unordered_map<service_client_id_t, std::string> route_by_client_;
-    std::unordered_map<std::string, service_client_id_t> websocket_routes_;
-    std::unordered_map<service_client_id_t, std::string> websocket_route_by_client_;
+    std::unordered_map<std::string, WebSocketRoute> websocket_routes_;
+    std::unordered_map<service_client_id_t, std::pair<std::string, const ScalarType *>> websocket_route_by_client_;
     Queue output_;
-    Queue websocket_messages_;
-    bool websocket_queue_attached_{};
+    std::unordered_map<const ScalarType *, WebSocketMessageQueue> websocket_messages_;
     asio::io_context io_{1};
     std::unique_ptr<ssl::context> tls_context_;
     tcp::acceptor acceptor_;
@@ -1239,9 +1280,10 @@ void HttpSession::close_for_shutdown() noexcept {
 void HttpSession::cancel() noexcept { close_connection(); }
 
 WebSocketSession::WebSocketSession(TransportStream socket, ServerImplementation &server, service_client_id_t client_id,
-                                   i64 id, http::request<http::string_body> request)
+                                   i64 id, http::request<http::string_body> request,
+                                   details::WebSocketPayloadCodec payload_codec)
     : stream_{std::move(socket)}, server_{&server}, client_id_{client_id}, id_{id}, request_{std::move(request)},
-      timeout_{stream_.get_executor()} {
+      payload_codec_{std::move(payload_codec)}, timeout_{stream_.get_executor()} {
     stream_.read_message_max(request_body_limit);
     stream_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
 }
@@ -1577,7 +1619,8 @@ void WebSocketSession::read_message() {
             session.run_next_operation();
             return;
         }
-        if (!session.stream_.got_binary()) {
+        const auto binary = session.stream_.got_binary();
+        if (!session.payload_codec_.accepts_frame(binary)) {
             session.closing_requested_ = true;
             session.operations_.emplace_back(CloseOperation{websocket::close_code::unknown_data});
             session.run_next_operation();
@@ -1586,17 +1629,17 @@ void WebSocketSession::read_message() {
 
         const auto data = session.read_buffer_.data();
         const auto message = std::span<const std::byte>{static_cast<const std::byte *>(data.data()), data.size()};
-        session.server_->enqueue_websocket_message(session.id_, message);
+        session.server_->enqueue_websocket_message(session.id_, binary, message);
         session.read_buffer_.consume(session.read_buffer_.size());
         session.read_message();
     }));
 }
 
-void WebSocketSession::enqueue_message(ScalarValue<bytes> message) {
+void WebSocketSession::enqueue_message(ScalarValue<> message) {
     if (state_ == State::rejecting || state_ == State::closed || closing_requested_) {
         return;
     }
-    operations_.emplace_back(MessageOperation{std::move(message)});
+    operations_.emplace_back(MessageOperation{details::WebSocketPayload{std::move(message)}});
 }
 
 void WebSocketSession::enqueue_close(ScalarValue<Bundle<WebSocketClose>> close) {
@@ -1642,12 +1685,9 @@ void WebSocketSession::run_next_operation() {
     operation_started_ = true;
     auto self = shared_from_this();
     if (auto *message = std::get_if<MessageOperation>(&operations_.front())) {
-        const auto payload = message->value.view().value();
-        stream_.binary(true);
-        stream_.async_write(asio::buffer(payload.data(), payload.size()), guarded_callback(self,
-                                                                                           [](WebSocketSession &session,
-                                                                                              beast::error_code error,
-                                                                                              std::size_t) {
+        const auto &payload = message->value;
+        stream_.text(payload.text());
+        auto complete = guarded_callback(self, [](WebSocketSession &session, beast::error_code error, std::size_t) {
             if (error) {
                 session.close_socket();
                 return;
@@ -1655,7 +1695,12 @@ void WebSocketSession::run_next_operation() {
             session.operations_.pop_front();
             session.operation_started_ = false;
             session.run_next_operation();
-        }));
+        });
+        if (payload.gathered()) {
+            stream_.async_write(payload.gather_buffers(), std::move(complete));
+        } else {
+            stream_.async_write(payload.single_buffer(), std::move(complete));
+        }
         return;
     }
 
@@ -1713,8 +1758,8 @@ ServerRuntime::~ServerRuntime() = default;
 
 std::uint16_t ServerRuntime::port() const noexcept { return implementation_->port(); }
 
-void ServerRuntime::attach_websocket_queue(Queue messages) {
-    implementation_->attach_websocket_queue(std::move(messages));
+void ServerRuntime::attach_websocket_queue(Queue messages, const ScalarRuntimeType &payload_runtime_type) {
+    implementation_->attach_websocket_queue(std::move(messages), payload_runtime_type);
 }
 
 void ServerRuntime::register_http_route(service_client_id_t client_id, std::string route) {
@@ -1725,8 +1770,9 @@ void ServerRuntime::unregister_http_route(service_client_id_t client_id) {
     implementation_->unregister_route(client_id);
 }
 
-void ServerRuntime::register_websocket_route(service_client_id_t client_id, std::string route) {
-    implementation_->register_websocket_route(client_id, std::move(route));
+void ServerRuntime::register_websocket_route(service_client_id_t client_id, std::string route,
+                                             const ScalarType &payload_type) {
+    implementation_->register_websocket_route(client_id, std::move(route), payload_type);
 }
 
 void ServerRuntime::unregister_websocket_route(service_client_id_t client_id) {

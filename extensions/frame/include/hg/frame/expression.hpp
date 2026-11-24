@@ -256,7 +256,7 @@ class ColumnBlockFunctionType final : public ScalarType {
     ColumnBlockFunctionType(const ScalarType &result_type, std::vector<const ScalarType *> operand_types)
         : result_type_{result_type}, operand_types_{std::move(operand_types)} {}
 
-    void format_name(std::string &result) const override;
+    void append_name(std::string &result) const override;
     const ScalarType &result_type() const noexcept { return result_type_; }
     std::span<const ScalarType *const> operand_types() const noexcept { return operand_types_; }
     bool is_resolved() const noexcept override {

@@ -30,15 +30,16 @@ struct ServerOptions {
     std::optional<ServerTlsOptions> tls;
 };
 
-inline const auto http_handler_service =
-    service<auto(TS<string, TimeSeriesGuarantee::final>,
-                 TSD<i64, TS<Bundle<HttpResponse>>>) -> TSD<i64, TS<Bundle<HttpServerRequest>>>>{
-        "http_handler", {"route", "responses"}};
+extern HG_WEB_EXPORT const service<auto(TS<string, TimeSeriesGuarantee::final>,
+                                       TSD<i64, TS<Bundle<HttpResponse>>>) ->
+                                       TSD<i64, TS<Bundle<HttpServerRequest>>>> http_handler_service;
 extern HG_WEB_EXPORT const service<
-    auto(TS<string, TimeSeriesGuarantee::final>, TSD<i64, TSB<BinaryWebSocketResponse>>) ->
-        TSD<i64, TSB<BinaryWebSocketServerRequest>>>
+    WEBSOCKET_PAYLOAD,
+    auto(TS<string, TimeSeriesGuarantee::final>,
+         TSD<i64, TSB<WebSocketResponse<WEBSOCKET_PAYLOAD>::template schema>>) ->
+        TSD<i64, TSB<WebSocketServerRequest<WEBSOCKET_PAYLOAD>::template schema>>>
     websocket_handler_service;
-inline const auto http_server_port_service = reference_service<auto() -> TS<i64>>{"http_server_port"};
+extern HG_WEB_EXPORT const reference_service<auto() -> TS<i64>> http_server_port_service;
 
 // Register one shared HTTP/1.1 and WebSocket listener in a graph's service catalogue.
 HG_WEB_EXPORT void register_http_server(ServiceCatalogue &catalogue, ServerOptions options = {});

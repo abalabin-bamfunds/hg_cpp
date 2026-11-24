@@ -1,16 +1,6 @@
 find_package(CURL 7.85 REQUIRED)
 find_package(OpenSSL REQUIRED)
 
-FetchContent_Declare(
-    certify
-    URL https://github.com/djarek/certify/archive/b74d50d6d91d460f92defb33f32baf302ce82986.tar.gz
-    URL_HASH SHA256=1cfca816c51ffee84b1a66a3698f2a6ef5536914cb5d36829d81c3dd7ffa70de
-    SOURCE_SUBDIR include/boost/certify
-)
-# Consume only the headers. Upstream's CMake project adds unrelated Boost
-# components and installs targets that are private to this implementation.
-FetchContent_MakeAvailable(certify)
-
 find_package(Boost 1.87 CONFIG QUIET COMPONENTS system url)
 if(TARGET Boost::headers AND TARGET Boost::url)
     set(HG_WEB_BOOST_TARGETS Boost::headers Boost::url)
@@ -49,6 +39,7 @@ add_library(
     src/client_transports.cpp
     src/http_client.cpp
     src/http_server.cpp
+    src/protocol.cpp
     src/server_runtime.cpp
     src/websocket_client.cpp
     src/websocket_client_runtime.cpp
@@ -63,15 +54,11 @@ target_include_directories(
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(
-    hg_web PUBLIC hg::hg PRIVATE hg::library CURL::libcurl ICU::uc OpenSSL::SSL OpenSSL::Crypto
+    hg_web PUBLIC hg::hg hg::library PRIVATE CURL::libcurl ICU::uc OpenSSL::SSL OpenSSL::Crypto
                     ${HG_WEB_BOOST_TARGETS} Threads::Threads
 )
-target_include_directories(hg_web SYSTEM PRIVATE ${certify_SOURCE_DIR}/include)
 if(WIN32)
     target_compile_definitions(hg_web PRIVATE NOMINMAX)
-    target_link_libraries(hg_web PRIVATE Crypt32)
-elseif(APPLE)
-    target_link_libraries(hg_web PRIVATE "-framework CoreFoundation" "-framework Security")
 endif()
 set_target_properties(
     hg_web
@@ -162,11 +149,16 @@ if(BUILD_TESTING)
     if(NOT TARGET Catch2::Catch2WithMain)
         find_package(Catch2 3 REQUIRED)
     endif()
-    add_executable(hg_web_tests tests/http_client_test.cpp tests/http_server_test.cpp tests/websocket_client_test.cpp)
+    add_executable(
+        hg_web_tests
+        tests/http_client_test.cpp
+        tests/http_server_test.cpp
+        tests/protocol_test.cpp
+        tests/websocket_client_test.cpp
+    )
     target_compile_features(hg_web_tests PRIVATE cxx_std_23)
     target_link_libraries(
-        hg_web_tests PRIVATE hg::web hg::library Catch2::Catch2WithMain OpenSSL::SSL OpenSSL::Crypto
-                             ${HG_WEB_BOOST_TARGETS}
+        hg_web_tests PRIVATE hg::web Catch2::Catch2WithMain OpenSSL::SSL OpenSSL::Crypto ${HG_WEB_BOOST_TARGETS}
     )
     if(WIN32)
         set_property(TARGET hg_web_tests APPEND PROPERTY LINK_DEPENDS "$<TARGET_RUNTIME_DLLS:hg_web_tests>")
@@ -180,13 +172,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME hg_web_tests COMMAND hg_web_tests)
     set_tests_properties(
-        hg_web_tests PROPERTIES TIMEOUT 10 ENVIRONMENT "NO_PROXY=127.0.0.1,localhost;no_proxy=127.0.0.1,localhost"
+        hg_web_tests PROPERTIES TIMEOUT 120 ENVIRONMENT "NO_PROXY=127.0.0.1,localhost;no_proxy=127.0.0.1,localhost"
     )
 
     if(HG_BUILD_PYTHON)
         add_test(
             NAME hg_web_python_tests
-            COMMAND "${Python_EXECUTABLE}" -m pytest -q "${CMAKE_CURRENT_SOURCE_DIR}/tests_python"
+            COMMAND "${Python_EXECUTABLE}" -m pytest -v "${CMAKE_CURRENT_SOURCE_DIR}/tests_python"
         )
         set_tests_properties(
             hg_web_python_tests
@@ -194,7 +186,7 @@ if(BUILD_TESTING)
                 ENVIRONMENT_MODIFICATION
                     "PYTHONPATH=path_list_prepend:${PROJECT_BINARY_DIR}/extensions/web/python;PYTHONPATH=path_list_prepend:${PROJECT_BINARY_DIR}/bindings/python"
                 ENVIRONMENT "NO_PROXY=127.0.0.1,localhost;no_proxy=127.0.0.1,localhost"
-                TIMEOUT 15
+                TIMEOUT 120
         )
     endif()
 endif()

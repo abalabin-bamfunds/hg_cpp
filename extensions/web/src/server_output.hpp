@@ -3,6 +3,7 @@
 #include <hg/scalar/opaque.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
+#include <hg/util/symbol.hpp>
 #include <hg/web/types.hpp>
 
 namespace hg::web {
@@ -11,7 +12,7 @@ namespace details {
 
 template <template <typename, auto...> typename Field> struct ServerOutput {
     Field<TSD<i64, TSD<i64, TS<Bundle<HttpServerRequest>>>>> requests;
-    Field<TSD<i64, TSD<i64, TS<Bundle<HttpServerRequest>>>>> websocket_requests;
+    Field<TSD<util::symbol, TSD<i64, TSD<i64, TS<Bundle<HttpServerRequest>>>>>> websocket_requests;
     Field<TS<Opaque<ServerRuntime *>>> runtime;
 };
 

@@ -16,6 +16,7 @@ and C++ nodes:
 | `float` | `double` | Native floating-point value |
 | `bool` | `bool` | Boolean |
 | `str` | `string` | UTF-8 text at the Python boundary |
+| `Buffer` | `buffer` | Owning handle to contiguous or chained binary storage |
 | `Symbol` | `util::symbol` | Interned text; null differs from empty text |
 | `datetime.date` | `date_t` | Calendar date without a time or timezone |
 | `datetime.datetime` | `date_time_t` | Timezone-naive UTC timestamp with microsecond precision |
@@ -28,6 +29,11 @@ and C++ nodes:
 Python mutable `list[T]` annotations are unsupported. Use `tuple[T, ...]`; conversion
 accepts tuples and lists when the expected type is known, owns the stored value, and
 returns immutable tuples. Optional tuple items are unsupported.
+
+Use `Buffer(data)` to copy a contiguous bytes-like value into native buffer storage,
+or `Buffer()` for an empty value. Passing a `Buffer` through a graph retains its
+storage. `bytes(value)` copies its contents into Python bytes, joining chained
+blocks when needed. Annotate a collection of buffers as `tuple[Buffer, ...]`.
 
 `frozenset[T]` and `typing.FrozenSet[T]` declare native scalar sets. Conversion
 accepts Python sets and frozensets when the expected type is known, owns a snapshot,

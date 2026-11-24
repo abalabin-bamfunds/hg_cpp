@@ -4,6 +4,7 @@
 #include <hg/node.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/web/websocket_client.hpp>
 
@@ -20,7 +21,7 @@ namespace hg::web::details {
 struct WebSocketClientUpdateSink {
     In<TS<service_client_id_t, TimeSeriesGuarantee::const_>, passive> client_id;
     In<TS<Bundle<WebSocketConnectRequest>>, optional> connect;
-    In<TS<bytes>, optional> message;
+    In<TS<WEBSOCKET_PAYLOAD>, optional> message;
     In<TS<Bundle<WebSocketClose>>, optional> close;
     In<TS<Bundle<WebSocketConnectRequest>>, optional> ready_connect;
     In<TS<string>, optional> error;
@@ -45,6 +46,7 @@ struct WebSocketClientUpdateSink {
 
     void evaluate(EvaluationContext *context) const {
         auto *client = runtime.value();
+        auto message_memory = allocator{};
         const auto id = client_id.value();
 
         if (connect.modified()) {
@@ -57,7 +59,9 @@ struct WebSocketClientUpdateSink {
                 auto next_sequence = i64{};
                 try {
                     next_sequence = client->next_connection_sequence();
-                    client->begin_connect(id, next_sequence);
+                    const auto &payload_runtime_type =
+                        static_cast<const TimeSeriesValueRuntimeType &>(message.runtime_type()).scalar_runtime_type();
+                    client->begin_connect(id, next_sequence, payload_runtime_type);
                     *sequence = next_sequence;
                     *waiting = true;
                     *submitted = false;
@@ -77,8 +81,10 @@ struct WebSocketClientUpdateSink {
             if (*sequence != 0) {
                 if (*submitted) {
                     try {
-                        auto message_value = std::optional<ScalarValue<bytes>>{};
-                        if (message.modified() && message.valid()) message_value.emplace(message.value());
+                        auto message_value = std::optional<ScalarValue<>>{};
+                        if (message.modified() && message.valid()) {
+                            message_value.emplace(message.value_view(), message_memory);
+                        }
                         client->update(id, *sequence, std::nullopt, std::move(message_value),
                                        ScalarValue<Bundle<WebSocketClose>>{close.value()}, std::nullopt, *deadline);
                     } catch (...) {
@@ -109,8 +115,10 @@ struct WebSocketClientUpdateSink {
                 try {
                     auto auth = std::optional<ScalarValue<Bundle<Auth>>>{};
                     if (credentials.valid()) auth.emplace(credentials.value());
-                    auto message_value = std::optional<ScalarValue<bytes>>{};
-                    if (message.modified() && message.valid()) message_value.emplace(message.value());
+                    auto message_value = std::optional<ScalarValue<>>{};
+                    if (message.modified() && message.valid()) {
+                        message_value.emplace(message.value_view(), message_memory);
+                    }
                     client->update(id, *sequence, ScalarValue<Bundle<WebSocketConnectRequest>>{ready_connect.value()},
                                    std::move(message_value), std::nullopt, std::move(auth), *deadline);
                     *submitted = true;
@@ -134,8 +142,10 @@ struct WebSocketClientUpdateSink {
 
         if (!*submitted) return;
         try {
-            auto message_value = std::optional<ScalarValue<bytes>>{};
-            if (message.modified() && message.valid()) message_value.emplace(message.value());
+            auto message_value = std::optional<ScalarValue<>>{};
+            if (message.modified() && message.valid()) {
+                message_value.emplace(message.value_view(), message_memory);
+            }
             if (!message_value) return;
             client->update(id, *sequence, std::nullopt, std::move(message_value), std::nullopt, std::nullopt,
                            *deadline);

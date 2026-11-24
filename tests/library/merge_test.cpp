@@ -519,6 +519,95 @@ TEST_CASE("merge combines TSD values over the union of keys",
                                                        {{1, 11}, {4, 400}}});
 }
 
+TEST_CASE("disjoint merge forwards dictionary changes and transfers keys between inputs",
+          "[feature:merge][feature:reference][series:tsd][transition:addition][transition:update]"
+          "[transition:removal]") {
+    using namespace hg::operators;
+    const auto materialize = node([](In<TSD<i64, TS<i64>>> input, Out<TSD<i64, TS<i64>>> output) {
+        output.copy_tick(input);
+    });
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> left, wp<TSD<i64, TS<i64>>> right) {
+        return materialize(merge("values"_n = tsl(left, right), "disjoint"_n = true));
+    };
+
+    CHECK(run_graph(tested,
+                    {{{1, 10}}, {{1, 11}}, {{1, literal::REMOVE}}, {{2, 200}, {3, 30}}, {{3, literal::REMOVE}}},
+                    {{{2, 20}}, literal::SKIP, {{1, 100}}, {{2, literal::REMOVE}}, {{3, 300}}})
+              .equals({{{1, 10}, {2, 20}}, {{1, 11}}, {{1, 100}}, {{2, 200}, {3, 30}}, {{3, 300}}}));
+}
+
+TEST_CASE("disjoint merge forwards nested values without merging their contents",
+          "[feature:merge][feature:reference][series:tsd][shape:nested][transition:update]"
+          "[transition:removal]") {
+    using namespace hg::operators;
+    const auto materialize = node([](In<TSD<string, TSD<i64, TS<i64>>>> input,
+                                     Out<TSD<string, TSD<i64, TS<i64>>>> output) { output.copy_tick(input); });
+    const auto tested = [&](wp<TSD<string, TSD<i64, TS<i64>>>> left,
+                            wp<TSD<string, TSD<i64, TS<i64>>>> right) {
+        return materialize(merge("values"_n = tsl(left, right), "disjoint"_n = true));
+    };
+
+    CHECK(run_graph(tested,
+                    {{{"left", {{1, 10}, {2, 20}}}}, {{"left", {{1, literal::REMOVE}}}}, {{"left", literal::REMOVE}}},
+                    {{{"right", {{1, 100}}}}, {{"right", {{1, 101}}}}, literal::SKIP})
+              .equals({{{"left", {{1, 10}, {2, 20}}}, {"right", {{1, 100}}}},
+                       {{"left", {{1, literal::REMOVE}}}, {"right", {{1, 101}}}}, {{"left", literal::REMOVE}}}));
+}
+
+TEST_CASE("disjoint merge handles initially invalid and empty dictionaries and later invalidation",
+          "[feature:merge][feature:reference][series:tsd][validity:optional][transition:invalidation]"
+          "[transition:revalidation]") {
+    using namespace hg::operators;
+    auto sizes = std::vector<std::size_t>{};
+    const auto left = node([](i64 step, Out<TSD<i64, TS<i64>>> output) {
+        if (step == 1) output.clear();
+        if (step == 2) output[1].set(10);
+        if (step == 3 || step == 5) output.invalidate();
+        if (step == 4) output[3].set(30);
+    });
+    const auto right = node([](i64 step, Out<TSD<i64, TS<i64>>> output) {
+        if (step == 0) output[2].set(20);
+        if (step == 2 || step == 4) output.invalidate();
+        if (step == 3) output[4].set(40);
+    });
+    const auto total = node([&](In<TS<i64>>, In<TSD<i64, TS<i64>>, optional> values) {
+        sizes.push_back(values.size());
+        auto result = i64{};
+        values.for_each_value([&](const auto &value) { result += *value; });
+        return result;
+    });
+    const auto tested = [&](wp<TS<i64>> step) {
+        return total(step, merge("values"_n = tsl(left(step), right(step)), "disjoint"_n = true));
+    };
+
+    const auto actual = run_graph(tested, {0, 1, 2, 3, 4, 5});
+    INFO(actual);
+    CHECK(actual.equals<i64>({20, 20, 10, 40, 30, 0}));
+    CHECK(sizes == std::vector<std::size_t>{1, 1, 1, 1, 1, 0});
+}
+
+TEST_CASE("disjoint merge refreshes references when dictionary item IDs change",
+          "[feature:merge][feature:reference][feature:item-id-remapping][series:tsd]"
+          "[binding:reference-to-value][transition:update]") {
+    using namespace hg::operators;
+    const auto select = node([](bool use_second, In<REF<TSD<i64, TS<i64>>>> first,
+                                In<REF<TSD<i64, TS<i64>>>> second, Out<REF<TSD<i64, TS<i64>>>> output) {
+        output.copy(use_second ? second : first);
+    });
+    const auto materialize = node([](In<TSD<i64, TS<i64>>> input, Out<TSD<i64, TS<i64>>> output) {
+        output.copy_tick(input);
+    });
+    const auto tested = [&](wp<TS<bool>> use_second, wp<TSD<i64, TS<i64>>> first,
+                            wp<TSD<i64, TS<i64>>> second) {
+        return materialize(merge("values"_n = tsl(select(use_second, first, second)), "disjoint"_n = true));
+    };
+
+    CHECK(run_graph(tested, {false, true, literal::SKIP},
+                    {{{1, 10}, {2, 20}}, literal::SKIP, literal::SKIP},
+                    {{{2, 200}, {1, 100}}, literal::SKIP, {{2, 201}}})
+              .equals({{{1, 10}, {2, 20}}, {{1, 100}, {2, 200}}, {{2, 201}}}));
+}
+
 TEST_CASE("merge combines nested dictionaries and forwards inner changes",
           "[feature:operator][feature:merge][feature:reference][series:tsd][shape:nested]"
           "[transition:update][transition:removal]") {

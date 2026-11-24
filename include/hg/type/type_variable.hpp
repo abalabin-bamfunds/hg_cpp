@@ -68,19 +68,76 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
         : Variable(name), alternatives_(std::move(alternatives)), constraints_(std::move(constraints)) {}
 
     bool is_resolved() const noexcept override { return false; }
-    void format_name(std::string &result) const override { result += name().text(); }
+    void append_name(std::string &result) const override { result += name().text(); }
 
     void map_to_self(TypeMap &type_map) const override { type_map.set(*this, static_cast<const Type *>(this)); }
 
     // Alternatives may constrain the reference itself; constraints and mappings observe its limited target.
     [[nodiscard]] bool match(const Type &supplied, TypeMap &type_map,
                              std::optional<TimeSeriesGuarantee> reference_limit) const override {
+        const auto *supplied_variable = dynamic_cast<const TypeVariableType<Category> *>(&supplied);
+        if (supplied_variable != nullptr && !supplied_variable->alternatives_.empty()) {
+            const auto *existing_mapping = type_map.find(*this);
+            if (existing_mapping != nullptr) {
+                const auto *mapped_type = std::get_if<const Type *>(existing_mapping);
+                if (mapped_type == nullptr) {
+                    throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
+                                              "type variable has a non-type mapping"};
+                }
+                if (*mapped_type != supplied_variable) {
+                    return false;
+                }
+            }
+
+            for (const auto *alternative : supplied_variable->alternatives_) {
+                auto trial_type_map = type_map.matching_reference_target() ? type_map.reference_target_overlay()
+                                                                           : type_map.overlay();
+                if (match_candidate(*alternative, trial_type_map, reference_limit) == nullptr) {
+                    return false;
+                }
+            }
+
+            if (existing_mapping == nullptr && supplied_variable != this) {
+                type_map.set(*this, supplied_variable);
+            }
+            return true;
+        }
+
+        auto trial_type_map = type_map.matching_reference_target() ? type_map.reference_target_overlay()
+                                                                   : type_map.overlay();
+        const auto *candidate = match_candidate(supplied, trial_type_map, reference_limit);
+        if (candidate == nullptr) {
+            return false;
+        }
+
+        const auto *existing_mapping = type_map.find(*this);
+        if (existing_mapping != nullptr) {
+            const auto *mapped_type = std::get_if<const Type *>(existing_mapping);
+            if (mapped_type == nullptr) {
+                throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
+                                          "type variable has a non-type mapping"};
+            }
+            if (*mapped_type != candidate) {
+                return false;
+            }
+        }
+
+        type_map.apply(std::move(trial_type_map));
+        if (existing_mapping == nullptr) {
+            type_map.set(*this, candidate);
+        }
+        return true;
+    }
+
+  private:
+    [[nodiscard]] const Type *match_candidate(const Type &supplied, TypeMap &type_map,
+                                              std::optional<TimeSeriesGuarantee> reference_limit) const {
         auto effective_limit = reference_limit;
         auto observed_type = &supplied;
 
         if (const auto *reference = type_cast<TimeSeriesReferenceType>(&supplied)) {
             if (!reference->is_resolved() || !reference->target_type().is_resolved()) {
-                return false;
+                return nullptr;
             }
 
             const auto argument_limit = reference->reference_limit();
@@ -107,41 +164,26 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
         if constexpr (!std::same_as<Category, Type>) {
             candidate = dynamic_cast<const Category *>(observed_type);
             if (candidate == nullptr) {
-                return false;
+                return nullptr;
             }
         } else {
             candidate = observed_type;
         }
 
         if (!std::ranges::all_of(constraints_, [candidate](auto constraint) { return constraint(*candidate); })) {
-            return false;
-        }
-
-        const auto *mapping = type_map.find(*this);
-        if (mapping != nullptr) {
-            const auto *type = std::get_if<const Type *>(mapping);
-            if (type == nullptr) {
-                throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
-                                          "type variable has a non-type mapping"};
-            }
-
-            if (*type != observed_type) {
-                return false;
-            }
+            return nullptr;
         }
 
         if (alternatives_.empty()) {
-            if (mapping == nullptr) {
-                type_map.set(*this, observed_type);
-            }
-            return true;
+            return observed_type;
         }
 
         auto alternative_matched = false;
         auto selected_type_map = TypeMap{};
 
         for (const auto *alternative : alternatives_) {
-            auto trial_type_map = type_map.overlay();
+            auto trial_type_map = type_map.matching_reference_target() ? type_map.reference_target_overlay()
+                                                                       : type_map.overlay();
 
             if (!alternative->match(supplied, trial_type_map, reference_limit)) {
                 continue;
@@ -155,17 +197,14 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
         }
 
         if (!alternative_matched) {
-            return false;
+            return nullptr;
         }
 
         type_map.apply(std::move(selected_type_map));
-        if (mapping == nullptr) {
-            type_map.set(*this, observed_type);
-        }
-
-        return true;
+        return observed_type;
     }
 
+  public:
     [[nodiscard]] const Type &resolve(const TypeMap &type_map) const override {
         const auto *mapping = type_map.find(*this);
         if (mapping == nullptr) {

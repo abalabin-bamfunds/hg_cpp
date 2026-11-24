@@ -684,8 +684,11 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
                 throw WiringError{"a multiservice service request was declared more than once"};
             }
 
+            const auto identity = details::NestedBindingIdentity::object(&instance);
+            (void)wiring_.require_service_binding(
+                identity, GraphWiring::ServiceBindingOrdering::provider_after_consumers);
             const auto requests = service.wire_implementation_requests(
-                wiring_, instance.signature, details::NestedBindingIdentity::object(&instance), instance.has_client);
+                wiring_, instance.signature, identity, true);
 
             instance.implementation_requests_wired = true;
             if (instance.signature.output == nullptr) {
@@ -1081,20 +1084,18 @@ bool ServiceCatalogue::BuildOperation::run() {
                 auto message = "service '" + service_name + "' implementation produced an incompatible output";
                 if (output) {
                     message += "\n  expected: ";
-                    expected_output->format_name(message);
+                    message += expected_output->format_name();
                     message += "\n  received: ";
-                    output->type().format_name(message);
+                    message += output->type().format_name();
                 } else {
                     message += "\n  expected: ";
-                    expected_output->format_name(message);
+                    message += expected_output->format_name();
                     message += "\n  received no output";
                 }
                 auto error = service_error(std::move(message), instance);
                 if (output) {
-                    auto actual = std::string{};
-                    auto expected = std::string{};
-                    output->type().format_name(actual);
-                    expected_output->format_name(expected);
+                    auto actual = std::string{output->type().format_name()};
+                    auto expected = std::string{expected_output->format_name()};
                     error = error.with_context({.stage = WiringFailureStage::type_match,
                                                 .operation = instance.signature.name,
                                                 .expected_type = std::move(expected),

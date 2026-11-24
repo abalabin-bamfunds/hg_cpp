@@ -292,15 +292,14 @@ WiringCandidateDiagnostic matched_failure(const WiringTemplate &implementation, 
         const auto parameter_name = index < signature.parameter_count()
                                         ? signature.parameter(index).name
                                         : util::symbol{std::to_string(index)};
-        auto offered_type = std::string{};
-        form.offered_type->format_name(offered_type);
+        auto offered_type = std::string{form.offered_type->format_name()};
         auto accepted_type = std::string{};
         if (index < resolution.parameters.size()) {
-            resolution.parameters[index].type->format_name(accepted_type);
+            accepted_type = resolution.parameters[index].type->format_name();
         }
         auto materialisation_type = std::string{};
         if (form.materialisation_target != nullptr) {
-            form.materialisation_target->format_name(materialisation_type);
+            materialisation_type = form.materialisation_target->format_name();
         }
         result.bindings.push_back({index, parameter_name, std::move(offered_type), std::move(accepted_type),
                                    std::move(materialisation_type), form.materialisation_cost});
@@ -321,8 +320,7 @@ WiringDiagnostic diagnostic(const Signature &prototype, std::vector<util::symbol
         auto argument = WiringParameterDiagnostic{name, &supplied[index].type(), validity,
                                                   supplied[index].annotations().valid_items};
         const auto append_form = [&](const Type &type, double cost, bool direct) {
-            auto text = std::string{};
-            type.format_name(text);
+            auto text = std::string{type.format_name()};
             argument.offered_forms.push_back({std::move(text), cost, direct});
         };
         if (!supplied[index].is_time_series()) {

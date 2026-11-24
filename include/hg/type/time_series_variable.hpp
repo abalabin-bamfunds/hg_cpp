@@ -17,7 +17,7 @@ class GenericTimeSeriesVariableType final : public TimeSeriesType {
     GenericTimeSeriesVariableType(const TypeVariableType<TimeSeriesType> &variable, GuaranteeParameter guarantee)
         : TimeSeriesType(guarantee), variable_(&variable) {}
 
-    void format_name(std::string &result) const override;
+    void append_name(std::string &result) const override;
     bool is_resolved() const noexcept override { return false; }
     [[nodiscard]] const Type &resolve(const TypeMap &type_map) const override;
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;

@@ -13,6 +13,7 @@
 #include <hg/realtime_evaluation_engine.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/scalar/bundle/value.hpp>
+#include <hg/scalar/runtime_type.hpp>
 #include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/tuple/scalar.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
@@ -21,12 +22,14 @@
 #include <hg/wall_clock.hpp>
 
 #include "../src/http_server_internal.hpp"
+#include "../src/websocket_payload.hpp"
 
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
 #include <boost/beast.hpp>
 #include <boost/beast/ssl.hpp>
 #include <boost/system/system_error.hpp>
+#include <hg/util/buffer.hpp>
 
 #include <algorithm>
 #include <array>
@@ -214,6 +217,55 @@ const auto websocket_echo_dictionary_handler = graph(
         return bundle("response"_n = responses, "extra"_n = ambient);
     });
 
+buffer make_websocket_test_buffer(std::string_view value) {
+    auto storage = buffer::contiguous(value.size());
+    auto result = storage;
+    auto writer = util::buffer_writer{std::move(storage)};
+    writer.write_bytes(std::span<const std::byte>{reinterpret_cast<const std::byte *>(value.data()), value.size()});
+    writer.commit();
+    return result;
+}
+
+buffer make_websocket_test_chain(std::string_view value, std::size_t block_capacity = 4) {
+    auto storage = buffer::chain(block_capacity);
+    auto result = storage;
+    auto writer = util::buffer_writer{std::move(storage)};
+    writer.write_bytes(std::span<const std::byte>{reinterpret_cast<const std::byte *>(value.data()), value.size()});
+    writer.commit();
+    return result;
+}
+
+const auto websocket_text_echo_handler = graph([](wp<TSB<WebSocketServerRequest<string>::schema>> request) {
+    const auto message = operators::emit(request->messages);
+    const auto no_close = operators::nothing[type<TS<Bundle<WebSocketClose>>>]();
+    return bundle<WebSocketResponse<string>::schema>(
+        "connect_response"_n = operators::const_(make_http_response(101)), "message"_n = message,
+        "close"_n = no_close);
+});
+
+const auto websocket_buffer_payload_handler =
+    graph([](wp<TSB<WebSocketServerRequest<List<buffer>>::schema>> request) {
+        const auto message = operators::emit(request->messages);
+        const auto payload = ScalarValue<List<buffer>>{
+            std::array{make_websocket_test_chain("scatter/gather")}};
+        const auto outgoing = operators::sample(message, operators::const_(payload.view()));
+        const auto no_close = operators::nothing[type<TS<Bundle<WebSocketClose>>>]();
+        return bundle<WebSocketResponse<List<buffer>>::schema>(
+            "connect_response"_n = operators::const_(make_http_response(101)), "message"_n = outgoing,
+            "close"_n = no_close);
+    });
+
+const auto websocket_empty_buffer_payload_handler =
+    graph([](wp<TSB<WebSocketServerRequest<List<buffer>>::schema>> request) {
+        const auto message = operators::emit(request->messages);
+        const auto empty_payload = ScalarValue<List<buffer>>{std::vector<buffer>{}};
+        const auto outgoing = operators::sample(message, operators::const_(empty_payload.view()));
+        const auto no_close = operators::nothing[type<TS<Bundle<WebSocketClose>>>]();
+        return bundle<WebSocketResponse<List<buffer>>::schema>(
+            "connect_response"_n = operators::const_(make_http_response(101)), "message"_n = outgoing,
+            "close"_n = no_close);
+    });
+
 TEST_CASE("WebSocket handler echoes ordered binary messages, including empty messages, then closes",
           "[feature:websocket][feature:server][feature:lifecycle]") {
     namespace asio = boost::asio;
@@ -324,6 +376,159 @@ TEST_CASE("WebSocket handshake returns selected headers and text messages close 
     CHECK(custom_header == "ready");
     CHECK(close_received);
     CHECK(close_code == 1003);
+}
+
+TEST_CASE("WebSocket listener serves text and buffer-list routes with matching frame types",
+          "[feature:websocket][feature:server]") {
+    namespace asio = boost::asio;
+    namespace beast = boost::beast;
+    namespace websocket = beast::websocket;
+    using tcp = asio::ip::tcp;
+
+    auto server = ServerTest{};
+    auto text_handshake_status = 0U;
+    auto buffer_handshake_status = 0U;
+    auto echoed_text = std::string{};
+    auto echoed_text_frame = false;
+    auto gathered_payload = std::string{};
+    auto gathered_payload_frame = false;
+    auto text_route_close_code = 0U;
+    auto buffer_route_close_code = 0U;
+    auto empty_buffer_handshake_status = 0U;
+    auto empty_buffer_payload_frame = false;
+    const auto text_route = websocket_handler("/text", websocket_text_echo_handler);
+    const auto buffer_route = websocket_handler("/buffers", websocket_buffer_payload_handler);
+    const auto empty_buffer_route = websocket_handler("/empty-buffers", websocket_empty_buffer_payload_handler);
+
+    server.run([&] {
+        (void)text_route();
+        (void)buffer_route();
+        (void)empty_buffer_route();
+    }, [&](std::uint16_t port) {
+        auto context = asio::io_context{};
+        auto text_socket = websocket::stream<tcp::socket>{context};
+        text_socket.next_layer().connect({asio::ip::make_address("127.0.0.1"), port});
+        auto text_response = websocket::response_type{};
+        text_socket.handshake(text_response, "localhost", "/text");
+        text_handshake_status = text_response.result_int();
+
+        const auto request_text = std::string{"héllo"};
+        text_socket.text(true);
+        text_socket.write(asio::buffer(request_text));
+        auto text_buffer = beast::flat_buffer{};
+        text_socket.read(text_buffer);
+        echoed_text = beast::buffers_to_string(text_buffer.data());
+        echoed_text_frame = text_socket.got_text();
+
+        text_socket.binary(true);
+        text_socket.write(asio::buffer("wrong frame"));
+        text_buffer.consume(text_buffer.size());
+        auto text_error = beast::error_code{};
+        text_socket.read(text_buffer, text_error);
+        text_route_close_code = static_cast<unsigned>(text_socket.reason().code);
+
+        auto buffer_socket = websocket::stream<tcp::socket>{context};
+        buffer_socket.next_layer().connect({asio::ip::make_address("127.0.0.1"), port});
+        auto buffer_response = websocket::response_type{};
+        buffer_socket.handshake(buffer_response, "localhost", "/buffers");
+        buffer_handshake_status = buffer_response.result_int();
+
+        buffer_socket.binary(true);
+        buffer_socket.write(asio::const_buffer{});
+        auto binary_buffer = beast::flat_buffer{};
+        buffer_socket.read(binary_buffer);
+        gathered_payload = beast::buffers_to_string(binary_buffer.data());
+        gathered_payload_frame = buffer_socket.got_binary();
+
+        buffer_socket.text(true);
+        buffer_socket.write(asio::buffer("wrong frame"));
+        binary_buffer.consume(binary_buffer.size());
+        auto buffer_error = beast::error_code{};
+        buffer_socket.read(binary_buffer, buffer_error);
+        buffer_route_close_code = static_cast<unsigned>(buffer_socket.reason().code);
+
+        auto empty_buffer_socket = websocket::stream<tcp::socket>{context};
+        empty_buffer_socket.next_layer().connect({asio::ip::make_address("127.0.0.1"), port});
+        auto empty_buffer_response = websocket::response_type{};
+        empty_buffer_socket.handshake(empty_buffer_response, "localhost", "/empty-buffers");
+        empty_buffer_handshake_status = empty_buffer_response.result_int();
+        empty_buffer_socket.binary(true);
+        empty_buffer_socket.write(asio::const_buffer{});
+        auto empty_binary_buffer = beast::flat_buffer{};
+        empty_buffer_socket.read(empty_binary_buffer);
+        empty_buffer_payload_frame = empty_binary_buffer.size() == 0 && empty_buffer_socket.got_binary();
+        server.stop.request_stop();
+    });
+
+    CHECK(text_handshake_status == 101);
+    CHECK(buffer_handshake_status == 101);
+    CHECK(echoed_text == "héllo");
+    CHECK(echoed_text_frame);
+    CHECK(gathered_payload == "scatter/gather");
+    CHECK(gathered_payload_frame);
+    CHECK(text_route_close_code == 1003);
+    CHECK(buffer_route_close_code == 1003);
+    CHECK(empty_buffer_handshake_status == 101);
+    CHECK(empty_buffer_payload_frame);
+}
+
+TEST_CASE("WebSocket text output rejects invalid UTF-8", "[feature:websocket][feature:server]") {
+    const auto invalid_text = std::string{"\xc3("};
+    const auto invalid_value = ScalarValue<string>{std::string_view{invalid_text}};
+    CHECK_THROWS_AS(hg::web::details::WebSocketPayload{ScalarValue<>{invalid_value}}, std::invalid_argument);
+}
+
+TEST_CASE("WebSocket payload owns chained buffers through asynchronous writes and handles empty lists",
+          "[feature:websocket][feature:server]") {
+    namespace asio = boost::asio;
+    using tcp = asio::ip::tcp;
+
+    const auto empty_value = ScalarValue<List<buffer>>{std::vector<buffer>{}};
+    const auto empty_payload = hg::web::details::WebSocketPayload{ScalarValue<>{empty_value}};
+    CHECK_FALSE(empty_payload.text());
+    CHECK_FALSE(empty_payload.gathered());
+    CHECK(empty_payload.single_buffer().size() == 0);
+
+    auto expected = std::string{};
+    expected.reserve(2 * 1024 * 1024);
+    for (auto index = std::size_t{}; index < 2 * 1024 * 1024; ++index) {
+        expected.push_back(static_cast<char>('a' + index % 26));
+    }
+    const auto payload = [&expected] {
+        const auto buffers = std::array{make_websocket_test_chain(expected, 64 * 1024)};
+        const auto value = ScalarValue<List<buffer>>{buffers};
+        return hg::web::details::WebSocketPayload{ScalarValue<>{value}};
+    }();
+    CHECK_FALSE(payload.text());
+    CHECK(payload.gathered());
+    CHECK(payload.gather_buffers().size() > 1);
+
+    auto context = asio::io_context{};
+    auto acceptor = tcp::acceptor{context, {asio::ip::address_v4::loopback(), 0}};
+    auto receiver = tcp::socket{context};
+    receiver.connect(acceptor.local_endpoint());
+    auto sender = acceptor.accept();
+
+    auto received = std::string(expected.size(), '\0');
+    auto write_size = std::size_t{};
+    auto read_size = std::size_t{};
+    auto write_error = boost::system::error_code{};
+    auto read_error = boost::system::error_code{};
+    asio::async_write(sender, payload.gather_buffers(), [&](auto error, auto size) {
+        write_error = error;
+        write_size = size;
+    });
+    asio::async_read(receiver, asio::buffer(received), [&](auto error, auto size) {
+        read_error = error;
+        read_size = size;
+    });
+    context.run();
+
+    CHECK_FALSE(write_error);
+    CHECK_FALSE(read_error);
+    CHECK(write_size == expected.size());
+    CHECK(read_size == expected.size());
+    CHECK(received == expected);
 }
 
 const auto invalid_websocket_close_handler = graph([](wp<TSB<WebSocketServerRequest<bytes>::schema>>) {

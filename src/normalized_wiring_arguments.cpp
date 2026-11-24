@@ -302,7 +302,7 @@ const Type &select_literal_target(const Literal &value, const Type &parameter_ty
             if (!declared_types.empty()) {
                 declared_types += ", ";
             }
-            target->format_name(declared_types);
+            declared_types += target->format_name();
         }
         throw WiringError{"a literal does not match the parameter's declared type: " + declared_types};
     }

@@ -31,6 +31,49 @@ TEST_CASE("emit empty scalar collections without publishing an empty event",
     CHECK(hg::run_graph(emit, {{}, {7}}).equals<i64>({std::nullopt, 7}));
 }
 
+TEST_CASE("emit reset discards pending values before accepting the current input",
+          "[feature:operator][feature:timed-scheduling][series:value][scalar:list][transition:reset]") {
+    const auto emit = [](wp<TS<List<i64>>> value, wp<TS<i64>> reset) {
+        return operators::emit(value, "reset"_n = reset);
+    };
+
+    CHECK(hg::run_graph(emit, {{1, 2, 3}, {9, 10}}, {literal::SKIP, 0}).equals<i64>({1, 9, 10}));
+}
+
+TEST_CASE("emit reset does not republish pending values when the input skips",
+          "[feature:operator][feature:timed-scheduling][series:value][scalar:list][transition:reset]") {
+    const auto emit = [](wp<TS<List<i64>>> value, wp<TS<i64>> reset) { return operators::emit(value, reset); };
+
+    CHECK(hg::run_graph(emit, {{1, 2, 3}}, {literal::SKIP, 0}).equals<i64>({1, std::nullopt}));
+}
+
+TEST_CASE("emit ignores an invalid reset and preserves pending values",
+          "[feature:operator][feature:timed-scheduling][series:value][scalar:list][transition:invalidation]") {
+    const auto emit = [](wp<TS<List<i64>>> value, wp<TS<i64>> reset) { return operators::emit(value, reset); };
+
+    CHECK(hg::run_graph(emit, {{1, 2, 3}}, {literal::SKIP, literal::INVALID}).equals<i64>({1, 2, 3}));
+}
+
+TEST_CASE("emit reset releases pending owned values",
+          "[feature:operator][feature:timed-scheduling][series:value][scalar:list][scalar:string]"
+          "[transition:reset]") {
+    const auto summarize = node([](In<TS<List<string>>> value) {
+        auto result = std::string{};
+        const auto items = value.value_view();
+        for (auto index = std::size_t{}; index < items.size(); ++index) {
+            result += items[index].value();
+        }
+        return result;
+    });
+    const auto emit = [&](wp<TS<List<List<string>>>> value, wp<TS<i64>> reset) {
+        return summarize(operators::emit(value, reset));
+    };
+
+    CHECK(hg::run_graph(emit,
+                        {{{"first"}, {"discard"}, {"discard too"}}, {{"replacement"}}}, {literal::SKIP, 0})
+              .equals<string>({"first", "replacement"}));
+}
+
 TEST_CASE("emit scalar set members as ordinary output ticks",
           "[feature:operator][feature:timed-scheduling][series:value][scalar:set][guarantee:ordinary]") {
     const auto emit = [](wp<TS<Set<i64>>> value) { return operators::emit(value); };
@@ -167,6 +210,12 @@ TEST_CASE("emit rejects an output guarantee that can suppress emitted ticks",
         auto &wiring = WiringContext::current().wiring();
         const auto &value = wiring.borrowed_input(TS<List<i64>>::type());
         CHECK(operators::emit(value).type().guarantee().value() == TimeSeriesGuarantee::ordinary);
+    });
+
+    testing::test_wiring([] {
+        auto &wiring = WiringContext::current().wiring();
+        const auto &value = wiring.borrowed_input(TS<List<i64>>::type());
+        CHECK(operators::emit(opt(value)).type().guarantee().value() == TimeSeriesGuarantee::ordinary);
     });
 
     testing::test_wiring([] {

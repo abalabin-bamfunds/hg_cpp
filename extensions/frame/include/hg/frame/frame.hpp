@@ -235,7 +235,7 @@ class FrameType final : public ScalarType {
   public:
     explicit FrameType(const SchemaType &schema) noexcept : schema_{std::addressof(schema)} {}
 
-    void format_name(std::string &result) const override;
+    void append_name(std::string &result) const override;
     const SchemaType &schema_type() const noexcept { return *schema_; }
     bool is_resolved() const noexcept override { return schema_->is_resolved(); }
     bool supports_equality() const noexcept override { return true; }
@@ -252,7 +252,7 @@ class FrameSeriesType final : public FixedItemTimeSeriesType {
   public:
     FrameSeriesType(const SchemaType &schema, GuaranteeParameter guarantee);
 
-    void format_name(std::string &result) const override;
+    void append_name(std::string &result) const override;
     const SchemaType &schema_type() const noexcept { return *schema_; }
     bool is_resolved() const noexcept override { return schema_->is_resolved() && guarantee().is_resolved(); }
     std::size_t item_count() const noexcept override { return schema_->field_count(); }

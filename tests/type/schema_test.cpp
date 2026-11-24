@@ -133,8 +133,7 @@ struct ShutdownProbe {
         }
 
         const auto &list_type = cpp_scalar_type<List<string>>();
-        auto list_name = std::string{};
-        list_type.format_name(list_name);
+        const auto list_name = list_type.format_name();
         if (list_name != "List<string>" || &list_type != &list_scalar_type(string_type())) {
             std::abort();
         }
@@ -404,20 +403,17 @@ TEST_CASE("C++ bundle names exclude inherited input guarantees",
 
 TEST_CASE("C++ schema name normalization matches complete scalar types",
           "[feature:type-system][schema:named][declaration:concrete]") {
-    auto integer_name = std::string{};
-    cpp_scalar_type<int>().format_name(integer_name);
+    const auto integer_name = cpp_scalar_type<int>().format_name();
     CHECK(details::normalize_schema_qualified_name(util::type_name<int>()) == integer_name);
 
-    auto int64_name = std::string{};
-    cpp_scalar_type<i64>().format_name(int64_name);
+    const auto int64_name = cpp_scalar_type<i64>().format_name();
     CHECK(details::normalize_schema_qualified_name(util::type_name<i64>()) == int64_name);
 
-    auto string_name = std::string{};
-    cpp_scalar_type<string>().format_name(string_name);
+    const auto string_name = cpp_scalar_type<string>().format_name();
     CHECK(details::normalize_schema_qualified_name(util::type_name<std::string>()) == string_name);
     const auto string_spelling = std::string{util::type_name<std::string>()};
     CHECK(details::normalize_schema_qualified_name("class std::vector< class " + string_spelling + " >") ==
-          "std::vector<" + string_name + ">");
+          "std::vector<" + std::string{string_name} + ">");
 
     const auto int_spelling = std::string{util::type_name<int>()};
     const auto integer_spelling = std::string{util::type_name<i64>()};

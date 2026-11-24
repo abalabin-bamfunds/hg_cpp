@@ -127,8 +127,8 @@ std::optional<WiringPoint> NodeWiringDefinition::wire(const WiringTemplate &call
                 .path = WiringContext::current().path() == nullptr ? std::string{}
                                                                    : WiringContext::current().path()->text(),
                 .operation = signature.name};
-            signature.output->format_name(context.expected_type);
-            selected_output_runtime_type->type().format_name(context.actual_type);
+            context.expected_type = signature.output->format_name();
+            context.actual_type = selected_output_runtime_type->type().format_name();
             throw WiringError{"a selected output runtime type has a different semantic type"}
                 .with_context(std::move(context));
         }

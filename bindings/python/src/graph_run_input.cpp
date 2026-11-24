@@ -4,6 +4,7 @@
 #include <hg/run_graph.hpp>
 #include <hg/python/scalar_conversion.hpp>
 #include <hg/python/wiring_point.hpp>
+#include <hg/scalar/buffer.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/enum/scalar_type.hpp>
@@ -122,6 +123,10 @@ bool scalar_shape(const ScalarType &type, nb::handle value) {
     if (type_cast<TypeScalarType>(&type) != nullptr) {
         const auto hgraph = nb::module_::import_("hgraph");
         return nb::cast<bool>(hgraph.attr("_is_type_argument_value")(value));
+    }
+
+    if (&type == &hg::details::scalar_type_for<hg::buffer>()) {
+        return &scalar_conversions().type_from_python(value.type()) == &type;
     }
 
     if (type_cast<HierarchicalScalarType>(&type) != nullptr) {

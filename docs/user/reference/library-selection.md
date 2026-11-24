@@ -553,6 +553,13 @@ does not erase a previously merged collection.
 The [alternative-publisher example](../guide/graphs/conditionals.md#alternative-publishers)
 shows simultaneous updates and updates from a secondary publisher.
 
+For dictionaries with distinct keys, pass `disjoint=true` in Python or
+`"disjoint"_n = true` in C++. Supply the dictionaries as a TSL through `values`,
+for example `merge("values"_n = tsl(left, right), "disjoint"_n = true)`.
+This overload forwards item references without recursively merging values.
+Input invalidation removes that input's keys. The caller must ensure keys do
+not overlap across inputs.
+
 ## take, drop, step
 
 To keep an initial set of updates, skip initial updates, or select every nth update,

@@ -7,8 +7,11 @@
 #include <hg/scalar/tuple/type.hpp>
 #include <hg/schema/reflection.hpp>
 #include <hg/time_series/time_series_type.hpp>
+#include <hg/type/scalar_variable.hpp>
 
 namespace hg::web {
+
+using WEBSOCKET_PAYLOAD = ScalarVariable<"WEBSOCKET_PAYLOAD", string, bytes, List<buffer>>;
 
 template <template <typename, auto...> typename Field> struct HttpPeer {
     Field<string> address;
@@ -77,35 +80,47 @@ template <template <typename, auto...> typename Field> struct WebSocketClose {
     Field<string> reason;
 };
 
-template <typename T> struct WebSocketServerRequest {
-    template <template <typename, auto...> typename Field> struct schema {
-        Field<TS<Bundle<HttpServerRequest>>> connect_request;
-        Field<TS<List<T>>> messages;
-    };
+template <template <typename, auto...> typename Field, typename PAYLOAD> struct WebSocketServerRequestSchema {
+    Field<TS<Bundle<HttpServerRequest>>> connect_request;
+    Field<TS<List<PAYLOAD>>> messages;
 };
 
-template <typename T> struct WebSocketClientRequest {
-    template <template <typename, auto...> typename Field> struct schema {
-        Field<TS<Bundle<WebSocketConnectRequest>>> connect_request;
-        Field<TS<T>> message;
-        Field<TS<Bundle<WebSocketClose>>> close;
-    };
+template <typename PAYLOAD> struct WebSocketServerRequest {
+    template <template <typename, auto...> typename Field>
+    using schema = WebSocketServerRequestSchema<Field, PAYLOAD>;
 };
 
-template <typename T> struct WebSocketClientReply {
-    template <template <typename, auto...> typename Field> struct schema {
-        Field<TS<Bundle<HttpResponse>>> connect_response;
-        Field<TS<List<T>>> messages;
-        Field<TS<Bundle<WebSocketClose>>> close;
-    };
+template <template <typename, auto...> typename Field, typename PAYLOAD> struct WebSocketClientRequestSchema {
+    Field<TS<Bundle<WebSocketConnectRequest>>> connect_request;
+    Field<TS<PAYLOAD>> message;
+    Field<TS<Bundle<WebSocketClose>>> close;
 };
 
-template <typename T> struct WebSocketResponse {
-    template <template <typename, auto...> typename Field> struct schema {
-        Field<TS<Bundle<HttpResponse>>> connect_response;
-        Field<TS<T>> message;
-        Field<TS<Bundle<WebSocketClose>>> close;
-    };
+template <typename PAYLOAD> struct WebSocketClientRequest {
+    template <template <typename, auto...> typename Field>
+    using schema = WebSocketClientRequestSchema<Field, PAYLOAD>;
+};
+
+template <template <typename, auto...> typename Field, typename PAYLOAD> struct WebSocketClientReplySchema {
+    Field<TS<Bundle<HttpResponse>>> connect_response;
+    Field<TS<List<PAYLOAD>>> messages;
+    Field<TS<Bundle<WebSocketClose>>> close;
+};
+
+template <typename PAYLOAD> struct WebSocketClientReply {
+    template <template <typename, auto...> typename Field>
+    using schema = WebSocketClientReplySchema<Field, PAYLOAD>;
+};
+
+template <template <typename, auto...> typename Field, typename PAYLOAD> struct WebSocketResponseSchema {
+    Field<TS<Bundle<HttpResponse>>> connect_response;
+    Field<TS<PAYLOAD>> message;
+    Field<TS<Bundle<WebSocketClose>>> close;
+};
+
+template <typename PAYLOAD> struct WebSocketResponse {
+    template <template <typename, auto...> typename Field>
+    using schema = WebSocketResponseSchema<Field, PAYLOAD>;
 };
 
 template <template <typename, auto...> typename Field>

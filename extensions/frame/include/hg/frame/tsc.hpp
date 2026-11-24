@@ -37,9 +37,9 @@ class ColumnSeriesType final : public TimeSeriesType {
     ColumnSeriesType(const ScalarType &cell_type, GuaranteeParameter guarantee) noexcept
         : TimeSeriesType{guarantee}, cell_type_{cell_type} {}
 
-    void format_name(std::string &result) const override {
+    void append_name(std::string &result) const override {
         result += "TSC<";
-        cell_type().format_name(result);
+        result += cell_type().format_name();
         append_guarantee(result);
         result += '>';
     }

@@ -1,6 +1,6 @@
 # Type-owned formal names
 
-Status: accepted
+Status: superseded by [interned signature bindings](0131-interned-signature-bindings.md).
 
 ## Context
 

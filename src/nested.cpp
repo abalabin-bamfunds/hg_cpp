@@ -55,7 +55,7 @@ struct NestedOutput {
 
 struct ValidityFilteredNestedOutput {
     In<REF<TS_T>, active, optional> value;
-    In<TS_T, dynamic_activity> target;
+    In<TimeSeriesVariable<"SIGNAL">, dynamic_activity> target;
     Out<REF<TS_T, TimeSeriesGuarantee::ordinary>> output;
 
     void evaluate() const {

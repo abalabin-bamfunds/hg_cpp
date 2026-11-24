@@ -54,7 +54,12 @@ struct tsb_reference_getattr {
             return TimeSeriesGuarantee::ordinary;
         }
 
-        return weakest(*reference.guarantee().value(), *selected->guarantee().value());
+        const auto *selected_reference = type_cast<TimeSeriesReferenceType>(selected);
+        if (selected_reference == nullptr) {
+            return *reference.guarantee().value();
+        }
+
+        return weakest(*reference.guarantee().value(), *selected_reference->guarantee().value());
     }
 
     void evaluate() const {

@@ -35,6 +35,10 @@ template <template <typename, auto...> typename Field> struct ReferenceFieldBund
     Field<REF<TS<float, TimeSeriesGuarantee::final>, TimeSeriesGuarantee::final>> selected;
 };
 
+template <template <typename, auto...> typename Field> struct DeduplicatedFieldBundle {
+    Field<TS<float, TimeSeriesGuarantee::deduplicated>> value;
+};
+
 template <template <typename, auto...> typename Field> struct OptionalFieldBundle {
     Field<TS<i64>, optional> value;
 };
@@ -530,6 +534,28 @@ TEST_CASE("getattr on a TSB reference returns a reference to a value field",
         const auto selected = operators::getattr(reference(source()), "value"_sym);
 
         CHECK(&selected.type() == &REF<TS<i64, TimeSeriesGuarantee::final>, TimeSeriesGuarantee::ordinary>::type());
+    });
+}
+
+TEST_CASE("getattr on a TSB reference preserves its reference guarantee for a deduplicated field",
+          "[feature:getattr][feature:operator][series:tsb][series:reference][guarantee:deduplicated]"
+          "[guarantee:const]") {
+    using namespace hg::util::literals;
+
+    const auto source = node([](Out<TSB<DeduplicatedFieldBundle, TimeSeriesGuarantee::ordinary>>) {});
+    const auto reference = node([](
+        In<REF<TSB<DeduplicatedFieldBundle, TimeSeriesGuarantee::ordinary>, TimeSeriesGuarantee::const_>> input,
+        Out<REF<TSB<DeduplicatedFieldBundle, TimeSeriesGuarantee::ordinary>, TimeSeriesGuarantee::const_>> output) {
+        output.copy(input);
+    });
+    const auto sink = node([](In<TS<float, TimeSeriesGuarantee::deduplicated>>) {});
+
+    testing::test_wiring([&] {
+        const auto selected = operators::getattr(reference(source()), "value"_sym);
+
+        CHECK(&selected.type() ==
+              &REF<TS<float, TimeSeriesGuarantee::deduplicated>, TimeSeriesGuarantee::const_>::type());
+        sink(selected);
     });
 }
 

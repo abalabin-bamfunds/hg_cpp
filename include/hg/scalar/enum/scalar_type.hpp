@@ -94,8 +94,8 @@ class EnumScalarType final : public ScalarType {
 
     bool is_resolved() const noexcept override { return true; }
     [[nodiscard]] const Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += name_.text(); }
-    void format_qualified_name(std::string &result) const override { result += full_name_.text(); }
+    void append_name(std::string &result) const override { result += name_.text(); }
+    void append_qualified_name(std::string &result) const override { result += full_name_.text(); }
     bool supports_equality() const noexcept final { return true; }
     bool supports_hash() const noexcept final { return true; }
 

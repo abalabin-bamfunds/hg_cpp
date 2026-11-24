@@ -83,7 +83,7 @@ class CustomTimeSeriesType final : public TimeSeriesType {
   public:
     bool is_resolved() const noexcept override { return true; }
     const Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += "CustomTimeSeries"; }
+    void append_name(std::string &result) const override { result += "CustomTimeSeries"; }
 };
 
 const CustomTimeSeriesType &custom_time_series_type() {

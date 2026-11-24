@@ -3,13 +3,13 @@
 #include "client_credentials.hpp"
 #include "http_header.hpp"
 #include "websocket_client_output.hpp"
+#include "websocket_payload.hpp"
 #include "runtime_logging.hpp"
 #include "system_ca_paths.hpp"
 #include "transport_stream.hpp"
 
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
-#include <boost/certify/https_verification.hpp>
 #include <boost/url.hpp>
 
 #include <unicode/utf8.h>
@@ -20,6 +20,7 @@
 #include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/tuple/scalar.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/util/symbol.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -57,6 +58,11 @@ using namespace hg::literals;
 
 using Header = Tuple<string, string>;
 using HeaderValues = std::vector<std::pair<std::string, std::string>>;
+
+struct WebSocketClientMessageQueue {
+    Queue queue;
+    util::symbol payload_key;
+};
 
 template <typename Target, typename Function>
 auto guarded_callback(std::shared_ptr<Target> target, Function function) {
@@ -193,8 +199,6 @@ class WebSocketClientImplementation final {
             auto error = boost::system::error_code{};
             if (ca_paths.file) ssl_context_.load_verify_file(*ca_paths.file, error);
             if (ca_paths.directory) ssl_context_.add_verify_path(*ca_paths.directory, error);
-#elif defined(_WIN32) || defined(__APPLE__)
-            boost::certify::enable_native_https_server_verification(ssl_context_);
 #else
             auto error = boost::system::error_code{};
             ssl_context_.set_default_verify_paths(error);
@@ -214,17 +218,24 @@ class WebSocketClientImplementation final {
 
     ~WebSocketClientImplementation() { stop(); }
 
-    void attach_message_queue(Queue messages) {
-        if (started_ || message_queue_attached_) {
-            throw std::logic_error{"the WebSocket message queue must be attached once before the client starts"};
+    void attach_message_queue(Queue messages, const ScalarRuntimeType &payload_runtime_type) {
+        if (started_) {
+            throw std::logic_error{"WebSocket message queues must be attached before the client starts"};
         }
-        messages_ = std::move(messages);
-        message_queue_attached_ = true;
+        const auto payload_name = payload_runtime_type.type().format_name();
+        const auto inserted = message_queues_
+                                  .try_emplace(&payload_runtime_type.type(),
+                                               WebSocketClientMessageQueue{std::move(messages),
+                                                                           util::symbol{payload_name}})
+                                  .second;
+        if (!inserted) {
+            throw std::logic_error{"a WebSocket message queue is already attached for this payload type"};
+        }
     }
 
     void update(i64 client_id, i64 sequence,
                 std::optional<ScalarValue<Bundle<WebSocketConnectRequest>>> connect,
-                std::optional<ScalarValue<bytes>> message,
+                std::optional<ScalarValue<>> message,
                 std::optional<ScalarValue<Bundle<WebSocketClose>>> close,
                 std::optional<ScalarValue<Bundle<Auth>>> credentials,
                 std::chrono::steady_clock::time_point deadline) {
@@ -249,11 +260,12 @@ class WebSocketClientImplementation final {
         }
     }
 
-    void begin_connect(i64 client_id, i64 sequence) {
+    void begin_connect(i64 client_id, i64 sequence, const ScalarRuntimeType &payload_runtime_type) {
         if (stopped_.load(std::memory_order_acquire)) return;
         started_ = true;
+        const auto *payload_runtime_type_pointer = &payload_runtime_type;
         try {
-            asio::post(io_, [this, client_id, sequence] {
+            asio::post(io_, [this, client_id, sequence, payload_runtime_type_pointer] {
                 try {
                     const auto active = active_.find(client_id);
                     if (active != active_.end() && active->second.sequence == sequence) return;
@@ -261,12 +273,21 @@ class WebSocketClientImplementation final {
                     auto connection = std::shared_ptr<Connection>{};
                     if (active != active_.end()) {
                         const auto previous_sequence = active->second.sequence;
+                        const auto *previous_payload_type = active->second.payload_runtime_type;
                         connection = std::move(active->second.connection);
-                        clear_bucket(client_id, previous_sequence, sequence);
+                        const auto same_payload_type =
+                            &previous_payload_type->type() == &payload_runtime_type_pointer->type();
+                        clear_bucket(client_id, previous_sequence,
+                                     same_payload_type ? std::optional<i64>{sequence} : std::nullopt,
+                                     previous_payload_type);
+                        if (!same_payload_type) {
+                            publish_current_sequence(client_id, sequence, payload_runtime_type_pointer);
+                        }
                     } else {
-                        publish_current_sequence(client_id, sequence);
+                        publish_current_sequence(client_id, sequence, payload_runtime_type_pointer);
                     }
-                    active_.insert_or_assign(client_id, ActiveConnection{.sequence = sequence});
+                    active_.insert_or_assign(client_id, ActiveConnection{
+                        .sequence = sequence, .payload_runtime_type = payload_runtime_type_pointer});
                     if (connection) connection->cancel();
                 } catch (...) {
                     record_failure(std::current_exception());
@@ -287,7 +308,7 @@ class WebSocketClientImplementation final {
                     if (active == active_.end() || active->second.sequence != sequence) return;
                     auto connection = std::move(active->second.connection);
                     active->second.connection.reset();
-                    clear_bucket(client_id, sequence, sequence);
+                    clear_bucket(client_id, sequence, sequence, active->second.payload_runtime_type);
                     write_connect_response(client_id, sequence, error_response(text));
                     if (connection) connection->cancel();
                 } catch (...) {
@@ -307,8 +328,9 @@ class WebSocketClientImplementation final {
                     const auto found = active_.find(client_id);
                     if (found == active_.end() || found->second.sequence != sequence) return;
                     auto connection = std::move(found->second.connection);
+                    const auto *payload_type = found->second.payload_runtime_type;
                     active_.erase(found);
-                    clear_bucket(client_id, sequence, std::nullopt);
+                    clear_bucket(client_id, sequence, std::nullopt, payload_type);
                     if (connection) connection->cancel();
                 } catch (...) {
                     record_failure(std::current_exception());
@@ -336,8 +358,10 @@ class WebSocketClientImplementation final {
   private:
     class Connection final : public std::enable_shared_from_this<Connection> {
       public:
-        Connection(WebSocketClientImplementation &client, i64 client_id, i64 sequence)
-            : client_{client}, client_id_{client_id}, sequence_{sequence}, resolver_{client.io_},
+        Connection(WebSocketClientImplementation &client, i64 client_id, i64 sequence,
+                   const ScalarRuntimeType &payload_runtime_type)
+            : client_{client}, client_id_{client_id}, sequence_{sequence}, payload_codec_{payload_runtime_type},
+              resolver_{client.io_},
               timeout_{client.io_}, stream_{TransportStream{tcp::socket{client.io_}}} {}
 
         i64 sequence() const noexcept { return sequence_; }
@@ -358,18 +382,19 @@ class WebSocketClientImplementation final {
                     auto *tls = transport.tls_stream();
                     auto address_error = boost::system::error_code{};
                     (void)asio::ip::make_address(parsed_url_.host, address_error);
-                    if (address_error) {
-                        boost::certify::set_server_hostname(*tls, parsed_url_.host);
-                    } else {
-                        auto *parameters = SSL_get0_param(tls->native_handle());
-                        X509_VERIFY_PARAM_set_hostflags(parameters, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-                        if (X509_VERIFY_PARAM_set1_ip_asc(parameters, parsed_url_.host.c_str()) != 1) {
-                            fail_before_handshake("could not set the WebSocket TLS server name");
-                            return;
-                        }
+                    auto *parameters = SSL_get0_param(tls->native_handle());
+                    X509_VERIFY_PARAM_set_hostflags(parameters, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+                    const auto host_set = address_error
+                                              ? X509_VERIFY_PARAM_set1_host(parameters, parsed_url_.host.c_str(),
+                                                                            parsed_url_.host.size())
+                                              : X509_VERIFY_PARAM_set1_ip_asc(parameters,
+                                                                               parsed_url_.host.c_str());
+                    if (host_set != 1) {
+                        fail_before_handshake("could not set the WebSocket TLS server name");
+                        return;
                     }
-                    if (address_error &&
-                        SSL_set_tlsext_host_name(tls->native_handle(), parsed_url_.host.c_str()) != 1) {
+                    if (address_error && SSL_set_tlsext_host_name(tls->native_handle(),
+                                                                  parsed_url_.host.c_str()) != 1) {
                         fail_before_handshake("could not set the WebSocket TLS server name");
                         return;
                     }
@@ -461,9 +486,9 @@ class WebSocketClientImplementation final {
             }
         }
 
-        void enqueue_message(ScalarValue<bytes> message) {
+        void enqueue_message(ScalarValue<> message) {
             if (state_ == State::finished || state_ == State::closing) return;
-            writes_.push_back(std::move(message));
+            writes_.emplace_back(std::move(message));
             write_next();
         }
 
@@ -732,13 +757,14 @@ class WebSocketClientImplementation final {
                 finish_abnormally();
                 return;
             }
-            if (!stream_.got_binary()) {
+            const auto binary = stream_.got_binary();
+            if (!payload_codec_.accepts_frame(binary)) {
                 close_with_code(websocket::close_code::unknown_data);
                 return;
             }
             const auto data = read_buffer_.data();
             const auto payload = std::span<const std::byte>{static_cast<const std::byte *>(data.data()), data.size()};
-            client_.write_message(client_id_, sequence_, payload);
+            client_.write_message(client_id_, sequence_, payload_codec_.decode(binary, payload));
             read_buffer_.consume(read_buffer_.size());
             read_next();
         }
@@ -750,12 +776,15 @@ class WebSocketClientImplementation final {
                 return;
             }
             write_started_ = true;
-            const auto data = writes_.front().view().value();
+            const auto &payload = writes_.front();
             auto self = shared_from_this();
-            stream_.binary(true);
-            stream_.async_write(asio::buffer(data.data(), data.size()), guarded_callback(self, [](Connection &connection,
-                                                                                                  beast::error_code error,
-                                                                                                  std::size_t) {
+            if (payload.text()) {
+                stream_.text(true);
+            } else {
+                stream_.binary(true);
+            }
+            auto on_write = guarded_callback(self, [](Connection &connection, beast::error_code error,
+                                                      std::size_t) {
                 connection.write_started_ = false;
                 if (error) {
                     connection.finish_abnormally();
@@ -763,7 +792,12 @@ class WebSocketClientImplementation final {
                 }
                 connection.writes_.pop_front();
                 connection.write_next();
-            }));
+            });
+            if (payload.gathered()) {
+                stream_.async_write(payload.gather_buffers(), std::move(on_write));
+            } else {
+                stream_.async_write(payload.single_buffer(), std::move(on_write));
+            }
         }
 
         void close_with_code(websocket::close_code code) {
@@ -834,6 +868,7 @@ class WebSocketClientImplementation final {
         WebSocketClientImplementation &client_;
         i64 client_id_;
         i64 sequence_;
+        details::WebSocketPayloadCodec payload_codec_;
         tcp::resolver resolver_;
         asio::steady_timer timeout_;
         websocket::stream<TransportStream> stream_;
@@ -841,7 +876,7 @@ class WebSocketClientImplementation final {
         websocket::response_type response_;
         ParsedUrl parsed_url_;
         HeaderValues request_headers_;
-        std::deque<ScalarValue<bytes>> writes_;
+        std::deque<details::WebSocketPayload> writes_;
         std::vector<std::string> offered_protocols_;
         websocket::close_reason close_reason_;
         State state_{State::pending};
@@ -851,7 +886,7 @@ class WebSocketClientImplementation final {
 
     void apply_update(i64 client_id, i64 sequence,
                       std::optional<ScalarValue<Bundle<WebSocketConnectRequest>>> connect,
-                      std::optional<ScalarValue<bytes>> message,
+                      std::optional<ScalarValue<>> message,
                       std::optional<ScalarValue<Bundle<WebSocketClose>>> close,
                       std::optional<ScalarValue<Bundle<Auth>>> credentials,
                       std::chrono::steady_clock::time_point deadline) {
@@ -860,15 +895,20 @@ class WebSocketClientImplementation final {
             if (active != active_.end() && active->second.sequence == sequence && active->second.connection) return;
             if (active != active_.end() && active->second.sequence != sequence) {
                 const auto previous_sequence = active->second.sequence;
+                const auto *previous_payload_type = active->second.payload_runtime_type;
                 auto old_connection = std::move(active->second.connection);
-                clear_bucket(client_id, previous_sequence, sequence);
+                clear_bucket(client_id, previous_sequence, sequence, previous_payload_type);
                 if (old_connection) old_connection->cancel();
-            } else if (active == active_.end()) {
-                publish_current_sequence(client_id, sequence);
             }
 
-            auto connection = std::make_shared<Connection>(*this, client_id, sequence);
-            active_.insert_or_assign(client_id, ActiveConnection{.sequence = sequence, .connection = connection});
+            const auto active_payload = active_.find(client_id);
+            if (active_payload == active_.end() || active_payload->second.sequence != sequence ||
+                active_payload->second.payload_runtime_type == nullptr) {
+                throw std::logic_error{"WebSocket payload type was not selected before connection"};
+            }
+            auto connection = std::make_shared<Connection>(*this, client_id, sequence,
+                                                          *active_payload->second.payload_runtime_type);
+            active_payload->second.connection = connection;
             connection->start(std::move(*connect), std::move(credentials), deadline);
             if (message) connection->enqueue_message(std::move(*message));
             if (close) connection->close(std::move(*close));
@@ -887,7 +927,7 @@ class WebSocketClientImplementation final {
         if (found == active_.end() || found->second.sequence != sequence) return;
         auto connection = std::move(found->second.connection);
         found->second.connection.reset();
-        clear_bucket(client_id, sequence, sequence);
+        clear_bucket(client_id, sequence, sequence, found->second.payload_runtime_type);
         write_connect_response(client_id, sequence, error_response("WebSocket connection failed"));
         if (connection) connection->cancel();
     }
@@ -932,10 +972,14 @@ class WebSocketClientImplementation final {
         }
     }
 
-    void write_message(i64 client_id, i64 sequence, std::span<const std::byte> message) {
-        if (!message_queue_attached_) return;
+    void write_message(i64 client_id, i64 sequence, ScalarValue<> message) {
+        const auto queue = message_queues_.find(&message.type());
+        if (queue == message_queues_.end()) {
+            record_failure(std::make_exception_ptr(std::logic_error{"WebSocket message queue is not attached"}));
+            return;
+        }
         try {
-            const auto accepted = messages_.write(literal::TimeSeriesLiteral{
+            const auto accepted = queue->second.queue.write(literal::TimeSeriesLiteral{
                 {client_id, {{sequence, literal::ScalarLiteral(message)}}}});
             if (!accepted && !stopped_.load(std::memory_order_acquire)) {
                 record_failure(std::make_exception_ptr(std::runtime_error{"WebSocket message queue is closed"}));
@@ -945,10 +989,17 @@ class WebSocketClientImplementation final {
         }
     }
 
-    void publish_current_sequence(i64 client_id, i64 sequence) noexcept {
+    void publish_current_sequence(i64 client_id, i64 sequence,
+                                  const ScalarRuntimeType *payload_runtime_type) noexcept {
         try {
+            const auto messages = message_queues_.find(&payload_runtime_type->type());
+            if (messages == message_queues_.end()) {
+                record_failure(std::make_exception_ptr(std::logic_error{"WebSocket message queue is not attached"}));
+                return;
+            }
             const auto accepted = output_.write(literal::TimeSeriesLiteral{
-                {util::symbol{"current_sequences"}, {{client_id, sequence}}}});
+                {util::symbol{"current_sequences"},
+                 {{messages->second.payload_key, {{client_id, sequence}}}}}});
             if (!accepted && !stopped_.load(std::memory_order_acquire)) {
                 record_failure(std::make_exception_ptr(std::runtime_error{"WebSocket client output queue is closed"}));
             }
@@ -957,23 +1008,37 @@ class WebSocketClientImplementation final {
         }
     }
 
-    void clear_bucket(i64 client_id, i64 sequence, std::optional<i64> next_sequence) noexcept {
+    void clear_bucket(i64 client_id, i64 sequence, std::optional<i64> next_sequence,
+                      const ScalarRuntimeType *payload_runtime_type) noexcept {
         try {
-            if (message_queue_attached_) {
-                if (!next_sequence) {
-                    (void)messages_.write(literal::TimeSeriesLiteral{{client_id, literal::REMOVE}});
-                } else {
-                    (void)messages_.write(literal::TimeSeriesLiteral{{client_id, {{sequence, literal::REMOVE}}}});
-                }
+            auto messages = message_queues_.end();
+            if (payload_runtime_type != nullptr) {
+                messages = message_queues_.find(&payload_runtime_type->type());
             }
-            if (!next_sequence) {
+
+            if (messages != message_queues_.end()) {
+                if (!next_sequence) {
+                    (void)messages->second.queue.write(literal::TimeSeriesLiteral{{client_id, literal::REMOVE}});
+                    (void)output_.write(literal::TimeSeriesLiteral{
+                        {util::symbol{"current_sequences"},
+                         {{messages->second.payload_key, {{client_id, literal::REMOVE}}}}},
+                        {util::symbol{"connect_responses"}, {{client_id, literal::REMOVE}}},
+                        {util::symbol{"closes"}, {{client_id, literal::REMOVE}}}});
+                } else {
+                    (void)messages->second.queue.write(
+                        literal::TimeSeriesLiteral{{client_id, {{sequence, literal::REMOVE}}}});
+                    (void)output_.write(literal::TimeSeriesLiteral{
+                        {util::symbol{"current_sequences"},
+                         {{messages->second.payload_key, {{client_id, *next_sequence}}}}},
+                        {util::symbol{"connect_responses"}, {{client_id, {{sequence, literal::REMOVE}}}}},
+                        {util::symbol{"closes"}, {{client_id, {{sequence, literal::REMOVE}}}}}});
+                }
+            } else if (!next_sequence) {
                 (void)output_.write(literal::TimeSeriesLiteral{
-                    {util::symbol{"current_sequences"}, {{client_id, literal::REMOVE}}},
                     {util::symbol{"connect_responses"}, {{client_id, literal::REMOVE}}},
                     {util::symbol{"closes"}, {{client_id, literal::REMOVE}}}});
             } else {
                 (void)output_.write(literal::TimeSeriesLiteral{
-                    {util::symbol{"current_sequences"}, {{client_id, *next_sequence}}},
                     {util::symbol{"connect_responses"}, {{client_id, {{sequence, literal::REMOVE}}}}},
                     {util::symbol{"closes"}, {{client_id, {{sequence, literal::REMOVE}}}}}});
             }
@@ -988,7 +1053,7 @@ class WebSocketClientImplementation final {
 
     WebSocketClientOptions options_;
     Queue output_;
-    Queue messages_;
+    std::unordered_map<const ScalarType *, WebSocketClientMessageQueue> message_queues_;
     asio::io_context io_{1};
     ssl::context ssl_context_{ssl::context::tls_client};
     asio::executor_work_guard<asio::io_context::executor_type> work_;
@@ -996,10 +1061,10 @@ class WebSocketClientImplementation final {
     struct ActiveConnection {
         i64 sequence;
         std::shared_ptr<Connection> connection;
+        const ScalarRuntimeType *payload_runtime_type{};
     };
     std::unordered_map<i64, ActiveConnection> active_;
     std::atomic<bool> stopped_{};
-    bool message_queue_attached_{};
     bool started_{};
 };
 
@@ -1015,13 +1080,14 @@ i64 WebSocketClientRuntime::next_connection_sequence() {
     return ++next_sequence_;
 }
 
-void WebSocketClientRuntime::attach_message_queue(Queue messages) {
-    implementation_->attach_message_queue(std::move(messages));
+void WebSocketClientRuntime::attach_message_queue(Queue messages,
+                                                  const ScalarRuntimeType &payload_runtime_type) {
+    implementation_->attach_message_queue(std::move(messages), payload_runtime_type);
 }
 
 void WebSocketClientRuntime::update(i64 client_id, i64 sequence,
                                     std::optional<ScalarValue<Bundle<WebSocketConnectRequest>>> connect,
-                                    std::optional<ScalarValue<bytes>> message,
+                                    std::optional<ScalarValue<>> message,
                                     std::optional<ScalarValue<Bundle<WebSocketClose>>> close,
                                     std::optional<ScalarValue<Bundle<Auth>>> credentials,
                                     std::chrono::steady_clock::time_point deadline) {
@@ -1029,8 +1095,9 @@ void WebSocketClientRuntime::update(i64 client_id, i64 sequence,
                             std::move(credentials), deadline);
 }
 
-void WebSocketClientRuntime::begin_connect(i64 client_id, i64 sequence) {
-    implementation_->begin_connect(client_id, sequence);
+void WebSocketClientRuntime::begin_connect(i64 client_id, i64 sequence,
+                                          const ScalarRuntimeType &payload_runtime_type) {
+    implementation_->begin_connect(client_id, sequence, payload_runtime_type);
 }
 
 void WebSocketClientRuntime::fail(i64 client_id, i64 sequence, std::string_view message) noexcept {

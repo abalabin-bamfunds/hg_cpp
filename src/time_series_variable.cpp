@@ -40,8 +40,8 @@ const TimeSeriesType &details::TypeVariableCategory<TimeSeriesType,
     return generic_time_series_variable_type(static_cast<const TypeVariableType<TimeSeriesType> &>(*this), guarantee);
 }
 
-void GenericTimeSeriesVariableType::format_name(std::string &result) const {
-    variable().format_name(result);
+void GenericTimeSeriesVariableType::append_name(std::string &result) const {
+    result += variable().format_name();
     append_guarantee(result);
 }
 

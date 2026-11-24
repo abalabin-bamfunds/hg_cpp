@@ -1,6 +1,6 @@
-# Binary WebSocket connections
+# WebSocket connections
 
-If your application exchanges a continuing stream of binary messages, use WebSocket
+If your application exchanges a continuing stream of messages, use WebSocket
 to keep a connection open between the graph and its peer. The
 [web extension](index.md#web) is included in `hg-cpp`; run the graph with the realtime
 engine to wait for network events.
@@ -32,9 +32,9 @@ def prefix(message: TS[bytes], topic: TS[str]) -> TS[bytes]:
     return topic.value.encode() + b":" + bytes(message.value)
 
 @graph
-def echo(request: TSB[WebSocketServerRequest], topic: TS[str]) -> TSB[WebSocketResponse]:
+def echo(request: TSB[WebSocketServerRequest[bytes]], topic: TS[str]) -> TSB[WebSocketResponse[bytes]]:
     messages = operators.emit(operators.getattr(request, "messages"))
-    return operators.combine[TSB[WebSocketResponse]](
+    return operators.combine[TSB[WebSocketResponse[bytes]]](
         connect_response=operators.const_(HttpResponse(status=101)),
         message=prefix(messages, topic),
         close=operators.nothing[TS[WebSocketClose]](),
@@ -89,7 +89,27 @@ each received binary message.
 | `message` | `TS<bytes>`; each tick sends a complete binary message |
 | `close` | `TS<Bundle<WebSocketClose>>`; fields `code` and `reason` |
 
-Python annotates message collections as `tuple[bytes, ...]`. Readers receive each
+The examples use the `bytes` payload. Python selects the payload with schema arguments,
+for example `TSB[WebSocketClientRequest[str]]` or `TSB[WebSocketResponse[bytes]]`.
+Python uses `tuple[hgraph.Buffer, ...]` for the `List<buffer>` payload.
+C++ supports `string`, `bytes`, and `List<buffer>`
+through `WebSocketServerRequest<PAYLOAD>::schema`,
+`WebSocketResponse<PAYLOAD>::schema`, `WebSocketClientRequest<PAYLOAD>::schema`, and
+`WebSocketClientReply<PAYLOAD>::schema`. The `BinaryWebSocket*` aliases select `bytes`.
+The service signatures infer the payload from the request or response schema.
+One listener can serve routes with different payload types.
+
+| Payload | Frame type | Received message |
+| --- | --- | --- |
+| `string` | Text | UTF-8 string |
+| `bytes` | Binary | Owning byte value |
+| `List<buffer>` | Binary | List containing one owning contiguous buffer |
+
+Sending `List<buffer>` retains the buffers and passes their segments to the transport
+without combining them into a new payload buffer. The transport keeps them alive
+until the asynchronous write completes. An empty payload sends an empty message.
+
+Python annotates binary message collections as `tuple[bytes, ...]`. Readers receive each
 payload as a read-only memoryview into native message storage; call `bytes(value)` to
 copy it.
 
@@ -104,7 +124,7 @@ in the service catalogue and connect a request bundle to `websocket_client`.
 Include `<hg/web/websocket_client.hpp>` in C++, or import `websocket_client` from
 `hg_web` in Python:
 
-Python uses `TSB[WebSocketClientRequest]` and `TSB[WebSocketClientReply]`; these
+Python uses `TSB[WebSocketClientRequest[bytes]]` and `TSB[WebSocketClientReply[bytes]]`; these
 correspond to C++ `TSB<BinaryWebSocketClientRequest>` and
 `TSB<BinaryWebSocketClientReply>`.
 
@@ -141,8 +161,9 @@ for the default trust stores and `ca_file` behavior shared with HTTPS.
 ## Messages, closing, and authentication
 
 To end a session from graph code, publish a close value with an application close
-code and optional reason. The server accepts binary messages up to 8 MiB, while text
-messages close the connection with code 1003. A message and close tick in the same open-connection update send the
+code and optional reason. The server accepts messages up to 8 MiB. A received frame
+whose type does not match the route's payload type closes the connection with code
+1003. Text payloads must contain valid UTF-8. A message and close tick in the same open-connection update send the
 message before the close frame. Closing during a handshake cancels the attempt.
 
 Application close codes are 1000–1014 excluding 1004, 1005, and 1006, or 3000–4999.

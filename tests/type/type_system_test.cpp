@@ -34,7 +34,10 @@
 #include <array>
 #include <chrono>
 #include <concepts>
+#include <ranges>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace hg;
@@ -52,6 +55,61 @@ static_assert(!type_cast_target<SchemaType>);
 static_assert(!type_cast_target<GenericTimeSeriesVariableType>);
 
 } // namespace
+
+TEST_CASE("signature parameter views preserve order and constness", "[type_system][feature:type-system]") {
+    using ScalarParameterReference =
+        std::ranges::range_reference_t<decltype(std::declval<const Signature &>().scalar_parameters())>;
+    using TimeSeriesParameterReference =
+        std::ranges::range_reference_t<decltype(std::declval<const Signature &>().time_series_parameters())>;
+    using ResolvedScalarParameterReference =
+        std::ranges::range_reference_t<decltype(std::declval<const ResolvedSignature &>().scalar_parameters())>;
+    using ResolvedTimeSeriesParameterReference =
+        std::ranges::range_reference_t<decltype(std::declval<const ResolvedSignature &>().time_series_parameters())>;
+    static_assert(std::same_as<ScalarParameterReference, const Parameter &>);
+    static_assert(std::same_as<TimeSeriesParameterReference, const Parameter &>);
+    static_assert(std::same_as<ResolvedScalarParameterReference, const ResolvedParameter &>);
+    static_assert(std::same_as<ResolvedTimeSeriesParameterReference, const ResolvedParameter &>);
+
+    const auto &scalar_type = cpp_scalar_type<i64>();
+    const auto &time_series_type = TS<i64>::type();
+    const auto signature = Signature{
+        util::symbol{"filtered"},
+        {{util::symbol{"scalar_1"}, &scalar_type}, {util::symbol{"time_series_1"}, &time_series_type},
+         {util::symbol{"scalar_2"}, &scalar_type}, {util::symbol{"time_series_2"}, &time_series_type}}};
+    auto scalar_parameters = signature.scalar_parameters();
+    auto time_series_parameters = signature.time_series_parameters();
+
+    auto scalar_names = std::vector<std::string_view>{};
+    for (const auto &parameter : scalar_parameters) {
+        scalar_names.push_back(parameter.name.text());
+    }
+    auto time_series_names = std::vector<std::string_view>{};
+    for (const auto &parameter : time_series_parameters) {
+        time_series_names.push_back(parameter.name.text());
+    }
+
+    CHECK((scalar_names == std::vector<std::string_view>{"scalar_1", "scalar_2"}));
+    CHECK((time_series_names == std::vector<std::string_view>{"time_series_1", "time_series_2"}));
+    CHECK(&*scalar_parameters.begin() == &signature.parameters()[0]);
+    CHECK(&*time_series_parameters.begin() == &signature.parameters()[1]);
+
+    const auto argument_types = std::array<const Type *, 4>{&scalar_type, &time_series_type,
+                                                            &scalar_type, &time_series_type};
+    const auto resolved = signature.resolve(argument_types);
+    auto resolved_scalar_names = std::vector<std::string_view>{};
+    for (const auto &parameter : resolved.scalar_parameters()) {
+        resolved_scalar_names.push_back(parameter.name.text());
+    }
+    auto resolved_time_series_names = std::vector<std::string_view>{};
+    for (const auto &parameter : resolved.time_series_parameters()) {
+        resolved_time_series_names.push_back(parameter.name.text());
+    }
+
+    CHECK(resolved_scalar_names == scalar_names);
+    CHECK(resolved_time_series_names == time_series_names);
+    CHECK(&*resolved.scalar_parameters().begin() == &resolved.parameters[0]);
+    CHECK(&*resolved.time_series_parameters().begin() == &resolved.parameters[1]);
+}
 
 TEST_CASE("a non-reference time series is its own target type", "[type_system][feature:type-system]") {
     const auto &value = TS<float>::type();

@@ -60,16 +60,16 @@ struct GenericReferenceTypeKeyHash {
 
 } // namespace
 
-void TimeSeriesReferenceType::format_name(std::string &result) const {
+void TimeSeriesReferenceType::append_name(std::string &result) const {
     result += "REF<";
-    target_type().format_name(result);
+    result += target_type().format_name();
     append_guarantee(result);
     result += '>';
 }
 
-void TimeSeriesReferenceType::format_qualified_name(std::string &result) const {
+void TimeSeriesReferenceType::append_qualified_name(std::string &result) const {
     result += "REF<";
-    target_type().format_qualified_name(result);
+    result += target_type().format_qualified_name();
     append_guarantee(result);
     result += '>';
 }

@@ -16,6 +16,7 @@
 
 #include "../src/websocket_client_output.hpp"
 #include "../src/websocket_client_runtime.hpp"
+#include "../src/websocket_client_source_replies.hpp"
 
 #include <array>
 #include <chrono>
@@ -32,6 +33,8 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <cstdlib>
 
 using namespace hg;
 using namespace hg::literals;
@@ -63,6 +66,8 @@ struct WebSocketRuntimeSource {
 
 const auto websocket_runtime_source = node<WebSocketRuntimeSource>();
 
+const auto discard_websocket_runtime_messages = node([](In<TSD<i64, TSD<i64, TS<List<bytes>>>>>) {});
+
 ScalarValue<Bundle<WebSocketConnectRequest>> make_connect_request(std::string url) {
     const auto headers = ScalarValue<List<Header>>{HeaderValues{{"Sec-WebSocket-Protocol", "chat"}}};
     auto memory = allocator{};
@@ -90,6 +95,14 @@ std::vector<std::byte> copy_bytes(Scalar<bytes> value) {
 
 std::string test_data_file(std::string_view filename) {
     return (std::filesystem::path{__FILE__}.parent_path() / "data" / filename).string();
+}
+
+int set_environment_variable(const char *name, const char *value) {
+#if defined(_WIN32)
+    return _putenv_s(name, value ? value : "");
+#else
+    return value ? setenv(name, value, 1) : unsetenv(name);
+#endif
 }
 
 struct WssResult {
@@ -178,23 +191,23 @@ TEST_CASE("WSS verifies certificates and hostnames and exchanges messages", "[fe
     CHECK(wrong_host.status == 599);
     CHECK(wrong_host.failure.find("certificate") != std::string::npos);
 
+    const auto wrong_dns_name = run_wss_attempt(trusted, "localhost.");
+    CHECK(wrong_dns_name.status == 599);
+    CHECK(wrong_dns_name.failure.find("certificate") != std::string::npos);
+
     const auto untrusted = WebSocketClientOptions{.ca_file = test_data_file("test_wrong_ca.pem")};
     const auto unknown_ca = run_wss_attempt(untrusted, "localhost");
     CHECK(unknown_ca.status == 599);
     CHECK(unknown_ca.failure.find("certificate") != std::string::npos);
 }
 
-#if defined(__linux__)
 TEST_CASE("WSS uses system CA paths by default and excludes them for ca_file", "[feature:websocket][feature:tls]") {
     const auto previous = std::getenv("SSL_CERT_FILE");
     const auto previous_value = previous ? std::optional<std::string>{previous} : std::nullopt;
-    REQUIRE(setenv("SSL_CERT_FILE", test_data_file("test_server_cert.pem").c_str(), 1) == 0);
+    const auto trusted_ca = test_data_file("test_server_cert.pem");
+    REQUIRE(set_environment_variable("SSL_CERT_FILE", trusted_ca.c_str()) == 0);
     const auto restore = util::scope_exit{[&]() noexcept {
-        if (previous_value) {
-            (void)setenv("SSL_CERT_FILE", previous_value->c_str(), 1);
-        } else {
-            (void)unsetenv("SSL_CERT_FILE");
-        }
+        (void)set_environment_variable("SSL_CERT_FILE", previous_value ? previous_value->c_str() : nullptr);
     }};
     const auto trusted_by_system = run_wss_attempt(WebSocketClientOptions{}, "localhost");
     CHECK(trusted_by_system.status == 101);
@@ -203,7 +216,6 @@ TEST_CASE("WSS uses system CA paths by default and excludes them for ca_file", "
         WebSocketClientOptions{.ca_file = test_data_file("test_wrong_ca.pem")}, "localhost");
     CHECK(explicitly_untrusted.status == 599);
 }
-#endif
 
 TEST_CASE("WebSocket client runtime rejects a base-only authentication value",
           "[feature:websocket][feature:auth]") {
@@ -220,6 +232,7 @@ TEST_CASE("WebSocket client runtime rejects a base-only authentication value",
         if (submitted) return;
         const auto request = make_connect_request("ws://127.0.0.1:9/socket");
         active_sequence = runtime.value()->next_connection_sequence();
+        runtime.value()->begin_connect(client_id, active_sequence, cpp_scalar_runtime_type<bytes>());
         runtime.value()->update(
             client_id, active_sequence,
             std::optional<ScalarValue<Bundle<WebSocketConnectRequest>>>{
@@ -243,6 +256,9 @@ TEST_CASE("WebSocket client runtime rejects a base-only authentication value",
     run_graph(
         [&] {
             const auto source = websocket_runtime_source(WebSocketClientOptions{});
+            const auto websocket_bytes = websocket_client[type<WEBSOCKET_PAYLOAD> = type<bytes>];
+            discard_websocket_runtime_messages(hg::web::details::websocket_client_messages<bytes>(
+                websocket_bytes.effective_type_map(), source->runtime));
             submit(source->runtime);
             collect(source->connect_responses);
         },
@@ -296,6 +312,7 @@ TEST_CASE("WebSocket client runtime sends typed Basic authentication", "[feature
         if (submitted) return;
         const auto request = make_connect_request("ws://127.0.0.1:" + std::to_string(*port) + "/socket");
         active_sequence = runtime.value()->next_connection_sequence();
+        runtime.value()->begin_connect(client_id, active_sequence, cpp_scalar_runtime_type<bytes>());
         runtime.value()->update(
             client_id, active_sequence,
             std::optional<ScalarValue<Bundle<WebSocketConnectRequest>>>{
@@ -319,6 +336,9 @@ TEST_CASE("WebSocket client runtime sends typed Basic authentication", "[feature
             (void)route();
             const auto port = http_server();
             const auto source = websocket_runtime_source(WebSocketClientOptions{});
+            const auto websocket_bytes = websocket_client[type<WEBSOCKET_PAYLOAD> = type<bytes>];
+            discard_websocket_runtime_messages(hg::web::details::websocket_client_messages<bytes>(
+                websocket_bytes.effective_type_map(), source->runtime));
             submit(port, source->runtime);
             collect(source->connect_responses);
         },

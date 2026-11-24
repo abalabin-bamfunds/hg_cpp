@@ -2390,8 +2390,8 @@ TEST_CASE("materialisation return type failures report expected and actual types
     } catch (const hg::WiringError &error) {
         auto expected = std::string{};
         auto actual = std::string{};
-        hg::TS<float>::type().format_name(expected);
-        hg::TS<bool>::type().format_name(actual);
+        expected = hg::TS<float>::type().format_name();
+        actual = hg::TS<bool>::type().format_name();
         CHECK(std::ranges::any_of(error.contexts(), [&](const auto &entry) {
             return entry.expected_type == expected && entry.actual_type == actual;
         }));

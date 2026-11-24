@@ -299,7 +299,7 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
     }
 
     item_id_t item_id(const details::ScalarData &key) const {
-        return dictionary_runtime_type().find_key(state_->data(), key);
+        return dictionary_runtime_type().find_item(state_->data(), key);
     }
 
     Out<Item> item(const details::ScalarData &key) const {

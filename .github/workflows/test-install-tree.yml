@@ -71,7 +71,7 @@ jobs:
       - name: Install Python build and test tools
         run: >-
           python -m pip install --only-binary=:all:
-          "nanobind==3.1.0" "cmake>=3.31" "ninja==1.13.0" "pytest>=8,<9"
+          "nanobind==3.1.0" "cmake>=3.31" "ninja==1.13.0" "pytest>=8,<9" "certifi"
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: ${{ inputs.artifact }}

@@ -39,12 +39,20 @@ Use `count(value, reset=reset)` to restart counting. Any valid reset tick clears
 the count and publishes `0`; a simultaneous valid value tick publishes `1`.
 Reset invalidation has no effect. This form produces an ordinary output.
 
+## random
+
+If each trigger event needs a random sample, use `random(trigger, seed=...)`. It emits one `double`
+in `[0, 1)` for each valid trigger tick. Trigger invalidation invalidates the output and does not
+advance the generator. A supplied `i64` seed makes each node's sequence repeatable within the same
+standard-library implementation; without a seed, the node initializes its generator from system
+entropy. Each call creates an independent generator.
+
 ## lag
 
 If a calculation needs an earlier event, use `lag(value, n=1)`. With a fixed nonnegative integer
 `n`, it publishes the input event from `n` events earlier whenever the input changes;
-zero returns the input unchanged. A fixed duration selects the same event scheduling
-behavior as [`delay`](library-time.md#delay), which supports other time series types. It retains
+zero returns the input unchanged. A scalar or time-series duration selects the same
+event scheduling behavior as [`delay`](library-time.md#delay). It retains
 owning values. Invalidation is also an event.
 With `n=1`:
 

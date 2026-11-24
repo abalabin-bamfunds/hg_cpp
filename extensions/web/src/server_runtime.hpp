@@ -14,7 +14,7 @@ class ServerImplementation;
 
 struct WebSocketResponseUpdate {
     std::optional<ScalarValue<Bundle<HttpResponse>>> connect_response;
-    std::optional<ScalarValue<bytes>> message;
+    std::optional<ScalarValue<>> message;
     std::optional<ScalarValue<Bundle<WebSocketClose>>> close;
 };
 
@@ -26,10 +26,10 @@ class ServerRuntime {
     ~ServerRuntime();
 
     std::uint16_t port() const noexcept;
-    void attach_websocket_queue(Queue messages);
+    void attach_websocket_queue(Queue messages, const ScalarRuntimeType &payload_runtime_type);
     void register_http_route(service_client_id_t client_id, std::string route);
     void unregister_http_route(service_client_id_t client_id);
-    void register_websocket_route(service_client_id_t client_id, std::string route);
+    void register_websocket_route(service_client_id_t client_id, std::string route, const ScalarType &payload_type);
     void unregister_websocket_route(service_client_id_t client_id);
     void start();
     void respond(service_client_id_t client_id, i64 request_id, ScalarValue<Bundle<HttpResponse>> response);

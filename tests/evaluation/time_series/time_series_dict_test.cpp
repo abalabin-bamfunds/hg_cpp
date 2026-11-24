@@ -462,6 +462,38 @@ TEST_CASE("a TSD update removes an entry with REMOVE",
     CHECK(removed_keys == std::vector<std::vector<i64>>{{}, {1}, {}});
 }
 
+TEST_CASE("Out<TSD>::contains reports live keys",
+          "[evaluation][tsd][series:tsd][feature:collection-change][transition:removal][transition:addition]") {
+    auto observations = std::vector<bool>{};
+    const auto source = node([&](In<TS<i64>> step, Out<TSD<i64, TS<i64>>> dictionary) {
+        if (!step.valid()) {
+            return;
+        }
+
+        if (step.value() == 0) {
+            dictionary[1].set(10);
+            observations.push_back(dictionary.contains(1));
+            return;
+        }
+
+        if (step.value() == 1) {
+            dictionary.erase(1);
+            const auto after_erase = dictionary.contains(1);
+            dictionary[1].set(11);
+            const auto after_reinsert = dictionary.contains(1);
+            observations.push_back(after_erase);
+            observations.push_back(after_reinsert);
+            return;
+        }
+
+        dictionary.clear();
+        observations.push_back(dictionary.contains(1));
+    });
+
+    (void)hg::run_graph(source, {0, 1, 2});
+    CHECK(observations == std::vector<bool>{true, false, true, false});
+}
+
 TEST_CASE("a TSD update applies a root INVALID marker",
           "[evaluation][tsd][series:tsd][feature:collection-change][validity]") {
     const auto source = node([](In<TS<i64>, optional> input, Out<TSD<i64, TS<i64>>> output) {

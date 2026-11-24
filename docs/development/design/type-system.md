@@ -13,9 +13,10 @@ categories are scalar, time series, and graph types. Each type exposes its
 structure through the applicable interface. Matching and resolution use virtual
 operations on these interfaces.
 
-`Type::format_name(result)` appends the type's formal diagnostic name to
-`result`. Built-in types format their own names and nested type arguments.
-Extensions can override the same operation. The default `Type` name is `type`,
+`Type::format_name()` returns the type's formal diagnostic name as a
+`std::string_view` into an interned string. Each type caches its name.
+Built-in and extension types implement `append_name(result)` and delegate nested
+arguments to their cached name accessors. The default `Type` name is `type`,
 and the default `ScalarType` name is `scalar`.
 
 `type_cast<T>()` casts between the structural categories in `TypeVisitor`.
@@ -262,10 +263,13 @@ parameter name. `Schema::qualified_name()` returns the concrete name, for exampl
 `market/Quote[VALUE=i64]`, directly from the resolved descriptor.
 Fields and recursive references are not part of the name. Guarantee and reference
 transformations preserve the bindings.
-Type bindings call `Type::format_qualified_name`. Containers delegate to their
-contained types; schemas and native structs provide qualified names. The default
-implementation calls `Type::format_name`, preserving existing extension names.
-Extensions override qualified formatting when their diagnostic name differs.
+`Type::format_qualified_name()` returns a cached, interned `std::string_view`.
+Containers delegate to their contained types; schemas and native structs provide
+qualified names. Its `append_qualified_name(result)` hook defaults to the diagnostic
+name. Extensions override the hook when their qualified name differs.
+Binding a schema name invalidates registered types' qualified-name caches before
+subsequent reads. Name binding, like type registration, precedes concurrent reads.
+
 `Schema::declared_variables()` records variables whose bindings are named
 separately from the template arguments. Schema factories accept this list
 explicitly or infer it from the supplied fields and base, excluding variables
@@ -396,16 +400,22 @@ the captured schema returns its canonical hierarchical scalar type, including
 the existing type for a C++ declaration. Runtime-defined schemas use the same
 type factory and composed storage.
 
+Scalar C++ schemas can declare scalar variables in fields, collections, tuples,
+nested bundles, bases, and template arguments. `Bundle<Schema>` remains generic
+until its variables resolve to scalar types; unresolved declarations have no
+runtime scalar type. A resolved C++ schema and its concrete declaration share
+one canonical hierarchical scalar type, regardless of which is registered
+first.
+
 `HierarchicalScalarType` is the engine and extension interface for this family.
 `GenericHierarchicalScalarType` holds the unresolved schema;
 `ResolvedHierarchicalScalarType` provides concrete fields, inheritance, and
 capabilities. `HierarchicalScalarRuntimeType` always references a resolved type.
 
 The extension factory `hierarchical_scalar_type(schema)` returns the canonical
-resolved bundle type. A C++ schema requires prior registration of its bundle
-type; normal access through `cpp_scalar_type<Bundle<Schema>>()` performs this
-registration. An unregistered C++ schema produces a registration error.
-Runtime-defined and anonymous schemas construct their bundle types directly.
+resolved bundle type. It registers a resolved scalar schema when needed and
+reuses an existing type for the same schema. Runtime-defined and anonymous
+schemas use the same canonical association.
 
 Compatibility is covariant through `List` items and `Dict` values. `Set` items
 and `Dict` keys remain invariant because lookup requires one hash and equality
@@ -513,6 +523,12 @@ automatically. Use their `type()` when constructing runtime signatures.
 is the default declaration. Declarations with different names map
 independently. Additional template arguments constrain the accepted scalar
 types, as in `ScalarVariable<"Number", float, double>`.
+
+When a supplied variable declares alternatives, the expected variable must accept
+every supplied alternative. Each check uses an independent trial type map. A
+successful match records the supplied variable as the expected variable's mapping;
+the concrete trial mappings are discarded. Matching signatures in both directions
+requires equivalent accepted alternatives.
 
 `TimeSeriesVariable<Name>` declares a time series type variable. `TS_T` is the
 default declaration. A variable can expose its top-level guarantee as a
@@ -690,9 +706,9 @@ the explicitly selected guarantee.
 Positional arguments follow only the declared order. Wiring rejects an
 unresolved explicit value, an incompatible value, or a value that conflicts
 with another mapping or a supplied argument. Indexing a wiring construct
-does not change the construct. A proxy over an lvalue wiring construct is
-reusable. A proxy that owns a temporary wiring construct is consumed by its
-wiring call.
+returns a configured value of the same wiring-template type. The value retains
+its definition and bindings and supports repeated wiring calls, including when
+the original construct was temporary.
 
 Reference matching is transparent at every level of a type. A non-reference
 parameter matches the target with the

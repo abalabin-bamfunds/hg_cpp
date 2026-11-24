@@ -11,6 +11,7 @@
 
 #include <array>
 #include <chrono>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -151,6 +152,81 @@ TEST_CASE("lag delays invalidation until the next input event",
 
     CHECK(hg::run_graph(observe, {10, 20, literal::INVALID, 30, 40})
               .equals<bool>({false, true, std::nullopt, false, true}));
+}
+
+TEST_CASE("random returns seeded uniform samples and skips invalidation",
+          "[feature:operator][feature:state][series:value][transition:update][transition:invalidation]") {
+    const auto seeded = [](wp<TS<bool>> trigger) {
+        return operators::random(trigger, "seed"_n = i64{-42});
+    };
+    const auto with_invalidation = hg::run_graph(seeded, {true, literal::INVALID, false});
+    const auto continuous = hg::run_graph(seeded, {true, false});
+    const auto repeated = hg::run_graph(seeded, {true, literal::INVALID, false});
+    const auto first_only = hg::run_graph(seeded, {true});
+    const auto after_idle = hg::run_graph(seeded, {literal::SKIP, false});
+    const auto after_invalidation = hg::run_graph(seeded, {literal::INVALID, false});
+    const auto first_sample = [](const auto &samples) -> std::optional<double> {
+        for (auto index = std::size_t{}; index < samples.size(); ++index) {
+            if (samples[index]) {
+                return scalar_cast<double>(samples[index]->view()).value();
+            }
+        }
+        return std::nullopt;
+    };
+
+    REQUIRE(with_invalidation.size() == 3);
+    REQUIRE(continuous.size() == 2);
+    CHECK_FALSE(with_invalidation[1]);
+    CHECK(scalar_cast<double>(with_invalidation[0]->view()).value() ==
+          scalar_cast<double>(repeated[0]->view()).value());
+    CHECK(scalar_cast<double>(with_invalidation[2]->view()).value() ==
+          scalar_cast<double>(repeated[2]->view()).value());
+    CHECK(scalar_cast<double>(with_invalidation[0]->view()).value() ==
+          scalar_cast<double>(continuous[0]->view()).value());
+    CHECK(scalar_cast<double>(with_invalidation[2]->view()).value() ==
+          scalar_cast<double>(continuous[1]->view()).value());
+    REQUIRE(first_sample(first_only));
+    CHECK(first_sample(after_idle) == first_sample(first_only));
+    CHECK(first_sample(after_invalidation) == first_sample(first_only));
+    for (const auto &sample : {with_invalidation[0], with_invalidation[2]}) {
+        const auto value = scalar_cast<double>(sample->view()).value();
+        CHECK(value >= 0.0);
+        CHECK(value < 1.0);
+    }
+}
+
+TEST_CASE("random uses system entropy when the seed is omitted",
+          "[feature:operator][feature:state][series:value][transition:update]") {
+    const auto unseeded = [](wp<TS<bool>> trigger) { return operators::random(trigger); };
+    const auto samples = hg::run_graph(unseeded, {true, false, true, false});
+
+    REQUIRE(samples.size() == 4);
+    for (auto index = std::size_t{}; index < samples.size(); ++index) {
+        const auto sample = samples[index];
+        REQUIRE(sample);
+        const auto value = scalar_cast<double>(sample->view()).value();
+        CHECK(value >= 0.0);
+        CHECK(value < 1.0);
+    }
+}
+
+TEST_CASE("random calls with the same inputs own separate nodes",
+          "[feature:operator][feature:wiring][feature:state][feature:graph-compilation]") {
+    const auto sum_of_random_calls = [](wp<TS<bool>> trigger) {
+        const auto first = operators::random(trigger, "seed"_n = i64{7});
+        const auto second = operators::random(trigger, "seed"_n = i64{7});
+        return operators::add(first, second);
+    };
+
+    auto wiring = GraphWiring{};
+    {
+        auto context = WiringContext{wiring};
+        const auto &trigger = wiring.borrowed_input(TS<bool>::type());
+        static_cast<void>(sum_of_random_calls(trigger));
+    }
+    wiring.finalize();
+
+    CHECK(CompiledGraph{wiring}.node_count() == 3);
 }
 
 TEST_CASE("lag delays a requested number of scalar events",

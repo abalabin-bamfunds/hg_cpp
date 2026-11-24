@@ -183,8 +183,7 @@ class LiveTickFormatter {
             operations = dispatch.find(input->runtime_type().type());
         }
         if (operations == nullptr || operations->live == nullptr) {
-            auto name = std::string{};
-            input->runtime_type().type().format_name(name);
+            const auto name = input->runtime_type().type().format_name();
             throw fmt::format_error{fmt::format("no live tick formatter registered for `{}`", name)};
         }
         operations->live(*input, now_, *context_);
@@ -369,8 +368,7 @@ class SerializedTickFormatter {
     void operator()(const TimeSeriesType *type) const {
         const auto *operations = TimeSeriesDispatch<TimeSeriesTickFormatOperations>::instance().find(*type);
         if (operations == nullptr || operations->serialized == nullptr) {
-            auto name = std::string{};
-            type->format_name(name);
+            const auto name = type->format_name();
             throw fmt::format_error{fmt::format("no retained tick formatter registered for `{}`", name)};
         }
         operations->serialized(*type, *reader_, *context_);

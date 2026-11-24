@@ -5,9 +5,13 @@
 #include <typeinfo>
 #include <ddv/visitable.h>
 
+#include <hg/util/symbol.hpp>
+
+#include <atomic>
 #include <concepts>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 namespace hg {
@@ -67,9 +71,17 @@ class Type : public ddv::visitable<Type, TypeVisitor> {
     virtual bool is_time_series() const noexcept { return false; }
     // True when a type-specific value inspection can recover an accepted more-specific semantic type.
     virtual bool supports_value_covariance() const noexcept { return false; }
-    virtual void format_name(std::string &result) const { result += "type"; }
+    // The returned view refers to an interned string and remains valid for the process lifetime.
+    std::string_view format_name() const;
     // Qualified names default to the diagnostic name; types with stable declaration names may override this.
-    virtual void format_qualified_name(std::string &result) const { format_name(result); }
+    std::string_view format_qualified_name() const;
+    void invalidate_qualified_name_cache() const noexcept {
+        formatted_qualified_name_.store({}, std::memory_order_release);
+    }
+
+    // Append hooks define the cached names returned by format_name() and format_qualified_name().
+    virtual void append_name(std::string &result) const { result += "type"; }
+    virtual void append_qualified_name(std::string &result) const { result += format_name(); }
     // Engine registration hook. Static registration requires this Type to have process-static storage.
     details::StaticRegistryEntry<Type> &registry_entry() const noexcept { return registry_entry_; }
     [[nodiscard]] bool accepts(const Type &supplied) const;
@@ -87,6 +99,8 @@ class Type : public ddv::visitable<Type, TypeVisitor> {
                                         std::optional<TimeSeriesGuarantee> reference_limit) const;
 
   private:
+    mutable std::atomic<util::symbol> formatted_name_{};
+    mutable std::atomic<util::symbol> formatted_qualified_name_{};
     mutable details::StaticRegistryEntry<Type> registry_entry_;
 };
 

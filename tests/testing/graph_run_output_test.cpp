@@ -206,7 +206,7 @@ class ExtensionTimeSeriesType final : public TimeSeriesType {
   public:
     bool is_resolved() const noexcept override { return true; }
     const hg::Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += "test_extension"; }
+    void append_name(std::string &result) const override { result += "test_extension"; }
 };
 
 inline int extension_comparison_count{};
@@ -301,7 +301,7 @@ class StatefulExtensionTimeSeriesType final : public TimeSeriesType {
 
     bool is_resolved() const noexcept override { return true; }
     const hg::Type &resolve(const TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += "test_stateful_extension"; }
+    void append_name(std::string &result) const override { result += "test_stateful_extension"; }
 };
 
 struct StatefulComparisonStats {

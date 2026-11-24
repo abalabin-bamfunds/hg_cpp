@@ -11,8 +11,8 @@ class TimeSeriesWindowType : public TimeSeriesType {
   public:
     VISITOR_SUPPORT()
 
-    void format_name(std::string &result) const override;
-    void format_qualified_name(std::string &result) const override;
+    void append_name(std::string &result) const override;
+    void append_qualified_name(std::string &result) const override;
     const ScalarType &item_type() const noexcept { return *item_type_; }
     const WindowPeriodParameter &period() const noexcept { return period_; }
     const WindowPeriodParameter &minimum() const noexcept { return minimum_; }

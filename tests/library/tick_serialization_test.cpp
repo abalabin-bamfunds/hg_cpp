@@ -1,14 +1,37 @@
 #include <hg/graph.hpp>
 #include <hg/library.hpp>
+#include <hg/map.hpp>
+#include <hg/protocol.hpp>
+#include <hg/protocol/connection.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/scalar/bundle/value.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <optional>
+#include <tuple>
+
 using namespace hg;
 using namespace hg::literals;
+
+namespace generic_scalar_wire_test {
+
+using ARGS = ScalarVariable<"WIRE_ARGS">;
+
+template <template <typename, auto...> typename Field> struct Identity {
+    Field<symbol> identity;
+    Field<List<symbol>> metadata;
+};
+
+template <template <typename, auto...> typename Field> struct Binding : schema_extends<Identity, Field> {
+    Field<ARGS> arguments;
+};
+
+} // namespace generic_scalar_wire_test
 
 TEST_CASE("serialise and deserialise preserve scalar ticks and invalidations",
           "[feature:operator][feature:time-series-storage][series:value]") {
@@ -22,6 +45,69 @@ TEST_CASE("serialise and deserialise preserve scalar ticks and invalidations",
 
     CHECK(hg::run_graph(round_trip, {1, 2, literal::INVALID, literal::SKIP, 3})
               .equals({1, 2, literal::INVALID, literal::SKIP, 3}));
+}
+
+TEST_CASE("serialise and deserialise preserve a resolved generic scalar schema",
+          "[feature:operator][feature:time-series-storage][scalar:hierarchical][schema:generic]") {
+    using namespace generic_scalar_wire_test;
+
+    const auto &generic = cpp_scalar_type<Bundle<Binding>>();
+    auto type_map = TypeMap{};
+    type_map.set(ARGS::type(), &cpp_scalar_type<Tuple<i64, symbol>>());
+    const auto &hierarchical = type_cast<HierarchicalScalarType>(generic.resolve(type_map));
+    REQUIRE(hierarchical.is_resolved());
+    const auto &resolved = static_cast<const ResolvedHierarchicalScalarType &>(hierarchical);
+
+    const auto identity_symbol = symbol{"wire.generic.identity"};
+    const auto metadata_symbol = symbol{"wire.generic.metadata"};
+    const auto argument_symbol = symbol{"wire.generic.argument"};
+    auto identity = ScalarValue<symbol>{identity_symbol};
+    auto metadata = ScalarValue<List<symbol>>{std::array{metadata_symbol}};
+    auto arguments = ScalarValue<Tuple<i64, symbol>>{std::tuple{i64{42}, argument_symbol}};
+    auto memory = allocator{};
+    const auto fields = std::array{
+        std::optional<Scalar<>>{Scalar<>::from(identity)},
+        std::optional<Scalar<>>{Scalar<>::from(metadata)},
+        std::optional<Scalar<>>{Scalar<>::from(arguments)},
+    };
+    const auto value = bundle(memory, resolved.schema(), fields);
+    const auto value_view = value.view();
+    const auto base_value = Scalar<Bundle<Identity>>::from(value_view);
+    const auto make_client = node([base_value](Out<TSD<i64, TS<Bundle<Identity>>>> clients) {
+        clients[1].set_value(base_value);
+    });
+    const auto serialise_value = graph([](wp<TS<Bundle<Identity>>> input) {
+        return operators::serialise(input).as<TSB<operators::SerialisedMessage>>();
+    });
+    const auto deserialise_value = graph([](wp<TSB<operators::ReceivedMessage>> message) {
+        return operators::deserialise[type<TS<Bundle<Identity>>>](message);
+    });
+    const auto round_trip = [&] {
+        const auto outgoing = map(serialise_value, make_client())
+                                  .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
+        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto incoming = operators::emit(sent->messages).as<TS<List<buffer>>>();
+        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto messages = protocol::protocol_received_messages(
+            received->clients, received->symbols.as<TSD<i64, TS<symbol>>>());
+        return operators::getitem(map(deserialise_value, messages), i64{1});
+    };
+
+    const auto actual = run_graph(round_trip);
+
+    auto valid_outputs = std::size_t{};
+    for (auto index = std::size_t{}; index < actual.size(); ++index) {
+        const auto output = actual[index];
+        if (!output.has_value()) {
+            continue;
+        }
+
+        ++valid_outputs;
+        const auto decoded = output->view();
+        CHECK(decoded.equals(value_view));
+        CHECK(&decoded.type() == &resolved);
+    }
+    CHECK(valid_outputs == 1);
 }
 
 TEST_CASE("serialise and deserialise preserve dictionary changes",

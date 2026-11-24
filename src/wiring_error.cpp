@@ -12,7 +12,7 @@ namespace {
 
 void append_type(std::string &result, const Type *type) {
     if (type != nullptr) {
-        type->format_name(result);
+        result += type->format_name();
     }
 }
 

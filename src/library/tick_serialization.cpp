@@ -41,7 +41,7 @@ struct SerialiseNode {
 
 struct DeserialiseNode {
     In<TS<List<buffer>>, optional> buffers;
-    In<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>, passive, optional> symbols;
+    In<TSD<i64, TS<symbol>>, passive, optional> symbols;
     Out<OUT> output;
 
     void evaluate() const {
@@ -53,8 +53,7 @@ struct DeserialiseNode {
         const auto resolver = SymbolResolver{
             const_cast<void *>(static_cast<const void *>(std::addressof(symbols))),
             [](void *context, std::uint32_t id) {
-                const auto &mapping = *static_cast<const In<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>,
-                                                         passive, optional> *>(context);
+                const auto &mapping = *static_cast<const In<TSD<i64, TS<symbol>>, passive, optional> *>(context);
                 if (!mapping.valid()) {
                     throw std::invalid_argument{"portable symbol mapping is absent"};
                 }

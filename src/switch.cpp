@@ -248,7 +248,7 @@ class SwitchGraphArgumentBuilder {
             }
 
             for (const auto &key : item.keys) {
-                if (!key.is_scalar() || !key.present() || &key.scalar().type() != key_type_) {
+                if (!key.is_scalar() || !key.present() || !key_type_->accepts(key.scalar().type())) {
                     throw WiringError{"switch case keys must match the switch key type"};
                 }
                 for (const auto &existing : node_.cases) {

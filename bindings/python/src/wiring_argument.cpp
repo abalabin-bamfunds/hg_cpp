@@ -79,7 +79,7 @@ WiringArgument wiring_argument(const Type &expected, nb::handle value, allocator
             throw;
         } catch (const std::exception &error) {
             auto message = std::string{"cannot convert Python value to scalar type "};
-            scalar_type->format_name(message);
+            message += scalar_type->format_name();
             message += ": ";
             message += error.what();
             throw std::invalid_argument{std::move(message)};

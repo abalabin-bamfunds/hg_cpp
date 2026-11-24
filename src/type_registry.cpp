@@ -52,6 +52,15 @@ bool TypeRegistry::contains(const Type &type) const {
     return std::ranges::any_of(owned_types_, [&](const auto &candidate) { return candidate.get() == &type; });
 }
 
+void TypeRegistry::invalidate_qualified_name_caches() noexcept {
+    for (auto *entry = static_entries_; entry != nullptr; entry = entry->next()) {
+        entry->object().invalidate_qualified_name_cache();
+    }
+    for (const auto &type : owned_types_) {
+        type->invalidate_qualified_name_cache();
+    }
+}
+
 const ResolvedHierarchicalScalarType *TypeRegistry::find_scalar_schema(util::symbol qualified_name) const noexcept {
     if (!qualified_name.has_value()) {
         return nullptr;

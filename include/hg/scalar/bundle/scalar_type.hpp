@@ -42,6 +42,8 @@ const ResolvedHierarchicalScalarType &canonical_hierarchical_scalar_type(
     const std::type_info &identity, const std::type_info &declaration_identity, std::string_view name,
     void (*initialize)(ResolvedHierarchicalScalarType &));
 const ResolvedHierarchicalScalarType &canonical_hierarchical_scalar_type(const Schema &schema);
+const ResolvedHierarchicalScalarType &canonical_hierarchical_scalar_type(const Schema &schema,
+                                                                          bool generic_resolution);
 template <template <template <typename, auto...> typename> typename Schema>
 const ResolvedHierarchicalScalarType &hierarchical_scalar_type();
 template <template <template <typename, auto...> typename> typename Schema>
@@ -56,8 +58,8 @@ class HierarchicalScalarType : public ScalarType {
     VISITOR_SUPPORT()
 
     RuntimeTypeFactory default_runtime_type_factory() const noexcept override;
-    void format_name(std::string &result) const override;
-    void format_qualified_name(std::string &result) const override;
+    void append_name(std::string &result) const override;
+    void append_qualified_name(std::string &result) const override;
     virtual const SchemaType &schema_type() const noexcept = 0;
 
   protected:
@@ -163,7 +165,7 @@ using hierarchical_scalar_schema_reflection = schema_reflection<Schema, hierarch
 template <typename... Declarations> struct hierarchical_scalar_schema_stack {};
 
 template <typename T, typename Stack> struct hierarchical_scalar_field_supported
-    : std::bool_constant<!scalar_declaration_traits<T>::generic && scalar_type_mapped<T>> {};
+    : std::bool_constant<scalar_type_mapped<T>> {};
 
 template <typename T, typename... Seen>
 struct hierarchical_scalar_field_supported<List<T>, hierarchical_scalar_schema_stack<Seen...>>
@@ -188,6 +190,37 @@ struct hierarchical_scalar_field_supported<Tuple<Items...>, hierarchical_scalar_
 template <template <template <typename, auto...> typename> typename Schema, typename Stack>
 struct hierarchical_scalar_schema_supported_impl;
 
+template <template <template <typename, auto...> typename> typename Schema, typename Stack>
+struct hierarchical_scalar_schema_generic_impl;
+
+template <typename T, typename Stack> struct hierarchical_scalar_field_generic {
+    static constexpr bool value = [] {
+        if constexpr (scalar_type_mapped<T>) {
+            return scalar_declaration_traits<T>::generic;
+        }
+        return false;
+    }();
+};
+
+template <typename T, typename... Seen>
+struct hierarchical_scalar_field_generic<List<T>, hierarchical_scalar_schema_stack<Seen...>>
+    : hierarchical_scalar_field_generic<T, hierarchical_scalar_schema_stack<Seen...>> {};
+
+template <typename T, typename... Seen>
+struct hierarchical_scalar_field_generic<Set<T>, hierarchical_scalar_schema_stack<Seen...>>
+    : hierarchical_scalar_field_generic<T, hierarchical_scalar_schema_stack<Seen...>> {};
+
+template <typename K, typename V, typename... Seen>
+struct hierarchical_scalar_field_generic<Dict<K, V>, hierarchical_scalar_schema_stack<Seen...>>
+    : std::bool_constant<
+          hierarchical_scalar_field_generic<K, hierarchical_scalar_schema_stack<Seen...>>::value ||
+          hierarchical_scalar_field_generic<V, hierarchical_scalar_schema_stack<Seen...>>::value> {};
+
+template <typename... Items, typename... Seen>
+struct hierarchical_scalar_field_generic<Tuple<Items...>, hierarchical_scalar_schema_stack<Seen...>>
+    : std::bool_constant<
+          (hierarchical_scalar_field_generic<Items, hierarchical_scalar_schema_stack<Seen...>>::value || ...)> {};
+
 template <template <template <typename, auto...> typename> typename Schema, typename... Seen>
 struct hierarchical_scalar_field_supported<Bundle<Schema>, hierarchical_scalar_schema_stack<Seen...>> {
     using Declaration = Bundle<Schema>;
@@ -195,8 +228,26 @@ struct hierarchical_scalar_field_supported<Bundle<Schema>, hierarchical_scalar_s
     static constexpr bool value = [] {
         if constexpr ((std::same_as<Declaration, Seen> || ...)) {
             return true;
+        } else if constexpr (schema_variable_template<Schema>) {
+            return true;
         } else {
             return hierarchical_scalar_schema_supported_impl<
+                Schema, hierarchical_scalar_schema_stack<Seen..., Declaration>>::value;
+        }
+    }();
+};
+
+template <template <template <typename, auto...> typename> typename Schema, typename... Seen>
+struct hierarchical_scalar_field_generic<Bundle<Schema>, hierarchical_scalar_schema_stack<Seen...>> {
+    using Declaration = Bundle<Schema>;
+
+    static constexpr bool value = [] {
+        if constexpr ((std::same_as<Declaration, Seen> || ...)) {
+            return false;
+        } else if constexpr (schema_variable_template<Schema>) {
+            return true;
+        } else {
+            return hierarchical_scalar_schema_generic_impl<
                 Schema, hierarchical_scalar_schema_stack<Seen..., Declaration>>::value;
         }
     }();
@@ -229,9 +280,109 @@ struct hierarchical_scalar_schema_supported_impl<Schema, hierarchical_scalar_sch
     static constexpr bool value = calculate();
 };
 
+template <template <template <typename, auto...> typename> typename Schema, typename... Seen>
+struct hierarchical_scalar_schema_generic_impl<Schema, hierarchical_scalar_schema_stack<Seen...>> {
+  private:
+    using Reflection = hierarchical_scalar_schema_reflection<Schema>;
+    using Stack = hierarchical_scalar_schema_stack<Seen...>;
+
+    template <std::size_t... Index> static consteval bool direct_fields(std::index_sequence<Index...>) {
+        return (hierarchical_scalar_field_generic<
+                    typename Reflection::template direct_field<Index>::scalar_type, Stack>::value || ...);
+    }
+
+    template <typename SchemaReflection = Reflection> static consteval bool calculate() {
+        auto generic = schema_template_identity_traits<Schema<schema_identity_field>>::generic ||
+                       direct_fields(std::make_index_sequence<Reflection::direct_field_count>{});
+        if constexpr (SchemaReflection::has_base) {
+            using Base = typename SchemaReflection::base_schema;
+            generic = generic || hierarchical_scalar_schema_generic_impl<Base::template apply, Stack>::value;
+        }
+        return generic;
+    }
+
+  public:
+    static constexpr bool value = calculate();
+};
+
 template <template <template <typename, auto...> typename> typename Schema>
 inline constexpr bool hierarchical_scalar_schema_supported =
     hierarchical_scalar_schema_supported_impl<Schema, hierarchical_scalar_schema_stack<Bundle<Schema>>>::value;
+
+template <template <template <typename, auto...> typename> typename Schema>
+inline constexpr bool hierarchical_scalar_schema_generic = [] {
+    if constexpr (schema_variable_template<Schema>) {
+        return true;
+    } else {
+        return hierarchical_scalar_schema_generic_impl<Schema,
+                                                       hierarchical_scalar_schema_stack<Bundle<Schema>>>::value;
+    }
+}();
+
+template <typename Declaration, typename Stack> struct hierarchical_scalar_declaration_variables {
+    template <typename Visitor> static void for_each(Visitor &visitor) {
+        for_each_declaration_variable<Declaration>(visitor);
+    }
+};
+
+template <typename T, typename Stack>
+struct hierarchical_scalar_declaration_variables<List<T>, Stack> {
+    template <typename Visitor> static void for_each(Visitor &visitor) {
+        hierarchical_scalar_declaration_variables<T, Stack>::for_each(visitor);
+    }
+};
+
+template <typename T, typename Stack>
+struct hierarchical_scalar_declaration_variables<Set<T>, Stack> {
+    template <typename Visitor> static void for_each(Visitor &visitor) {
+        hierarchical_scalar_declaration_variables<T, Stack>::for_each(visitor);
+    }
+};
+
+template <typename K, typename V, typename Stack>
+struct hierarchical_scalar_declaration_variables<Dict<K, V>, Stack> {
+    template <typename Visitor> static void for_each(Visitor &visitor) {
+        hierarchical_scalar_declaration_variables<K, Stack>::for_each(visitor);
+        hierarchical_scalar_declaration_variables<V, Stack>::for_each(visitor);
+    }
+};
+
+template <typename... Items, typename Stack>
+struct hierarchical_scalar_declaration_variables<Tuple<Items...>, Stack> {
+    template <typename Visitor> static void for_each(Visitor &visitor) {
+        (hierarchical_scalar_declaration_variables<Items, Stack>::for_each(visitor), ...);
+    }
+};
+
+template <template <template <typename, auto...> typename> typename Schema, typename... Seen>
+struct hierarchical_scalar_declaration_variables<Bundle<Schema>, hierarchical_scalar_schema_stack<Seen...>> {
+    using Declaration = Bundle<Schema>;
+    using Stack = hierarchical_scalar_schema_stack<Seen..., Declaration>;
+
+    template <typename Visitor> static void for_each(Visitor &visitor) {
+        if constexpr (!(std::same_as<Declaration, Seen> || ...)) {
+            if constexpr (schema_variable_template<Schema>) {
+                using SchemaDeclaration = schema_type<Schema>;
+                visitor.template operator()<SchemaDeclaration>(schema_variable_instance<Schema>());
+            } else {
+                using Reflection = hierarchical_scalar_schema_reflection<Schema>;
+                if constexpr (Reflection::has_base) {
+                    using Base = typename Reflection::base_schema;
+                    hierarchical_scalar_declaration_variables<Bundle<Base::template apply>, Stack>::for_each(visitor);
+                }
+                [&]<std::size_t... Index>(std::index_sequence<Index...>) {
+                    (hierarchical_scalar_declaration_variables<
+                         typename Reflection::template direct_field<Index>::scalar_type, Stack>::for_each(visitor),
+                     ...);
+                }(std::make_index_sequence<Reflection::direct_field_count>{});
+                schema_template_identity_traits<Schema<schema_identity_field>>::for_each_argument(
+                    [&]<typename Argument> {
+                        hierarchical_scalar_declaration_variables<Argument, Stack>::for_each(visitor);
+                    });
+            }
+        }
+    }
+};
 
 template <template <template <typename, auto...> typename> typename Schema, std::size_t... Index>
 auto hierarchical_scalar_fields(std::index_sequence<Index...>) {
@@ -299,7 +450,14 @@ const ResolvedHierarchicalScalarType &hierarchical_scalar_type() {
 
 template <template <template <typename, auto...> typename> typename Schema>
 const GenericHierarchicalScalarType &generic_hierarchical_scalar_type() {
-    return static_cast<const GenericHierarchicalScalarType &>(hierarchical_scalar_type(schema_type<Schema>::type()));
+    const auto &schema = []() -> const SchemaType & {
+        if constexpr (schema_variable_template<Schema>) {
+            return schema_type<Schema>::type();
+        } else {
+            return cpp_hierarchical_scalar_schema<Schema>();
+        }
+    }();
+    return static_cast<const GenericHierarchicalScalarType &>(hierarchical_scalar_type(schema));
 }
 
 } // namespace details
@@ -307,7 +465,7 @@ const GenericHierarchicalScalarType &generic_hierarchical_scalar_type() {
 template <template <template <typename, auto...> typename> typename Schema>
 struct scalar_type_traits<Bundle<Schema>> {
     static const ScalarType &type() {
-        if constexpr (details::schema_variable_template<Schema>) {
+        if constexpr (details::hierarchical_scalar_schema_generic<Schema>) {
             return details::generic_hierarchical_scalar_type<Schema>();
         } else {
             return details::hierarchical_scalar_type<Schema>();
@@ -316,21 +474,18 @@ struct scalar_type_traits<Bundle<Schema>> {
 };
 
 template <template <template <typename, auto...> typename> typename Schema>
-    requires details::schema_variable_template<Schema>
 struct scalar_declaration_traits<Bundle<Schema>> {
-    static constexpr bool generic = true;
+    static constexpr bool generic = details::hierarchical_scalar_schema_generic<Schema>;
     static constexpr bool is_collection = false;
-    static constexpr bool supports_implicit_argument = false;
-    static constexpr bool supports_time_series = true;
-};
-
-template <template <template <typename, auto...> typename> typename Schema>
-    requires (!details::schema_variable_template<Schema>)
-struct scalar_declaration_traits<Bundle<Schema>> {
-    static constexpr bool generic = false;
-    static constexpr bool is_collection = false;
-    static constexpr bool supports_implicit_argument = details::hierarchical_scalar_schema_supported<Schema>;
-    static constexpr bool supports_time_series = details::hierarchical_scalar_schema_supported<Schema>;
+    static constexpr bool supports_implicit_argument = [] {
+        if constexpr (details::schema_variable_template<Schema>) {
+            return false;
+        } else {
+            return details::hierarchical_scalar_schema_supported<Schema>;
+        }
+    }();
+    static constexpr bool supports_time_series = details::schema_variable_template<Schema> ||
+                                                 details::hierarchical_scalar_schema_supported<Schema>;
 };
 
 namespace details {
@@ -338,10 +493,8 @@ namespace details {
 template <template <template <typename, auto...> typename> typename Schema>
 struct declaration_variable_traits<Bundle<Schema>> {
     template <typename Visitor> static void for_each(Visitor &&visitor) {
-        if constexpr (schema_variable_template<Schema>) {
-            using Declaration = schema_type<Schema>;
-            std::forward<Visitor>(visitor).template operator()<Declaration>(schema_variable_instance<Schema>());
-        }
+        hierarchical_scalar_declaration_variables<Bundle<Schema>, hierarchical_scalar_schema_stack<>>::for_each(
+            visitor);
     }
 };
 

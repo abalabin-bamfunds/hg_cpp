@@ -30,6 +30,38 @@ namespace {
 
 using test_hierarchical_scalar_provider::Instrument;
 
+using ARGS = ScalarVariable<"BUNDLE_ARGS">;
+
+template <template <typename, auto...> typename Field> struct BindingIdentity {
+    Field<symbol> identity;
+    Field<List<ARGS>> metadata;
+};
+
+template <template <typename, auto...> typename Field> struct NestedBinding {
+    Field<ARGS> value;
+};
+
+template <template <typename, auto...> typename Field> struct GenericBinding : schema_extends<BindingIdentity, Field> {
+    Field<Dict<symbol, Tuple<i64, ARGS>>> arguments;
+    Field<Bundle<NestedBinding>> nested;
+};
+
+template <template <typename, auto...> typename Field, typename VALUE> struct FirstCanonicalSchema {
+    Field<VALUE> value;
+};
+
+template <typename VALUE> struct FirstCanonicalFamily {
+    template <template <typename, auto...> typename Field> using schema = FirstCanonicalSchema<Field, VALUE>;
+};
+
+template <template <typename, auto...> typename Field, typename VALUE> struct SecondCanonicalSchema {
+    Field<VALUE> value;
+};
+
+template <typename VALUE> struct SecondCanonicalFamily {
+    template <template <typename, auto...> typename Field> using schema = SecondCanonicalSchema<Field, VALUE>;
+};
+
 static_assert(!std::same_as<InputValidity, Optionality>);
 static_assert(sizeof(InputValidity) == sizeof(std::uint8_t));
 static_assert(std::is_trivially_copyable_v<InputValidity>);
@@ -63,7 +95,7 @@ TEST_CASE("a hierarchical scalar has canonical ordered schema metadata",
     const auto &same = cpp_scalar_type<Bundle<Equity>>();
     const auto &hierarchical = resolved_hierarchical_scalar_type(type);
     auto text = std::string{};
-    type.format_name(text);
+    text = type.format_name();
 
     CHECK(&type == &same);
     CHECK(type.is_scalar());
@@ -147,25 +179,54 @@ TEST_CASE("C++ schemas without a metadata hook inherit only their base metadata"
     CHECK(Scalar<>::from(*schema.metadata().find("extension.version")).equals(ScalarValue<i64>{1}));
 }
 
-namespace {
+TEST_CASE("generic scalar schemas resolve fields, collections, bases, and aliases",
+          "[feature:type-system][scalar:hierarchical][schema:generic][declaration:generic]") {
+    STATIC_CHECK(details::hierarchical_scalar_schema_supported<GenericBinding>);
+    STATIC_CHECK(details::hierarchical_scalar_schema_generic<GenericBinding>);
+    STATIC_CHECK(scalar_declaration_traits<Bundle<GenericBinding>>::generic);
+    STATIC_CHECK_FALSE(scalar_storage_traits<Bundle<GenericBinding>>::supports_equality);
 
-template <template <typename, auto...> typename Field> struct NotYetRegistered {
-    Field<i64> value;
-};
+    const auto &generic = cpp_scalar_type<Bundle<GenericBinding>>();
+    using ALIAS = ScalarVariable<"BUNDLE_ARGS_ALIAS">;
+    auto partial_map = TypeMap{};
+    partial_map.set(ARGS::type(), &ALIAS::type());
+    partial_map.set(ALIAS::type(), &SCALAR::type());
+    const auto &partial = generic.resolve(partial_map);
 
-} // namespace
+    CHECK_FALSE(partial.is_resolved());
+    CHECK_THROWS_AS(resolve_default_scalar_runtime_type(generic), std::invalid_argument);
 
-TEST_CASE("a C++ schema needs its scalar bundle registered before runtime lookup",
-          "[feature:type-system][scalar:hierarchical][schema:named][declaration:concrete]") {
-    const auto &schema = details::cpp_hierarchical_scalar_schema<NotYetRegistered>();
-    const auto lookup = [&] { return &hierarchical_scalar_type(schema); };
+    auto type_map = TypeMap{};
+    type_map.set(ARGS::type(), &cpp_scalar_type<Tuple<i64, symbol>>());
+    const auto &resolved = resolved_hierarchical_scalar_type(generic.resolve(type_map));
 
-    CHECK_THROWS_WITH(lookup(), "a C++-identified schema requires prior hierarchical scalar registration");
-    CHECK_THROWS_WITH(lookup(), "a C++-identified schema requires prior hierarchical scalar registration");
+    CHECK(&hierarchical_scalar_type(resolved.schema()) == &resolved);
+    REQUIRE(resolved.base() != nullptr);
+    CHECK(resolved.base()->name().text() == "BindingIdentity");
+    CHECK(resolved.field_count() == 4);
+    CHECK(resolved.field(0).type == &symbol_type());
+    CHECK(resolved.field(1).type == &cpp_scalar_type<List<Tuple<i64, symbol>>>());
+    CHECK(resolved.field(2).type == &cpp_scalar_type<Dict<symbol, Tuple<i64, Tuple<i64, symbol>>>>());
+    CHECK(type_cast<HierarchicalScalarType>(resolved.field(3).type)->is_resolved());
+    CHECK(resolved.schema().qualified_name().text().find("BUNDLE_ARGS=Tuple<i64, symbol>") != std::string_view::npos);
+}
 
-    const auto &registered = cpp_scalar_type<Bundle<NotYetRegistered>>();
-    const auto &resolved = hierarchical_scalar_type(schema);
-    CHECK(&resolved == &type_cast<HierarchicalScalarType>(registered));
+TEST_CASE("generic and concrete C++ scalar template schemas share canonical types in either order",
+          "[feature:type-system][scalar:hierarchical][schema:generic][declaration:generic]") {
+    const auto &first_concrete = cpp_scalar_type<Bundle<FirstCanonicalFamily<i64>::schema>>();
+    const auto &first_generic = cpp_scalar_type<Bundle<FirstCanonicalFamily<SCALAR>::schema>>();
+    auto first_map = TypeMap{};
+
+    REQUIRE(first_generic.match(first_concrete, first_map));
+    CHECK(&first_generic.resolve(first_map) == &first_concrete);
+
+    const auto &second_generic = cpp_scalar_type<Bundle<SecondCanonicalFamily<SCALAR>::schema>>();
+    auto second_map = TypeMap{};
+    second_map.set(SCALAR::type(), &cpp_scalar_type<i64>());
+    const auto &second_resolved = second_generic.resolve(second_map);
+    const auto &second_concrete = cpp_scalar_type<Bundle<SecondCanonicalFamily<i64>::schema>>();
+
+    CHECK(&second_resolved == &second_concrete);
 }
 
 TEST_CASE("runtime schemas have canonical hierarchical scalar types",
@@ -263,7 +324,7 @@ TEST_CASE("a generic bundle type keeps its wrapper in type text",
     const auto &type = cpp_scalar_type<Bundle<SCHEMA>>();
     auto text = std::string{};
 
-    type.format_name(text);
+    text = type.format_name();
 
     CHECK(text == "Bundle<SCHEMA>");
 }

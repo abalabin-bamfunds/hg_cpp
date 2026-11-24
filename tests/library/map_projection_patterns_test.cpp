@@ -18,6 +18,29 @@ template <template <typename, auto...> typename Field> struct CollectionProjecti
     Field<TSD<i64, TS<i64>>> values;
 };
 
+template <template <typename, auto...> typename Field> struct MapReferenceBundle {
+    Field<REF<TS<i64>>> value;
+};
+
+TEST_CASE("map filters a variadic bundle containing a reference field",
+          "[feature:map][feature:nested-graph][feature:variadic-wiring][feature:reference]"
+          "[series:tsd][series:tsb][schema:named][input-guarantee:valid-items]"
+          "[binding:reference-to-reference]") {
+    const auto wrap_reference = graph(
+        "name"_n = "wrap_reference_item",
+        [](wp<TSB<SCHEMA>, var_kwargs> arguments) {
+            return bundle<MapReferenceBundle>("value"_n = arguments["item"].time_series());
+        });
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> values) {
+        const auto output = map(wrap_reference, "item"_n = values, "__valid_items__"_n = true);
+        return operators::contains_("collection"_n = output, "key"_n = i64{1});
+    };
+
+    const auto actual = run_graph(tested, {{{1, 10}}, {{1, literal::REMOVE}}});
+
+    CHECK(actual.equals<bool>({true, false}));
+}
+
 TEST_CASE("map projects a TSD field from each bundle and preserves nested removals",
           "[feature:map][feature:nested-graph][feature:reference][series:tsd][series:tsb]"
           "[shape:nested][transition:update][transition:removal]") {

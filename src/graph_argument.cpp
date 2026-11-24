@@ -56,7 +56,7 @@ struct GraphTypeKeyHash {
 GraphArgumentType::GraphArgumentType(std::vector<const Type *> parameters, const TimeSeriesType *output)
     : signature_{true}, parameters_{std::move(parameters)}, output_{output} {}
 
-void GraphArgumentType::format_name(std::string &result) const {
+void GraphArgumentType::append_name(std::string &result) const {
     if (!has_signature()) {
         result += "GRAPH_T";
         return;
@@ -67,13 +67,13 @@ void GraphArgumentType::format_name(std::string &result) const {
         if (index != 0) {
             result += ", ";
         }
-        parameters()[index]->format_name(result);
+        result += parameters()[index]->format_name();
     }
     result += ") -> ";
     if (output() == nullptr) {
         result += "void";
     } else {
-        output()->format_name(result);
+        result += output()->format_name();
     }
     result += '>';
 }

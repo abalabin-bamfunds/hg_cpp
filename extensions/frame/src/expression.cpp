@@ -147,18 +147,18 @@ WiringPoint bind_expression_tree(const Expression &expression, std::span<const W
     };
     const auto validate_column = [](const WiringArgument &argument, WiringErrorContext context) {
         if (!argument.is_time_series()) {
-            argument.type().format_name(context.actual_type);
+            context.actual_type = argument.type().format_name();
             throw WiringError{"a column expression binding must be a TSC"}.with_context(std::move(context));
         }
         const auto point = argument.time_series();
         if (!point) {
-            argument.type().format_name(context.actual_type);
+            context.actual_type = argument.type().format_name();
             throw WiringError{"a column expression binding must be a TSC"}.with_context(std::move(context));
         }
         const auto source = hg::details::WiringRecord::point(*point.record()->source_identity());
         const auto &source_type = static_cast<const TimeSeriesType &>(source.type()).dereferenced_type();
         if (dynamic_cast<const ColumnSeriesType *>(std::addressof(source_type)) == nullptr) {
-            source.type().format_name(context.actual_type);
+            context.actual_type = source.type().format_name();
             throw WiringError{"a column expression binding must be a TSC"}.with_context(std::move(context));
         }
         return WiringArgument{source};
@@ -476,7 +476,7 @@ class ExpressionScalarType final : public hg::ScalarType {
   public:
     bool is_resolved() const noexcept override { return true; }
     const hg::Type &resolve(const hg::TypeMap &) const override { return *this; }
-    void format_name(std::string &result) const override { result += "Expression"; }
+    void append_name(std::string &result) const override { result += "Expression"; }
 };
 
 } // namespace
@@ -514,15 +514,15 @@ const hg::frame::ColumnBlockFunctionType &hg::frame::column_block_function_type(
         key, [&] { return std::make_unique<ColumnBlockFunctionType>(result_type, key.operand_types); });
 }
 
-void hg::frame::ColumnBlockFunctionType::format_name(std::string &result) const {
+void hg::frame::ColumnBlockFunctionType::append_name(std::string &result) const {
     result += "ColumnBlockFunction<";
     for (std::size_t index = 0; index != operand_types().size(); ++index) {
         if (index != 0)
             result += ", ";
-        operand_types()[index]->format_name(result);
+        result += operand_types()[index]->format_name();
     }
     result += " -> ";
-    result_type().format_name(result);
+    result += result_type().format_name();
     result += '>';
 }
 

@@ -116,12 +116,19 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 
 ## delay
 
-If each event should be replayed later, use `delay(value, duration)`. It publishes each input event
-at its original evaluation time plus `duration`. It retains ticks, including invalidation and
-collection deltas, rather than sampling the value later. Equal ordinary ticks remain separate
-events. Zero duration returns the input; negative duration is a wiring error. Positive delay limits
-const guarantees to final, including contained time series. See [retained events](#retained-events)
-for supported types and restrictions.
+If each event should be replayed later, use `delay(value, duration)`. The duration can be a scalar
+or `TS<timedelta>`. Delay samples it when each input event arrives and retains the event, including
+invalidation and collection deltas, for publication at that evaluation time plus the duration.
+Duration changes alone neither create events nor retime retained events. Events received while
+the duration is invalid are skipped; retained events continue to publish.
+
+Input order and separate ticks are preserved. If a shorter duration makes a later event due before
+an earlier event, the later event publishes at least one minimum tick interval after the earlier
+event. A time-series duration of zero publishes immediately when no older event is pending.
+Scalar zero duration returns the input unchanged. Negative scalar duration is a wiring error;
+negative time-series duration raises an error when sampled. Other forms limit const guarantees
+to final, including contained time series. See [retained events](#retained-events) for supported
+types and restrictions.
 
 ## schedule
 

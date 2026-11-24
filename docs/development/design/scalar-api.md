@@ -138,7 +138,9 @@ the day prefix. Other atomic values use fmt's default representation.
 Lists use `[...]`, sets use `{...}` or `set()` when empty, and dictionaries,
 structs, and hierarchical scalars use `{key: value, ...}`. Positional tuples
 use `(value, ...)`, including the trailing comma for a one-item tuple. Nested
-values use the same formatting recursively. A scalar extension registers
+values use the same formatting recursively. Sets and dictionaries sort their
+formatted items and entries, so insertion order does not affect their text.
+A scalar extension registers
 `ScalarFormatOperations` with `ScalarDispatch<ScalarFormatOperations>`; an
 exact runtime registration takes precedence over the semantic type
 registration. Complete registration before formatting on concurrent threads.

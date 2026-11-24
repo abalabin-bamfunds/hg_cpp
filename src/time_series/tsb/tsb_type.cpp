@@ -89,16 +89,16 @@ const Schema &schema_with_minimum_guarantee(const Schema &schema, TimeSeriesGuar
 
 } // namespace
 
-void TimeSeriesBundleType::format_name(std::string &result) const {
+void TimeSeriesBundleType::append_name(std::string &result) const {
     result += "TSB<";
-    schema_type().format_name(result);
+    result += schema_type().format_name();
     append_guarantee(result);
     result += '>';
 }
 
-void TimeSeriesBundleType::format_qualified_name(std::string &result) const {
+void TimeSeriesBundleType::append_qualified_name(std::string &result) const {
     result += "TSB<";
-    schema_type().format_qualified_name(result);
+    result += schema_type().format_qualified_name();
     append_guarantee(result);
     result += '>';
 }

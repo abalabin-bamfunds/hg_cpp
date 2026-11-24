@@ -20,7 +20,8 @@ auto result = hg::switch_(
 accepts one key or a non-empty tuple of keys. Tuple keys share one wired and
 compiled graph definition, but each key has a separate selection identity.
 Changing between tuple keys therefore starts a fresh graph instance. Case keys
-use the key's scalar type. Keys must support equality and hashing, and duplicate
+must be compatible with the key's scalar type, including derived hierarchical scalars.
+Keys must support equality and hashing, and duplicate
 keys are rejected across the complete case set.
 
 ## Arguments

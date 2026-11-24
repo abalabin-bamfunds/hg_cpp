@@ -108,6 +108,7 @@ struct emit_overloads {
         static constexpr bool uses_timed_scheduling = true;
 
         In<TS<List<VALUE>, INPUT_G>, optional> value;
+        In<SIGNAL, optional> reset;
         State<scalar_queue *> pending;
         Out<TS<VALUE>> output;
 
@@ -116,6 +117,9 @@ struct emit_overloads {
         }
 
         void evaluate(EvaluationContext *context) const {
+            if (reset.valid() && reset.modified()) {
+                emit_overloads::release(*pending, *context);
+            }
             auto memory = context->runtime_graph().allocation();
             if (value.valid() && value.modified()) {
                 const auto values = value.value_view();
@@ -133,11 +137,17 @@ struct emit_overloads {
     };
 
     overload<emit, emit_list_to_value_impl> emit_list_to_value;
+    overload<emit> emit_list_without_reset{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TS<List<VALUE>, INPUT_G>, optional> value) -> wp<OUT> {
+            static const auto implementation = node<emit_list_to_value_impl>();
+            return wp<OUT>{implementation[arguments.type_map()](value, nothing[type<TS<bool>>]())};
+        })};
 
     struct emit_set_to_value_impl {
         static constexpr bool uses_timed_scheduling = true;
 
         In<TS<Set<VALUE>, INPUT_G>, optional> value;
+        In<SIGNAL, optional> reset;
         State<scalar_queue *> pending;
         Out<TS<VALUE>> output;
 
@@ -146,6 +156,9 @@ struct emit_overloads {
         }
 
         void evaluate(EvaluationContext *context) const {
+            if (reset.valid() && reset.modified()) {
+                emit_overloads::release(*pending, *context);
+            }
             auto memory = context->runtime_graph().allocation();
             if (value.valid() && value.modified()) {
                 value.value_view().for_each([&](const auto &item) {
@@ -162,11 +175,17 @@ struct emit_overloads {
     };
 
     overload<emit, emit_set_to_value_impl> emit_set_to_value;
+    overload<emit> emit_set_without_reset{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TS<Set<VALUE>, INPUT_G>, optional> value) -> wp<OUT> {
+            static const auto implementation = node<emit_set_to_value_impl>();
+            return wp<OUT>{implementation[arguments.type_map()](value, nothing[type<TS<bool>>]())};
+        })};
 
     struct emit_dict_to_bundle_impl {
         static constexpr bool uses_timed_scheduling = true;
 
         In<TS<Dict<KEY, VALUE>, INPUT_G>, optional> value;
+        In<SIGNAL, optional> reset;
         State<dictionary_queue *> pending;
         Out<TSB<key_value>> output;
 
@@ -175,6 +194,9 @@ struct emit_overloads {
         }
 
         void evaluate(EvaluationContext *context) const {
+            if (reset.valid() && reset.modified()) {
+                emit_overloads::release(*pending, *context);
+            }
             auto memory = context->runtime_graph().allocation();
             if (value.valid() && value.modified()) {
                 value.value_view().for_each([&](const auto &key, const auto &item) {
@@ -194,11 +216,17 @@ struct emit_overloads {
     };
 
     overload<emit, emit_dict_to_bundle_impl> emit_dict_to_bundle;
+    overload<emit> emit_dict_without_reset{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TS<Dict<KEY, VALUE>, INPUT_G>, optional> value) -> wp<OUT> {
+            static const auto implementation = node<emit_dict_to_bundle_impl>();
+            return wp<OUT>{implementation[arguments.type_map()](value, nothing[type<TS<bool>>]())};
+        })};
 
     struct emit_tss_to_value_changes_impl {
         static constexpr bool uses_timed_scheduling = true;
 
         In<TSS<VALUE, INPUT_G>, optional> value;
+        In<SIGNAL, optional> reset;
         State<scalar_queue *> pending;
         Out<TS<VALUE>> output;
 
@@ -207,6 +235,9 @@ struct emit_overloads {
         }
 
         void evaluate(EvaluationContext *context) const {
+            if (reset.valid() && reset.modified()) {
+                emit_overloads::release(*pending, *context);
+            }
             auto memory = context->runtime_graph().allocation();
             if (value.valid() && value.modified()) {
                 value.for_each_added([&](const auto &item) {
@@ -223,11 +254,17 @@ struct emit_overloads {
     };
 
     overload<emit, emit_tss_to_value_changes_impl> emit_tss_to_value_changes;
+    overload<emit> emit_tss_without_reset{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TSS<VALUE, INPUT_G>, optional> value) -> wp<OUT> {
+            static const auto implementation = node<emit_tss_to_value_changes_impl>();
+            return wp<OUT>{implementation[arguments.type_map()](value, nothing[type<TS<bool>>]())};
+        })};
 
     struct emit_tsl_to_value_changes_impl {
         static constexpr bool uses_timed_scheduling = true;
 
         In<TSL<TS<VALUE, ITEM_G>, SIZE, INPUT_G>, optional> value;
+        In<SIGNAL, optional> reset;
         State<scalar_queue *> pending;
         Out<TS<VALUE>> output;
 
@@ -236,6 +273,9 @@ struct emit_overloads {
         }
 
         void evaluate(EvaluationContext *context) const {
+            if (reset.valid() && reset.modified()) {
+                emit_overloads::release(*pending, *context);
+            }
             auto memory = context->runtime_graph().allocation();
             if (value.valid() && value.modified()) {
                 auto append_item = [&](item_id_t index) {
@@ -257,11 +297,17 @@ struct emit_overloads {
     };
 
     overload<emit, emit_tsl_to_value_changes_impl> emit_tsl_to_value_changes;
+    overload<emit> emit_tsl_without_reset{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TSL<TS<VALUE, ITEM_G>, SIZE, INPUT_G>, optional> value) -> wp<OUT> {
+            static const auto implementation = node<emit_tsl_to_value_changes_impl>();
+            return wp<OUT>{implementation[arguments.type_map()](value, nothing[type<TS<bool>>]())};
+        })};
 
     struct emit_tsd_to_bundle_changes_impl {
         static constexpr bool uses_timed_scheduling = true;
 
         In<TSD<KEY, TS<VALUE, ITEM_G>, INPUT_G>, optional> value;
+        In<SIGNAL, optional> reset;
         State<dictionary_queue *> pending;
         Out<TSB<key_value>> output;
 
@@ -270,6 +316,9 @@ struct emit_overloads {
         }
 
         void evaluate(EvaluationContext *context) const {
+            if (reset.valid() && reset.modified()) {
+                emit_overloads::release(*pending, *context);
+            }
             auto memory = context->runtime_graph().allocation();
             if (value.valid() && value.modified()) {
                 const auto append_item = [&](const auto &key) {
@@ -294,6 +343,11 @@ struct emit_overloads {
     };
 
     overload<emit, emit_tsd_to_bundle_changes_impl> emit_tsd_to_bundle_changes;
+    overload<emit> emit_tsd_without_reset{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TSD<KEY, TS<VALUE, ITEM_G>, INPUT_G>, optional> value) -> wp<OUT> {
+            static const auto implementation = node<emit_tsd_to_bundle_changes_impl>();
+            return wp<OUT>{implementation[arguments.type_map()](value, nothing[type<TS<bool>>]())};
+        })};
 };
 
 } // namespace

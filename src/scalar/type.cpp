@@ -30,7 +30,7 @@ template <typename T> class CppScalarType final : public CppScalarTypeBase<T> {
 
     [[nodiscard]] const Type &resolve(const TypeMap &) const override { return *this; }
 
-    void format_name(std::string &result) const override {
+    void append_name(std::string &result) const override {
         if constexpr (std::same_as<T, int>) {
             result += "int";
         } else if constexpr (std::same_as<T, byte>) {
@@ -58,7 +58,7 @@ template <typename T> class CppScalarType final : public CppScalarTypeBase<T> {
         } else if constexpr (std::same_as<T, buffer>) {
             result += "buffer";
         } else {
-            ScalarType::format_name(result);
+            ScalarType::append_name(result);
         }
     }
 

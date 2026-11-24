@@ -161,9 +161,9 @@ PythonOperator PythonOperator::map_type_arguments(nb::handle arguments) const {
             throw std::invalid_argument{"an explicit operator type argument must be resolved"};
         }
         if (!type_parameters_[parameter_index]->match(type, type_map)) {
-            auto parameter_name = std::string{};
-            type_parameters_[parameter_index]->format_name(parameter_name);
-            throw std::invalid_argument{"type argument does not match operator parameter '" + parameter_name + "'"};
+            const auto parameter_name = type_parameters_[parameter_index]->format_name();
+            throw std::invalid_argument{"type argument does not match operator parameter '" +
+                                        std::string{parameter_name} + "'"};
         }
     }
 
@@ -359,6 +359,7 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "diff", operators::diff);
     export_operator(operators_module, "clip", operators::clip);
     export_operator(operators_module, "ewma", operators::ewma);
+    export_operator(operators_module, "random", operators::random);
     export_operator(operators_module, "delay", operators::delay);
     export_operator(operators_module, "schedule", operators::schedule);
     export_operator(operators_module, "throttle", operators::throttle);

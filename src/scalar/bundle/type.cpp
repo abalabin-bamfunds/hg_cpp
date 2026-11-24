@@ -21,20 +21,20 @@
 
 namespace hg {
 
-void HierarchicalScalarType::format_name(std::string &result) const {
+void HierarchicalScalarType::append_name(std::string &result) const {
     if (is_resolved()) {
-        schema_type().format_name(result);
+        result += schema_type().format_name();
         return;
     }
 
     result += "Bundle<";
-    schema_type().format_name(result);
+    result += schema_type().format_name();
     result += '>';
 }
 
-void HierarchicalScalarType::format_qualified_name(std::string &result) const {
+void HierarchicalScalarType::append_qualified_name(std::string &result) const {
     result += "Bundle<";
-    schema_type().format_qualified_name(result);
+    result += schema_type().format_qualified_name();
     result += '>';
 }
 
@@ -155,17 +155,26 @@ const ResolvedHierarchicalScalarType &canonical_hierarchical_scalar_type(
 
         auto type = std::unique_ptr<ResolvedHierarchicalScalarType>{new ResolvedHierarchicalScalarType{}};
         auto *result = type.get();
-        TypeRegistry::instance().register_owned(std::move(type));
+        auto &associations = hierarchical_schema_associations();
         cache.try_emplace(key, HierarchicalTypeEntry{result, std::type_index{declaration_identity}, std::string{name}});
-        SemanticTypeRegistration::current()->add_hierarchical_type(*result);
+        auto rollback_entry = util::scope_exit{[&]() noexcept { cache.erase(key); }};
 
         initialize(*result);
+        const auto &schema = result->schema();
 
-        auto &associations = hierarchical_schema_associations();
-        const auto [association, association_inserted] = associations.try_emplace(&result->schema(), result);
-        if (!association_inserted && association->second != result) {
-            throw std::logic_error{"a schema already has a different hierarchical scalar type"};
+        if (const auto association = associations.find(&schema); association != associations.end()) {
+            cache.at(key).type = association->second;
+            rollback_entry.release();
+            return *association->second;
         }
+
+        associations.try_emplace(&schema, result);
+        auto rollback_association = util::scope_exit{[&]() noexcept { associations.erase(&schema); }};
+
+        TypeRegistry::instance().register_owned(std::move(type));
+        rollback_entry.release();
+        rollback_association.release();
+        SemanticTypeRegistration::current()->add_hierarchical_type(*result);
         return *result;
     };
 
@@ -183,12 +192,6 @@ const ResolvedHierarchicalScalarType &canonical_hierarchical_scalar_type(const S
     auto &associations = hierarchical_schema_associations();
     if (const auto found = associations.find(&schema); found != associations.end()) {
         return *found->second;
-    }
-    const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&schema.identity());
-    const auto cpp_template = template_identity != nullptr &&
-                              std::holds_alternative<std::type_index>(template_identity->primary);
-    if (std::holds_alternative<std::type_index>(schema.identity()) || cpp_template) {
-        throw std::logic_error{"a C++-identified schema requires prior hierarchical scalar registration"};
     }
     if ((!schema.is_finalized() && SemanticTypeRegistration::current() == nullptr) ||
         (schema.is_finalized() && (!schema.is_resolved() || std::ranges::any_of(schema.fields(), [](const auto &field) {

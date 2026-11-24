@@ -12,6 +12,7 @@
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/bundle/value.hpp>
 #include <hg/scalar/details/allocation_context.hpp>
+#include <hg/scalar/buffer.hpp>
 #include <hg/scalar/details/string_storage.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
@@ -774,6 +775,10 @@ ScalarValue<> from_python_bytes(nanobind::handle value, allocator &, const Pytho
     return ScalarValue<>{ScalarValue<hg::bytes>{bytes}};
 }
 
+ScalarValue<> from_python_buffer(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
+    return make_scalar<hg::buffer>(nanobind::cast<hg::buffer>(value), memory);
+}
+
 nanobind::object decode_string(std::string_view text) {
     if (text.size() > static_cast<std::size_t>(PY_SSIZE_T_MAX)) {
         PyErr_SetString(PyExc_OverflowError, "HG string is too large for Python");
@@ -1416,6 +1421,10 @@ bool is_frozen_dataclass(nanobind::handle python_type) {
     return result != 0;
 }
 
+nanobind::object to_python_buffer(Scalar<> value, const PythonScalarConversions &) {
+    return nanobind::cast(unchecked_scalar_cast<hg::buffer>(value).value());
+}
+
 } // namespace
 
 void bind_bytes_exporter(nanobind::module_ &module) {
@@ -1730,6 +1739,7 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
     add_from_python(string_type(), &from_python_string);
     add_from_python(bytes_type(), &from_python_bytes);
     add_from_python(symbol_type(), &from_python_primitive<symbol, &read_python_symbol>);
+    add_from_python(hg::details::scalar_type_for<hg::buffer>(), &from_python_buffer);
 
     const auto add_to_python = [this](const ScalarType &type, ScalarToPython conversion) {
         if (!impl_->to_python.add(type, conversion)) {
@@ -1746,6 +1756,7 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
     add_to_python(timedelta_type(), &to_python_timedelta);
     add_to_python(string_type(), &to_python_string);
     add_to_python(bytes_type(), &to_python_bytes);
+    add_to_python(hg::details::scalar_type_for<hg::buffer>(), &to_python_buffer);
     add_to_python(symbol_type(), &to_python_symbol);
 
     const auto add_python_builtin = [this](nanobind::handle python_type, const ScalarType &scalar_type) {

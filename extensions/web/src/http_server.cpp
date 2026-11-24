@@ -50,21 +50,28 @@ struct ServerSource {
     void finalize() const noexcept { delete std::exchange(*runtime_state, nullptr); }
 };
 
-struct ServerMessagesSource {
+template <typename Payload> struct ServerMessagesSource {
     In<TS<Opaque<ServerRuntime *>>, passive> runtime;
-    Out<TSD<i64, TSD<i64, TS<List<bytes>>>>> messages;
+    Out<TSD<i64, TSD<i64, TS<List<Payload>>>>> messages;
 
     static constexpr bool deduplicate_wiring = false;
     static constexpr auto queue_mode = QueueMode::batch;
 
     void start(Queue messages_queue) const {
-        runtime.value()->attach_websocket_queue(std::move(messages_queue));
+        const auto &clients = static_cast<const hg::details::TimeSeriesDictionaryRuntimeType &>(messages.runtime_type());
+        const auto &connections = static_cast<const hg::details::TimeSeriesDictionaryRuntimeType &>(
+            clients.item_runtime_type());
+        const auto &message_series = static_cast<const TimeSeriesValueRuntimeType &>(connections.item_runtime_type());
+        const auto &payloads = static_cast<const ScalarListRuntimeType &>(message_series.scalar_runtime_type());
+        runtime.value()->attach_websocket_queue(std::move(messages_queue), payloads.item_runtime_type());
     }
 };
 
 struct ServerRoutes {
     In<TSD<i64, TS<string>>, optional> routes;
-    In<TSD<i64, TS<string>>, optional> websocket_routes;
+    In<TSD<i64, TS<string>>, optional> websocket_bytes_routes;
+    In<TSD<i64, TS<string>>, optional> websocket_string_routes;
+    In<TSD<i64, TS<string>>, optional> websocket_buffer_list_routes;
     In<TS<Opaque<ServerRuntime *>>> runtime;
     Out<TS<i64>> port;
 
@@ -96,12 +103,13 @@ struct ServerRoutes {
                 });
         }
 
-        if (websocket_routes.valid()) {
+        const auto update_websocket_routes = [&](auto websocket_routes, const ScalarType &payload_type) {
+            if (!websocket_routes.valid()) return;
             const auto update_route = [&](const Scalar<i64> &client_id) {
                 try {
                     const auto route = websocket_routes[client_id];
                     if (route.valid()) {
-                        server->register_websocket_route(client_id.value(), std::string{route.value()});
+                        server->register_websocket_route(client_id.value(), std::string{route.value()}, payload_type);
                     } else {
                         server->unregister_websocket_route(client_id.value());
                     }
@@ -118,7 +126,11 @@ struct ServerRoutes {
                         details::log_runtime_failure("WebSocket route removal failed", std::current_exception());
                     }
                 });
-        }
+        };
+        update_websocket_routes(websocket_bytes_routes, hg::details::scalar_type_for<bytes>());
+        update_websocket_routes(websocket_string_routes, hg::details::scalar_type_for<string>());
+        update_websocket_routes(websocket_buffer_list_routes,
+                                hg::details::scalar_type_for<List<buffer>>());
 
         if (!port.valid()) {
             server->start();
@@ -154,10 +166,11 @@ const auto response_sink = node([](In<TS<Opaque<ServerRuntime *>>, passive> serv
     responses.for_each_modified(apply_client);
 });
 
-const auto websocket_response_sink = node(
-    [](In<TS<Opaque<ServerRuntime *>>, passive> server,
-       In<TSD<i64, TSD<i64, TSB<WebSocketResponse<bytes>::schema>>>, optional> responses) {
+template <typename Payload> auto make_websocket_response_sink() {
+    return node([](In<TS<Opaque<ServerRuntime *>>, passive> server,
+                   In<TSD<i64, TSD<i64, TSB<WebSocketResponse<Payload>::template schema>>>, optional> responses) {
         auto *runtime = server.value();
+        auto message_memory = allocator{};
         if (responses.valid()) {
             responses.for_each_modified([&](const Scalar<i64> &client_id) {
                 try {
@@ -178,7 +191,7 @@ const auto websocket_response_sink = node(
                             if (response.item_updated(1)) {
                                 const auto message = response->message;
                                 if (message.valid()) {
-                                    update.message.emplace(message.value());
+                                    update.message.emplace(message.value_view(), message_memory);
                                 }
                             }
                             if (response.item_updated(2)) {
@@ -200,17 +213,22 @@ const auto websocket_response_sink = node(
             });
         }
     });
+}
+
+const auto websocket_bytes_response_sink = make_websocket_response_sink<bytes>();
+const auto websocket_string_response_sink = make_websocket_response_sink<string>();
+const auto websocket_buffer_list_response_sink = make_websocket_response_sink<List<buffer>>();
 
 const auto server_routes = node<ServerRoutes>();
 const auto server_source = node<ServerSource>();
-const auto server_messages_source = node<ServerMessagesSource>();
+template <typename Payload> const auto server_messages_source = node<ServerMessagesSource<Payload>>();
 
 bool is_response_dictionary(const TimeSeriesType &type) {
     return TSD<i64, TS<Bundle<HttpResponse>>>::type().accepts(type.target_type());
 }
 
-bool is_websocket_response_dictionary(const TimeSeriesType &type) {
-    return TSD<i64, TSB<WebSocketResponse<bytes>::schema>>::type().accepts(type.target_type());
+template <typename Payload> bool is_websocket_response_dictionary(const TimeSeriesType &type) {
+    return TSD<i64, TSB<WebSocketResponse<Payload>::template schema>>::type().accepts(type.target_type());
 }
 
 WiringPoint project_auth_decision_field(WiringPoint requests, WiringPoint decisions, util::symbol field_name) {
@@ -266,8 +284,8 @@ WiringPoint response_field(WiringPoint result) {
     return field;
 }
 
-WiringPoint websocket_response_field(WiringPoint result) {
-    if (is_websocket_response_dictionary(result.type())) return result;
+template <typename Payload> WiringPoint websocket_response_field(WiringPoint result) {
+    if (is_websocket_response_dictionary<Payload>(result.type())) return result;
 
     const auto &result_type = result.type().target_type();
     const auto *bundle = type_cast<TimeSeriesBundleType>(&result_type);
@@ -277,7 +295,7 @@ WiringPoint websocket_response_field(WiringPoint result) {
             throw WiringError{"a WebSocket handler output dictionary must contain a response field"};
         }
         const auto field = map(operators::getattr, result, util::symbol{"response"});
-        if (!is_websocket_response_dictionary(field.type())) {
+        if (!is_websocket_response_dictionary<Payload>(field.type())) {
             throw WiringError{"a WebSocket handler response field must be a response dictionary"};
         }
         return field;
@@ -287,10 +305,30 @@ WiringPoint websocket_response_field(WiringPoint result) {
         throw WiringError{"a WebSocket handler output must be a response dictionary or contain a response field"};
     }
     const auto field = operators::getattr(result, util::symbol{"response"});
-    if (!is_websocket_response_dictionary(field.type())) {
+    if (!is_websocket_response_dictionary<Payload>(field.type())) {
         throw WiringError{"a WebSocket handler response field must be a response dictionary"};
     }
     return field;
+}
+
+template <typename Payload> WiringPoint websocket_requests(WiringPoint connections, WiringPoint messages) {
+    const auto combine_connection = graph(
+        [](wp<TS<Bundle<HttpServerRequest>>> connect_request, wp<TS<List<Payload>>> messages) {
+            return bundle<WebSocketServerRequest<Payload>::template schema>("connect_request"_n = connect_request,
+                                                                             "messages"_n = messages);
+        });
+    const auto combine_connections = graph(
+        [combine_connection](wp<TSD<i64, TS<Bundle<HttpServerRequest>>>> connection_requests,
+                             wp<TSD<i64, TS<List<Payload>>>> connection_messages) {
+            return map(combine_connection, connection_requests, connection_messages, "__key_set_arg__"_n = 0);
+        });
+    const auto payload_name = hg::details::scalar_type_for<Payload>().format_name();
+    const auto payload_key = util::symbol{payload_name};
+    const auto payload_connections =
+        wp<TSD<util::symbol, TSD<i64, TSD<i64, TS<Bundle<HttpServerRequest>>>>>>{connections};
+    const auto selected_connections =
+        payload_connections[operators::const_(payload_key)];
+    return map(combine_connections, selected_connections, messages, "__key_set_arg__"_n = 0);
 }
 
 void validate_route(std::string_view path) {
@@ -301,39 +339,15 @@ void validate_route(std::string_view path) {
 
 } // namespace
 
-const service<
-    auto(TS<string, TimeSeriesGuarantee::final>, TSD<i64, TSB<BinaryWebSocketResponse>>) ->
-        TSD<i64, TSB<BinaryWebSocketServerRequest>>>
+const service<auto(TS<string, TimeSeriesGuarantee::final>,
+                   TSD<i64, TS<Bundle<HttpResponse>>>) -> TSD<i64, TS<Bundle<HttpServerRequest>>>>
+    http_handler_service{"http_handler", {"route", "responses"}};
+const reference_service<auto() -> TS<i64>> http_server_port_service{"http_server_port"};
+const service<WEBSOCKET_PAYLOAD,
+              auto(TS<string, TimeSeriesGuarantee::final>,
+                   TSD<i64, TSB<WebSocketResponse<WEBSOCKET_PAYLOAD>::template schema>>) ->
+                  TSD<i64, TSB<WebSocketServerRequest<WEBSOCKET_PAYLOAD>::template schema>>>
     websocket_handler_service{"websocket_handler", {"route", "responses"}};
-
-WiringPoint details::wire_http_server(ServerOptions options, WiringPoint routes, WiringPoint responses,
-                                      WiringPoint websocket_routes, WiringPoint websocket_responses) {
-    const auto source = server_source(std::move(options));
-    const auto message_output = server_messages_source(source->runtime);
-    const auto port = server_routes(routes, websocket_routes, source->runtime);
-    response_sink(source->runtime, responses);
-    websocket_response_sink(source->runtime, websocket_responses);
-    const auto combine_connection = graph(
-        [](wp<TS<Bundle<HttpServerRequest>>> connect_request, wp<TS<List<bytes>>> messages) {
-            return bundle<WebSocketServerRequest<bytes>::schema>("connect_request"_n = connect_request,
-                                                                  "messages"_n = messages);
-        });
-    const auto combine_connections = graph(
-        [combine_connection](wp<TSD<i64, TS<Bundle<HttpServerRequest>>>> connections,
-                             wp<TSD<i64, TS<List<bytes>>>> connection_messages) {
-            return map(combine_connection, connections, connection_messages, "__key_set_arg__"_n = 0);
-        });
-    const auto websocket_requests =
-        map(combine_connections, source->websocket_requests, message_output, "__key_set_arg__"_n = 0);
-    return bundle("requests"_n = source->requests, "websocket_requests"_n = websocket_requests, "port"_n = port);
-}
-
-WiringPoint details::wire_http_server(ServerOptions options, WiringPoint routes, WiringPoint responses) {
-    const auto websocket_routes = operators::nothing[type<TSD<i64, TS<string>>>]();
-    const auto websocket_responses =
-        operators::nothing[type<TSD<i64, TSD<i64, TSB<WebSocketResponse<bytes>::schema>>>>]();
-    return wire_http_server(std::move(options), routes, responses, websocket_routes, websocket_responses);
-}
 
 WiringPoint details::http_authenticate_requests(WiringPoint requests, WiringPoint decisions) {
     const auto request_dictionary = wp<TSD<i64, TS<Bundle<HttpServerRequest>>>>{requests};
@@ -372,19 +386,46 @@ void register_http_server(ServiceCatalogue &catalogue, ServerOptions options) {
             const auto service_requests = http_handler_service.implementation_requests();
             const auto routes = operators::getattr(service_requests, util::symbol{"route"});
             const auto responses = operators::getattr(service_requests, util::symbol{"responses"});
-            const auto websocket_requests = websocket_handler_service.implementation_requests();
-            const auto websocket_routes = operators::getattr(websocket_requests, util::symbol{"route"});
-            const auto websocket_responses = operators::getattr(websocket_requests, util::symbol{"responses"});
-            const auto outputs = details::wire_http_server(options, routes, responses, websocket_routes,
-                                                           websocket_responses);
-            http_handler_service.implementation_replies(operators::getattr(outputs, util::symbol{"requests"}));
-            websocket_handler_service.implementation_replies(
-                operators::getattr(outputs, util::symbol{"websocket_requests"}));
-            http_server_port_service.implementation_replies(operators::getattr(outputs, util::symbol{"port"}));
+            const auto websocket_bytes =
+                websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<bytes>];
+            const auto websocket_strings =
+                websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<string>];
+            const auto websocket_buffer_lists =
+                websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<List<buffer>>];
+            const auto byte_requests = websocket_bytes.implementation_requests();
+            const auto byte_routes = operators::getattr(byte_requests, util::symbol{"route"});
+            const auto byte_responses = operators::getattr(byte_requests, util::symbol{"responses"});
+            const auto string_requests = websocket_strings.implementation_requests();
+            const auto string_routes = operators::getattr(string_requests, util::symbol{"route"});
+            const auto string_responses = operators::getattr(string_requests, util::symbol{"responses"});
+            const auto buffer_list_requests = websocket_buffer_lists.implementation_requests();
+            const auto buffer_list_routes = operators::getattr(buffer_list_requests, util::symbol{"route"});
+            const auto buffer_list_responses = operators::getattr(buffer_list_requests, util::symbol{"responses"});
+
+            const auto source = server_source(options);
+            const auto byte_messages = server_messages_source<bytes>(source->runtime);
+            const auto string_messages = server_messages_source<string>(source->runtime);
+            const auto buffer_list_messages = server_messages_source<List<buffer>>(source->runtime);
+            const auto port = server_routes(routes, byte_routes, string_routes, buffer_list_routes, source->runtime);
+            response_sink(source->runtime, responses);
+            websocket_bytes_response_sink(source->runtime, byte_responses);
+            websocket_string_response_sink(source->runtime, string_responses);
+            websocket_buffer_list_response_sink(source->runtime, buffer_list_responses);
+
+            http_handler_service.implementation_replies(source->requests);
+            websocket_bytes.implementation_replies(
+                websocket_requests<bytes>(source->websocket_requests, byte_messages));
+            websocket_strings.implementation_replies(
+                websocket_requests<string>(source->websocket_requests, string_messages));
+            websocket_buffer_lists.implementation_replies(
+                websocket_requests<List<buffer>>(source->websocket_requests, buffer_list_messages));
+            http_server_port_service.implementation_replies(port);
         });
     auto registration = catalogue.register_multiservice(implementation);
     registration.register_impl(http_handler_service);
-    registration.register_impl(websocket_handler_service);
+    registration.register_impl(websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<bytes>]);
+    registration.register_impl(websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<string>]);
+    registration.register_impl(websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<List<buffer>>]);
     registration.register_impl(http_server_port_service);
 }
 
@@ -509,8 +550,9 @@ wp<> details::wire_http_handler(std::string_view path, const WiringTemplate &han
     return wp<>{output};
 }
 
-void details::validate_websocket_handler(std::string_view path, const WiringTemplate &handler, const Service *policy) {
-    validate_route(path);
+namespace {
+
+const ScalarType &websocket_payload_type(const WiringTemplate &handler) {
     const auto &signature = handler.signature();
     if (signature.parameter_count() == 0 || signature.output() == nullptr) {
         throw std::invalid_argument{"a WebSocket handler must take a request input and return a time series"};
@@ -519,9 +561,50 @@ void details::validate_websocket_handler(std::string_view path, const WiringTemp
     if (input == nullptr) {
         throw std::invalid_argument{"a WebSocket handler request input must be a time series"};
     }
-    const auto &target = input->target_type();
-    if (type_cast<TimeSeriesDictionaryType>(&target) == nullptr &&
-        !input->accepts(TSB<WebSocketServerRequest<bytes>::schema>::type())) {
+    const Type *request_type = &input->target_type();
+    if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(request_type)) {
+        request_type = &dictionary->value_type();
+    }
+    const auto *request = type_cast<TimeSeriesType>(request_type);
+    const auto *request_bundle = request == nullptr
+                                     ? nullptr
+                                     : type_cast<TimeSeriesBundleType>(&request->target_type());
+    const auto messages_index = request_bundle == nullptr
+                                    ? std::optional<std::size_t>{}
+                                    : request_bundle->find_item_index(util::symbol{"messages"});
+    if (!messages_index) {
+        throw std::invalid_argument{"a WebSocket handler input must contain request messages"};
+    }
+    const auto *messages = type_cast<TimeSeriesType>(&request_bundle->item_type(*messages_index));
+    const auto *message_values = messages == nullptr
+                                     ? nullptr
+                                     : type_cast<TimeSeriesValueType>(&messages->target_type());
+    const auto *payload_list = message_values == nullptr
+                                   ? nullptr
+                                   : type_cast<ListScalarType>(&message_values->value_type());
+    if (payload_list == nullptr) {
+        throw std::invalid_argument{"WebSocket handler messages must be a list of payload values"};
+    }
+    const auto &payload_type = payload_list->item_type();
+    const auto supported = &payload_type == &hg::details::scalar_type_for<string>() ||
+                           &payload_type == &hg::details::scalar_type_for<bytes>() ||
+                           (type_cast<ListScalarType>(&payload_type) != nullptr &&
+                            &type_cast<ListScalarType>(&payload_type)->item_type() ==
+                                &hg::details::scalar_type_for<buffer>());
+    if (!supported) {
+        throw std::invalid_argument{"WebSocket payload must be string, bytes, or List<buffer>"};
+    }
+    return payload_type;
+}
+
+template <typename Payload>
+void validate_websocket_handler_payload(const WiringTemplate &handler, const Service *policy) {
+    const auto &signature = handler.signature();
+    const auto *input = type_cast<TimeSeriesType>(signature.parameter(0).type);
+    const auto &request_bundle_type = TSB<WebSocketServerRequest<Payload>::template schema>::type();
+    const auto &request_dictionary_type = TSD<i64, TSB<WebSocketServerRequest<Payload>::template schema>>::type();
+    if (input == nullptr ||
+        (!input->accepts(request_bundle_type) && !input->accepts(request_dictionary_type))) {
         throw std::invalid_argument{"a WebSocket handler input must be one request or a request dictionary"};
     }
     if (policy == nullptr) return;
@@ -540,11 +623,13 @@ void details::validate_websocket_handler(std::string_view path, const WiringTemp
     }
 }
 
-wp<> details::wire_websocket_handler(std::string_view path, const WiringTemplate &handler, const Service *policy,
-                                     std::span<const WiringArgument> arguments) {
+template <typename Payload>
+wp<> wire_websocket_handler_payload(std::string_view path, const WiringTemplate &handler, const Service *policy,
+                                    std::span<const WiringArgument> arguments) {
     auto &wiring = WiringContext::current().wiring();
     const auto client_id = service_client_id();
-    const auto requests = websocket_handler_service.client_replies(client_id);
+    const auto service = websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<Payload>];
+    const auto requests = service.client_replies(client_id);
     const auto &handler_input = handler.signature().parameter(0);
     const auto *handler_input_type = type_cast<TimeSeriesType>(handler_input.type);
     const auto *handler_input_dictionary =
@@ -601,7 +686,7 @@ wp<> details::wire_websocket_handler(std::string_view path, const WiringTemplate
         const auto result = wiring.invoke(handler, handler_arguments);
         if (!result) throw WiringError{"a WebSocket handler must return a response time series"};
         output = *result;
-        handler_responses = websocket_response_field(output);
+        handler_responses = websocket_response_field<Payload>(output);
     } else {
         const auto &request_dictionary = type_cast<TimeSeriesDictionaryType>(handler_requests.type().target_type());
         if (!handler_input_type->accepts(request_dictionary.value_type())) {
@@ -624,15 +709,15 @@ wp<> details::wire_websocket_handler(std::string_view path, const WiringTemplate
         }
         for (const auto &argument : arguments) map_arguments.emplace_back(argument, true);
         output = map(handler, std::span<const MapArgument>{map_arguments});
-        handler_responses = websocket_response_field(output);
+        handler_responses = websocket_response_field<Payload>(output);
     }
 
     if (decisions) {
         using DECISION = TimeSeriesVariable<"WEBSOCKET_AUTH_DECISION">;
         const auto combine_response = graph<DECISION>(
             {"request"_n, "handler_response"_n, "decision"_n},
-            [](wp<TSB<WebSocketServerRequest<bytes>::schema>>,
-               wp<TSB<WebSocketResponse<bytes>::schema>> handler_response, wp<DECISION> decision) {
+            [](wp<TSB<WebSocketServerRequest<Payload>::template schema>>,
+               wp<TSB<WebSocketResponse<Payload>::template schema>> handler_response, wp<DECISION> decision) {
                 const auto handler_connect_response = handler_response->connect_response;
                 const auto rejection = operators::getattr(decision, util::symbol{"rejection"});
                 const auto connect_response = operators::if_then_else(operators::valid(rejection), rejection,
@@ -646,16 +731,43 @@ wp<> details::wire_websocket_handler(std::string_view path, const WiringTemplate
                                            "reason"_n = std::string{"Policy violation"}));
                 const auto revoked = operators::valid(rejection) || !operators::valid(identity);
                 const auto close = operators::if_then_else(revoked, policy_close, handler_close);
-                return bundle<WebSocketResponse<bytes>::schema>("connect_response"_n = connect_response,
-                                                                 "message"_n = message, "close"_n = close);
+                return bundle<WebSocketResponse<Payload>::template schema>("connect_response"_n = connect_response,
+                                                                            "message"_n = message,
+                                                                            "close"_n = close);
             });
         handler_responses = map(combine_response, requests, handler_responses, *decisions,
                                 "__key_set_arg__"_n = 0);
     }
 
     const auto route = operators::const_(ScalarValue<string>{std::string{path}});
-    websocket_handler_service.client_requests(client_id, route, handler_responses);
+    service.client_requests(client_id, route, handler_responses);
     return wp<>{output};
+}
+
+} // namespace
+
+void details::validate_websocket_handler(std::string_view path, const WiringTemplate &handler, const Service *policy) {
+    validate_route(path);
+    const auto &payload_type = websocket_payload_type(handler);
+    if (&payload_type == &hg::details::scalar_type_for<string>()) {
+        validate_websocket_handler_payload<string>(handler, policy);
+    } else if (&payload_type == &hg::details::scalar_type_for<bytes>()) {
+        validate_websocket_handler_payload<bytes>(handler, policy);
+    } else {
+        validate_websocket_handler_payload<List<buffer>>(handler, policy);
+    }
+}
+
+wp<> details::wire_websocket_handler(std::string_view path, const WiringTemplate &handler, const Service *policy,
+                                     std::span<const WiringArgument> arguments) {
+    const auto &payload_type = websocket_payload_type(handler);
+    if (&payload_type == &hg::details::scalar_type_for<string>()) {
+        return wire_websocket_handler_payload<string>(path, handler, policy, arguments);
+    }
+    if (&payload_type == &hg::details::scalar_type_for<bytes>()) {
+        return wire_websocket_handler_payload<bytes>(path, handler, policy, arguments);
+    }
+    return wire_websocket_handler_payload<List<buffer>>(path, handler, policy, arguments);
 }
 
 } // namespace hg::web

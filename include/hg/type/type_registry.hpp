@@ -110,6 +110,7 @@ class HG_EXPORT TypeRegistry {
     void register_scalar_schema(const ResolvedHierarchicalScalarType &type);
     // Bind a name for an already registered scalar schema before Schema publishes the name.
     void bind_scalar_schema_name(const Schema &schema, util::symbol qualified_name);
+    void invalidate_qualified_name_caches() noexcept;
 
   private:
     template <typename Descriptor, typename Key, typename Hash>
