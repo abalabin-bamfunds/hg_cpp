@@ -100,10 +100,12 @@ initial delay and a 30 s maximum delay. The client retries failed handshakes and
 established disconnections while the graph runs. Each retry uses full jitter over
 the exponential delay capped at `max_delay`; a successful 101 response resets the
 delay. Requests wait for the first successful handshake. A disconnect clears
-queued session requests and protocol symbols. The next connection sends each
-active client's current initial payload before its request data. Register the
-existing WebSocket client transport in the same graph. The protocol endpoint is a
-scalar service parameter; named endpoint filters select its URL registration.
+queued session requests. The receiver retains clients and symbols while final
+frames drain, then resets them at the next successful handshake before processing
+new frames. The sender starts that connection with each active client's current
+initial payload before its request data. Register the existing WebSocket client
+transport in the same graph. The protocol endpoint is a scalar service parameter;
+named endpoint filters select its URL registration.
 
 On the server, `protocol_handler(process_requests)` wraps a processing graph for
 use with `websocket_handler(route, ...)`. The processing graph accepts

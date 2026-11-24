@@ -24,6 +24,8 @@ sdist.include = [
   "CMakeLists.txt",
   "bindings/python/CMakeLists.txt",
   "bindings/python/python/**/*.py",
+  "bindings/python/benchmarks/hgraph_suite/hg_scenarios.py",
+  "bindings/python/benchmarks/hgraph_suite/runner.py",
   "bindings/python/src/**",
   "bindings/python/tests/extension_module.cpp",
   "cmake/**",
@@ -36,4 +38,6 @@ sdist.include = [
   "pyproject.toml",
   "src/**",
   "tools/audit_distribution.py",
+  "tools/pgo.py",
+  "tools/pgo_train.py",
 ]

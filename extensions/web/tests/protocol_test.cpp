@@ -11,9 +11,11 @@
 #include <hg/run_graph.hpp>
 #include <hg/service.hpp>
 #include <hg/service_catalogue.hpp>
+#include <hg/service_feedback.hpp>
 #include <hg/web/client_auth.hpp>
 #include <hg/web/http_server.hpp>
 #include <hg/web/protocol.hpp>
+#include <hg/web/websocket_client.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -63,6 +65,36 @@ const auto process_requests = graph([](wp<TSD<i64, TSD<i64, TSB<ReceivedMessage>
     return map(process_protocol_clients, requests)
         .as<TSD<i64, TSD<i64, TSB<SerialisedMessage>>>>();
 });
+
+struct echo_protocol_websocket_client {
+    In<TSB<web::WebSocketClientRequest<List<buffer>>::schema>> request;
+    Out<TSB<web::WebSocketClientReply<List<buffer>>::schema>> reply;
+
+    void evaluate() const {
+        if (request->connect_request.valid() && request->connect_request.modified()) {
+            const auto headers = ScalarValue<List<Tuple<string, string>>>{
+                std::vector<std::pair<std::string, std::string>>{}};
+            const auto body = ScalarValue<bytes>{std::span<const std::byte>{}};
+            auto memory = allocator{};
+            const auto response = bundle<web::HttpResponse>(
+                memory, "status"_n = i64{101}, "headers"_n = headers.view(), "body"_n = body.view());
+            reply->connect_response.set_value(response.view());
+        }
+
+        if (!request->message.valid() || !request->message.modified()) return;
+
+        const auto message = request->message.value_view();
+        reply->messages.set_value(ScalarValue<List<List<buffer>>>{std::array{message}});
+        if (std::holds_alternative<protocol::ClientData>(protocol::decode(message))) {
+            auto memory = allocator{};
+            const auto close = bundle<web::WebSocketClose>(
+                memory, "code"_n = i64{1000}, "reason"_n = std::string{"scripted close"});
+            reply->close.set_value(close.view());
+        }
+    }
+};
+
+const auto echo_protocol_websocket_client_node = node<echo_protocol_websocket_client>();
 
 struct no_protocol_server_setup {
     void operator()(ServiceCatalogue &) const noexcept {}
@@ -502,6 +534,46 @@ TEST_CASE("remote service waits for a new collection tick after reconnect and se
     CHECK((replies == std::vector<i64>{81} || replies == std::vector<i64>{70, 81}));
     CHECK(connections.load() >= 2);
     CHECK(handshakes >= 2);
+}
+
+TEST_CASE("protocol client decodes final data arriving with disconnect",
+          "[protocol][feature:websocket][feature:service][scalar:symbol][transition:disconnect]") {
+    auto catalogue = ServiceCatalogue{};
+    const auto binary_websocket_client =
+        web::websocket_client[type<web::WEBSOCKET_PAYLOAD> = type<List<buffer>>];
+    const auto implementation = graph(
+        "name"_n = "echo_protocol_websocket_client",
+        [](wp<TSD<service_client_id_t, TSB<web::WebSocketClientRequest<List<buffer>>::schema>>, "request"_n>
+               requests) {
+            return map(echo_protocol_websocket_client_node, requests)
+                .as<TSD<service_client_id_t, TSB<web::WebSocketClientReply<List<buffer>>::schema>>>();
+        });
+    catalogue.register_impl(binary_websocket_client,
+                            feedback_service_implementation(binary_websocket_client, implementation));
+
+    const auto endpoint = symbol{"scripted-protocol-client"};
+    web::register_websocket_protocol_client(catalogue, endpoint, "ws://example.test/protocol",
+                                             {.initial_delay = std::chrono::milliseconds{100},
+                                              .max_delay = std::chrono::milliseconds{100}});
+
+    const auto expected = symbol{"protocol.websocket.final_reply"};
+    auto received = std::optional<symbol>{};
+    auto stop = std::stop_source{};
+    run_graph(
+        [&] {
+            const auto request = serialise(const_(expected));
+            const auto reply = protocol::protocol_client(request, endpoint);
+            node([&](symbol value) {
+                received = value;
+                stop.request_stop();
+            })(deserialise[type<TS<symbol>>](reply));
+        },
+        GraphRunOptions{.services = &catalogue,
+                        .run_time = std::chrono::seconds{2},
+                        .stop_token = stop.get_token()});
+
+    REQUIRE(received.has_value());
+    CHECK(*received == expected);
 }
 
 TEST_CASE("protocol client retries a rejected handshake and resets symbols after disconnect",

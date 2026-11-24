@@ -69,13 +69,13 @@ void register_websocket_protocol_client(ServiceCatalogue &catalogue, symbol endp
             const auto disconnect = sample(websocket_reply->close, const_(true)).as<TS<bool>>();
             const auto failures = merge(if_true(status != i64{101}), disconnect).as<TS<bool>>();
             const auto connection_reset = merge(failures, if_true(connected)).as<TS<bool>>();
+            const auto receive_reset = if_true(connected).as<TS<bool>>();
             const auto retry = retry_with_backoff(
                 failures, if_true(connected), reconnect_options.initial_delay, reconnect_options.max_delay);
             const auto ready = connected && !valid(websocket_reply->close);
 
             const auto receiver = protocol::protocol_receiver(
-                emit(websocket_reply->messages, "reset"_n = connection_reset).as<TS<List<buffer>>>(),
-                connection_reset);
+                emit(websocket_reply->messages, "reset"_n = receive_reset).as<TS<List<buffer>>>(), receive_reset);
             log_(receiver->error);
 
             const auto initial_outgoing = getattr(if_(ready, initial), symbol{"true_value"})

@@ -44,17 +44,10 @@ jobs:
     env:
       CC: gcc-14
       CXX: g++-14
-      SCCACHE_GHA_ENABLED: "true"
-      CMAKE_C_COMPILER_LAUNCHER: sccache
-      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Enable shared compiler cache
-        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
-        with:
-          version: v0.15.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -64,21 +57,23 @@ jobs:
           sudo apt-get install --yes libicu-dev libcurl4-openssl-dev libssl-dev
           python -m pip install --upgrade --only-binary=:all: \
             "build==1.5.0" "scikit-build-core==1.0.3" "nanobind==3.1.0" \
-            "cmake>=3.31" "ninja==1.13.0" "packaging==26.3" "abi3audit==0.0.26"
+            "cmake>=3.31" "ninja==1.13.0" "packaging==26.3" "abi3audit==0.0.26" "certifi"
       - name: Build source distribution
         run: python -m build --sdist --no-isolation
       - name: Audit source distribution
         run: python tools/audit_distribution.py dist
-      # Fixed source and build paths let the compiler cache match results from earlier runs.
-      - name: Build a wheel from the source distribution
+      - name: Build an optimized wheel from the source distribution
         env:
           CMAKE_GENERATOR: Ninja
           CMAKE_BUILD_PARALLEL_LEVEL: "4"
         run: |
           mkdir -p build/sdist-source
           tar -xzf dist/*.tar.gz -C build/sdist-source --strip-components=1
-          python -m pip wheel --no-deps --no-build-isolation --wheel-dir sdist-wheel \
-            --config-settings=build-dir="$PWD/build/sdist-wheel" build/sdist-source
+          python tools/pgo.py wheel \
+            --source-dir build/sdist-source \
+            --build-dir build/sdist-wheel \
+            --wheel-dir sdist-wheel \
+            --jobs 4
       - name: Audit the wheel built from the source distribution
         run: |
           python tools/audit_distribution.py sdist-wheel
@@ -106,19 +101,12 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       GCC_VERSION: "14"
-      SCCACHE_GHA_ENABLED: "true"
-      CMAKE_C_COMPILER_LAUNCHER: sccache
-      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     container:
       image: quay.io/pypa/manylinux_2_28_x86_64:latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Enable shared compiler cache
-        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696 # v0.0.10
-        with:
-          version: v0.15.0
       - name: Install native build dependencies
         run: dnf install --assumeyes libicu-devel krb5-devel openssl3-devel
       - name: Build pinned libcurl with GSSAPI
@@ -151,23 +139,27 @@ jobs:
           /opt/python/cp312-cp312/bin/python -m pip install --upgrade --only-binary=:all:
           "build==1.5.0" "scikit-build-core==1.0.3" "nanobind==3.1.0"
           "cmake>=3.31" "ninja==1.13.0" "abi3audit==0.0.26"
-          "auditwheel==6.7.0" "packaging==26.3"
+          "auditwheel==6.7.0" "packaging==26.3" "certifi"
       - name: Verify build Python
         run: /opt/python/cp312-cp312/bin/python --version
-      - name: Build stable ABI wheel
+      - name: Build optimized stable ABI wheel
         env:
           CMAKE_GENERATOR: Ninja
           CMAKE_BUILD_TYPE: Release
           CMAKE_BUILD_PARALLEL_LEVEL: "4"
         run: |
-          /opt/python/cp312-cp312/bin/python -m build --wheel --no-isolation --outdir raw-wheel \
-            --config-setting build-dir=build/wheel \
+          /opt/python/cp312-cp312/bin/python tools/pgo.py wheel \
+            --source-dir . \
+            --build-dir build/wheel \
+            --wheel-dir raw-wheel \
+            --jobs 4 \
+            --training-library-dir /opt/curl/lib \
             --config-setting cmake.define.OPENSSL_INCLUDE_DIR=/usr/include/openssl3 \
             --config-setting cmake.define.OPENSSL_SSL_LIBRARY=/usr/lib64/openssl3/libssl.so \
             --config-setting cmake.define.OPENSSL_CRYPTO_LIBRARY=/usr/lib64/openssl3/libcrypto.so
       - name: Repair for manylinux 2.28
         env:
-          # Only auditwheel loads the pinned libcurl. Its CA path does not exist in this image, so git must not load it.
+          # Auditwheel and the PGO trainer load pinned libcurl. Its CA path does not exist in this image, so git must not load it.
           LD_LIBRARY_PATH: /opt/curl/lib
         run: |
           auditwheel repair \

@@ -29,9 +29,12 @@ WHEEL_FILES = {
 SDIST_FILES = {
     "CMakeLists.txt",
     "bindings/python/CMakeLists.txt",
+    "bindings/python/benchmarks/hgraph_suite/hg_scenarios.py",
+    "bindings/python/benchmarks/hgraph_suite/runner.py",
     "bindings/python/python/hgraph/__init__.py",
     "bindings/python/src/module.cpp",
     "bindings/python/tests/extension_module.cpp",
+    "cmake/BuildOptimizations.cmake",
     "cmake/hgConfig.cmake.in",
     "extensions/web/CMakeLists.txt",
     "extensions/web/include/hg/web/http_client.hpp",
@@ -41,6 +44,8 @@ SDIST_FILES = {
     "packaging/consumer/CMakeLists.txt",
     "pyproject.toml",
     "src/version.cpp",
+    "tools/pgo.py",
+    "tools/pgo_train.py",
 }
 
 

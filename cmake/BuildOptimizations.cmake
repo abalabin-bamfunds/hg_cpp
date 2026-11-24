@@ -62,10 +62,26 @@ if(NOT hg_pgo_mode STREQUAL "OFF")
         message(FATAL_ERROR "HG_PGO_MODE=${hg_pgo_mode} is supported only with GCC")
     endif()
 
+    include(CheckCXXCompilerFlag)
     get_filename_component(hg_pgo_profile_dir "${HG_PGO_PROFILE_DIR}" ABSOLUTE BASE_DIR "${PROJECT_BINARY_DIR}")
+    check_cxx_compiler_flag(
+        "-fprofile-prefix-path=${PROJECT_BINARY_DIR}"
+        HG_HAS_GCC_PROFILE_PREFIX_PATH
+    )
+    if(NOT HG_HAS_GCC_PROFILE_PREFIX_PATH)
+        message(FATAL_ERROR "HG_PGO_MODE=${hg_pgo_mode} requires GCC support for -fprofile-prefix-path")
+    endif()
+
+    set(hg_pgo_profiled_target
+        "$<IN_LIST:$<TARGET_PROPERTY:TYPE>,EXECUTABLE;SHARED_LIBRARY;MODULE_LIBRARY>"
+    )
     if(hg_pgo_mode STREQUAL "GENERATE")
-        add_compile_options("-fprofile-generate=${hg_pgo_profile_dir}" -fprofile-update=atomic)
-        add_link_options("-fprofile-generate=${hg_pgo_profile_dir}")
+        add_compile_options(
+            "$<${hg_pgo_profiled_target}:-fprofile-prefix-path=${PROJECT_BINARY_DIR}>"
+            "$<${hg_pgo_profiled_target}:-fprofile-generate=${hg_pgo_profile_dir}>"
+            "$<${hg_pgo_profiled_target}:-fprofile-update=atomic>"
+        )
+        add_link_options("$<${hg_pgo_profiled_target}:-fprofile-generate=${hg_pgo_profile_dir}>")
     else()
         file(GLOB_RECURSE hg_pgo_profiles LIST_DIRECTORIES false "${hg_pgo_profile_dir}/*.gcda")
         if(NOT hg_pgo_profiles)
@@ -75,7 +91,6 @@ if(NOT hg_pgo_mode STREQUAL "OFF")
             )
         endif()
 
-        include(CheckCXXCompilerFlag)
         foreach(hg_flag IN ITEMS -Werror=missing-profile -Werror=coverage-mismatch)
             string(MAKE_C_IDENTIFIER "${hg_flag}" hg_flag_id)
             check_cxx_compiler_flag("${hg_flag}" "HG_HAS_${hg_flag_id}")
@@ -85,11 +100,15 @@ if(NOT hg_pgo_mode STREQUAL "OFF")
         endforeach()
 
         add_compile_options(
-            "-fprofile-use=${hg_pgo_profile_dir}"
-            -fprofile-correction
-            -Werror=missing-profile
-            -Werror=coverage-mismatch
+            "$<${hg_pgo_profiled_target}:-fprofile-prefix-path=${PROJECT_BINARY_DIR}>"
+            "$<${hg_pgo_profiled_target}:-fprofile-use=${hg_pgo_profile_dir}>"
+            "$<${hg_pgo_profiled_target}:-fprofile-correction>"
+            "$<${hg_pgo_profiled_target}:-Werror=missing-profile>"
+            "$<${hg_pgo_profiled_target}:-Werror=coverage-mismatch>"
         )
-        add_link_options("-fprofile-use=${hg_pgo_profile_dir}" -fprofile-correction)
+        add_link_options(
+            "$<${hg_pgo_profiled_target}:-fprofile-use=${hg_pgo_profile_dir}>"
+            "$<${hg_pgo_profiled_target}:-fprofile-correction>"
+        )
     endif()
 endif()
