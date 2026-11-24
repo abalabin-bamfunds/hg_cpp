@@ -71,8 +71,6 @@ struct PeakAboveZero {
     State<Readings> state;
     Out<TS<i64>> output;
 
-    static constexpr bool deduplicate_wiring = false;
-
     void evaluate() const {
         state->peak = std::max(state->peak, *reading);
         output.set(state->peak);
@@ -123,10 +121,10 @@ parameter; graph code does not supply it.
 
 ## Independent instances
 
-If repeated uses of a stateful calculation need separate histories, give them
-independent node instances. Python stateful nodes do this for each call; C++ normally
-reuses equal node calls, so `deduplicate_wiring = false` requests independent runtime
-nodes. This setting concerns node identity rather than equal value updates.
+Equal node calls share one runtime node and its history. If repeated uses of a
+stateful calculation need separate histories, [disable wiring reuse](../../reference/nodes.md#wiring-reuse)
+in Python or set `deduplicate_wiring = false` in C++. This setting concerns node
+identity rather than equal value updates.
 
 Each mapped key owns its graph instance. Removing and re-adding a key creates new
 state. A switch starts fresh state when it changes case. The

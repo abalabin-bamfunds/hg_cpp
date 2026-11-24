@@ -626,12 +626,13 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
                                            bool schedule_on_start, bool pass_time_series_values,
                                            CallbackDefinition evaluation, CallbackDefinition start,
                                            CallbackDefinition stop, CallbackDefinition invalidation,
-                                           nanobind::handle state_factory, bool generator, QueueMode queue_mode)
+                                           nanobind::handle state_factory, bool deduplicate_wiring,
+                                           bool generator, QueueMode queue_mode)
     : signature_{std::move(signature)}, weak_function_{weak_callback(evaluation)},
       weak_start_function_{weak_callback(start)}, weak_stop_function_{weak_callback(stop)},
       weak_invalidation_function_{weak_callback(invalidation)}, identity_{std::make_shared<const char>()},
       schedule_on_start_{schedule_on_start}, pass_time_series_values_{pass_time_series_values},
-      generator_{generator}, queue_mode_{queue_mode} {
+      deduplicate_wiring_{deduplicate_wiring}, generator_{generator}, queue_mode_{queue_mode} {
     if (signature_ == nullptr) {
         throw std::invalid_argument{"a Python node requires a signature"};
     }
@@ -670,7 +671,7 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
                                            CallbackArguments start_arguments, Object stop_function,
                                            CallbackArguments stop_arguments, Object invalidation_function,
                                            CallbackArguments invalidation_arguments, Object state_factory,
-                                           bool generator, QueueMode queue_mode) noexcept
+                                           bool deduplicate_wiring, bool generator, QueueMode queue_mode) noexcept
     : signature_{std::move(signature)}, retained_function_{std::move(function)},
       evaluation_arguments_{std::move(evaluation_arguments)},
       retained_start_function_{std::move(start_function)}, start_arguments_{std::move(start_arguments)},
@@ -678,7 +679,8 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
       retained_invalidation_function_{std::move(invalidation_function)},
       invalidation_arguments_{std::move(invalidation_arguments)}, state_factory_{std::move(state_factory)},
       identity_{std::move(identity)}, schedule_on_start_{schedule_on_start},
-      pass_time_series_values_{pass_time_series_values}, generator_{generator}, queue_mode_{queue_mode} {}
+      pass_time_series_values_{pass_time_series_values}, deduplicate_wiring_{deduplicate_wiring},
+      generator_{generator}, queue_mode_{queue_mode} {}
 
 PythonNodeDefinition PythonNodeDefinition::retain_function() const {
     return PythonNodeDefinition{signature_, identity_, schedule_on_start_, retain_callback(weak_function_),
@@ -686,21 +688,10 @@ PythonNodeDefinition PythonNodeDefinition::retain_function() const {
                                 retain_callback(weak_start_function_), start_arguments_,
                                 retain_callback(weak_stop_function_), stop_arguments_,
                                 retain_callback(weak_invalidation_function_), invalidation_arguments_,
-                                state_factory_, generator_, queue_mode_};
+                                state_factory_, deduplicate_wiring_, generator_, queue_mode_};
 }
 
-bool PythonNodeDefinition::deduplicate_wiring() const noexcept {
-    if (generator_) {
-        return false;
-    }
-    const auto uses_state = [](const CallbackArguments &arguments) {
-        return std::ranges::any_of(arguments, [](const auto &argument) {
-            return argument.parameter == CallbackParameter::state;
-        });
-    };
-    return !uses_state(evaluation_arguments_) && !uses_state(start_arguments_) && !uses_state(stop_arguments_) &&
-           !uses_state(invalidation_arguments_);
-}
+bool PythonNodeDefinition::deduplicate_wiring() const noexcept { return deduplicate_wiring_; }
 
 bool PythonNodeDefinition::uses_timed_scheduling() const noexcept {
     const auto uses_scheduler = [](const CallbackArguments &arguments) {

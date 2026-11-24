@@ -225,14 +225,14 @@ def test_state_is_reused_per_node_and_isolated_between_nodes_and_runs():
     assert hg.run_graph(graph, [3, 4], [30, 40]) == [2, 4]
 
 
-def test_state_node_instances_with_identical_wiring_are_not_deduplicated():
+def test_node_can_disable_wiring_deduplication_for_state_instances():
     instance_ids = iter((1, 2))
 
     class StateValue:
         def __init__(self):
             self.instance_id = next(instance_ids)
 
-    @hg.node
+    @hg.node(deduplicate=False)
     def identify(value: int, state: hg.State[StateValue] = None) -> int:
         return state.instance_id
 
@@ -241,6 +241,59 @@ def test_state_node_instances_with_identical_wiring_are_not_deduplicated():
         return identify(1) + identify(1)
 
     assert hg.run_graph(graph) == [3]
+
+
+def test_equal_state_source_calls_share_state_across_scheduled_evaluations():
+    evaluations = []
+
+    @hg.source_node
+    def source(
+        state: hg.State[list] = None,
+        clock: hg.EvaluationClock = None,
+        scheduler: hg.Scheduler = None,
+    ) -> hg.TS[int]:
+        state.append(len(state) + 1)
+        evaluations.append(len(state))
+        if len(state) < 2:
+            scheduler.schedule_at(clock.evaluation_time + timedelta(microseconds=1))
+        return len(state)
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source() + source()
+
+    assert hg.run_graph(graph) == [2, 4]
+    assert evaluations == [1, 2]
+
+
+def test_source_node_can_disable_wiring_deduplication():
+    instance_ids = iter((1, 2))
+
+    @hg.source_node(deduplicate=False)
+    def source(value: int = 1) -> hg.TS[int]:
+        return next(instance_ids)
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source() + source()
+
+    assert hg.run_graph(graph) == [3]
+
+
+def test_outputless_compute_node_calls_remain_independent():
+    calls = []
+
+    @hg.compute_node
+    def observe(value: hg.TS[int]) -> None:
+        calls.append(value.value)
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> None:
+        observe(value)
+        observe(value)
+
+    hg.run_graph(graph, [7])
+    assert calls == [7, 7]
 
 
 def test_state_factory_supports_non_weak_referenceable_callables():

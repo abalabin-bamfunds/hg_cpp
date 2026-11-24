@@ -45,6 +45,20 @@ def test_queue_ignores_start_return_when_no_message_is_written():
     assert hg.run_graph(graph) == [None]
 
 
+def test_queue_can_disable_wiring_deduplication():
+    instance_ids = iter((1, 2))
+
+    @hg.queue(deduplicate=False)
+    def source(writer: hg.Queue = None) -> hg.TS[int]:
+        assert writer.write(next(instance_ids))
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return source() + source()
+
+    assert hg.run_graph(graph) == [3]
+
+
 def test_queue_scalar_inputs_apply_default_arguments():
     @hg.queue
     def source(topic: str = "default", writer: hg.Queue = None) -> hg.TS[int]:

@@ -88,6 +88,10 @@ delta)` relative to current evaluation time. Times increase strictly. An empty g
 is valid. Exhaustion ends its events; graph shutdown closes its frame. Generators accept
 clock and state, but cannot request `Scheduler` or `Output`.
 
+Calls to the same generator follow [wiring reuse](nodes.md#wiring-reuse).
+Pass distinct scalar arguments or set `deduplicate=False` when sources
+must own independent iterators.
+
 ## Queues
 
 To receive events from an external producer, use a queue source. Python `@queue`

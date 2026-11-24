@@ -175,6 +175,44 @@ def test_source_node_evaluates_at_start_and_can_schedule_itself():
     ]
 
 
+def test_deduplicate_option_survives_lifecycle_registration_and_wiring():
+    starts = []
+
+    @hg.compute_node(deduplicate=False)
+    def add(value: hg.TS[int]) -> hg.TS[int]:
+        return value.value + 1
+
+    @add.start
+    def start():
+        starts.append("start")
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        return add(value) + add(value)
+
+    assert hg.run_graph(graph, [1, 2]) == [4, 6]
+    assert starts == ["start", "start"]
+
+
+@pytest.mark.parametrize(("deduplicate", "expected"), [(True, 2), (False, 3)])
+def test_generator_state_uses_explicit_wiring_deduplication(deduplicate, expected):
+    instance_ids = iter((1, 2))
+
+    class StateValue:
+        def __init__(self):
+            self.instance_id = next(instance_ids)
+
+    @hg.generator(deduplicate=deduplicate)
+    def generated(state: hg.State[StateValue] = None) -> hg.TS[int]:
+        yield timedelta(), state.instance_id
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return generated() + generated()
+
+    assert hg.run_graph(graph) == [expected]
+
+
 def test_source_node_passes_keyword_only_inputs_to_its_evaluation_function():
     @hg.source_node
     def source(*, value: int) -> hg.TS[int]:
@@ -292,14 +330,18 @@ def test_generator_retains_scalar_dictionary_arguments_across_yields():
     assert hg.run_graph(graph) == [None, 1, 42]
 
 
-def test_identical_generator_calls_create_independent_sources():
-    values = []
+def test_identical_generator_calls_share_source_and_iterator():
+    events = []
 
     @hg.generator
     def source() -> hg.TS[int]:
-        value = len(values) + 1
-        values.append(value)
-        yield timedelta(), value
+        try:
+            events.append("first")
+            yield timedelta(), 1
+            events.append("second")
+            yield timedelta(microseconds=1), 2
+        finally:
+            events.append("close")
 
     @hg.compute_node
     def add(left: hg.TS[int], right: hg.TS[int]) -> hg.TS[int]:
@@ -309,8 +351,33 @@ def test_identical_generator_calls_create_independent_sources():
     def graph() -> hg.TS[int]:
         return add(source(), source())
 
-    assert hg.run_graph(graph) == [3]
-    assert values == [1, 2]
+    assert hg.run_graph(graph) == [2, 4]
+    assert events == ["first", "second", "close"]
+
+
+def test_generator_calls_with_different_source_ids_create_independent_sources():
+    events = {1: [], 10: []}
+
+    @hg.generator
+    def source(source_id: int) -> hg.TS[int]:
+        try:
+            events[source_id].append("first")
+            yield timedelta(), source_id
+            events[source_id].append("second")
+            yield timedelta(microseconds=1), source_id * 2
+        finally:
+            events[source_id].append("close")
+
+    @hg.compute_node
+    def add(left: hg.TS[int], right: hg.TS[int]) -> hg.TS[int]:
+        return left.value + right.value
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return add(source(1), source(10))
+
+    assert hg.run_graph(graph) == [11, 22]
+    assert events == {1: ["first", "second", "close"], 10: ["first", "second", "close"]}
 
 
 def test_generator_cleanup_reports_stop_failure_after_closing_pending_generator():

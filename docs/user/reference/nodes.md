@@ -31,6 +31,18 @@ value, unless the output's guarantee suppresses it. Python callbacks currently c
 return `INVALID` to invalidate an output. Collection results are deltas; see
 [output publication](outputs.md#returned-values) and [literals](literals.md).
 
+### Wiring reuse
+
+Calls with equal, hashable scalar arguments reuse one wired node when their
+definition, resolved types, and inputs match. Reused calls share the runtime
+node's state and, for a generator, its iterator.
+
+If a node's side effects require independent instances for equal calls, set
+`deduplicate=False` on its decorator. `@node`, `@compute_node`,
+`@source_node`, `@generator`, and `@queue` accept this option; it defaults to
+`True`. Registering lifecycle callbacks preserves the selected policy.
+Calls without an output always create separate wired nodes.
+
 ### Input activity and validity
 
 If a node should run only on selected updates or continue while some inputs are

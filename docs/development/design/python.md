@@ -560,6 +560,12 @@ later evaluations of the same function. An optional `@source.start` callback
 runs before the first evaluation. `@compute_node` declares an input-driven
 node. `@generator` declares a timed source that yields output deltas.
 
+All Python node decorators expose `deduplicate=True` and follow
+[node-call reuse](graph-wiring.md#node-call), including definitions with injected
+state or generator frames. Set it to `False` when equal calls require independent
+side effects. The native node definition retains this wiring policy when lifecycle
+callbacks are registered and when the definition is retained for graph wiring.
+
 `@node` and `@compute_node` use their decorated function as the evaluation
 callback. Register lifecycle callbacks with `@name.start`, `@name.stop`, and
 `@name.on_invalidation`. A start callback runs before evaluation and is

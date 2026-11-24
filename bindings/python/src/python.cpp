@@ -1299,7 +1299,8 @@ void bind_core(nb::module_ &module) {
                                 const std::vector<std::pair<std::string, std::size_t>> &start_arguments,
                                 const std::vector<std::pair<std::string, std::size_t>> &stop_arguments,
                                 const std::vector<std::pair<std::string, std::size_t>> &invalidation_arguments,
-                                std::optional<nb::object> state_factory, bool generator, QueueMode queue_mode,
+                                std::optional<nb::object> state_factory, bool deduplicate_wiring,
+                                bool generator, QueueMode queue_mode,
                                 std::optional<std::vector<std::size_t>> active_parameters,
                                 std::optional<std::vector<std::size_t>> valid_parameters,
                                 std::vector<std::size_t> all_valid_parameters) {
@@ -1338,7 +1339,7 @@ void bind_core(nb::module_ &module) {
             schedule_on_start, pass_time_series_values,
             callback(evaluation, evaluation_arguments), callback(start, start_arguments),
             callback(stop, stop_arguments), callback(invalidation, invalidation_arguments),
-            state_factory.value_or(nb::none()), generator, queue_mode};
+            state_factory.value_or(nb::none()), deduplicate_wiring, generator, queue_mode};
     });
     module.def("_make_graph", [](std::string name, const std::vector<PythonParameter> &parameters,
                                  std::optional<TypeDescriptor> output, nb::handle function,

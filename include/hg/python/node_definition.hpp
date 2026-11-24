@@ -121,8 +121,8 @@ class HG_PYTHON_API PythonNodeDefinition {
     PythonNodeDefinition(std::shared_ptr<const SignatureDefinition> signature, bool schedule_on_start,
                          bool pass_time_series_values, CallbackDefinition evaluation, CallbackDefinition start,
                          CallbackDefinition stop,
-                         CallbackDefinition invalidation, nanobind::handle state_factory, bool generator,
-                         QueueMode queue_mode);
+                         CallbackDefinition invalidation, nanobind::handle state_factory,
+                         bool deduplicate_wiring, bool generator, QueueMode queue_mode);
 
     const Signature &signature() const noexcept { return signature_->signature; }
     std::span<const Type *const> wiring_parameter_types() const noexcept { return signature_->wiring_parameter_types; }
@@ -152,8 +152,8 @@ class HG_PYTHON_API PythonNodeDefinition {
                          bool schedule_on_start, Object function, CallbackArguments evaluation_arguments,
                          bool pass_time_series_values, Object start_function, CallbackArguments start_arguments,
                          Object stop_function, CallbackArguments stop_arguments, Object invalidation_function,
-                         CallbackArguments invalidation_arguments, Object state_factory, bool generator,
-                         QueueMode queue_mode) noexcept;
+                         CallbackArguments invalidation_arguments, Object state_factory, bool deduplicate_wiring,
+                         bool generator, QueueMode queue_mode) noexcept;
 
     static std::optional<WeakObject> weak_callback(const CallbackDefinition &callback);
     static Object retain_callback(const std::optional<WeakObject> &callback);
@@ -175,6 +175,7 @@ class HG_PYTHON_API PythonNodeDefinition {
     std::shared_ptr<const char> identity_;
     bool schedule_on_start_;
     bool pass_time_series_values_;
+    bool deduplicate_wiring_;
     bool generator_;
     QueueMode queue_mode_{QueueMode::standard};
 };

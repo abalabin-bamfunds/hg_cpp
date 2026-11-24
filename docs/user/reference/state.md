@@ -12,9 +12,8 @@ directly. A node can request at most one state parameter. C++ aggregate fields
 `State<T>` access the node's retained value with `*state` or `state->member`.
 Scalar collections expose their supported mutable state interfaces.
 
-If equal calls need independent histories, they must create separate runtime nodes;
-calls that reuse one wired node share its state. Python disables wiring reuse for
-nodes requesting `State` and for generators. C++ disables it with
+Calls that reuse one wired node share its state. If equal calls need independent
+histories, [disable wiring reuse](nodes.md#wiring-reuse). C++ disables it with
 `deduplicate_wiring = false` on a callable node or
 `static constexpr bool deduplicate_wiring = false` on an aggregate definition.
 Separate graph runs and separate inner graph instances have independent state.

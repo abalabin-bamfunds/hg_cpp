@@ -892,6 +892,10 @@ For each reusable node and graph, test:
 - Python node decorator activity and validity selection, passive sampling,
   empty and omitted policy defaults, lifecycle callback registration,
   optional and all-valid gating, and invalid declarations
+- generator wiring reuse for equal calls, independent sources for distinct scalar
+  arguments, shared iterator scheduling, and cleanup once per runtime generator
+- state-node wiring reuse, explicit decorator opt-out, policy preservation through
+  lifecycle registration, and independent outputless callbacks
 - wiring failures preserving Python exception identity, type, traceback, and context notes
 - runner engine selection, default and explicit start times, initial inputs and sparse output capture,
   profiling, explicit cancellation, stop-state lifetime, and GIL release while waiting

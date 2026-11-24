@@ -1497,9 +1497,13 @@ def _callback_arguments(function: Any, base_function: Any) -> tuple[Any, tuple[t
 def _define_node(
     function: Any, *, schedule_on_start: bool = False, scalar_or_time_series_inputs: bool = False,
     source: bool = False, generator: bool = False, queue_mode: QueueMode | None = None,
+    deduplicate: bool = True,
     active: tuple[str, ...] | None = None, valid: tuple[str, ...] | None = None,
     all_valid: tuple[str, ...] | None = None,
 ) -> NodeDefinition:
+    if not isinstance(deduplicate, bool):
+        raise TypeError("deduplicate must be a bool")
+
     signature = inspect.signature(function)
     annotations = get_type_hints(function, include_extras=True)
     (
@@ -1571,7 +1575,8 @@ def _define_node(
             *(callback_definitions[name][0] for name in ("evaluation", "start", "stop", "invalidation")),
             schedule_on_start, scalar_or_time_series_inputs,
             *(list(callback_definitions[name][1]) for name in ("evaluation", "start", "stop", "invalidation")),
-            state_factory, generator, queue_mode if queue_mode is not None else QueueMode.standard,
+            state_factory, deduplicate, generator,
+            queue_mode if queue_mode is not None else QueueMode.standard,
             active_indices, valid_indices, all_valid_indices,
         )
         return native_definition, retained_callbacks
@@ -1776,13 +1781,17 @@ def _native_type(annotation: Any) -> Any:
 def compute_node(
     function: Any = None, *, active: tuple[str, ...] | None = None,
     valid: tuple[str, ...] | None = None, all_valid: tuple[str, ...] | None = None,
+    deduplicate: bool = True,
     overloads: OperatorDefinition | _Operator | None = None,
 ) -> Any:
     """Declare an input-driven node with optional input activity and validity selection."""
     _validate_overload_operator(overloads)
 
     def decorate(callback: Any) -> NodeDefinition:
-        definition = _define_node(callback, active=active, valid=valid, all_valid=all_valid)
+        definition = _define_node(
+            callback, active=active, valid=valid, all_valid=all_valid,
+            deduplicate=deduplicate,
+        )
         if overloads is not None:
             _register_operator_overload(overloads, definition)
         return definition
@@ -1826,6 +1835,7 @@ def feedback_service_implementation(
 def node(
     function: Any = None, *, active: tuple[str, ...] | None = None,
     valid: tuple[str, ...] | None = None, all_valid: tuple[str, ...] | None = None,
+    deduplicate: bool = True,
     overloads: OperatorDefinition | _Operator | None = None,
 ) -> Any:
     """Declare a scalar-or-time-series node with optional input activity and validity selection."""
@@ -1834,7 +1844,7 @@ def node(
     def decorate(callback: Any) -> NodeDefinition:
         definition = _define_node(
             callback, schedule_on_start=True, scalar_or_time_series_inputs=True,
-            active=active, valid=valid, all_valid=all_valid,
+            active=active, valid=valid, all_valid=all_valid, deduplicate=deduplicate,
         )
         if overloads is not None:
             _register_operator_overload(overloads, definition)
@@ -1843,28 +1853,35 @@ def node(
     return decorate if function is None else decorate(function)
 
 
-def source_node(function: Any) -> NodeDefinition:
+def source_node(function: Any = None, *, deduplicate: bool = True) -> Any:
     """Declare a source that evaluates at graph start and can schedule later evaluations."""
-    signature = inspect.signature(function)
-    annotations = get_type_hints(function, include_extras=True)
-    for parameter in signature.parameters.values():
-        annotation = annotations.get(parameter.name, parameter.annotation)
-        if _is_injectable_annotation(annotation):
-            continue
-        input_type = _native_type(annotation)
-        if isinstance(input_type, _ScalarAnnotation):
-            input_type = input_type.type
-        if input_type.is_time_series:
-            raise TypeError("Python source node parameters must be scalar wiring values")
-    output = annotations.get("return", signature.return_annotation)
-    output_type = _native_type(output) if output is not inspect.Signature.empty else None
-    if output_type is None or not output_type.is_time_series:
-        raise TypeError("Python source nodes must return a time-series value")
+    def decorate(callback: Any) -> NodeDefinition:
+        signature = inspect.signature(callback)
+        annotations = get_type_hints(callback, include_extras=True)
+        for parameter in signature.parameters.values():
+            annotation = annotations.get(parameter.name, parameter.annotation)
+            if _is_injectable_annotation(annotation):
+                continue
+            input_type = _native_type(annotation)
+            if isinstance(input_type, _ScalarAnnotation):
+                input_type = input_type.type
+            if input_type.is_time_series:
+                raise TypeError("Python source node parameters must be scalar wiring values")
+        output = annotations.get("return", signature.return_annotation)
+        output_type = _native_type(output) if output is not inspect.Signature.empty else None
+        if output_type is None or not output_type.is_time_series:
+            raise TypeError("Python source nodes must return a time-series value")
 
-    return _define_node(function, schedule_on_start=True, source=True)
+        return _define_node(
+            callback, schedule_on_start=True, source=True, deduplicate=deduplicate,
+        )
+
+    return decorate if function is None else decorate(function)
 
 
-def queue(function: Any = None, *, mode: QueueMode = QueueMode.standard) -> Any:
+def queue(
+    function: Any = None, *, mode: QueueMode = QueueMode.standard, deduplicate: bool = True,
+) -> Any:
     """Declare a push queue node whose start callback writes its output ticks."""
     if not isinstance(mode, QueueMode):
         raise TypeError("mode must be a hgraph.QueueMode")
@@ -1872,39 +1889,42 @@ def queue(function: Any = None, *, mode: QueueMode = QueueMode.standard) -> Any:
     def decorate(callback: Any) -> NodeDefinition:
         if not callable(callback):
             raise TypeError("@queue requires a callable start callback")
-        return _define_node(callback, source=True, queue_mode=mode)
+        return _define_node(callback, source=True, queue_mode=mode, deduplicate=deduplicate)
 
     return decorate if function is None else decorate(function)
 
 
-def generator(function: Any) -> NodeDefinition:
+def generator(function: Any = None, *, deduplicate: bool = True) -> Any:
     """Declare a pull source that yields ``(datetime | timedelta, delta)`` pairs."""
-    if not inspect.isgeneratorfunction(function):
-        raise TypeError("@generator requires a Python generator function")
+    def decorate(callback: Any) -> NodeDefinition:
+        if not inspect.isgeneratorfunction(callback):
+            raise TypeError("@generator requires a Python generator function")
 
-    signature = inspect.signature(function)
-    annotations = get_type_hints(function, include_extras=True)
-    for parameter in signature.parameters.values():
-        annotation = annotations.get(parameter.name, parameter.annotation)
-        if _is_injectable_annotation(annotation):
-            if annotation is Scheduler:
-                raise TypeError("Python generators cannot use Scheduler; yield timed output instead")
-            if annotation is Output:
-                raise TypeError("Python generators cannot use hgraph.Output; output views are callback-scoped")
-            continue
-        input_type = _native_type(annotation)
-        if isinstance(input_type, _ScalarAnnotation):
-            input_type = input_type.type
-        if input_type.is_time_series:
-            raise TypeError("Python generator parameters must be scalar wiring values")
+        signature = inspect.signature(callback)
+        annotations = get_type_hints(callback, include_extras=True)
+        for parameter in signature.parameters.values():
+            annotation = annotations.get(parameter.name, parameter.annotation)
+            if _is_injectable_annotation(annotation):
+                if annotation is Scheduler:
+                    raise TypeError("Python generators cannot use Scheduler; yield timed output instead")
+                if annotation is Output:
+                    raise TypeError("Python generators cannot use hgraph.Output; output views are callback-scoped")
+                continue
+            input_type = _native_type(annotation)
+            if isinstance(input_type, _ScalarAnnotation):
+                input_type = input_type.type
+            if input_type.is_time_series:
+                raise TypeError("Python generator parameters must be scalar wiring values")
 
-    output = annotations.get("return", signature.return_annotation)
-    if output is inspect.Signature.empty:
-        raise TypeError("Python generators must declare a TS[...] return annotation")
-    output_type = _native_type(output)
-    if not output_type.is_time_series:
-        raise TypeError("Python generators must return a TS[...] value")
-    return _define_node(function, generator=True)
+        output = annotations.get("return", signature.return_annotation)
+        if output is inspect.Signature.empty:
+            raise TypeError("Python generators must declare a TS[...] return annotation")
+        output_type = _native_type(output)
+        if not output_type.is_time_series:
+            raise TypeError("Python generators must return a TS[...] value")
+        return _define_node(callback, generator=True, deduplicate=deduplicate)
+
+    return decorate if function is None else decorate(function)
 
 
 def graph(function: Any = None, *, overloads: OperatorDefinition | _Operator | None = None) -> Any:
