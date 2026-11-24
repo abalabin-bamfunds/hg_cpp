@@ -402,6 +402,8 @@ graph compilation or evaluation.
   guarantees, explicit empty TSL item types, named fields, and argument-storage lifetime
 - static member selection after free TSL and TSB materialization without added
   nodes; retained member identity, adaptations, scalar lifting, and wiring annotations
+- free TSB materialization with per-field `valid_items`, including node-template
+  cache separation from ordinary fields of the same bundle type
 - variadic capture by TSB and homogeneous TSL, forwarding, materialization, exact-name direct collection binding,
   nested boundaries, and operator selection
 - `as` conversion of captured packs to collection arguments without implicit forwarding;
