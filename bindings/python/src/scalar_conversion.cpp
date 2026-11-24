@@ -2607,6 +2607,11 @@ nanobind::object PythonScalarConversions::to_python_view(
     return to_python_view_default(value, *this, lifetime, generation);
 }
 
+bool PythonScalarConversions::has_explicit_python_type(nanobind::handle python_type) const {
+    const auto found = impl_->python_types.find(python_type.ptr());
+    return found != impl_->python_types.end() && found->second.explicit_mapping;
+}
+
 const ScalarType &PythonScalarConversions::type_from_python(nanobind::handle python_type) const {
     if (!PyType_Check(python_type.ptr())) {
         throw std::invalid_argument{"Python scalar type inference requires a Python type"};

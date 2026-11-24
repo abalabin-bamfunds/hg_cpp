@@ -20,6 +20,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -629,4 +631,70 @@ TEST_CASE("borrowed storage includes scheduling spill words and validates its la
     CHECK_FALSE(pending_graph.supports_borrowed_evaluation());
     CHECK_THROWS_WITH(hg::RuntimeGraph::initialize_borrowed_storage(pending_graph, storage),
                       "the compiled graph does not support borrowed evaluation");
+}
+
+TEST_CASE("single node compact execution matches traversal across exceptions and validity changes",
+          "[evaluation][feature:borrowed-input][feature:validity][shape:single-node]") {
+    const auto operation = hg::node([](hg::i64 value, hg::Out<hg::TS<hg::i64>> output) {
+        output.set(value * 2);
+        if (value == 3) {
+            throw std::runtime_error{"expected compact execution failure"};
+        }
+    });
+    auto wiring = hg::GraphWiring{};
+    {
+        const auto context = hg::WiringContext{wiring};
+        (void)operation(wiring.borrowed_input(hg::TS<hg::i64>::type()));
+    }
+    wiring.finalize();
+    const auto graph = hg::CompiledGraph{wiring};
+    REQUIRE(graph.node_count() == 1);
+    REQUIRE(graph.supports_borrowed_evaluation());
+    auto observations = std::array<std::vector<std::optional<hg::i64>>, 2>{};
+    for (auto mode = std::size_t{}; mode < observations.size(); ++mode) {
+        const auto storage_size = hg::RuntimeGraph::borrowed_storage_size(graph);
+        auto storage = std::vector<std::max_align_t>(
+            (storage_size + sizeof(std::max_align_t) - 1) / sizeof(std::max_align_t));
+        const auto bytes = std::span{reinterpret_cast<std::byte *>(storage.data()), storage_size};
+        hg::RuntimeGraph::initialize_borrowed_storage(graph, bytes);
+        auto global_state = hg::GlobalState{};
+        auto validity = std::optional<hg::CompiledGraph::ScheduleWord>{};
+        auto source_state = hg::TimeSeriesState{};
+        auto value = hg::i64{};
+        const auto &runtime_type = hg::resolve_time_series_runtime_type(hg::TS<hg::i64>::type());
+        const auto changes = std::array{hg::RuntimeGraphInputChange::revalidation,
+                                         hg::RuntimeGraphInputChange::unchanged,
+                                         hg::RuntimeGraphInputChange::update,
+                                         hg::RuntimeGraphInputChange::invalidation,
+                                         hg::RuntimeGraphInputChange::revalidation};
+        for (auto cycle = std::size_t{}; cycle < changes.size(); ++cycle) {
+            value = static_cast<hg::i64>(cycle + 1);
+            if (changes[cycle] == hg::RuntimeGraphInputChange::invalidation) {
+                source_state.invalidate(time(value));
+            } else if (changes[cycle] != hg::RuntimeGraphInputChange::unchanged) {
+                source_state.publish(time(value));
+            }
+            const auto input = hg::RuntimeGraphInput{&source_state, &value, &runtime_type, changes[cycle]};
+            auto runtime = hg::RuntimeGraph{graph, hg::allocator{}, bytes, global_state, validity};
+            auto scratch = hg::details::EvaluationScratch{runtime.allocation().memory_resource()};
+            auto global_context = runtime.make_global_evaluation_context(
+                global_state, scratch, hg::SystemWallClock::instance());
+            auto context = hg::EvaluationContext{global_context, time(value), runtime, &input};
+            const auto evaluate = [&] {
+                return mode == 0 ? runtime.evaluate(context, &input) : runtime.evaluate_only_node(context, &input);
+            };
+            if (cycle == 2) {
+                CHECK_THROWS_AS(evaluate(), std::runtime_error);
+            } else {
+                CHECK(evaluate());
+            }
+            validity = runtime.input_validity();
+            const auto output = runtime.node(0);
+            observations[mode].push_back(output.output_last_updated().valid()
+                                              ? std::optional{*static_cast<const hg::i64 *>(output.output_value())}
+                                              : std::nullopt);
+        }
+    }
+    CHECK(observations[0] == observations[1]);
+    CHECK(observations[1] == std::vector<std::optional<hg::i64>>{2, 2, 6, std::nullopt, 10});
 }

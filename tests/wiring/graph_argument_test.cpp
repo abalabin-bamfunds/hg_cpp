@@ -1,5 +1,6 @@
 #include <hg/graph.hpp>
 #include <hg/graph/graph_argument.hpp>
+#include <hg/graph/details/nested.hpp>
 #include <hg/graph/operator.hpp>
 #include <hg/graph/wiring_arguments.hpp>
 #include <hg/graph/wiring_context.hpp>
@@ -110,6 +111,15 @@ struct multiply_node {
 };
 
 const auto add_operation = node<add_node>();
+const auto offset_operation = node([](In<TS<i64>> value, Scalar<i64> offset, Out<TS<i64>> output) {
+    output.set(value.value() + offset.value());
+});
+
+wp<TS<i64>> named_graph_function(wp<TS<i64>> value) { return value; }
+
+inline constexpr auto offset_seven_pattern = graph_pattern([](wp<TS<i64>> value) {
+    return offset_operation(value, i64{7});
+});
 
 inline constexpr auto addition_pattern = graph_pattern(
     [](wp<TS<i64>> left, wp<TS<i64>> right) {
@@ -992,7 +1002,7 @@ TEST_CASE("graph signature constraints own captured scalars without registry ret
 }
 
 TEST_CASE("named scalar arguments remain alive through graph wiring",
-          "[feature:wiring][feature:graph-argument][scalar:opaque][lifetime:retained]") {
+          "[feature:wiring][feature:graph-argument][scalar:opaque]") {
     const auto source = node<captured_shared_pointer_node>();
     auto wiring = GraphWiring{};
     auto rvalue_lifetime = std::weak_ptr<int>{};
@@ -1030,7 +1040,7 @@ TEST_CASE("named scalar arguments remain alive through graph wiring",
 }
 
 TEST_CASE("named built-in scalar arguments preserve their name and value",
-          "[feature:wiring][feature:graph-argument][scalar:native]") {
+          "[feature:wiring][feature:graph-argument][scalar:i64]") {
     auto mutable_named = "default"_n = i64{20};
     const auto const_named = "default"_n = i64{21};
 
@@ -1050,7 +1060,7 @@ TEST_CASE("named built-in scalar arguments preserve their name and value",
 }
 
 TEST_CASE("typed bundles retain named scalar sources through construction",
-          "[feature:wiring][feature:graph-argument][series:tsb][schema:named][lifetime:retained]") {
+          "[feature:wiring][feature:graph-argument][series:tsb][schema:named]") {
     auto wiring = GraphWiring{};
     auto lifetime = std::weak_ptr<int>{};
 
@@ -1067,7 +1077,7 @@ TEST_CASE("typed bundles retain named scalar sources through construction",
 }
 
 TEST_CASE("free TSB bundles retain named scalar sources through construction",
-          "[feature:wiring][feature:graph-argument][series:tsb][schema:named][lifetime:retained]") {
+          "[feature:wiring][feature:graph-argument][series:tsb][schema:named]") {
     auto wiring = GraphWiring{};
     auto lifetime = std::weak_ptr<int>{};
     auto retained = std::optional<WiringPoint>{};
@@ -1091,7 +1101,7 @@ TEST_CASE("free TSB bundles retain named scalar sources through construction",
 }
 
 TEST_CASE("graph var_kwargs retain named scalar arguments after the caller returns",
-          "[feature:wiring][feature:variadic-wiring][series:tsb][schema:named][lifetime:retained]") {
+          "[feature:wiring][feature:variadic-wiring][series:tsb][schema:named]") {
     auto wiring = GraphWiring{};
     auto lifetime = std::weak_ptr<int>{};
     auto retained = std::optional<WiringPoint>{};
@@ -1159,7 +1169,7 @@ TEST_CASE("variadic parameters reject unregistered opaque source values",
 }
 
 TEST_CASE("copies of unregistered opaque source arguments own their value",
-          "[feature:wiring][feature:graph-argument][scalar:opaque][lifetime:retained]") {
+          "[feature:wiring][feature:graph-argument][scalar:opaque]") {
     auto value = opaque_value{1};
     const auto original = WiringArgument{value};
     const auto copy = WiringArgument{original};
@@ -1188,4 +1198,136 @@ TEST_CASE("a graph argument cannot become node runtime storage",
 
     CHECK_NOTHROW(wiring.finalize());
     CHECK(wiring.nodes().empty());
+}
+
+TEST_CASE("unprepared callable graph arguments match GRAPH_T and bypass the operator cache",
+          "[feature:operator][feature:wiring][feature:graph-argument]") {
+    const auto raw = GraphArgument{offset_operation};
+    CHECK_FALSE(raw.is_prepared());
+    CHECK_FALSE(raw.exact_type().has_signature());
+    CHECK(GraphArgument::type().accepts(raw.exact_type()));
+    CHECK_FALSE((GRAPH<auto(TS<i64>) -> TS<i64>>::type().accepts(raw.exact_type())));
+    CHECK_FALSE((GRAPH<auto(TS<i64>) -> TS<i64>, offset_seven_pattern>::constraint()->matches(raw)));
+    CHECK_THROWS_AS(raw.structure(), std::logic_error);
+
+    auto requirements = 0;
+    auto selected = std::string{};
+    auto operation = Operator{Signature{util::symbol{"accept_raw"},
+                                        {{util::symbol{"function"}, &GraphArgument::type()}}, TS_T::type()}};
+    operation.overload(WiringTemplate{std::make_shared<GraphOverload>(
+        util::symbol{"raw"}, true, selected, &requirements)});
+    testing::test_wiring([&] {
+        (void)operation(raw);
+        (void)operation(raw);
+    });
+    CHECK(requirements == 2);
+}
+
+TEST_CASE("named graph functions convert to graph arguments by reference and pointer",
+          "[feature:wiring][feature:graph-argument]") {
+    testing::test_wiring([&] {
+        const auto source = node<boundary_node>()();
+        const auto arguments = std::array<WiringArgument, 1>{source};
+        const auto explicit_graph = GraphArgument{graph(named_graph_function)}.prepare(arguments).graph_argument();
+        const auto function_reference = WiringArgument{named_graph_function};
+        const auto function_pointer = WiringArgument{&named_graph_function};
+        CHECK(function_reference.graph().prepare(arguments).graph_argument().structure() == explicit_graph.structure());
+        CHECK(function_pointer.graph().prepare(arguments).graph_argument().structure() == explicit_graph.structure());
+    });
+}
+
+TEST_CASE("explicit callable preparation supports typed and structural overload selection",
+          "[feature:operator][feature:wiring][feature:graph-argument][scalar:integer]") {
+    using Typed = GRAPH<auto(TS<i64>) -> TS<i64>>;
+    using Patterned = GRAPH<auto(TS<i64>) -> TS<i64>, offset_seven_pattern>;
+    auto selected = std::string{};
+    auto operation = operator_<auto(GRAPH_T) -> TS<i64>>{"prepared", {"function"}};
+    operation.overload(graph([&](Typed) {
+        selected = "typed";
+        return node<graph_result_node>()();
+    }));
+    operation.overload(graph([&](Patterned function) {
+        CHECK(function.graph_argument().is_prepared());
+        selected = "patterned";
+        return node<graph_result_node>()();
+    }));
+
+    testing::test_wiring([&] {
+        const auto source = node<boundary_node>()();
+        const auto raw = GraphArgument{offset_operation};
+        const auto seven = raw.prepare(std::array<WiringArgument, 2>{source, i64{7}}).graph_argument();
+        const auto eight = raw.prepare(std::array<WiringArgument, 2>{source, i64{8}}).graph_argument();
+        CHECK(Typed::type().accepts(seven.exact_type()));
+        CHECK(Patterned::constraint()->matches(seven));
+        CHECK_FALSE(Patterned::constraint()->matches(eight));
+        CHECK_FALSE(seven.structure() == eight.structure());
+        CHECK(seven.prepare({}).graph_argument().structure() == seven.structure());
+        (void)operation(seven);
+        CHECK(selected == "patterned");
+        (void)operation(eight);
+        CHECK(selected == "typed");
+        CHECK_THROWS_AS(raw.prepare({}), WiringError);
+    });
+}
+
+TEST_CASE("explicit callable preparation records sink graph structure",
+          "[feature:wiring][feature:graph-argument][shape:sink]") {
+    const auto sink = node([](In<TS<i64>>) {});
+    testing::test_wiring([&] {
+        const auto source = node<boundary_node>()();
+        const auto prepared = GraphArgument{sink}.prepare(std::array<WiringArgument, 1>{source});
+        CHECK_FALSE(prepared.compact);
+        const auto argument = prepared.graph_argument();
+        CHECK(argument.structure().boundary_count() == 1);
+        CHECK(&argument.structure().boundary_type(0) == &TS<i64>::type());
+        CHECK(argument.structure().result_type() == nullptr);
+        const auto ordinary = details::prepare_nested_graph(sink, nullptr,
+                                                            std::array<WiringArgument, 1>{source});
+        CHECK_THROWS_AS(ordinary.graph_argument(), std::bad_optional_access);
+    });
+}
+
+TEST_CASE("explicit callable preparation preserves declared reference types and guarantees",
+          "[feature:wiring][feature:graph-argument][feature:reference]"
+          "[guarantee:deduplicated][guarantee:ordinary]") {
+    using ReferenceType = REF<TS<i64, TimeSeriesGuarantee::deduplicated>, TimeSeriesGuarantee::ordinary>;
+    const auto source = node([](Out<ReferenceType>) {});
+    const auto function = graph([](wp<ReferenceType> value) { return value; });
+    testing::test_wiring([&] {
+        const auto raw = GraphArgument{function};
+        const auto prepared = raw.prepare(std::array<WiringArgument, 1>{source()}).graph_argument();
+        const auto &type = GRAPH<auto(ReferenceType) -> ReferenceType>::type();
+        CHECK(type.accepts(prepared.exact_type()));
+        CHECK(&prepared.structure().boundary_type(0) == &ReferenceType::type());
+        CHECK(prepared.structure().result_type() == &ReferenceType::type());
+    });
+}
+
+TEST_CASE("callable preparation selects single node compact multi node compact and full nested execution",
+          "[feature:wiring][feature:graph-argument][feature:nested-graph][shape:nested]") {
+    const auto multiple = graph([](wp<TS<i64>> value) {
+        return offset_operation(offset_operation(value, i64{7}), i64{8});
+    });
+    struct Stateful {
+        In<TS<i64>> value;
+        State<i64> count;
+        Out<TS<i64>> output;
+
+        void evaluate() const { output.set(value.value() + ++*count); }
+    };
+    const auto stateful = node<Stateful>();
+    testing::test_wiring([&] {
+        const auto source = node<boundary_node>()();
+        const auto single = GraphArgument{offset_operation}.prepare(std::array<WiringArgument, 2>{source, i64{7}});
+        REQUIRE(single.compact);
+        CHECK(single.compact->graph->node_count() == 1);
+        const auto multi = GraphArgument{multiple}.prepare(std::array<WiringArgument, 1>{source});
+        REQUIRE(multi.compact);
+        CHECK(multi.compact->graph->node_count() == 2);
+        const auto full = GraphArgument{stateful}.prepare(std::array<WiringArgument, 1>{source});
+        CHECK_FALSE(full.compact);
+        auto memory = allocator{};
+        const auto compiled_full = full.wiring.compile(memory);
+        CHECK_FALSE(compiled_full.graph->supports_borrowed_evaluation());
+    });
 }

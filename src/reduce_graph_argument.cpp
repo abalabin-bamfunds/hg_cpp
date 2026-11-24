@@ -183,7 +183,7 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
                                 const auto compact_structure = graph_wiring_structure(
                                     *compact_wiring, std::span<const WiringPoint>{}, concrete_compact_result);
                                 compact_wiring->finalize();
-                                auto compact_node_indices = std::vector<std::size_t>{};
+                                auto compact_node_indices = std::vector<std::optional<std::size_t>>{};
                                 if (compact_output_node) {
                                     compact_node_indices.push_back(*compact_output_node);
                                 }
@@ -193,6 +193,7 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
                                 const auto &source_item_runtime_type = resolve_time_series_runtime_type(item_type);
                                 const auto exact_borrowed_inputs =
                                     compact_compiled_graph->supports_borrowed_evaluation() &&
+                                    (!compact_output_node || compact_node_indices.front().has_value()) &&
                                     borrowed_inputs.size() == compact_input_indices.size() &&
                                     compact_input_indices[0] != compact_input_indices[1] &&
                                     compact_input_indices[0] < borrowed_inputs.size() &&
@@ -227,7 +228,7 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
                                         .graph = std::move(compact_compiled_graph),
                                         .input_indices = compact_input_indices,
                                         .output_node = compact_output_node
-                                                           ? std::optional{compact_node_indices.front()}
+                                                           ? compact_node_indices.front()
                                                            : std::nullopt,
                                         .output_input = compact_output_input,
                                         .output_runtime_type = compact_output_runtime_type,

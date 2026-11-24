@@ -53,6 +53,14 @@ TEST_CASE("reduce combines all valid TSD items through nested reducer graphs",
     CHECK(actual.equals<i64>({5, 7, 9}));
 }
 
+TEST_CASE("reduce accepts a reducer graph with a lowered constant result",
+          "[feature:reduce][feature:nested-graph][feature:constant][series:tsd]") {
+    const auto constant = graph([](wp<TS<i64>>, wp<TS<i64>>) { return operators::const_(i64{7}); });
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> values) { return reduce(constant, values); };
+    CHECK(hg::run_graph(tested, {{{1, 1}, {2, 4}}, {{1, 2}, {2, 5}}, {{2, literal::REMOVE}}, {{2, 8}}})
+              .equals<i64>({7, std::nullopt, 2, 7}));
+}
+
 TEST_CASE("reduce infers a defaulted reducer type on compact and nested paths",
           "[feature:reduce][feature:nested-graph][series:tsd]") {
     const auto compact_tested = [](wp<TSD<i64, TS<i64>>> values) {

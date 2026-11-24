@@ -880,7 +880,10 @@ class CompactReduceRuntime {
         };
         bind_input(left, 0, compact.input_indices[0]);
         bind_input(right, 1, compact.input_indices[1]);
-        if (!runtime.evaluate(invocation.context(), runtime_graph_inputs.data())) {
+        const auto completed = compact.graph->node_count() == 1
+                                   ? runtime.evaluate_only_node(invocation.context(), runtime_graph_inputs.data())
+                                   : runtime.evaluate(invocation.context(), runtime_graph_inputs.data());
+        if (!completed) {
             throw std::logic_error{"a borrowed reduce graph cannot pend evaluation"};
         }
 

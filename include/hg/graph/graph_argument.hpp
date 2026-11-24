@@ -17,6 +17,10 @@
 namespace hg {
 
 class WiringTemplate;
+class WiringArgument;
+namespace details {
+struct NestedGraphPreparation;
+}
 
 class GraphArgumentType final : public Type {
   public:
@@ -81,6 +85,10 @@ using GraphArgumentStructures =
 // An owning wiring-time graph value. Its structure and opaque payload have separate lifetimes.
 class GraphArgument {
   public:
+    explicit GraphArgument(const WiringTemplate &function);
+
+    template <typename Function> static GraphArgument from_callable(Function &&function);
+
     GraphArgument(details::GraphWiringStructure structure, std::shared_ptr<const void> payload)
         : GraphArgument{std::move(structure), std::move(payload), &typeid(void)} {}
 
@@ -102,8 +110,11 @@ class GraphArgument {
     static const GraphArgumentType &type() noexcept;
 
     const GraphArgumentType &exact_type() const noexcept { return *type_; }
+    bool is_prepared() const noexcept { return structures_.has_value(); }
+    [[nodiscard]] details::NestedGraphPreparation prepare(std::span<const WiringArgument> arguments,
+                                                         const TypeMap *type_map = nullptr) const;
     const details::GraphWiringStructure &structure() const;
-    const GraphArgumentStructures &structures() const noexcept { return structures_; }
+    const GraphArgumentStructures &structures() const;
 
     template <typename Payload> std::shared_ptr<const Payload> payload() const {
         if (*payload_type_ != typeid(Payload)) {
@@ -118,8 +129,9 @@ class GraphArgument {
     GraphArgument(std::vector<details::GraphWiringStructure> structures, std::shared_ptr<const void> payload,
                   const std::type_info *payload_type);
 
-    GraphArgumentStructures structures_;
+    std::optional<GraphArgumentStructures> structures_;
     const GraphArgumentType *type_{};
+    std::shared_ptr<const WiringTemplate> function_;
     std::shared_ptr<const void> payload_;
     const std::type_info *payload_type_;
 };

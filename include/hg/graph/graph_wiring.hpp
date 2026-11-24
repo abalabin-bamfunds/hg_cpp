@@ -52,7 +52,7 @@ struct OperatorResolutionCache;
 WiringPoint add_wiring_record(std::unique_ptr<WiringRecord> record);
 WiringPoint add_item_wiring_record(WiringPoint parent, item_id_t item, std::unique_ptr<WiringRecord> record);
 GraphWiringStructure graph_wiring_structure(const GraphWiring &, std::span<const WiringPoint>,
-                                            std::optional<WiringPoint>);
+                                            std::optional<WiringPoint>, std::span<const TimeSeriesType *const>);
 GraphWiringStructure graph_wiring_structure(const GraphWiring &, std::span<const std::size_t>,
                                             std::optional<std::size_t>);
 } // namespace details
@@ -254,6 +254,7 @@ class GraphWiring {
     allocator &variable_allocator(const ScalarRuntimeType &runtime_type);
     bool is_root() const noexcept { return parent_ == nullptr; }
     details::ServiceInstanceRegistry *service_instances() noexcept { return service_instances_.get(); }
+    const details::ServiceInstanceRegistry *service_instances() const noexcept { return service_instances_.get(); }
 
   private:
     allocator allocator_;

@@ -105,6 +105,7 @@ add_library(
     src/graph_wiring_structure.cpp
     src/nested_graph.cpp
     src/nested.cpp
+    src/nested_graph_execution.cpp
     src/map_graph_argument.cpp
     src/map_node_definition.cpp
     src/map_entries.cpp

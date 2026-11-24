@@ -340,6 +340,14 @@ Use `until_true(condition)` to forward Boolean condition ticks through the first
 then becomes passive and retains `true`. Before that tick, condition invalidation invalidates the
 output; revalidation resumes forwarding. Its output is ordinary.
 
+When the calculation producing the condition must also stop, use
+`until_true(predicate, *args, **kwargs)`. Supply a node, graph, or supported
+plain callable. Arguments bind through its normal signature, including
+defaults and keyword names. Scalar arguments remain scalars until that
+signature requires a time series. The predicate must produce a Boolean time
+series. Its inner graph stops after publishing true, including any timers and
+scheduled work it owns.
+
 ## freeze
 
 Use `freeze(condition, value)` to follow `value` while the valid condition is false, then snapshot
@@ -347,6 +355,12 @@ its complete current value on the first true tick. The snapshot includes current
 It remains available after later condition or value invalidation. Before the true tick, invalidating
 either input invalidates the output; revalidation copies the current value again. The output guarantee
 is limited to the weakest of the input guarantees and `final`.
+
+`freeze(predicate, value)` evaluates the predicate against `value` and stops
+the predicate graph after true. It then keeps the same snapshot behavior as
+the condition form. If `value` is invalid when the predicate turns true, it
+waits for a valid value before taking the snapshot. For a predicate with more
+arguments, compose `freeze(until_true(predicate, *args, **kwargs), value)`.
 
 ## race
 

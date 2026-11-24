@@ -356,6 +356,9 @@ bool append_argument_key(std::vector<ArgumentKey> &result,
                          std::vector<const details::WiringRecord *> &sources, const WiringArgument &argument) {
     if (argument.is_graph()) {
         const auto &graph = argument.graph();
+        if (!graph.is_prepared()) {
+            return false;
+        }
         const auto &structures = graph.structures();
         const auto cacheable = std::visit(
             [](const auto &value) {

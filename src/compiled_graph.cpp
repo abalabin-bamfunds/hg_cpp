@@ -1692,7 +1692,8 @@ void plan_fixed_storage(CompilationPlan &plan) {
 class CompiledGraphBuilder {
   public:
     static void build(CompiledGraph &graph, const GraphWiring &wiring, allocator memory,
-                      std::span<std::size_t> node_indices = {}) {
+                      std::span<std::size_t> node_indices = {},
+                      std::span<std::optional<std::size_t>> optional_node_indices = {}) {
         if (!wiring.is_finalized()) {
             throw std::invalid_argument{"a GraphWiring must be finalized before compilation"};
         }
@@ -1708,6 +1709,17 @@ class CompiledGraphBuilder {
                 throw std::logic_error{"an inner graph boundary cannot use a lowered node"};
             }
             node_index = plan.compiled_node_index(node_index);
+        }
+        for (auto &node_index : optional_node_indices) {
+            if (!node_index) {
+                continue;
+            }
+            if (*node_index >= plan.compiled_node_indices.size()) {
+                throw std::logic_error{"an inner graph boundary must identify a wired node"};
+            }
+            node_index = plan.is_lowered_node(*node_index)
+                             ? std::nullopt
+                             : std::optional{plan.compiled_node_index(*node_index)};
         }
 
         set_graph_metadata(graph, plan);
@@ -2714,6 +2726,13 @@ std::shared_ptr<const CompiledGraph> details::compile_graph(const GraphWiring &w
                                                node_indices);
 }
 
+std::shared_ptr<const CompiledGraph> details::compile_graph(
+    const GraphWiring &wiring, allocator memory, std::span<std::optional<std::size_t>> node_indices) {
+    auto graph_allocator = std::pmr::polymorphic_allocator<CompiledGraph>{&memory.memory_resource()};
+    return std::allocate_shared<CompiledGraph>(graph_allocator, CompiledGraph::CompilationTag{}, wiring, memory,
+                                               node_indices);
+}
+
 CompiledGraph::CompiledGraph(const GraphWiring &wiring) : CompiledGraph(wiring, allocator{}) {}
 
 CompiledGraph::CompiledGraph(const GraphWiring &wiring, allocator memory) : fixed_allocator_(memory) {
@@ -2724,6 +2743,12 @@ CompiledGraph::CompiledGraph(CompilationTag, const GraphWiring &wiring, allocato
                              std::span<std::size_t> node_indices)
     : fixed_allocator_(memory) {
     CompiledGraphBuilder::build(*this, wiring, memory, node_indices);
+}
+
+CompiledGraph::CompiledGraph(CompilationTag, const GraphWiring &wiring, allocator memory,
+                             std::span<std::optional<std::size_t>> node_indices)
+    : fixed_allocator_(memory) {
+    CompiledGraphBuilder::build(*this, wiring, memory, {}, node_indices);
 }
 
 const WiringPath &CompiledGraph::wiring_path(std::size_t node_index) const noexcept {

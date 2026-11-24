@@ -114,6 +114,8 @@ class RuntimeGraph {
     void start(EvaluationContext &context, const RuntimeGraphInput *inputs = nullptr,
                std::optional<Scalar<>> label = std::nullopt);
     bool evaluate(EvaluationContext &context, const RuntimeGraphInput *inputs = nullptr);
+    // Engine API. Evaluate one node using compact execution with caller-owned storage.
+    bool evaluate_only_node(EvaluationContext &context, const RuntimeGraphInput *inputs = nullptr);
     void cancel_evaluation(EvaluationContext &context) noexcept;
     void stop(EvaluationContext &context, const RuntimeGraphInput *inputs = nullptr) noexcept;
     void finalize(EvaluationContext &context) noexcept;
@@ -163,6 +165,12 @@ class RuntimeGraph {
     class CycleCallbacks;
     class OutputChangePublisher;
     struct QueueState;
+    enum class NodeStatus : std::uint8_t { skipped, completed, pending };
+
+    struct NodeOutputChange {
+        TimeSeriesState prior_state;
+        std::optional<OutputChange> change;
+    };
 
     SchedulingInfo &scheduling_info(std::size_t word_index) noexcept {
         if (word_index == 0) {
@@ -199,8 +207,12 @@ class RuntimeGraph {
     void notify_runtime_graph_inputs(EvaluationContext &context);
     void initialize_inherited_time_series(std::size_t index, Reference reference);
     std::span<details::ServiceRequestBinding *> service_bindings() noexcept;
-    void apply_invalidation(const CompiledNode &node, std::size_t node_index, EvaluationContext &context,
-                            bool cancel_pending_evaluation);
+    NodeStatus apply_invalidation(const CompiledNode &node, std::size_t node_index,
+                                  EvaluationContext &context, bool cancel_pending_evaluation,
+                                  NodeOutputChange &output);
+    NodeStatus evaluate_node(EvaluationContext &context, std::size_t node_index,
+                             bool evaluation_requested, bool validity_check_requested, bool resuming,
+                             NodeOutputChange &output);
     bool handle_node_exception(std::size_t node_index, EvaluationContext &context,
                                std::exception_ptr exception, bool cancel_evaluation);
     void stop_nodes(std::size_t node_count, EvaluationContext &context) noexcept;

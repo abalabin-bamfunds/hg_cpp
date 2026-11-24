@@ -34,7 +34,8 @@ class GraphWiringStructure {
     std::shared_ptr<const Data> data_;
 
     friend GraphWiringStructure graph_wiring_structure(const GraphWiring &, std::span<const WiringPoint>,
-                                                       std::optional<WiringPoint>);
+                                                       std::optional<WiringPoint>,
+                                                       std::span<const TimeSeriesType *const>);
     friend GraphWiringStructure graph_wiring_structure(const GraphWiring &, std::span<const std::size_t>,
                                                        std::optional<std::size_t>);
 };
@@ -42,7 +43,8 @@ class GraphWiringStructure {
 // Boundary and borrowed-input order are semantic. Wiring paths, labels, parameter names, and node indices are not.
 GraphWiringStructure graph_wiring_structure(const GraphWiring &wiring,
                                             std::span<const WiringPoint> boundaries,
-                                            std::optional<WiringPoint> result = std::nullopt);
+                                            std::optional<WiringPoint> result = std::nullopt,
+                                            std::span<const TimeSeriesType *const> boundary_types = {});
 
 // Supports generated inner-graph nodes, which retain their boundary node indices.
 GraphWiringStructure graph_wiring_structure(const GraphWiring &wiring,

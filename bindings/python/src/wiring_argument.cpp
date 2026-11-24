@@ -1,16 +1,21 @@
 #include "wiring_argument.hpp"
 
 #include <hg/graph/details/variadic_wiring_record.hpp>
+#include <hg/graph/graph_argument.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_template.hpp>
 #include <hg/operators.hpp>
+#include <hg/node/runtime_signature_node_template.hpp>
+#include <hg/python/graph_definition.hpp>
+#include <hg/python/node_definition.hpp>
 #include <hg/python/scalar_conversion.hpp>
 #include <hg/python/wiring_point.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/signature.hpp>
 #include <hg/type/type_of.hpp>
 #include <hg/type/type.hpp>
+#include <hg/type/type_variable.hpp>
 
 #include <hg/python/type_descriptor.hpp>
 
@@ -59,6 +64,9 @@ WiringArgument wiring_argument(const Type &expected, nb::handle value, allocator
 
     if (const auto *type_scalar = type_cast<TypeScalarType>(&expected)) {
         return wiring_type_argument(value, &type_scalar->type());
+    }
+    if (dynamic_cast<const TypeVariableType<Type> *>(&expected) != nullptr) {
+        return wiring_argument(value, memory, wiring);
     }
 
     const auto *scalar_type = type_cast<ScalarType>(&expected);
@@ -111,7 +119,45 @@ WiringArgument wiring_argument(nb::handle value, allocator &memory, GraphWiring 
     if (is_type_argument_value(value)) {
         return wiring_type_argument(value, nullptr);
     }
-    return WiringArgument{scalar_conversions().from_python(value, memory)};
+    if (!PyCallable_Check(value.ptr())) {
+        return WiringArgument{scalar_conversions().from_python(value, memory)};
+    }
+
+    const auto hgraph = nb::module_::import_("hgraph");
+    auto definition = nb::borrow<nb::object>(value);
+    const auto is_node = nb::isinstance(value, hgraph.attr("NodeDefinition"));
+    if (!is_node && !nb::isinstance(value, hgraph.attr("GraphDefinition"))) {
+        const auto inspect = hgraph.attr("inspect");
+        if (scalar_conversions().has_explicit_python_type(value.type()) ||
+            (!nb::cast<bool>(inspect.attr("isfunction")(value)) &&
+             !nb::cast<bool>(inspect.attr("ismethod")(value)))) {
+            return WiringArgument{scalar_conversions().from_python(value, memory)};
+        }
+        definition = hgraph.attr("_callable_graph")(value);
+    }
+
+    wiring.retain_wiring_owner(Object{definition}.share_owner());
+    const auto native = definition.attr("_native_definition");
+    if (!is_node) {
+        return WiringArgument{GraphArgument{nb::cast<const PythonGraphDefinition &>(native)}};
+    }
+
+    const auto &node = nb::cast<const PythonNodeDefinition &>(native);
+    auto function = RuntimeSignatureNodeTemplate<PythonNodeDefinition>{node.retain_function()};
+    const auto type_arguments = nb::cast<nb::tuple>(definition.attr("_type_arguments"));
+    if (!type_arguments.empty()) {
+        const auto type_parameters = nb::cast<nb::tuple>(definition.attr("_type_parameters"));
+        auto type_map = TypeMap{};
+        for (auto index = std::size_t{}; index < type_arguments.size(); ++index) {
+            const auto parameter = nb::cast<TypeDescriptor>(hgraph.attr("_native_type")(type_parameters[index]));
+            const auto argument = nb::cast<TypeDescriptor>(type_arguments[index]);
+            if (!type_of(parameter.type()).match(type_of(argument.type()), type_map)) {
+                throw std::invalid_argument{"type argument does not satisfy its declared type parameter"};
+            }
+        }
+        function.configure_type_map(std::move(type_map));
+    }
+    return WiringArgument{GraphArgument{function}};
 }
 
 std::vector<WiringArgument> wiring_arguments(const Signature &signature, nb::sequence fixed_values,

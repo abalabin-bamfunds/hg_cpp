@@ -9,7 +9,9 @@
 #include <hg/graph/compiled_node.hpp>
 #include <hg/graph/details/compiled_graph_builder.hpp>
 #include <hg/graph/details/graph_wiring_structure.hpp>
-#include <hg/graph/details/nested_graph_context.hpp>
+#include <hg/graph/details/nested_graph_execution.hpp>
+#include <hg/graph/details/service_instance_registry.hpp>
+#include <hg/graph/details/wiring_record.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/runtime_graph_evaluator.hpp>
 #include <hg/graph/wiring_context.hpp>
@@ -32,6 +34,104 @@
 #include <utility>
 
 namespace hg::details {
+namespace {
+
+NestedGraphPreparation prepare_nested_graph_impl(const WiringTemplate &graph, const TypeMap *seed_type_map,
+                                                 std::span<const WiringArgument> supplied,
+                                                 NestedGraphOutput output_mode, NestedGraphInputs input_mode,
+                                                 bool capture_structure);
+
+} // namespace
+
+GraphArgument NestedGraphPreparation::graph_argument() const {
+    return GraphArgument{structure.value(), std::make_shared<NestedGraphPreparation>(*this)};
+}
+
+void NestedGraphPreparation::prepare_compact(const WiringTemplate &graph, const TypeMap *type_map,
+                                             std::span<const WiringArgument> supplied) {
+    const auto &full_structure = structure.value();
+    if (!result || !wiring.wiring->inherited_requirements().empty() ||
+        !wiring.wiring->service_binding_requirements().empty()) {
+        return;
+    }
+    const auto *services = wiring.wiring->service_instances();
+    if (services != nullptr && !services->instances().empty()) {
+        return;
+    }
+
+    auto &outer = WiringContext::current().wiring();
+    auto runtime_types = std::vector<const TimeSeriesRuntimeType *>{};
+    for (const auto &argument : arguments) {
+        if (!argument.is_time_series()) {
+            continue;
+        }
+        if (type_cast<TimeSeriesReferenceType>(&argument.type()) != nullptr) {
+            return;
+        }
+        const auto input = outer.complete_pending_wiring(argument.time_series());
+        runtime_types.push_back(&outer.output_runtime_type(input));
+    }
+
+    auto candidate = NestedGraphPreparation{};
+    try {
+        candidate = prepare_nested_graph_impl(graph, type_map, supplied, NestedGraphOutput::value,
+                                               NestedGraphInputs::borrowed, true);
+    } catch (const WiringError &) {
+        return;
+    }
+    const auto &candidate_wiring = *candidate.wiring.wiring;
+    const auto *candidate_services = candidate_wiring.service_instances();
+    if (!candidate_wiring.inherited_requirements().empty() ||
+        !candidate_wiring.service_binding_requirements().empty() ||
+        (candidate_services != nullptr && !candidate_services->instances().empty()) ||
+        !full_structure.cacheable() || !(full_structure == candidate.structure.value())) {
+        return;
+    }
+
+    auto input_indices = std::vector<std::size_t>{};
+    for (const auto input : candidate.input_boundaries) {
+        input_indices.push_back(input.record()->input_binding(input.type())->index());
+    }
+    auto output_node = std::optional<std::size_t>{};
+    auto output_input = std::optional<std::size_t>{};
+    const auto output = *candidate.result;
+    const auto output_binding = output.record()->input_binding(output.type());
+    if (output_binding && output_binding->is_borrowed()) {
+        const auto found = std::ranges::find(input_indices, output_binding->index());
+        output_input = static_cast<std::size_t>(found - input_indices.begin());
+    } else {
+        const auto &wired_output = candidate_wiring.outputs()[candidate_wiring.output_index(output)];
+        if (wired_output.parent != WiredOutput::npos) {
+            return;
+        }
+        output_node = candidate_wiring.output_node_index(output);
+    }
+
+    const auto *output_runtime_type = output_input ? &resolve_time_series_runtime_type(output.type())
+                                                  : &candidate_wiring.output_runtime_type(output);
+    auto nodes = std::vector<std::optional<std::size_t>>{};
+    if (output_node) {
+        nodes.push_back(*output_node);
+    }
+    auto compiled = compile_graph(candidate_wiring, allocator{}, nodes);
+    if (!compiled->supports_borrowed_evaluation() || (output_node && !nodes.front())) {
+        return;
+    }
+    const auto bindings = compiled->borrowed_input_bindings();
+    for (auto index = std::size_t{}; index < input_indices.size(); ++index) {
+        if (bindings[input_indices[index]].runtime_type != runtime_types[index]) {
+            return;
+        }
+    }
+    compact = CompactNestedGraphWiring{.graph = std::move(compiled),
+                                       .structure = graph_wiring_structure(candidate_wiring,
+                                                                           candidate.input_boundaries,
+                                                                           candidate.result),
+                                       .input_indices = std::move(input_indices),
+                                       .output_node = output_node ? nodes.front() : std::nullopt,
+                                       .output_input = output_input,
+                                       .output_runtime_type = output_runtime_type};
+}
 
 CompiledNestedGraph NestedGraphWiring::compile(allocator &memory) const {
     auto node_indices = std::vector<std::size_t>{};
@@ -55,8 +155,12 @@ CompiledNestedGraph NestedGraphWiring::compile(allocator &memory) const {
     return compiled;
 }
 
-NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const TypeMap *seed_type_map,
-                                            std::span<const WiringArgument> supplied) {
+namespace {
+
+NestedGraphPreparation prepare_nested_graph_impl(const WiringTemplate &graph, const TypeMap *seed_type_map,
+                                                 std::span<const WiringArgument> supplied,
+                                                 NestedGraphOutput output_mode, NestedGraphInputs input_mode,
+                                                 bool capture_structure) {
     auto &outer_wiring = WiringContext::current().wiring();
     auto temporary_captures = WiringRecordOverlay{outer_wiring};
     auto normalized_result = normalize_wiring_arguments(graph.signature(), supplied, outer_wiring.allocation(),
@@ -83,11 +187,26 @@ NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const T
     auto inner_wiring = std::make_shared<GraphWiring>(outer_wiring);
     auto diagnostics = WiringDiagnosticContext{*inner_wiring, outer_diagnostics};
     auto input_boundaries = std::vector<WiringPoint>{};
+    auto logical_input_types = std::vector<const TimeSeriesType *>{};
+    auto structure = std::optional<GraphWiringStructure>{};
     auto flattened_parameters = std::vector<ResolvedParameter>{};
     flattened_parameters.reserve(input_signature.parameters.size());
     auto boundary_output = std::optional<WiringPoint>{};
+    auto result_output = std::optional<WiringPoint>{};
     {
         auto context = WiringContext{*inner_wiring};
+        const auto wire_input = [&](const TimeSeriesType &type) {
+            if (capture_structure) {
+                logical_input_types.push_back(&type);
+            }
+            if (input_mode == NestedGraphInputs::borrowed) {
+                return inner_wiring->borrowed_input(type);
+            }
+            const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
+            return wire_nested_input(reference != nullptr
+                                         ? *reference
+                                         : time_series_reference_type(type, TimeSeriesGuarantee::const_));
+        };
         auto context_scopes = ContextScopes::activate_context_parameters(input_signature, normalized);
         auto inner_arguments = std::vector<WiringArgument>{};
         inner_arguments.reserve(normalized.size());
@@ -99,12 +218,7 @@ NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const T
                 const auto &record = *variadic_wiring_record(normalized[index].time_series());
                 if (const auto direct = record.direct_collection()) {
                     const auto &type = static_cast<const TimeSeriesType &>(direct->type());
-                    const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
-                    const auto &input_reference = reference != nullptr
-                                                      ? *reference
-                                                      : time_series_reference_type(type,
-                                                                                   TimeSeriesGuarantee::const_);
-                    const auto input = wire_nested_input(input_reference);
+                    const auto input = wire_input(type);
                     input_boundaries.push_back(input);
                     auto parameter = input_signature.parameters[index];
                     parameter.type = &input.type();
@@ -125,12 +239,7 @@ NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const T
                     }
 
                     const auto &type = static_cast<const TimeSeriesType &>(argument.type());
-                    const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
-                    const auto &input_reference = reference != nullptr
-                                                      ? *reference
-                                                      : time_series_reference_type(type,
-                                                                                   TimeSeriesGuarantee::const_);
-                    const auto input = wire_nested_input(input_reference);
+                    const auto input = wire_input(type);
                     input_boundaries.push_back(input);
                     inner_arguments.back().replace_time_series(input);
                     flattened_parameters.push_back({.name = *argument.name(),
@@ -149,11 +258,7 @@ NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const T
             }
 
             const auto &type = static_cast<const TimeSeriesType &>(normalized[index].type());
-            const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
-            const auto &input_reference = reference != nullptr
-                                              ? *reference
-                                              : time_series_reference_type(type, TimeSeriesGuarantee::const_);
-            const auto input = wire_nested_input(input_reference);
+            const auto input = wire_input(type);
             input_boundaries.push_back(input);
             inner_arguments.back().replace_time_series(input);
             auto parameter = input_signature.parameters[index];
@@ -161,9 +266,30 @@ NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const T
             flattened_parameters.push_back(parameter);
         }
 
-        const auto result = inner_wiring->invoke(graph, inner_arguments, seed_type_map);
+        auto result = inner_wiring->invoke(graph, inner_arguments, seed_type_map);
+        if (capture_structure) {
+            if (result) {
+                result = inner_wiring->complete_pending_wiring(*result);
+            } else {
+                (void)inner_wiring->complete_pending_wiring();
+            }
+            structure = graph_wiring_structure(*inner_wiring, input_boundaries, result, logical_input_types);
+        }
         if (result) {
-            boundary_output = wire_nested_output(*result, result->type());
+            if (output_mode == NestedGraphOutput::value &&
+                type_cast<TimeSeriesReferenceType>(&result->type()) != nullptr) {
+                static const auto forward = node([](In<TS_T> value, Out<TS_T> output) {
+                    output.copy_tick(value);
+                });
+                result = static_cast<WiringPoint>(forward(*result));
+            }
+            if (capture_structure) {
+                result = inner_wiring->complete_pending_wiring(*result);
+            }
+            result_output = *result;
+            if (input_mode == NestedGraphInputs::references) {
+                boundary_output = wire_nested_output(*result, result->type());
+            }
             input_signature.output = &result->type();
         }
     }
@@ -171,8 +297,10 @@ NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const T
     inner_wiring->finalize();
     auto input_nodes = std::vector<std::size_t>{};
     input_nodes.reserve(input_boundaries.size());
-    for (const auto input : input_boundaries) {
-        input_nodes.push_back(inner_wiring->output_node_index(input));
+    if (input_mode == NestedGraphInputs::references) {
+        for (const auto input : input_boundaries) {
+            input_nodes.push_back(inner_wiring->output_node_index(input));
+        }
     }
     const auto output_node = boundary_output
                                  ? std::optional{inner_wiring->output_node_index(*boundary_output)}
@@ -212,7 +340,26 @@ NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const T
                    .output_node = output_node},
         .signature = std::move(flattened),
         .arguments = std::move(arguments),
+        .input_boundaries = std::move(input_boundaries),
+        .result = result_output,
+        .structure = std::move(structure),
     };
+}
+
+} // namespace
+
+NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const TypeMap *seed_type_map,
+                                            std::span<const WiringArgument> supplied,
+                                            NestedGraphOutput output_mode, NestedGraphInputs input_mode) {
+    return prepare_nested_graph_impl(graph, seed_type_map, supplied, output_mode, input_mode, false);
+}
+
+NestedGraphPreparation prepare_nested_graph_argument(const WiringTemplate &graph, const TypeMap *seed_type_map,
+                                                     std::span<const WiringArgument> supplied) {
+    auto prepared = prepare_nested_graph_impl(graph, seed_type_map, supplied, NestedGraphOutput::value,
+                                               NestedGraphInputs::references, true);
+    prepared.prepare_compact(graph, seed_type_map, supplied);
+    return prepared;
 }
 
 namespace {
@@ -269,17 +416,10 @@ const auto nested_constant_input_node = node<NestedConstantInput>();
 const auto nested_output_node = node<NestedOutput>();
 const auto validity_filtered_nested_output_node = node<ValidityFilteredNestedOutput>();
 
-struct NestedNodeState {
-    static constexpr bool supports_byte_copy_initialization = true;
-
-    RuntimeGraphEvaluator evaluator;
-    NestedGraph graph;
-};
-
 class NestedNodeDefinition {
   public:
     using compiled_data_type = CompiledNestedGraph;
-    using state_type = NestedNodeState;
+    using state_type = NestedGraphExecution;
 
     static constexpr bool uses_cycle_callbacks = true;
     NestedNodeDefinition(NestedGraphWiring wiring, const ResolvedSignature &graph_signature)
@@ -334,79 +474,40 @@ class NestedNodeDefinition {
     }
 
     static bool evaluate(NodeInvocation<compiled_data_type, state_type> invocation) {
-        auto &state = invocation.state();
-        if (state.graph.evaluation_pending()) {
-            return resume(invocation);
-        }
-
-        const auto inputs = invocation.inputs();
-        auto input = inputs.begin();
-        const auto run_input = (*input).value();
-        const auto run = *run_input.visit(
-            [](const In<TS<SCALAR>> *value) { return scalar_cast<bool>(value->value_view()).value(); }, ddv::noop);
-        if (!run) {
-            state.graph.stop(invocation.context());
-            invocation.output().invalidate();
-            return true;
-        }
-
-        auto values = std::vector<NestedGraphInput>{};
-        values.reserve(invocation.compiled_data().input_nodes.size());
-        for (auto index = std::size_t{}; index < invocation.compiled_data().input_nodes.size(); ++index) {
-            ++input;
-            const auto value = (*input).value();
-            const auto reference = *value.visit([](const In<REF<TS_T>> *item) { return item->value(); }, ddv::noop);
-            values.push_back({value.valid() ? reference : nullptr});
-        }
-
-        const auto graph_inputs = std::span<const NestedGraphInput>{values};
-
-        auto &graph = state.graph;
-        if (!graph.running()) {
-            if (!state.evaluator.owner_bound()) {
-                state.evaluator.bind_owner(invocation.context().runtime_graph(), invocation.context().node_index());
+        auto &execution = invocation.state();
+        if (!execution.graph.evaluation_pending()) {
+            const auto run = invocation.input<In<TS<bool>>>(0);
+            if (!*run) {
+                execution.stop(invocation.context());
+                invocation.output().invalidate();
+                return true;
             }
-            const auto inherited_count = invocation.compiled_data().graph->inherited_time_series_count();
-            auto startup_context =
-                NestedGraphStartupContext{invocation, invocation.compiled_data(),
-                                          invocation.parameter_count() - inherited_count, inherited_count};
-            graph.start(invocation.compiled_data(), state.evaluator, startup_context.context(), graph_inputs);
-        } else {
-            graph.update_inputs(invocation.compiled_data(), graph_inputs, invocation.context());
         }
-        return resume(invocation);
-    }
-
-    static bool resume(NodeInvocation<compiled_data_type, state_type> invocation) {
-        auto &state = invocation.state();
-        if (!state.graph.evaluate(invocation.context())) {
+        if (!execution.evaluate(invocation.compiled_data(), invocation, 1)) {
             return false;
         }
 
-        auto output = invocation.output();
-        output.visit(
-            [&](Out<REF<TS_T>> *reference) { reference->set_value(state.graph.output(invocation.compiled_data())); },
-            ddv::noop);
+        invocation.output<REF<TS_T>>().set_value(execution.graph.output(invocation.compiled_data()));
         return true;
     }
 
     static void on_invalidation(NodeInvocation<compiled_data_type, state_type> invocation) {
         auto &state = invocation.state();
-        state.graph.stop(invocation.context());
+        state.stop(invocation.context());
         invocation.output().invalidate();
     }
 
     static void cancel_evaluation(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
-        invocation.state().graph.cancel_evaluation(invocation.context());
+        invocation.state().cancel_evaluation(invocation.context());
     }
 
     static void stop(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
         auto &state = invocation.state();
-        state.graph.stop(invocation.context());
+        state.stop(invocation.context());
     }
 
     static void destroy_state(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
-        invocation.state().graph.stop_and_destroy(invocation.context());
+        invocation.state().destroy(invocation.compiled_data(), invocation.context());
     }
 
   private:

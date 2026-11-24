@@ -974,12 +974,12 @@ make_signature(std::string_view name, const std::vector<PythonParameter> &parame
         }
 
         const auto *scalar_type = type_cast<ScalarType>(&parameter_type.type());
-        if (scalar_type == nullptr) {
+        if (scalar_type == nullptr && dynamic_cast<const TypeVariableType<Type> *>(&parameter_type.type()) == nullptr) {
             throw std::invalid_argument{"a Python default requires a scalar parameter"};
         }
 
         auto scalar_value = [&] {
-            if (scalar_type->is_resolved()) {
+            if (scalar_type != nullptr && scalar_type->is_resolved()) {
                 return scalar_conversions().from_python(*scalar_type, value, memory);
             }
             return scalar_conversions().from_python(value, memory);

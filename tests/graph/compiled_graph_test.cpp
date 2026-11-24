@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <memory>
 #include <memory_resource>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -538,6 +539,31 @@ TEST_CASE("compiled node input producer indices omit lowered inputs and remap di
     const auto &compiled_sink = graph.node(1);
     CHECK_FALSE(compiled_sink.input_node_index(0).has_value());
     CHECK(compiled_sink.input_node_index(1) == 0);
+}
+
+TEST_CASE("optional compiled node mappings identify lowered nodes while strict mappings reject them",
+          "[feature:graph-compilation][feature:constant][series:value]") {
+    auto wiring = GraphWiring{};
+    auto indices = std::array<std::size_t, 3>{};
+    {
+        const auto context = WiringContext{wiring};
+        const auto constant = wiring.complete_pending_wiring(operators::const_(i64{7}));
+        const auto source = wiring.complete_pending_wiring(node<integer_source_definition>()());
+        const auto nothing = wiring.complete_pending_wiring(operators::nothing[type<TS<i64>>]());
+        indices = {wiring.output_node_index(constant), wiring.output_node_index(source),
+                   wiring.output_node_index(nothing)};
+    }
+    wiring.finalize();
+
+    auto strict = std::array{indices[0]};
+    CHECK_THROWS_AS(details::compile_graph(wiring, allocator{}, strict), std::logic_error);
+    auto optional = std::array<std::optional<std::size_t>, 4>{indices[0], indices[1], indices[2], std::nullopt};
+    const auto compiled = details::compile_graph(wiring, allocator{}, optional);
+    CHECK(compiled->node_count() == 1);
+    CHECK_FALSE(optional[0]);
+    CHECK(optional[1] == 0);
+    CHECK_FALSE(optional[2]);
+    CHECK_FALSE(optional[3]);
 }
 
 TEST_CASE("compiled nodes store one activity record for each controlled input",

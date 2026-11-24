@@ -74,6 +74,42 @@ startup. A graph without context requirements allocates no context slots and
 performs no context initialization. Later changes use ordinary reference
 notifications.
 
+## Node definitions
+
+Use `GraphArgument::prepare(arguments)` when a node must own a supplied
+graph and consume its result. Preparation binds arguments through the graph's
+normal signature and supplies its resolved signature, wiring, and outer
+arguments. A runtime-signature node definition uses those parameters to define
+its inputs. Wiring invokes that node with the prepared arguments and registers
+the inner graph's service consumers on the resulting node call.
+
+The supplied graph retains its explicit type bindings and resolves other types
+from its arguments. Pass the optional type map only when the owner deliberately
+shares type bindings with the supplied graph.
+
+`NestedGraphExecution` owns a `RuntimeGraphEvaluator` and `NestedGraph`. Its
+`evaluate()` gathers the explicit inputs, starts or updates the graph, and
+evaluates or resumes it. Startup supplies inherited context time series and
+service bindings. `nested()` uses this same execution code. The owner forwards
+pending evaluation unchanged and calls the execution object's lifecycle
+operations when it stops or is destroyed.
+
+The node definition reads the result through `In<>` and writes its output
+through `Out<>`. It owns output invalidation, input activity, and the decision
+to stop. For example, `until_true` copies Boolean result changes, invalidates
+its output when the result is invalid, and stops the graph after true. Its valid
+true output records completion. Reference-valued results use normal input
+binding so reference changes retain their sampling and validity behavior.
+Each owner definition gives its behavior a distinct wiring identity.
+
+Preparation offers compact execution when the compiled body supports
+caller-owned storage, its input runtime layouts match, and its body is
+equivalent to the form with reference boundaries. Wiring selects the node
+definition's execution type once. `CompactGraphExecution` owns its storage and
+profiling lifetime. It invokes a one-node graph directly and uses scheduled
+traversal for larger graphs. Both forms use `RuntimeGraph` node invocation.
+Compact reduce retains packed per-pair storage.
+
 ## Evaluation
 
 The owning node invokes the inner runtime graph as part of the

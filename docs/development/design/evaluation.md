@@ -102,6 +102,12 @@ A scheduled node without an evaluation function still processes input validity, 
 Inner graph execution and reference-bound inputs must preserve the same forward
 order.
 
+`RuntimeGraph::evaluate()` traverses scheduled nodes. An engine owner of an
+eligible one-node compact graph can use `evaluate_only_node()` to invoke that
+node directly. Both paths share input validity checks, invalidation, and node
+invocation. Scheduling, profiling checkpoints, and output notification remain
+outside the shared invocation method.
+
 ## Pending evaluation
 
 A node evaluation function can return pending when another runtime graph must

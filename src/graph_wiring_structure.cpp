@@ -539,7 +539,8 @@ bool operator==(const GraphWiringStructure &left, const GraphWiringStructure &ri
 }
 
 GraphWiringStructure graph_wiring_structure(const GraphWiring &wiring, std::span<const WiringPoint> boundaries,
-                                            std::optional<WiringPoint> result) {
+                                            std::optional<WiringPoint> result,
+                                            std::span<const TimeSeriesType *const> boundary_types) {
     auto external_boundaries = std::vector<Endpoint>{};
     external_boundaries.reserve(boundaries.size());
     for (const auto boundary : boundaries) {
@@ -565,7 +566,27 @@ GraphWiringStructure graph_wiring_structure(const GraphWiring &wiring, std::span
             result_input = WiredInput::output(wiring.output_index(*result));
         }
     }
-    auto data = snapshot(wiring, external_boundaries, {}, result_input, result ? &result->type() : nullptr);
+    auto data = snapshot(wiring, external_boundaries, boundary_types, result_input, result ? &result->type() : nullptr);
+    if (!boundary_types.empty()) {
+        const auto normalize = [&](Endpoint &source) {
+            if (!source.dereference || source.kind != EndpointKind::boundary || !source.path.empty() ||
+                source.index >= boundary_types.size()) {
+                return;
+            }
+            const auto *reference = type_cast<TimeSeriesReferenceType>(&boundaries[source.index].type());
+            if (reference != nullptr && &reference->target_type() == boundary_types[source.index]) {
+                source.dereference = false;
+            }
+        };
+        for (auto &node : data->nodes) {
+            for (auto &input : node.inputs) {
+                normalize(input);
+            }
+        }
+        if (data->result) {
+            normalize(*data->result);
+        }
+    }
     if (data->cacheable) {
         data->hash = structure_hash(*data);
     }

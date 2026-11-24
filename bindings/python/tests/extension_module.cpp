@@ -1,4 +1,7 @@
 #include <hg/node.hpp>
+#include <hg/graph.hpp>
+#include <hg/graph/details/nested.hpp>
+#include <hg/graph/details/nested_graph_execution.hpp>
 #include <hg/operator.hpp>
 #include <hg/operators.hpp>
 #include <hg/python/input_view.hpp>
@@ -487,6 +490,102 @@ hg::Operator &native_concrete_type_name_operator() {
     return operation;
 }
 
+class ForwardIntegerGraphNode {
+  public:
+    using compiled_data_type = hg::CompiledNestedGraph;
+    using state_type = hg::details::NestedGraphExecution;
+    using Invocation = hg::NodeInvocation<compiled_data_type, state_type>;
+
+    static constexpr bool uses_cycle_callbacks = true;
+    static constexpr bool schedule_on_start = true;
+
+    explicit ForwardIntegerGraphNode(const hg::details::NestedGraphPreparation &prepared)
+        : wiring_{prepared.wiring}, signature_{[&] {
+              if (prepared.signature.output == nullptr ||
+                  !hg::TS<hg::i64>::type().accepts(prepared.signature.output->target_type())) {
+                  throw hg::WiringError{"native_apply_graph requires an integer graph result"};
+              }
+              auto parameters = std::vector<hg::Parameter>{};
+              const auto inherited_start = prepared.signature.parameters.size() -
+                                           prepared.wiring.wiring->inherited_requirements().size();
+              for (auto index = std::size_t{}; index < prepared.signature.parameters.size(); ++index) {
+                  const auto &parameter = prepared.signature.parameters[index];
+                  parameters.push_back({.name = parameter.name,
+                                        .type = parameter.type,
+                                        .activity = index >= inherited_start ? hg::passive : hg::active,
+                                        .validity = hg::optional,
+                                        .accepts_absent_scalar = parameter.accepts_absent_scalar,
+                                        .dynamic_activity = parameter.type->is_time_series(),
+                                        .valid_items = parameter.valid_items});
+              }
+              return hg::Signature{prepared.signature.name, std::move(parameters), hg::TS<hg::i64>::type()};
+          }()}, identity_{hg::NodeTemplateIdentity::from_value(Identity{*prepared.structure})} {}
+
+    const hg::Signature &signature() const noexcept { return signature_; }
+    hg::NodeTemplateIdentity definition_identity() const { return identity_; }
+    compiled_data_type compile(const hg::ResolvedSignature &, hg::allocator &memory) const {
+        return wiring_.compile(memory);
+    }
+
+    static bool evaluate(Invocation invocation) {
+        auto &execution = invocation.state();
+        if (!execution.evaluate(invocation.compiled_data(), invocation)) {
+            return false;
+        }
+        const auto result = execution.result(invocation.compiled_data(), invocation);
+        auto output = invocation.output<hg::TS<hg::i64>>();
+        if (!result || !result->valid()) {
+            output.invalidate();
+            return true;
+        }
+        if (result->modified() || !output.valid()) {
+            output.copy(hg::In<hg::TS<hg::i64>>{*result});
+        }
+        return true;
+    }
+
+    static void cancel_evaluation(Invocation invocation) noexcept {
+        invocation.state().cancel_evaluation(invocation.context());
+    }
+    static void stop(Invocation invocation) noexcept { invocation.state().stop(invocation.context()); }
+    static void destroy_state(Invocation invocation) noexcept {
+        invocation.state().destroy(invocation.compiled_data(), invocation.context());
+    }
+
+  private:
+    struct Identity {
+        hg::details::GraphWiringStructure graph;
+
+        std::size_t hash() const { return graph.hash(); }
+        bool cacheable() const { return graph.cacheable(); }
+        bool operator==(const Identity &) const = default;
+    };
+
+    hg::details::NestedGraphWiring wiring_;
+    hg::Signature signature_;
+    hg::NodeTemplateIdentity identity_;
+};
+
+hg::Operator &native_apply_graph_operator() {
+    using namespace hg::literals;
+
+    static auto operation = hg::operator_<auto(hg::GRAPH_T, hg::TS<hg::i64>) -> hg::TS<hg::i64>>{
+        "native_apply_graph", {"function", "value"}};
+    static const auto &implementation = operation.overload(hg::graph(
+        {"function"_n, "value"_n},
+        [](hg::GRAPH_T function, hg::wp<hg::TS<hg::i64>> value) {
+            const auto arguments = std::array<hg::WiringArgument, 1>{value};
+            const auto prepared = function.graph_argument().prepare(arguments);
+            const auto node_template = hg::NodeTemplate{hg::node(ForwardIntegerGraphNode{prepared})};
+            auto &outer = hg::WiringContext::current().wiring();
+            const auto call = outer.invoke_node(node_template, prepared.arguments);
+            outer.register_nested_service_consumers(*prepared.wiring.wiring, call.identity);
+            return hg::wp<hg::TS<hg::i64>>{*call.output};
+        }));
+    (void)implementation;
+    return operation;
+}
+
 hg::Operator &native_gil_operator() {
     static auto operation = hg::operator_<auto(hg::TS<hg::i64>) -> hg::TS<hg::i64>>{"native_gil", {"value"}};
     static const auto &implementation = operation.overload(hg::python::node<native_gil_node>());
@@ -740,6 +839,7 @@ NB_MODULE(_hg_test_extension, module) {
     hg::python::export_operator(module, "native_continuous_timer", native_continuous_timer_operator());
     hg::python::export_operator(module, "native_python_object_property", native_python_object_property_operator());
     hg::python::export_operator(module, "native_concrete_type_name", native_concrete_type_name_operator());
+    hg::python::export_operator(module, "native_apply_graph", native_apply_graph_operator());
     hg::python::register_wiring_method(hg::TS<hg::SCALAR>::type(), "plus", hg::operators::add);
     hg::python::register_wiring_method(hg::TS<hg::i64>::type(), "plus", hg::operators::add);
     hg::python::register_wiring_method(hg::TS<hg::SCALAR>::type(), "plus", hg::operators::add);
@@ -773,6 +873,10 @@ NB_MODULE(_hg_test_extension, module) {
     });
     module.def("register_double_type", [](nanobind::handle python_type) {
         return hg::python::scalar_conversions().add_python_type(python_type, hg::double_type());
+    });
+    module.def("register_python_type_alias", [](nanobind::handle python_type, nanobind::handle target_type) {
+        auto &conversions = hg::python::scalar_conversions();
+        return conversions.add_python_type(python_type, conversions.type_from_python(target_type));
     });
     module.def("can_convert_python_type", [](nanobind::handle python_type) {
         auto &conversions = hg::python::scalar_conversions();

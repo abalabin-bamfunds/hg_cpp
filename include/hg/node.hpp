@@ -103,3 +103,5 @@ template <typename... TypeParameters, details::callable_node Function, typename.
 }
 
 } // namespace hg
+
+#include <hg/graph/details/callable_argument.hpp>

@@ -101,6 +101,8 @@ class HG_PYTHON_API PythonScalarConversions {
     nanobind::object to_python_view(Scalar<> value, const std::shared_ptr<CallbackLifetime> &lifetime,
                                     std::uint64_t generation) const;
     const ScalarType &type_from_python(nanobind::handle python_type) const;
+    // Tests an exact Python class registration without inferring a Python-object scalar type.
+    bool has_explicit_python_type(nanobind::handle python_type) const;
     [[nodiscard]] ScalarValue<> from_python(nanobind::handle value, allocator &memory) const;
     [[nodiscard]] ScalarValue<> from_python(const ScalarType &type, nanobind::handle value, allocator &memory) const;
     bool can_from_python(const ScalarType &type) const noexcept;

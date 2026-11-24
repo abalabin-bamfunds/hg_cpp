@@ -130,9 +130,13 @@ class CompiledGraph {
     friend class CompiledGraphBuilder;
     friend std::shared_ptr<const CompiledGraph> details::compile_graph(const GraphWiring &, allocator,
                                                                        std::span<std::size_t>);
+    friend std::shared_ptr<const CompiledGraph> details::compile_graph(
+        const GraphWiring &, allocator, std::span<std::optional<std::size_t>>);
 
   public:
     CompiledGraph(CompilationTag, const GraphWiring &wiring, allocator memory, std::span<std::size_t> node_indices);
+    CompiledGraph(CompilationTag, const GraphWiring &wiring, allocator memory,
+                  std::span<std::optional<std::size_t>> node_indices);
 
   private:
     static constexpr std::size_t schedule_word_count(std::size_t node_count) noexcept {

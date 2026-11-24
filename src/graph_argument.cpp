@@ -1,4 +1,5 @@
 #include <hg/graph/graph_argument.hpp>
+#include <hg/graph/details/nested.hpp>
 
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_context.hpp>
@@ -247,6 +248,9 @@ bool GraphArgumentConstraint::matches(const GraphArgument &argument) const {
     if (!constrained()) {
         return true;
     }
+    if (!argument.is_prepared()) {
+        return false;
+    }
 
     if (pattern_) {
         const auto *single = std::get_if<details::GraphWiringStructure>(&argument.structures());
@@ -265,17 +269,39 @@ bool GraphArgumentConstraint::matches(const GraphArgument &argument) const {
 }
 
 const details::GraphWiringStructure &GraphArgument::structure() const {
-    const auto *structure = std::get_if<details::GraphWiringStructure>(&structures_);
+    const auto *structure = std::get_if<details::GraphWiringStructure>(&structures());
     if (structure == nullptr) {
         throw std::logic_error{"a graph argument does not contain one graph structure"};
     }
     return *structure;
 }
 
+const GraphArgumentStructures &GraphArgument::structures() const {
+    if (!structures_) {
+        throw std::logic_error{"an unprepared graph argument has no graph structure"};
+    }
+    return *structures_;
+}
+
+GraphArgument::GraphArgument(const WiringTemplate &function)
+    : type_{&type()}, function_{std::make_shared<const WiringTemplate>(function)}, payload_type_{&typeid(void)} {}
+
+details::NestedGraphPreparation GraphArgument::prepare(std::span<const WiringArgument> arguments,
+                                                       const TypeMap *type_map) const {
+    if (function_) {
+        return details::prepare_nested_graph_argument(*function_, type_map, arguments);
+    }
+    const auto prepared = payload<details::NestedGraphPreparation>();
+    if (prepared == nullptr || !arguments.empty()) {
+        throw WiringError{"the graph argument does not contain a nested graph prepared for this call"};
+    }
+    return *prepared;
+}
+
 GraphArgument::GraphArgument(details::GraphWiringStructure structure, std::shared_ptr<const void> payload,
                              const std::type_info *payload_type)
     : structures_{std::move(structure)},
-      type_{&graph_argument_type(std::get<details::GraphWiringStructure>(structures_))},
+      type_{&graph_argument_type(std::get<details::GraphWiringStructure>(*structures_))},
       payload_{std::move(payload)},
       payload_type_{payload_type} {}
 

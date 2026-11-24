@@ -472,6 +472,20 @@ parameters. A longer compatible fixed prefix is more specific.
 A higher-order operation can receive a graph as an owning wiring argument.
 Graph arguments do not enter node storage or variadic collections.
 
+Node templates, graph templates, and C++ callables supported by `node()` or
+`graph()` can be supplied directly to a `GRAPH_T` parameter. The graph argument
+owns its wiring template. `GraphArgument::prepare(arguments)` binds
+the supplied arguments through the shared
+[nested graph preparation](nested-graphs.md#node-definitions). It preserves
+scalar arguments until ordinary signature binding requires a time series.
+
+An unprepared graph argument matches `GRAPH_T`. To select an overload by a
+resolved graph signature or structure, prepare the call first and pass
+`preparation.graph_argument()`. Its signature describes the callable's logical
+inputs and output; the reference wrappers introduced at nested boundaries are
+internal to preparation. Prepared graph arguments retain their scalar values
+and participate in normal graph matching and resolution caching.
+
 `GRAPH<auto(parameters...) -> result>` declares a graph parameter with a
 boundary signature. `GRAPH_T` accepts any graph. Scalar and time series type
 variables inside `GRAPH` use the overload's normal type map. Repeated variables

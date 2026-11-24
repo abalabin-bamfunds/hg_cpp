@@ -67,6 +67,11 @@ template <typename T>
 concept wiring_point_argument = std::same_as<std::remove_cvref_t<T>, WiringPoint> || is_typed_wiring_point<T> ||
                                 requires(const std::remove_cvref_t<T> &value) { static_cast<WiringPoint>(value); };
 
+template <typename T>
+concept wiring_callable_argument = !supported_scalar_argument<T> &&
+    (requires { &std::remove_cvref_t<T>::operator(); } ||
+     std::is_function_v<std::remove_pointer_t<std::decay_t<T>>>);
+
 struct WiringArgumentExpansion {
     WiringPoint bundle;
     VariadicMode mode;
@@ -83,6 +88,7 @@ concept opaque_source_argument = [] {
                          requires { typename scalar_value_argument<Source>::scalar_type; } ||
                          graph_scalar_view_argument<T> || wiring_point_argument<T> || graph_argument_facade<T> ||
                          is_named_argument_v<T> || is_opaque_v<Source> || std::same_as<Source, GraphArgument> ||
+                         std::derived_from<Source, WiringTemplate> || wiring_callable_argument<T> ||
                          std::same_as<Source, Literal> ||
                          std::convertible_to<Source, std::span<const WiringArgument>> ||
                          std::convertible_to<Source, std::span<const WiringPoint>>) {
@@ -205,6 +211,14 @@ class WiringArgument {
     }
 
     WiringArgument(GraphArgument graph) : value_(std::move(graph)) {}
+
+    template <typename T>
+        requires std::derived_from<std::remove_cvref_t<T>, WiringTemplate>
+    WiringArgument(const T &function) : WiringArgument{GraphArgument{function}} {}
+
+    template <typename T>
+        requires details::wiring_callable_argument<T>
+    WiringArgument(T &&function) : WiringArgument{GraphArgument::from_callable(std::forward<T>(function))} {}
 
     HG_EXPORT WiringArgument(Literal value);
 
@@ -495,6 +509,7 @@ namespace hg::details {
 template <typename T>
 concept graph_code_argument_value =
     wiring_point_argument<T> || supported_scalar_argument<T> || is_type_of_v<T> ||
+    std::derived_from<std::remove_cvref_t<T>, WiringTemplate> || wiring_callable_argument<T> ||
     std::same_as<std::remove_cvref_t<T>, AutoResolve> || opaque_source_argument<T> ||
     std::same_as<std::remove_cvref_t<T>, std::nullopt_t> ||
     supported_optional_scalar_argument<T> ||

@@ -94,3 +94,21 @@ def test_callable_sources_and_sinks_keep_their_output_contracts():
     assert hg.run_graph(select, [1]) == [7]
     assert hg.run_graph(consume, [{1: 3, 2: 5}]) is None
     assert observed == [3, 5]
+
+
+def test_try_except_callable_defaults_preserve_generic_scalar_or_time_series_binding():
+    def increment(value, offset=2):
+        return value + offset
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        result = hg.try_except(increment, value)
+        return hg.operators.getattr(result, hg.symbol("out"))
+
+    @hg.graph
+    def override(value: hg.TS[int], offset: hg.TS[int]) -> hg.TS[int]:
+        result = hg.try_except(increment, value, offset=offset)
+        return hg.operators.getattr(result, hg.symbol("out"))
+
+    assert hg.run_graph(graph, [1, 2]) == [3, 4]
+    assert hg.run_graph(override, [1, 2], [3, 4]) == [4, 6]

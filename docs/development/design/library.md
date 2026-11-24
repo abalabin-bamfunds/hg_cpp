@@ -299,6 +299,12 @@ The output retains the input's root guarantee up to `final`. Contained time
 series are limited to that same guarantee because reopening can copy unchanged
 items. A const input becomes final because its first forwarding can be delayed.
 
+The predicate forms of [`until_true` and `freeze`](../../user/reference/library-selection.md#until_true)
+use shared [nested graph execution](nested-graphs.md#node-definitions).
+The `until_true` node forwards Boolean results and stops its inner graph after
+true. `freeze` composes that result with its condition-based overload.
+Argument binding and execution mode selection belong to the framework.
+
 `gate(condition, value, buffer_length=max_i64)` retains each input tick while
 the condition is invalid or false. Opening replays the oldest retained tick
 immediately, then replays at most one tick per microsecond. New ticks join the

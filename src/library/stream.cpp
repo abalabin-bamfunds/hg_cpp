@@ -1,10 +1,15 @@
 #include "registration.hpp"
 
 #include <hg/graph.hpp>
+#include <hg/graph/details/nested.hpp>
+#include <hg/graph/details/nested_graph_execution.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/node.hpp>
 #include <hg/overload.hpp>
 #include <hg/time_series/tick_serializer.hpp>
+#include <hg/time_series/tsb/tsb.hpp>
+#include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
 #include <hg/util/buffer.hpp>
@@ -338,6 +343,153 @@ struct stream_overloads {
 
     overload<filter_, filter_impl> filter_impl;
 
+    template <typename Execution> class UntilTrueNodeDefinition {
+      public:
+        using compiled_data_type = typename Execution::compiled_data_type;
+        using state_type = Execution;
+        using Invocation = NodeInvocation<compiled_data_type, state_type>;
+
+        static constexpr bool uses_cycle_callbacks =
+            std::same_as<Execution, ::hg::details::NestedGraphExecution>;
+        static constexpr bool schedule_on_start = true;
+
+        explicit UntilTrueNodeDefinition(const ::hg::details::NestedGraphPreparation &prepared)
+            : wiring_{[&] {
+                  if constexpr (std::same_as<Execution, ::hg::details::NestedGraphExecution>) {
+                      return prepared.wiring;
+                  } else {
+                      return *prepared.compact;
+                  }
+              }()}, signature_{[&] {
+                  if (prepared.signature.output == nullptr ||
+                      !TS<bool>::type().accepts(prepared.signature.output->target_type())) {
+                      throw WiringError{"until_true requires a Boolean graph result"};
+                  }
+                  auto parameters = std::vector<Parameter>{};
+                  const auto inherited_start = prepared.signature.parameters.size() -
+                                               prepared.wiring.wiring->inherited_requirements().size();
+                  for (auto index = std::size_t{}; index < prepared.signature.parameters.size(); ++index) {
+                      const auto &parameter = prepared.signature.parameters[index];
+                      const auto *type = parameter.type;
+                      if constexpr (std::same_as<Execution, ::hg::details::CompactGraphExecution>) {
+                          if (type->is_time_series()) {
+                              type = &static_cast<const TimeSeriesType &>(*type).target_type();
+                          }
+                      }
+                      parameters.push_back({.name = parameter.name,
+                                            .type = type,
+                                            .activity = index >= inherited_start ? passive : active,
+                                            .validity = optional,
+                                            .accepts_absent_scalar = parameter.accepts_absent_scalar,
+                                            .dynamic_activity = type->is_time_series(),
+                                            .valid_items = parameter.valid_items});
+                  }
+                  return Signature{prepared.signature.name, std::move(parameters), TS<bool>::type()};
+              }()}, identity_{NodeTemplateIdentity::from_value(Identity{*prepared.structure})} {}
+
+        const Signature &signature() const noexcept { return signature_; }
+        NodeTemplateIdentity definition_identity() const { return identity_; }
+
+        compiled_data_type compile(const ResolvedSignature &, allocator &memory) const {
+            if constexpr (std::same_as<Execution, ::hg::details::NestedGraphExecution>) {
+                return wiring_.compile(memory);
+            } else {
+                return wiring_;
+            }
+        }
+
+        static void start(Invocation invocation)
+            requires requires(Execution &execution, const compiled_data_type &compiled, EvaluationContext &context) {
+                execution.start(compiled, context);
+            }
+        {
+            invocation.state().start(invocation.compiled_data(), invocation.context());
+        }
+
+        static bool evaluate(Invocation invocation) {
+            auto output = invocation.template output<TS<bool>>();
+            if (output.valid() && output.value()) {
+                return true;
+            }
+            auto &execution = invocation.state();
+            if (!execution.evaluate(invocation.compiled_data(), invocation)) {
+                return false;
+            }
+            const auto result = execution.result(invocation.compiled_data(), invocation);
+            if (!result || !result->valid()) {
+                output.invalidate();
+                return true;
+            }
+            if (!result->modified() && output.valid()) {
+                return true;
+            }
+
+            const auto condition = In<TS<bool>>{*result};
+            output.copy(condition);
+            if (*condition) {
+                execution.stop(invocation.context());
+                for (const auto input : invocation.inputs()) {
+                    invocation.template input<In<TS_T, dynamic_activity>>(input.parameter_index()).make_passive();
+                }
+            }
+            return true;
+        }
+
+        static void cancel_evaluation(Invocation invocation) noexcept
+            requires requires(Execution &execution, EvaluationContext &context) { execution.cancel_evaluation(context); }
+        {
+            invocation.state().cancel_evaluation(invocation.context());
+        }
+
+        static void stop(Invocation invocation) noexcept { invocation.state().stop(invocation.context()); }
+
+        static void destroy_state(Invocation invocation) noexcept {
+            invocation.state().destroy(invocation.compiled_data(), invocation.context());
+        }
+
+      private:
+        struct Identity {
+            ::hg::details::GraphWiringStructure graph;
+
+            std::size_t hash() const { return graph.hash(); }
+            bool cacheable() const { return graph.cacheable(); }
+            bool operator==(const Identity &) const = default;
+        };
+
+        std::conditional_t<std::same_as<Execution, ::hg::details::NestedGraphExecution>,
+                           ::hg::details::NestedGraphWiring, ::hg::details::CompactNestedGraphWiring> wiring_;
+        Signature signature_;
+        NodeTemplateIdentity identity_;
+    };
+
+    template <template <typename, auto...> typename Field>
+    using PREDICATE_ARGS = BundleSchemaVariableDeclaration<"PREDICATE_ARGS", Field>;
+
+    template <template <typename, auto...> typename Field>
+    using PREDICATE_KWARGS = BundleSchemaVariableDeclaration<"PREDICATE_KWARGS", Field>;
+
+    overload<until_true> until_true_graph{graph(
+        {"condition"_n, "args"_n, "kwargs"_n},
+        [](GRAPH_T condition, wp<TSB<PREDICATE_ARGS>, var_args, optional> positional,
+           wp<TSB<PREDICATE_KWARGS>, var_kwargs, optional> named) -> wp<TS<bool>> {
+            auto supplied = std::vector<WiringArgument>{};
+            ::hg::details::append_wiring_arguments(supplied, args(positional));
+            ::hg::details::append_wiring_arguments(supplied, kwargs(named));
+            auto prepared = condition.graph_argument().prepare(supplied);
+            const auto node_template = [&] {
+                if (prepared.compact) {
+                    using Definition = UntilTrueNodeDefinition<::hg::details::CompactGraphExecution>;
+                    return NodeTemplate{node(Definition{prepared})};
+                }
+                using Definition = UntilTrueNodeDefinition<::hg::details::NestedGraphExecution>;
+                return NodeTemplate{node(Definition{prepared})};
+            }();
+            auto &outer = WiringContext::current().wiring();
+            const auto call = outer.invoke_node(node_template, prepared.arguments);
+            outer.register_nested_service_consumers(*prepared.wiring.wiring, call.identity);
+            return wp<TS<bool>>{*call.output};
+        })};
+
     struct until_true_impl {
         In<TS<bool>, dynamic_activity> condition;
         Out<TS<bool>> output;
@@ -402,6 +554,12 @@ struct stream_overloads {
     };
 
     overload<freeze, freeze_impl> freeze_impl;
+
+    overload<freeze> freeze_graph{graph(
+        {"condition"_n, "value"_n},
+        [](GRAPH_T condition, wp<TS_T> value) -> wp<TS_T> {
+            return freeze(until_true(condition, value), value);
+        })};
 
     struct take_impl {
         In<TS_T, optional, dynamic_activity> value;
