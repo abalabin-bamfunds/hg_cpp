@@ -10,6 +10,20 @@ import pytest
 EPOCH = datetime(1970, 1, 1)
 
 
+def test_min_dt_is_the_native_evaluation_epoch():
+    assert hg.MIN_DT == EPOCH
+
+
+def test_default_simulation_input_starts_one_microsecond_after_min_dt():
+    @hg.graph
+    def identity(value: hg.TS[int]) -> hg.TS[int]:
+        return value
+
+    result = hg.run_graph(identity, [42])
+
+    assert result.events == ((hg.MIN_DT + timedelta(microseconds=1), 42),)
+
+
 @pytest.mark.parametrize(
     "value",
     [

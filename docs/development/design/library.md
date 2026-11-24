@@ -49,6 +49,12 @@ types; an integer operand does not convert to double to match an overload.
 | `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_t`, `date_time_t`, `timedelta_t` |
 | `and_`, `or_`, `not_` | `bool` |
 
+Numeric `div` overloads for `i64` and `double` also accept a required scalar
+`DivideByZero` argument. The policy is read only for a zero divisor; the existing
+two-argument overloads retain error behavior. `NONE` emits no update and retains the
+last output value. This policy does not apply to duration division, `floordiv`, or
+`mod`.
+
 Generic `eq` and `ne` overloads accept two time series of the same
 equality-comparable scalar type. Scalar-only and mixed scalar/time-series
 calls for compound, collection, and extension types are not yet supplied.

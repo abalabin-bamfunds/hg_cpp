@@ -3,6 +3,9 @@
 from ._hg import operators as _native
 
 
+DivideByZero = _native.DivideByZero
+
+
 class CmpResult:
     """Integer comparison results returned by cmp_()."""
 
@@ -138,6 +141,7 @@ getattr = _native.getattr
 __all__ = [
     "abs",
     "CmpResult",
+    "DivideByZero",
     "RangeClosed",
     "all_valid",
     "assert_",

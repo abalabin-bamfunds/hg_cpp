@@ -6,6 +6,7 @@
 #include <hg/mesh.hpp>
 #include <hg/operators.hpp>
 #include <hg/scalar/builtins.hpp>
+#include <hg/scalar/enum/declaration.hpp>
 #include <hg/scalar/list/type.hpp>
 #include <hg/scalar/set/type.hpp>
 #include <hg/switch.hpp>
@@ -16,13 +17,32 @@
 #include <hg/type/scalar_variable.hpp>
 #include <hg/type/type_variable.hpp>
 
+#include <array>
+#include <cstdint>
 #include <functional>
+#include <string_view>
 #include <utility>
 
 namespace hg::operators {
 
 struct NativeTick {};
 inline constexpr NativeTick native_tick{};
+
+enum class DivideByZero : std::int32_t { error = 0, nan, inf, none, zero, one };
+
+} // namespace hg::operators
+
+namespace hg {
+
+template <> struct enum_traits<operators::DivideByZero>
+    : enum_members<operators::DivideByZero::error, operators::DivideByZero::nan, operators::DivideByZero::inf,
+                   operators::DivideByZero::none, operators::DivideByZero::zero, operators::DivideByZero::one> {
+    static constexpr auto names = std::array<std::string_view, 6>{"ERROR", "NAN", "INF", "NONE", "ZERO", "ONE"};
+};
+
+} // namespace hg
+
+namespace hg::operators {
 
 using EQUALITY_SCALAR = ScalarVariable<"EQUALITY_SCALAR", EqualityComparable>;
 using ORDERED_SCALAR = ScalarVariable<"ORDERED_SCALAR", i64, double, string, date_t, date_time_t, timedelta_t, ENUM>;

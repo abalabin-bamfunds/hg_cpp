@@ -20,6 +20,7 @@ from weakref import WeakKeyDictionary
 
 from . import reflection
 from . import operators
+DivideByZero = operators.DivideByZero
 from ._hg import (
     Feedback,
     EvaluationEngine,
@@ -30,6 +31,7 @@ from ._hg import (
     Dict,
     EvaluationProfiler,
     EvaluationProfilerRecorder as _EvaluationProfilerRecorder,
+    MIN_DT,
     StopSource,
     StopToken,
     Scheduler,
@@ -2420,6 +2422,36 @@ def compute_node(
     return decorate if function is None else decorate(function)
 
 
+def sink_node(
+    function: Any = None, *, active: tuple[str, ...] | None = None,
+    valid: tuple[str, ...] | None = None, all_valid: tuple[str, ...] | None = None,
+    deduplicate: bool = True,
+    overloads: OperatorDefinition | _Operator | None = None,
+    requires: Any = None,
+) -> Any:
+    """Declare an outputless input-driven node with optional input activity and validity selection."""
+    node_decorator = compute_node(
+        active=active, valid=valid, all_valid=all_valid, deduplicate=deduplicate,
+        overloads=overloads, requires=requires,
+    )
+
+    def decorate(callback: Any) -> NodeDefinition:
+        signature = inspect.signature(callback)
+        annotations = get_type_hints(callback, include_extras=True)
+        output = annotations.get("return", signature.return_annotation)
+        if output is not inspect.Signature.empty and output is not None and output is not type(None):
+            raise TypeError("hgraph.sink_node callbacks cannot declare an output")
+
+        for parameter in signature.parameters.values():
+            annotation = annotations.get(parameter.name, parameter.annotation)
+            if annotation is Output or isinstance(annotation, _TSBOutputAnnotation):
+                raise TypeError("hgraph.sink_node callbacks cannot declare an output parameter")
+
+        return node_decorator(callback)
+
+    return decorate if function is None else decorate(function)
+
+
 def reference_service(function: Any) -> _ServiceDefinition:
     """Declare a source-like service with scalar lookup parameters."""
     return _define_service(function, "reference")
@@ -2732,9 +2764,11 @@ __all__ = [
     "EvaluationEngine",
     "EvaluationClock",
     "EvaluationProfiler",
+    "MIN_DT",
     "Feedback",
     "Queue",
     "QueueMode",
+    "DivideByZero",
     "RangeClosed",
     "StopSource",
     "StopToken",
@@ -2802,6 +2836,7 @@ __all__ = [
     "service_impl",
     "subscription_service",
     "service_client_id",
+    "sink_node",
     "source_node",
     "symbol",
     "switch_",

@@ -1128,6 +1128,98 @@ def test_integer_division_converts_operands_to_binary64_for_full_i64_domain():
     assert math.copysign(1.0, negative_zero) == -1.0
 
 
+def test_numeric_division_applies_zero_policies_to_integer_and_double_values():
+    @hg.graph
+    def divide(lhs: hg.TS[int], rhs: hg.TS[int], policy: hg.DivideByZero) -> hg.TS[float]:
+        return hg.operators.div(lhs, rhs, policy)
+
+    @hg.graph
+    def divide_double(lhs: hg.TS[float], rhs: hg.TS[float], policy: hg.DivideByZero) -> hg.TS[float]:
+        return hg.operators.div(lhs, rhs, policy)
+
+    assert hg.run_graph(divide, [6], [3], hg.DivideByZero.NONE) == [2.0]
+    assert hg.run_graph(divide_double, [6.0], [3.0], hg.DivideByZero.NONE) == [2.0]
+
+    with pytest.raises(ValueError, match="division by zero"):
+        hg.run_graph(divide, [-1], [0], hg.DivideByZero.ERROR)
+    with pytest.raises(ValueError, match="division by zero"):
+        hg.run_graph(divide_double, [-1.0], [0.0], hg.DivideByZero.ERROR)
+
+    assert math.isnan(hg.run_graph(divide, [-1], [0], hg.DivideByZero.NAN)[0])
+    assert hg.run_graph(divide, [-1], [0], hg.DivideByZero.INF) == [math.inf]
+    assert hg.run_graph(divide, [0], [0], hg.DivideByZero.INF) == [math.inf]
+    assert hg.run_graph(divide, [1], [0], hg.DivideByZero.ZERO) == [0.0]
+    assert hg.run_graph(divide, [1], [0], hg.DivideByZero.ONE) == [1.0]
+    assert hg.run_graph(divide, [1, 6, 2, 8], [0, 3, 0, 4], hg.DivideByZero.NONE) == [
+        None,
+        2.0,
+        None,
+        2.0,
+    ]
+    assert math.isnan(hg.run_graph(divide_double, [-1.0], [0.0], hg.DivideByZero.NAN)[0])
+    assert hg.run_graph(divide_double, [-1.0], [0.0], hg.DivideByZero.INF) == [math.inf]
+    assert hg.run_graph(divide_double, [0.0], [0.0], hg.DivideByZero.INF) == [math.inf]
+    assert hg.run_graph(divide_double, [-1.0], [-0.0], hg.DivideByZero.INF) == [math.inf]
+    assert hg.run_graph(divide_double, [1.0], [0.0], hg.DivideByZero.ZERO) == [0.0]
+    assert hg.run_graph(divide_double, [1.0], [0.0], hg.DivideByZero.ONE) == [1.0]
+
+    negative_zero = hg.run_graph(divide_double, [-0.0], [2.0], hg.DivideByZero.ZERO)[0]
+    assert math.copysign(1.0, negative_zero) == -1.0
+
+
+def test_division_none_retains_a_sampled_value_and_recovers():
+    @hg.graph
+    def quotient(lhs: hg.TS[float], rhs: hg.TS[float]) -> hg.TS[float]:
+        value = hg.operators.div(lhs, rhs, hg.DivideByZero.NONE)
+        return value
+
+    @hg.graph
+    def retained(lhs: hg.TS[float], rhs: hg.TS[float]) -> hg.TS[float]:
+        value = hg.operators.div(lhs, rhs, hg.DivideByZero.NONE)
+        return hg.operators.sample(rhs, value)
+
+    @hg.graph
+    def retained_integer(lhs: hg.TS[int], rhs: hg.TS[int]) -> hg.TS[float]:
+        value = hg.operators.div(lhs, rhs, hg.DivideByZero.NONE)
+        return hg.operators.sample(rhs, value)
+
+    assert hg.run_graph(quotient, [1.0, 6.0, 2.0, 8.0], [0.0, 3.0, 0.0, 4.0]) == [
+        None,
+        2.0,
+        None,
+        2.0,
+    ]
+    assert hg.run_graph(retained, [1.0, 6.0, 2.0, 8.0], [0.0, 3.0, 0.0, 4.0]) == [None, 2.0, 2.0, 2.0]
+    assert hg.run_graph(retained_integer, [1, 6, 2, 8], [0, 3, 0, 4]) == [None, 2.0, 2.0, 2.0]
+
+
+def test_divide_by_zero_enum_is_public_and_policy_accepts_keyword_calls():
+    assert hg.DivideByZero is hg.operators.DivideByZero
+
+    @hg.graph
+    def divide(lhs: hg.TS[float], rhs: hg.TS[float]) -> hg.TS[float]:
+        return hg.operators.div(lhs=lhs, rhs=rhs, divide_by_zero=hg.DivideByZero.ONE)
+
+    @hg.graph
+    def default_divide(lhs: hg.TS[float], rhs: hg.TS[float]) -> hg.TS[float]:
+        return hg.operators.div(lhs, rhs)
+
+    assert hg.run_graph(divide, [1.0], [0.0]) == [1.0]
+    with pytest.raises(ValueError, match="division by zero"):
+        hg.run_graph(default_divide, [-1.0], [0.0])
+
+
+def test_division_rejects_time_series_divide_by_zero_policy():
+    @hg.graph
+    def invalid_policy_series(
+        lhs: hg.TS[int], rhs: hg.TS[int], policy: hg.TS[hg.DivideByZero]
+    ) -> hg.TS[float]:
+        return hg.operators.div(lhs, rhs, policy)
+
+    with pytest.raises(ValueError):
+        hg.run_graph(invalid_policy_series, [1], [0], [hg.DivideByZero.ZERO])
+
+
 def test_reflected_numeric_operator_syntax():
     @hg.graph
     def divide(value: hg.TS[int]) -> hg.TS[float]:

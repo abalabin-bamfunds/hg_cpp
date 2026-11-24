@@ -1342,6 +1342,7 @@ void bind_core(nb::module_ &module) {
     nb::enum_<EvaluationEngine>(module, "EvaluationEngine")
         .value("simulation", EvaluationEngine::simulation)
         .value("realtime", EvaluationEngine::realtime);
+    module.attr("MIN_DT") = nb::cast(hg::MIN_DT);
 
     nb::class_<std::stop_token>(module, "StopToken")
         .def(nb::init<>())

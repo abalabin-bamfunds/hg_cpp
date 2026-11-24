@@ -200,6 +200,74 @@ TEST_CASE("floating division preserves signed zero",
     CHECK(std::signbit(scalar_cast<double>(result[2]->view()).value()));
 }
 
+TEST_CASE("numeric division applies scalar divide-by-zero policies",
+          "[feature:operator][series:value][scalar:i64][scalar:floating-point][feature:validity]") {
+    const auto divide = [](auto lhs, auto rhs, operators::DivideByZero policy) {
+        return hg::run_graph([=] { return operators::div(lhs, rhs, policy); });
+    };
+
+    CHECK(divide(i64{6}, i64{3}, operators::DivideByZero::none).equals<double>({2.0}));
+    CHECK(divide(6.0, 3.0, operators::DivideByZero::none).equals<double>({2.0}));
+
+    CHECK_THROWS_AS(divide(i64{-1}, i64{0}, operators::DivideByZero::error), std::domain_error);
+    CHECK_THROWS_AS(divide(-1.0, 0.0, operators::DivideByZero::error), std::domain_error);
+
+    const auto integer_nan = divide(i64{-1}, i64{0}, operators::DivideByZero::nan);
+    const auto double_nan = divide(-1.0, 0.0, operators::DivideByZero::nan);
+    REQUIRE(integer_nan[0]);
+    REQUIRE(double_nan[0]);
+    CHECK(std::isnan(scalar_cast<double>(integer_nan[0]->view()).value()));
+    CHECK(std::isnan(scalar_cast<double>(double_nan[0]->view()).value()));
+
+    const auto positive_infinity = std::numeric_limits<double>::infinity();
+    CHECK(divide(i64{-1}, i64{0}, operators::DivideByZero::inf).equals<double>({positive_infinity}));
+    CHECK(divide(-1.0, 0.0, operators::DivideByZero::inf).equals<double>({positive_infinity}));
+    CHECK(divide(i64{0}, i64{0}, operators::DivideByZero::inf).equals<double>({positive_infinity}));
+    CHECK(divide(0.0, 0.0, operators::DivideByZero::inf).equals<double>({positive_infinity}));
+    CHECK(divide(-1.0, -0.0, operators::DivideByZero::inf).equals<double>({positive_infinity}));
+
+    CHECK(divide(i64{1}, i64{0}, operators::DivideByZero::zero).equals<double>({0.0}));
+    CHECK(divide(1.0, 0.0, operators::DivideByZero::zero).equals<double>({0.0}));
+    CHECK(divide(i64{1}, i64{0}, operators::DivideByZero::one).equals<double>({1.0}));
+    CHECK(divide(1.0, 0.0, operators::DivideByZero::one).equals<double>({1.0}));
+
+    const auto named_policy = [] {
+        return operators::div(i64{1}, i64{0}, "divide_by_zero"_n = operators::DivideByZero::one);
+    };
+    CHECK(hg::run_graph(named_policy).equals<double>({1.0}));
+
+    const auto divide_double_none = [](wp<TS<double>> lhs, wp<TS<double>> rhs) {
+        return operators::div(lhs, rhs, operators::DivideByZero::none);
+    };
+    const auto divide_i64_none = [](wp<TS<i64>> lhs, wp<TS<i64>> rhs) {
+        return operators::div(lhs, rhs, operators::DivideByZero::none);
+    };
+    const auto lhs_double = std::array{1.0, 6.0, 2.0, 8.0};
+    const auto rhs_double = std::array{0.0, 3.0, 0.0, 4.0};
+    const auto lhs_i64 = std::array<i64, 4>{1, 6, 2, 8};
+    const auto rhs_i64 = std::array<i64, 4>{0, 3, 0, 4};
+
+    CHECK(hg::run_graph(divide_double_none, lhs_double, rhs_double)
+              .equals<double>({std::nullopt, 2.0, std::nullopt, 2.0}));
+    CHECK(hg::run_graph(divide_i64_none, lhs_i64, rhs_i64)
+              .equals<double>({std::nullopt, 2.0, std::nullopt, 2.0}));
+
+    const auto retained_double = [](wp<TS<double>> lhs, wp<TS<double>> rhs) {
+        return operators::sample(rhs, operators::div(lhs, rhs, operators::DivideByZero::none));
+    };
+    const auto retained_i64 = [](wp<TS<i64>> lhs, wp<TS<i64>> rhs) {
+        return operators::sample(rhs, operators::div(lhs, rhs, operators::DivideByZero::none));
+    };
+    CHECK(hg::run_graph(retained_double, lhs_double, rhs_double)
+              .equals<double>({std::nullopt, 2.0, 2.0, 2.0}));
+    CHECK(hg::run_graph(retained_i64, lhs_i64, rhs_i64)
+              .equals<double>({std::nullopt, 2.0, 2.0, 2.0}));
+
+    const auto signed_zero = divide(-0.0, 2.0, operators::DivideByZero::zero);
+    REQUIRE(signed_zero[0]);
+    CHECK(std::signbit(scalar_cast<double>(signed_zero[0]->view()).value()));
+}
+
 TEST_CASE("divmod returns floor quotient and remainder for matching numeric types",
           "[feature:operator][series:value][scalar:i64][scalar:floating-point]") {
     const auto integer_quotient = [](wp<TS<i64>> lhs, wp<TS<i64>> rhs) -> wp<> {

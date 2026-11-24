@@ -29,6 +29,28 @@ duration, and service registration.
 Access an `if_` result through `routed.true_value` and `routed.false_value`
 instead of unpacking its wiring point. See [conditional routing](../reference/library-selection.md#if_).
 
+## Time and outputless nodes
+
+Use `hgraph.MIN_DT` for the engine's Unix epoch. Python's default simulation
+start is `hgraph.MIN_DT + timedelta(microseconds=1)` because `MIN_DT` is
+reserved before valid evaluation times. For fixtures that assert event
+timestamps, pass an explicit `start_time` and use `timedelta` for the intended
+spacing between updates. Omit `start_time` when the default simulation start is
+appropriate.
+
+Keep a legacy `@sink_node` for outputless input-view callbacks. Retain its
+time-series parameter annotations and input-view access; omit its return
+annotation or declare `-> None`:
+
+```python
+from hgraph import TS, sink_node
+
+
+@sink_node
+def report(value: TS[int]) -> None:
+    print(value.value)
+```
+
 ## Services
 
 Keep `@service_impl(interfaces=...)` on the implementation. Create a
@@ -51,9 +73,31 @@ the service requires it. Request/reply implementation requests contain a
 dictionary for each named request parameter. Subscription implementation requests
 are a `TSS[K]` directly, without the old one-field bundle.
 
-Subscription keys require `TS[K, final]` or a stronger guarantee. Changing-key
-subscription code needs a separate migration; adding `final` does not make an
-ordinary changing input compatible.
+Subscription keys require `TS[K, final]` or a stronger guarantee. For a
+changing string key, keep the service key final and map a named service call over
+the current singleton key set:
+
+```python
+from hgraph import TS, TSS, final, graph, subscription_service
+from hgraph.operators import convert, map
+
+
+@subscription_service
+def value_by_name(key: TS[str, final]) -> TS[str]:
+    ...
+
+
+@graph
+def value_for_key(key: TS[str]) -> TS[str]:
+    keys = convert[TSS[str]](key)
+    replies = map(lambda key: value_by_name(key), __keys__=keys)
+    return replies[key]
+```
+
+`map` supplies each branch a constant key. An unchanged key keeps its client; a
+changed or invalid key removes the old client, and revalidation subscribes again.
+Register the implementation against `value_by_name` so service identity
+stays the same across key changes.
 
 Declare service type parameters in the function signature before using explicit
 specialization. For example, migrate `ORDER = TypeVar("ORDER", bound=Order)` to

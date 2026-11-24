@@ -8,19 +8,23 @@ before the callback can run.
 ## Python declarations
 
 Use `@node` for ordinary value code, `@compute_node` when the calculation needs input
-views, or a source declaration when the node introduces its own events:
+views and publishes output, `@sink_node` when it needs input views for side effects,
+or a source declaration when the node introduces its own events:
 
 | Declaration | Parameters | Result | Initial evaluation |
 | --- | --- | --- | --- |
 | `@node` | Plain scalar annotations; fixed scalars or current `TS` values | Plain scalar return or no output | When all resolved arguments are scalars |
 | `@compute_node` | Explicit time series views and fixed scalar arguments | Explicit time series delta or no output | Input driven |
+| `@sink_node` | Explicit time series views and fixed scalar arguments | No output; omit the return annotation or use `None` | Input driven |
 | `@source_node` | Scalar arguments and permitted injectables | Explicit time series delta | At graph start |
 | `@generator` | Scalar arguments, clock, or state | Yields timed deltas | First source invocation at graph start |
 | `@queue` | Scalar arguments, one `Queue`, optional state or clock | Output type annotation; callback return ignored | Start callback writes messages |
 
-A plain `int` parameter on `@compute_node` is scalar-only. Use `TS[int]` to receive a
-changing input view. `@node` parameters cannot use time series annotations. `Scalar[T]`
-restricts a plain parameter to a scalar.
+A plain `int` parameter on `@compute_node` or `@sink_node` is scalar-only. Use `TS[int]`
+to receive a changing input view. `@sink_node` accepts the same activity, validity, and
+lifecycle options as `@compute_node`, and rejects output annotations and output-view
+parameters. `@node` parameters cannot use time series annotations. `Scalar[T]` restricts
+a plain parameter to a scalar.
 
 `int | None` on a plain node input permits an absent value. A plain node declares
 its output as `-> int` and may return `None` to leave that output unchanged; an optional return annotation is not
@@ -39,15 +43,15 @@ node's state and, for a generator, its iterator.
 
 If a node's side effects require independent instances for equal calls, set
 `deduplicate=False` on its decorator. `@node`, `@compute_node`,
-`@source_node`, `@generator`, and `@queue` accept this option; it defaults to
-`True`. Registering lifecycle callbacks preserves the selected policy.
+`@sink_node`, `@source_node`, `@generator`, and `@queue` accept this option; it
+defaults to `True`. Registering lifecycle callbacks preserves the selected policy.
 Calls without an output always create separate wired nodes.
 
 ### Input activity and validity
 
 If a node should run only on selected updates or continue while some inputs are
-unavailable, set its activity and validity options. Both `@node` and `@compute_node`
-accept tuples of input names:
+unavailable, set its activity and validity options. `@node`, `@compute_node`, and
+`@sink_node` accept tuples of input names:
 
 | Option | Selected inputs | Other time series inputs |
 | --- | --- | --- |
@@ -69,8 +73,8 @@ that option.
 
 These options apply to parameters resolved as time series inputs. Fixed scalars
 are unchanged. Names must identify time-series-capable parameters; fixed scalar
-and injected parameters cannot be selected. Optional compute views still use
-`TS[...]` annotations; their `.value` is `None` while invalid. Plain optional
+and injected parameters cannot be selected. Compute and sink views use `TS[...]`
+annotations; their `.value` is `None` while invalid. Plain optional
 inputs receive `None` directly when absent. See
 [validity checks](../guide/advanced-nodes/inputs.md#optional-views).
 

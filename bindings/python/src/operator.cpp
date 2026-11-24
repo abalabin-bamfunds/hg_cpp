@@ -9,11 +9,13 @@
 #include <hg/graph/wiring_context.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/operators.hpp>
+#include <hg/python/enum.hpp>
 #include <hg/python/scalar_conversion.hpp>
 #include <hg/python/wiring_point.hpp>
 #include <hg/python/graph_definition.hpp>
 #include <hg/python/node_definition.hpp>
 #include <hg/node/runtime_signature_node_template.hpp>
+#include <hg/scalar/enum/scalar_type.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <nanobind/stl/string.h>
@@ -277,6 +279,15 @@ void bind_operators(nb::module_ &module) {
         .def("__repr__", [](const PythonOperator &operation) { return "operator_(" + operation.name() + ")"; });
 
     auto operators_module = module.def_submodule("operators", "Graph operators");
+    auto divide_by_zero = nb::enum_<operators::DivideByZero>(operators_module, "DivideByZero");
+    divide_by_zero.value("ERROR", operators::DivideByZero::error)
+        .value("NAN", operators::DivideByZero::nan)
+        .value("INF", operators::DivideByZero::inf)
+        .value("NONE", operators::DivideByZero::none)
+        .value("ZERO", operators::DivideByZero::zero)
+        .value("ONE", operators::DivideByZero::one);
+    ::hg::python::export_enum(operators_module.attr("DivideByZero"),
+                              ::hg::details::enum_scalar_type<operators::DivideByZero>());
     export_operator(operators_module, "add", operators::add);
     export_operator(operators_module, "sub", operators::sub);
     export_operator(operators_module, "mul", operators::mul);

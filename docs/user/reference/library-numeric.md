@@ -87,8 +87,18 @@ To divide quantities while retaining a fractional result, use `/` or `div`.
 Integer division converts both operands to `double`; large integers can round during
 conversion, so results can differ from Python integer true division. Division preserves
 the sign of a zero result. Use `floordiv` when the result needs the floor quotient,
-and `mod` when only the remainder is needed. Division, floor division, and modulo
-reject a zero divisor during evaluation.
+and `mod` when only the remainder is needed. Two-argument division, floor division,
+and modulo reject a zero divisor during evaluation.
+
+The three-argument `div` overload for `i64` and `double` accepts a scalar
+`divide_by_zero` policy. `DivideByZero.ERROR` raises the default division error;
+`NAN` and `INF` publish NaN and positive infinity. `ZERO` and `ONE` publish 0.0
+and 1.0. `NONE` emits no update and retains the previous output value, if one
+exists. The policy applies only when the divisor is zero. A nonzero divisor uses
+ordinary division and preserves signed zero. The policy does not apply to duration
+division, `floordiv`, or `mod`. Python exposes `DivideByZero` from
+`hgraph` and `hgraph.operators` with uppercase members. C++ uses
+`hg::operators::DivideByZero` with lowercase enumerators.
 
 Dividing the `i64` minimum by `-1` returns the positive quotient as `double`;
 integer floor division wraps that quotient, and modulo returns zero. Integer `pow`

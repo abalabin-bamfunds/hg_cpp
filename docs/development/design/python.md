@@ -339,6 +339,7 @@ Outputless graphs and runs with capture disabled return `None`.
 `start_time` sets the first evaluation time using a timezone-naive UTC Python
 `datetime`, as returned by `EvaluationClock`. When omitted, the defaults follow
 [direct execution](graph-wiring.md#direct-execution).
+`MIN_DT` is the native minimum evaluation time, represented as the Unix epoch.
 `stop_time` accepts a timezone-naive `datetime`; `run_time` accepts a `timedelta`.
 Both follow the shared [run limits](evaluation.md#run-limits).
 Input sequences and output capture support both engines. Result positions are
@@ -761,7 +762,11 @@ callback. The engine schedules it once at graph start. It accepts scalar wiring
 arguments and returns a `TS[...]` delta. It can request `Scheduler` to schedule
 later evaluations of the same function. An optional `@source.start` callback
 runs before the first evaluation. `@compute_node` declares an input-driven
-node. `@generator` declares a timed source that yields output deltas.
+node. `@sink_node` declares an outputless input-driven node through the same
+callback path. It accepts the same inputs, activity and validity options, and
+lifecycle callbacks as `@compute_node`; omit its return annotation or use
+`-> None`. It rejects output annotations and output-view parameters.
+`@generator` declares a timed source that yields output deltas.
 
 All Python node decorators expose `deduplicate=True` and follow
 [node-call reuse](graph-wiring.md#node-call), including definitions with injected
@@ -769,8 +774,8 @@ state or generator frames. Set it to `False` when equal calls require independen
 side effects. The native node definition retains this wiring policy when lifecycle
 callbacks are registered and when the definition is retained for graph wiring.
 
-`@node` and `@compute_node` use their decorated function as the evaluation
-callback. Register lifecycle callbacks with `@name.start`, `@name.stop`, and
+`@node`, `@compute_node`, and `@sink_node` use their decorated function as the
+evaluation callback. Register lifecycle callbacks with `@name.start`, `@name.stop`, and
 `@name.on_invalidation`. A start callback runs before evaluation and is
 side-effect-only; its return value is ignored. Each callback declares a subset
 of the decorated function's parameters by name; arguments are passed in the
@@ -832,10 +837,11 @@ invocation of each runtime node. The callback receives that object directly.
 Each runtime node, including nodes in nested branches and separate graph runs,
 has independent state. A node can declare at most one `State[T]` parameter.
 
-`@node`, `@compute_node`, and `@source_node` accept these injectables subject to
-the source restrictions above. `@generator` accepts `EvaluationClock` and
-`State[T]` but rejects `Scheduler` and `Output`. Graph definitions cannot
-request injectables.
+`@node`, `@compute_node`, `@sink_node`, and `@source_node` accept these
+injectables subject to the source restrictions above. `@sink_node` rejects
+output-view parameters. `@generator` accepts `EvaluationClock` and `State[T]`
+but rejects `Scheduler` and `Output`. Graph definitions cannot request
+injectables.
 
 `@node` declares scalar-valued inputs and output. Each parameter annotated with
 a scalar type accepts either a scalar wiring argument or a matching `TS[T]`
@@ -860,8 +866,9 @@ restricts a parameter to a scalar. `Optional[T]` marks a scalar argument as
 optional and makes a time-series input optional if that parameter is wired to
 a time series.
 
-`@compute_node` and `@node` accept `active`, `valid`, and `all_valid` tuples of
-input names, either as configured decorators or with bare decorator syntax.
+`@node`, `@compute_node`, and `@sink_node` accept `active`, `valid`, and
+`all_valid` tuples of input names, either as configured decorators or with bare
+decorator syntax.
 Omitting an option preserves the existing policy. An explicit `active` tuple,
 including `()`, selects the inputs that schedule evaluation; other inputs are
 passive. An explicit `valid` tuple, including `()`, selects required inputs;
@@ -871,9 +878,9 @@ for disjoint input names. Each tuple must contain unique names of declared
 time-series-capable parameters. Unknown names, non-string entries, scalar-only
 parameters, and injected parameters raise `TypeError`. A plain scalar
 annotation on `@node` is time-series-capable; `Scalar[T]` and scalar-only
-`@compute_node` parameters are not. When `valid` is omitted, `@node` preserves
-the automatic optional validity from `Optional[T]`; an explicit `valid` tuple
-determines validity for every input.
+`@compute_node` and `@sink_node` parameters are not. When `valid` is omitted,
+`@node` preserves the automatic optional validity from `Optional[T]`; an explicit
+`valid` tuple determines validity for every input.
 
 `dict[K, V]` declares a scalar dictionary. A plain `@node` callback receives a
 read-only `hgraph.Dict` mapping view for a dictionary parameter, whether graph code

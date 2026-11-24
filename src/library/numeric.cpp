@@ -220,6 +220,40 @@ struct mul_div_overloads {
         }
         return lhs / rhs;
     }};
+
+    static std::optional<double> divide_with_policy(double lhs, double rhs, Scalar<DivideByZero> policy) {
+        if (rhs != 0.0) {
+            return lhs / rhs;
+        }
+
+        switch (policy.value()) {
+        case DivideByZero::error:
+            throw std::domain_error{"division by zero"};
+        case DivideByZero::nan:
+            return std::numeric_limits<double>::quiet_NaN();
+        case DivideByZero::inf:
+            return std::numeric_limits<double>::infinity();
+        case DivideByZero::none:
+            return std::nullopt;
+        case DivideByZero::zero:
+            return 0.0;
+        case DivideByZero::one:
+            return 1.0;
+        }
+
+        throw std::invalid_argument{"unknown divide-by-zero policy"};
+    }
+
+    overload<div> div_i64_with_policy{node({"lhs", "rhs", "divide_by_zero"},
+        [](i64 lhs, i64 rhs, Scalar<DivideByZero> divide_by_zero) -> std::optional<double> {
+            return divide_with_policy(static_cast<double>(lhs), static_cast<double>(rhs), divide_by_zero);
+        })};
+
+    overload<div> div_double_with_policy{node({"lhs", "rhs", "divide_by_zero"},
+        [](double lhs, double rhs, Scalar<DivideByZero> divide_by_zero) -> std::optional<double> {
+            return divide_with_policy(lhs, rhs, divide_by_zero);
+        })};
+
     overload<div> div_timedelta_i64{[](timedelta_t value, i64 divisor) {
         return timedelta_t{integer_round_division(value.count(), divisor)};
     }};
