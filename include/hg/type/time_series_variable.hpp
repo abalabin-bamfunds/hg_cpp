@@ -20,6 +20,7 @@ class GenericTimeSeriesVariableType final : public TimeSeriesType {
     void format_name(std::string &result) const override;
     bool is_resolved() const noexcept override { return false; }
     [[nodiscard]] const Type &resolve(const TypeMap &type_map) const override;
+    [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
     const TypeVariableType<TimeSeriesType> &variable() const noexcept { return *variable_; }
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map,
@@ -28,6 +29,9 @@ class GenericTimeSeriesVariableType final : public TimeSeriesType {
   private:
     const TypeVariableType<TimeSeriesType> *variable_;
 };
+
+const GenericTimeSeriesVariableType &generic_time_series_variable_type(
+    const TypeVariableType<TimeSeriesType> &variable, GuaranteeParameter guarantee);
 
 namespace details {
 
@@ -48,14 +52,9 @@ template <util::compile_time_string Name> struct TimeSeriesVariableInstance<Time
 template <typename Variable, auto Guarantee>
 struct TimeSeriesVariableInstance<TimeSeriesVariableWithGuarantee<Variable, Guarantee>> {
     static const GenericTimeSeriesVariableType &get() {
-        static const auto &type = TypeRegistry::instance().get_or_create_static<
-            TimeSeriesVariableWithGuarantee<Variable, Guarantee>, GenericTimeSeriesVariableType>([&]() -> const auto & {
-                static const auto type = util::static_storage<GenericTimeSeriesVariableType>{
-                    TimeSeriesVariableInstance<Variable>::get(), guarantee_parameter<Guarantee>()};
-                return type.get();
-            });
-
-        return type;
+        static const auto &variable = generic_time_series_variable_type(TimeSeriesVariableInstance<Variable>::get(),
+                                                                        guarantee_parameter<Guarantee>());
+        return variable;
     }
 };
 

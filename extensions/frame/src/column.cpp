@@ -293,8 +293,8 @@ const hg::frame::ColumnSeriesType &hg::frame::column_series_type(const hg::Scala
     return type;
 }
 
-const hg::TimeSeriesType &hg::frame::ColumnSeriesType::with_guarantee(hg::TimeSeriesGuarantee guarantee) const {
-    if (guarantee != hg::TimeSeriesGuarantee::ordinary)
+const hg::TimeSeriesType &hg::frame::ColumnSeriesType::with_guarantee(hg::GuaranteeParameter guarantee) const {
+    if (guarantee.value() && *guarantee.value() != hg::TimeSeriesGuarantee::ordinary)
         throw std::invalid_argument{"frame TSC requires ordinary"};
     return column_series_type(cell_type(), guarantee);
 }
@@ -307,7 +307,7 @@ const hg::Type &hg::frame::ColumnSeriesType::resolve(const hg::TypeMap &type_map
                                       "column time series cell type did not resolve to a scalar type"};
     }
     const auto resolved_guarantee = guarantee().resolve(type_map);
-    if (resolved_guarantee != hg::TimeSeriesGuarantee::ordinary)
+    if (resolved_guarantee.value() && *resolved_guarantee.value() != hg::TimeSeriesGuarantee::ordinary)
         throw std::invalid_argument{"frame TSC requires ordinary"};
     return column_series_type(*scalar_type, resolved_guarantee);
 }

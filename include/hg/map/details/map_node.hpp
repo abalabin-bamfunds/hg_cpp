@@ -14,8 +14,7 @@ class NodeTemplate;
 
 namespace details {
 
-[[nodiscard]] std::unique_ptr<NodeTemplate> make_map_node(MapGraphWiring wiring,
-                                                          const ResolvedSignature &outer_signature);
+[[nodiscard]] NodeTemplate make_map_node(MapGraphWiring wiring, const ResolvedSignature &outer_signature);
 
 } // namespace details
 } // namespace hg

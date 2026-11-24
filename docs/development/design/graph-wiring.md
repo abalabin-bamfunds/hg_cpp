@@ -317,8 +317,8 @@ A node call:
 2. resolves the signature from the argument types
 3. records each time series as a local wired output or inherited context
    requirement, materializing local wiring points for the resolved type
-4. reuses an existing wired node with the same node template, resolved types,
-   wired inputs, state types, and scalar arguments when permitted
+4. reuses an existing wired node with the same shared node definition, resolved
+   types, wired inputs, state types, and scalar arguments when permitted
 5. otherwise stores those values in a new wired node
 6. returns a `WiringPoint` when the wired node has an output
 
@@ -481,8 +481,11 @@ prior context when the activation ends.
 
 ## Wiring template call
 
-`WiringTemplate` is the common base of node templates and graph templates. A
-call:
+`WiringTemplate` is the common interface of node templates and graph templates.
+Each template retains a shared `WiringDefinition` and an immutable configuration.
+The definition owns the declaration signature and implementation behavior. The
+configuration records explicit type arguments and the effective call signature.
+A call:
 
 1. resolves and checks its parameters and any output type available before invocation
 2. calculates its label
@@ -493,33 +496,42 @@ call:
 A node template adds one wired node. A graph template invokes its graph function
 and can add any number of wired nodes.
 
-Engine and extension implementations override:
+Engine and extension definitions supply their declaration signature and override:
 
 ```cpp
-const Signature &default_signature() const;
+const Signature &signature() const;
 
-std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature,
+std::optional<WiringPoint> wire(const WiringTemplate &caller,
+                               GraphWiring &, ResolvedSignature,
                                const WiringArguments &argument_view,
                                std::span<const WiringArgument> arguments) const;
 ```
 
-`signature()` returns the template's current signature. `set_name(symbol)`
-creates a renamed copy for this template without changing its definition's
-shared metadata or other template copies. Set the name before wiring calls.
-Custom templates provide their original signature through `default_signature()`.
+`WiringTemplate::signature()` returns the template's effective signature, including explicit
+type bindings. `operator[]` returns the same concrete template type with a new
+configuration. Copies retain the same definition; configuration does not create
+a new declaration. `set_name(symbol)` changes this template's configuration
+without changing the definition or other copies. Set the name before wiring
+calls.
 
-`with_signature(template, signature)` creates a wiring template with the supplied
-call signature. It checks and materializes arguments against that signature,
-then invokes the wrapped template with the resolved type map. Fixed arguments
-beyond the wrapped template's fixed prefix are forwarded by name when it has a
-named variadic parameter; otherwise they are forwarded positionally. The
-wrapped template still performs its own wiring. The utility adds no runtime node.
+`with_signature(template, signature)` returns the same concrete template type
+with the supplied call signature. It checks that signature, then prepares the
+preceding call configuration with forwarded arguments and the resolved type map.
+The target resolves its additional types and checks its requirements before an
+operator accepts the candidate. The target's input-preservation rules determine
+which arguments require materialisation. Context arguments retain the target
+parameter names. Fixed arguments beyond its fixed prefix are forwarded by name
+when it has a named variadic parameter; otherwise they are forwarded positionally.
+The selected preparation calculates the target's label and wires the target
+once. The utility adds no runtime node.
 
 `argument_view` provides resolved mappings and the fixed and flattened variadic
 arguments used by requirements and resolvers. `arguments` contains one normalized
 argument per signature parameter for forwarding and node storage. Both are
 borrowed for the duration of the callback. Use `argument_view.type_map()` to
 access the resolved mappings.
+`caller` retains the invoking definition and call configuration. A node
+definition constructs a `NodeTemplate` value from it for deferred construction.
 
 An [operator](operators.md) selects a node template or graph template before
 invoking its ordinary wiring behavior. Overload resolution remains internal to
@@ -549,10 +561,8 @@ Declarations without ordered type parameters keep their existing form. The
 [type system](type-system.md#signature-resolution) defines explicit type
 arguments and named mappings on calls.
 
-`GraphWiring` retains a reference to each supplied node template. A
-node-template call therefore requires an lvalue whose lifetime includes graph
-compilation. A runtime-signature node template can be called as a temporary;
-the active `GraphWiring` owns it.
+Deferred node calls retain their shared definition and call configuration.
+The template object used to make the call need not outlive graph compilation.
 
 ## Graph templates
 

@@ -42,6 +42,8 @@ struct TemplateSchemaIdentity {
     std::vector<const Type *> arguments;
 
     bool operator==(const TemplateSchemaIdentity &) const noexcept = default;
+
+    void remove_argument_variables(std::vector<const Variable *> &variables) const;
 };
 
 using SchemaIdentity = std::variant<std::monostate, std::type_index, RuntimeSchemaId, TemplateSchemaIdentity>;
@@ -75,6 +77,7 @@ class Schema final : public SchemaType {
     util::symbol name() const noexcept { return name_; }
     util::symbol qualified_name() const noexcept { return concrete_qualified_name_; }
     util::symbol declaration_qualified_name() const noexcept { return declaration_qualified_name_; }
+    // Variables that need named bindings beyond this schema's template identity arguments.
     std::span<const Variable *const> declared_variables() const noexcept { return declared_variables_; }
     std::span<const SchemaBinding> bindings() const noexcept { return bindings_; }
     void bind_qualified_name(util::symbol qualified_name) const;

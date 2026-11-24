@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/graph/graph_wiring.hpp>
+#include <hg/node/node_template.hpp>
 #include <hg/graph/wiring_point.hpp>
 #include <hg/python/export.hpp>
 #include <hg/python/object.hpp>
@@ -22,17 +23,20 @@ class HG_PYTHON_API PythonWiringLifetime {
   public:
     explicit PythonWiringLifetime(GraphWiring &wiring) noexcept : wiring_{&wiring} {}
 
-    void end() noexcept { active_ = false; }
+    void end() noexcept {
+        active_ = false;
+        node_templates_.clear();
+    }
 
     bool is_active_for(const GraphWiring &wiring) const noexcept { return active_ && wiring_ == &wiring; }
 
     const NodeTemplate *node_template(const void *identity) const noexcept {
         const auto found = node_templates_.find(identity);
-        return found == node_templates_.end() ? nullptr : found->second;
+        return found == node_templates_.end() ? nullptr : &found->second;
     }
 
     void add_node_template(const void *identity, const NodeTemplate &node_template) {
-        node_templates_.emplace(identity, &node_template);
+        node_templates_.emplace(identity, node_template);
     }
 
     void check(const GraphWiring &wiring) const {
@@ -60,7 +64,7 @@ class HG_PYTHON_API PythonWiringLifetime {
     };
 
     GraphWiring *wiring_;
-    std::unordered_map<const void *, const NodeTemplate *> node_templates_;
+    std::unordered_map<const void *, NodeTemplate> node_templates_;
     std::vector<GraphCall> graph_calls_;
     bool active_{true};
 };

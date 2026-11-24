@@ -319,6 +319,24 @@ TEST_CASE("schema template scalar projections retain unused arguments in identit
     CHECK(bytes_schema.identity() != buffer_schema.identity());
     CHECK(bytes_schema.qualified_name() == util::symbol{"tests.ScalarTemplateSchema<bytes>"});
     CHECK(buffer_schema.qualified_name() == util::symbol{"tests.ScalarTemplateSchema<buffer>"});
+    CHECK(bytes_schema.declared_variables().empty());
+    CHECK(buffer_schema.declared_variables().empty());
+}
+
+TEST_CASE("C++ TSB schema adapter resolves generic template arguments to canonical descriptors",
+          "[feature:type-system][schema:named][declaration:generic]") {
+    using namespace schema_template_identity_test;
+    using VALUE = ScalarVariable<"CPP_TEMPLATE_SCHEMA_VALUE">;
+
+    auto type_map = TypeMap{};
+    type_map.set(VALUE::type(), &cpp_scalar_type<bytes>());
+
+    using GenericTimeSeries = TSB<ScalarTemplate<VALUE>::template schema>;
+    using ConcreteTimeSeries = TSB<ScalarTemplate<bytes>::template schema>;
+    const auto &generic_bundle = static_cast<const GenericTimeSeriesBundleType &>(GenericTimeSeries::type());
+    const auto &generic_bundle_schema = static_cast<const Schema &>(generic_bundle.schema_type());
+    CHECK(generic_bundle_schema.declared_variables().empty());
+    CHECK(&generic_bundle.resolve(type_map) == &ConcreteTimeSeries::type());
 }
 
 TEST_CASE("C++ schema name parsing excludes local declarations",
@@ -440,6 +458,171 @@ TEST_CASE("schema names include generic bindings and qualified native struct nam
     }
     REQUIRE(error_code.has_value());
     CHECK(*error_code == TypeResolutionErrorCode::unmapped_variable);
+}
+
+TEST_CASE("schema resolution carries type aliases through a later mapping",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    using SOURCE = ScalarVariable<"STAGED_SCHEMA_SOURCE">;
+    using TARGET = ScalarVariable<"STAGED_SCHEMA_TARGET">;
+
+    const auto &source = SOURCE::type();
+    const auto &target = TARGET::type();
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &source}};
+    const auto &declaration = hg::schema(util::symbol{"StagedSchema"}, new_runtime_schema_id(), nullptr, fields, {},
+                                         util::symbol{"tests.StagedSchema"});
+
+    auto alias_map = TypeMap{};
+    alias_map.set(source, static_cast<const Type *>(&target));
+    const auto &partial = declaration.resolve(alias_map);
+    REQUIRE(partial.field(0).type == &target);
+    REQUIRE(partial.bindings().size() == 1);
+    CHECK(partial.bindings().front().name == util::symbol{"STAGED_SCHEMA_SOURCE"});
+    CHECK(std::get<const Type *>(partial.bindings().front().value) == &target);
+    CHECK(partial.qualified_name() ==
+          util::symbol{"tests.StagedSchema[STAGED_SCHEMA_SOURCE=STAGED_SCHEMA_TARGET]"});
+    REQUIRE(std::ranges::contains(partial.declared_variables(), static_cast<const Variable *>(&source)));
+
+    auto concrete_map = TypeMap{};
+    concrete_map.set(target, &int64_type());
+    const auto &resolved = partial.resolve(concrete_map);
+    CHECK(resolved.field(0).type == &int64_type());
+    REQUIRE(resolved.bindings().size() == 1);
+    CHECK(resolved.bindings().front().name == util::symbol{"STAGED_SCHEMA_SOURCE"});
+    CHECK(std::get<const Type *>(resolved.bindings().front().value) == &int64_type());
+    CHECK(resolved.qualified_name() == util::symbol{"tests.StagedSchema[STAGED_SCHEMA_SOURCE=i64]"});
+    auto direct_map = TypeMap{};
+    direct_map.set(source, &int64_type());
+    CHECK(&resolved == &declaration.resolve(direct_map));
+}
+
+TEST_CASE("partial schemas retain independent variables through staged resolution",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    using VALUE = ScalarVariable<"PARTIAL_SCHEMA_VALUE">;
+    using OTHER = ScalarVariable<"PARTIAL_SCHEMA_OTHER">;
+    const auto &value = VALUE::type();
+    const auto &other = OTHER::type();
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &value},
+                                   SchemaField{util::symbol{"other"}, &other}};
+    const auto &declaration = hg::schema(util::symbol{"PartialSchema"}, new_runtime_schema_id(), nullptr, fields, {},
+                                         util::symbol{"tests.PartialSchema"});
+
+    auto partial_map = TypeMap{};
+    partial_map.set(value, &int64_type());
+    partial_map.set(other, static_cast<const Type *>(&other));
+    const auto &partial = declaration.resolve(partial_map);
+    CHECK(partial.qualified_name() == util::symbol{"tests.PartialSchema[PARTIAL_SCHEMA_VALUE=i64]"});
+    CHECK(partial.field(0).type == &int64_type());
+    CHECK(partial.field(1).type == &other);
+    CHECK(std::ranges::contains(partial.declared_variables(), static_cast<const Variable *>(&value)));
+    CHECK(std::ranges::contains(partial.declared_variables(), static_cast<const Variable *>(&other)));
+
+    auto final_map = TypeMap{};
+    final_map.set(other, &float_type());
+    const auto &resolved = partial.resolve(final_map);
+    CHECK(resolved.field(0).type == &int64_type());
+    CHECK(resolved.field(1).type == &float_type());
+    CHECK(resolved.declared_variables().empty());
+}
+
+TEST_CASE("partially resolved template schemas retain only non-template declarations",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    using TEMPLATE_VALUE = ScalarVariable<"TEMPLATE_SCHEMA_VALUE">;
+    using OTHER = ScalarVariable<"TEMPLATE_SCHEMA_OTHER">;
+    const auto &value = TEMPLATE_VALUE::type();
+    const auto &other = OTHER::type();
+    const auto identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&value}};
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &value}};
+    const auto &declaration = hg::schema(util::symbol{"TemplateSchema"}, identity, nullptr, fields, {},
+                                         util::symbol{"tests.TemplateSchema"});
+
+    auto partial_map = TypeMap{};
+    partial_map.set(value, static_cast<const Type *>(&other));
+    const auto &partial = declaration.resolve(partial_map);
+    CHECK(partial.declared_variables().empty());
+    const auto *partial_identity = std::get_if<TemplateSchemaIdentity>(&partial.identity());
+    REQUIRE(partial_identity != nullptr);
+    REQUIRE(partial_identity->arguments.size() == 1);
+    CHECK(partial_identity->arguments.front() == &other);
+
+    auto final_map = TypeMap{};
+    final_map.set(other, &int64_type());
+    const auto &resolved = partial.resolve(final_map);
+    CHECK(resolved.is_resolved());
+    CHECK(resolved.declared_variables().empty());
+    CHECK(resolved.field(0).type == &int64_type());
+
+    auto direct_map = TypeMap{};
+    direct_map.set(value, &int64_type());
+    CHECK(&resolved == &declaration.resolve(direct_map));
+}
+
+TEST_CASE("template alias resolution preserves independent field bindings",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    using TEMPLATE_VALUE = ScalarVariable<"TEMPLATE_ALIAS_VALUE">;
+    using FIELD_VALUE = ScalarVariable<"TEMPLATE_ALIAS_FIELD">;
+    const auto &template_value = TEMPLATE_VALUE::type();
+    const auto &field_value = FIELD_VALUE::type();
+    const auto identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&template_value}};
+    const auto name = util::symbol{"TemplateAliasSchema"};
+    const auto qualified_name = util::symbol{"tests.TemplateAliasSchema"};
+    const auto fields = std::array{SchemaField{util::symbol{"template_field"}, &template_value},
+                                   SchemaField{util::symbol{"independent_field"}, &field_value}};
+    auto registration = SchemaRegistration{};
+    auto &reserved = registration.reserve_schema(name, identity, nullptr, {}, qualified_name);
+    reserved.finalize(fields);
+    registration.commit();
+    const auto &declaration = hg::schema(name, identity, nullptr, fields, {}, qualified_name);
+    CHECK(&declaration == &reserved);
+    REQUIRE(declaration.declared_variables().size() == 1);
+    CHECK(declaration.declared_variables().front() == &field_value);
+
+    auto partial_map = TypeMap{};
+    partial_map.set(template_value, static_cast<const Type *>(&field_value));
+    partial_map.set(field_value, static_cast<const Type *>(&field_value));
+    const auto &partial = declaration.resolve(partial_map);
+    REQUIRE(partial.declared_variables().size() == 1);
+    CHECK(partial.declared_variables().front() == &field_value);
+
+    auto final_map = TypeMap{};
+    final_map.set(field_value, &int64_type());
+    const auto &resolved = partial.resolve(final_map);
+    auto direct_map = TypeMap{};
+    direct_map.set(template_value, &int64_type());
+    direct_map.set(field_value, &int64_type());
+    const auto &direct = declaration.resolve(direct_map);
+
+    CHECK(&resolved == &direct);
+    CHECK(resolved.qualified_name() == util::symbol{"tests.TemplateAliasSchema<i64>[TEMPLATE_ALIAS_FIELD=i64]"});
+}
+
+TEST_CASE("derived schemas name unresolved template arguments from their base",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    using VALUE = ScalarVariable<"GENERIC_BASE_VALUE">;
+    const auto &value = VALUE::type();
+    const auto base_identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&value}};
+    const auto base_fields = std::array{SchemaField{util::symbol{"inherited"}, &value, true}};
+    const auto base_metadata = make_schema_metadata({schema_metadata_entry("extension.base", ScalarValue<i64>{1})});
+    const auto &base = hg::schema(util::symbol{"GenericBase"}, base_identity, nullptr, base_fields, base_metadata,
+                                  util::symbol{"tests.GenericBase"});
+    const auto child_fields = std::array{SchemaField{util::symbol{"child"}, &int64_type()}};
+    const auto &child = hg::schema(util::symbol{"Child"}, new_runtime_schema_id(), &base, child_fields, {},
+                                   util::symbol{"tests.Child"});
+
+    REQUIRE(child.declared_variables().size() == 1);
+    CHECK(child.declared_variables().front() == &value);
+    REQUIRE(child.find(util::symbol{"inherited"}) != nullptr);
+    CHECK(child.find(util::symbol{"inherited"})->optional);
+    REQUIRE(child.metadata().find("extension.base") != nullptr);
+
+    auto integer_map = TypeMap{};
+    integer_map.set(value, &int64_type());
+    auto double_map = TypeMap{};
+    double_map.set(value, &double_type());
+    const auto &integer_child = child.resolve(integer_map);
+    const auto &double_child = child.resolve(double_map);
+    CHECK(integer_child.qualified_name() == util::symbol{"tests.Child[GENERIC_BASE_VALUE=i64]"});
+    CHECK(double_child.qualified_name() == util::symbol{"tests.Child[GENERIC_BASE_VALUE=double]"});
+    CHECK(&integer_child != &double_child);
 }
 
 TEST_CASE("schema names include schema-valued generic bindings",

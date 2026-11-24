@@ -36,7 +36,15 @@ static_assert(AggregateNodeClass<weighted_add>);
 template <typename Template>
 concept TemporaryWeightedAddCall = requires(Template &&node, WiringPoint input) { std::move(node)(input, input); };
 
-static_assert(!TemporaryWeightedAddCall<decltype(node<weighted_add>())>);
+using WeightedAddTemplate = decltype(node<weighted_add>());
+using WeightedAddCall = decltype(std::declval<WeightedAddTemplate &&>()(
+    std::declval<WiringPoint>(), std::declval<WiringPoint>()));
+using WeightedAddLvalueCall = decltype(std::declval<const WeightedAddTemplate &>()(
+    std::declval<WiringPoint>(), std::declval<WiringPoint>()));
+
+static_assert(TemporaryWeightedAddCall<WeightedAddTemplate>);
+static_assert(std::same_as<WeightedAddCall, wp<TS<float>>>);
+static_assert(std::same_as<WeightedAddCall, WeightedAddLvalueCall>);
 
 } // namespace
 

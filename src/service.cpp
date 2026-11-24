@@ -429,14 +429,14 @@ class ForwardingServiceRequestProvider {
 
 } // namespace
 
-class Service::ClientRequestsWiring final : public WiringTemplate {
+class ClientRequestsWiring final : public WiringDefinition {
   public:
     ClientRequestsWiring(const Service &service, WiringPoint client_id)
         : service_{service}, client_id_{client_id}, signature_{service.signature().without_output()} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    std::optional<WiringPoint> wire(GraphWiring &wiring, ResolvedSignature signature,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &wiring, ResolvedSignature signature,
                                     const WiringArguments &argument_view,
                                     std::span<const WiringArgument> arguments) const final {
         if (const auto *output = service_.signature().output()) {
@@ -451,19 +451,20 @@ class Service::ClientRequestsWiring final : public WiringTemplate {
     }
 
   private:
-    const Service &service_;
+    Service service_;
     WiringPoint client_id_;
     Signature signature_;
 };
 
-class Service::ClientRepliesWiring final : public WiringTemplate {
+class ClientRepliesWiring final : public WiringDefinition {
   public:
     ClientRepliesWiring(const Service &service, WiringPoint client_id)
         : service_{service}, client_id_{client_id}, signature_{make_signature(service.signature())} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    std::optional<WiringPoint> wire(GraphWiring &wiring, ResolvedSignature, const WiringArguments &argument_view,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &wiring, ResolvedSignature,
+                                    const WiringArguments &argument_view,
                                     std::span<const WiringArgument> arguments) const final {
         auto type_map = argument_view.type_map().copy();
         auto resolved_service_signature = service_.signature().complete_resolution(type_map);
@@ -504,12 +505,78 @@ class Service::ClientRepliesWiring final : public WiringTemplate {
         return service_signature.select_parameters(scalar_parameter_indices);
     }
 
-    const Service &service_;
+    Service service_;
     WiringPoint client_id_;
     Signature signature_;
 };
 
-ServiceDefinition::ServiceDefinition(Signature signature) : signature_{std::move(signature)} {
+namespace details {
+
+class RequestReplyServiceWiringDefinition final : public ServiceWiringDefinition {
+  public:
+    explicit RequestReplyServiceWiringDefinition(Signature signature);
+
+    bool implementation_requests_required() const noexcept override { return true; }
+    std::vector<ServiceImplementationRequestInput>
+    implementation_request_inputs(const ResolvedSignature &signature) const override;
+    const TimeSeriesType *implementation_output_type(const ResolvedSignature &signature) const override;
+    std::vector<std::size_t> lifted_scalar_parameters(const Signature &implementation) const override;
+    WiringPoint wire_implementation_requests(GraphWiring &wiring, const ResolvedSignature &signature,
+                                             NestedBindingIdentity identity, bool bind_clients) const override;
+    void append_implementation_request_arguments(WiringPoint requests,
+                                                 std::vector<WiringArgument> &arguments) const override;
+    [[nodiscard]] std::optional<WiringPoint> wire_client(const ServiceDefinition &caller, GraphWiring &wiring,
+                                                         ResolvedSignature signature, const TypeMap &type_map,
+                                                         std::span<const WiringArgument> arguments) const override;
+
+    WiringPoint wire_catch_all_requests(GraphWiring &wiring, const ResolvedSignature &signature,
+                                        NestedBindingIdentity identity,
+                                        std::span<const std::size_t> lifted_parameters,
+                                        bool bind_clients = true) const;
+    void wire_forwarding_requests(GraphWiring &wiring, NestedBindingIdentity original_identity,
+                                  NestedBindingIdentity catch_all_identity,
+                                  std::span<const WiringArgument> lifted_scalars) const;
+};
+
+class ReferenceServiceWiringDefinition final : public ServiceWiringDefinition {
+  public:
+    explicit ReferenceServiceWiringDefinition(Signature signature);
+
+    bool implementation_requests_required() const noexcept override { return false; }
+    std::vector<ServiceImplementationRequestInput>
+    implementation_request_inputs(const ResolvedSignature &) const override { return {}; }
+    const TimeSeriesType *implementation_output_type(const ResolvedSignature &signature) const override {
+        return signature.output;
+    }
+    WiringPoint wire_implementation_requests(GraphWiring &, const ResolvedSignature &, NestedBindingIdentity,
+                                             bool) const override;
+    void append_implementation_request_arguments(WiringPoint,
+                                                 std::vector<WiringArgument> &) const override {}
+    [[nodiscard]] std::optional<WiringPoint> wire_client(const ServiceDefinition &caller, GraphWiring &wiring,
+                                                         ResolvedSignature signature, const TypeMap &type_map,
+                                                         std::span<const WiringArgument> arguments) const override;
+};
+
+class SubscriptionServiceWiringDefinition final : public ServiceWiringDefinition {
+  public:
+    explicit SubscriptionServiceWiringDefinition(Signature signature);
+
+    bool implementation_requests_required() const noexcept override { return true; }
+    std::vector<ServiceImplementationRequestInput>
+    implementation_request_inputs(const ResolvedSignature &signature) const override;
+    const TimeSeriesType *implementation_output_type(const ResolvedSignature &signature) const override;
+    WiringPoint wire_implementation_requests(GraphWiring &wiring, const ResolvedSignature &signature,
+                                             NestedBindingIdentity identity, bool bind_clients) const override;
+    void append_implementation_request_arguments(WiringPoint requests,
+                                                 std::vector<WiringArgument> &arguments) const override;
+    [[nodiscard]] std::optional<WiringPoint> wire_client(const ServiceDefinition &caller, GraphWiring &wiring,
+                                                         ResolvedSignature signature, const TypeMap &type_map,
+                                                         std::span<const WiringArgument> arguments) const override;
+};
+
+} // namespace details
+
+ServiceWiringDefinition::ServiceWiringDefinition(Signature signature) : signature_{std::move(signature)} {
     auto scalar_parameters_started = false;
     for (auto index = std::size_t{}; index < signature_.parameter_count(); ++index) {
         const auto &type = *signature_.parameter(index).type;
@@ -532,14 +599,21 @@ ServiceDefinition::ServiceDefinition(Signature signature) : signature_{std::move
     }
 }
 
-ServiceDefinition::~ServiceDefinition() = default;
+ServiceWiringDefinition::~ServiceWiringDefinition() = default;
+
+ServiceDefinition::ServiceDefinition(const WiringTemplate &wiring_template) : WiringTemplate{wiring_template} {
+    if (dynamic_cast<const ServiceWiringDefinition *>(definition()) == nullptr) {
+        throw std::invalid_argument{"the wiring template does not contain a service definition"};
+    }
+}
 
 WiringPoint ServiceDefinition::implementation_requests(const TypeMap &type_map,
                                                        std::span<const WiringArgument> scalar_arguments) const {
     if (!implementation_requests_required()) {
         throw WiringError{"reference services do not have request time series"};
     }
-    return WiringContext::current().multiservice_ports().requests(*this, type_map, scalar_arguments, std::nullopt);
+    return WiringContext::current().multiservice_ports().requests(*this, effective_type_map(&type_map),
+                                                                  scalar_arguments, std::nullopt);
 }
 
 WiringPoint ServiceDefinition::implementation_requests_for_catch_all(
@@ -547,35 +621,40 @@ WiringPoint ServiceDefinition::implementation_requests_for_catch_all(
     if (!implementation_requests_required()) {
         throw WiringError{"reference services do not have request time series"};
     }
-    return WiringContext::current().multiservice_ports().requests(*this, type_map, scalar_arguments, lifted_scalar);
+    return WiringContext::current().multiservice_ports().requests(*this, effective_type_map(&type_map),
+                                                                  scalar_arguments, lifted_scalar);
 }
 
 void ServiceDefinition::implementation_replies(const TypeMap &type_map, WiringPoint replies,
                                                std::span<const WiringArgument> scalar_arguments) const {
-    if (!signature_.has_output()) {
+    if (!signature().has_output()) {
         throw WiringError{"an outputless service cannot be assigned replies"};
     }
-    WiringContext::current().multiservice_ports().replies(*this, type_map, replies, scalar_arguments, std::nullopt);
+    WiringContext::current().multiservice_ports().replies(*this, effective_type_map(&type_map), replies,
+                                                          scalar_arguments, std::nullopt);
 }
 
 void ServiceDefinition::implementation_replies_for_catch_all(
     const TypeMap &type_map, WiringPoint replies, util::symbol lifted_scalar,
     std::span<const WiringArgument> scalar_arguments) const {
-    if (!signature_.has_output()) {
+    if (!signature().has_output()) {
         throw WiringError{"an outputless service cannot be assigned replies"};
     }
-    WiringContext::current().multiservice_ports().replies(*this, type_map, replies, scalar_arguments, lifted_scalar);
+    WiringContext::current().multiservice_ports().replies(*this, effective_type_map(&type_map), replies,
+                                                          scalar_arguments, lifted_scalar);
 }
 
-std::optional<WiringPoint> ServiceDefinition::wire(GraphWiring &wiring, ResolvedSignature signature,
-                                                   const WiringArguments &argument_view,
-                                                   std::span<const WiringArgument> arguments) const {
+std::optional<WiringPoint> ServiceWiringDefinition::wire(const WiringTemplate &caller, GraphWiring &wiring,
+                                                         ResolvedSignature signature,
+                                                         const WiringArguments &argument_view,
+                                                         std::span<const WiringArgument> arguments) const {
     validate_resolved_signature(signature);
 
-    return wire_client(wiring, std::move(signature), argument_view.type_map(), arguments);
+    return wire_client(ServiceDefinition{caller}, wiring, std::move(signature),
+                       argument_view.type_map(), arguments);
 }
 
-void ServiceDefinition::validate_resolved_signature(const ResolvedSignature &signature) const {
+void ServiceWiringDefinition::validate_resolved_signature(const ResolvedSignature &signature) const {
     for (const auto &parameter : signature.parameters) {
         if (const auto *time_series = type_cast<TimeSeriesType>(parameter.type);
             time_series != nullptr && time_series->contains_reference()) {
@@ -587,7 +666,8 @@ void ServiceDefinition::validate_resolved_signature(const ResolvedSignature &sig
     }
 }
 
-Service::Service(Signature signature) : ServiceDefinition{std::move(signature)} {
+details::RequestReplyServiceWiringDefinition::RequestReplyServiceWiringDefinition(Signature signature)
+    : ServiceWiringDefinition{std::move(signature)} {
     auto has_time_series_parameter = false;
     for (auto index = std::size_t{}; index < this->signature().parameter_count(); ++index) {
         has_time_series_parameter |= this->signature().parameter(index).type->is_time_series();
@@ -597,8 +677,36 @@ Service::Service(Signature signature) : ServiceDefinition{std::move(signature)} 
     }
 }
 
+Service::Service(Signature signature)
+    : ServiceDefinition{std::make_shared<details::RequestReplyServiceWiringDefinition>(std::move(signature))} {}
+
+Service::Service(const ServiceDefinition &service) : ServiceDefinition{service} {
+    if (dynamic_cast<const details::RequestReplyServiceWiringDefinition *>(definition()) == nullptr) {
+        throw std::invalid_argument{"the service definition is not a request/reply service"};
+    }
+}
+
+const details::RequestReplyServiceWiringDefinition &Service::request_reply_definition() const {
+    return static_cast<const details::RequestReplyServiceWiringDefinition &>(service_definition());
+}
+
+WiringPoint Service::wire_catch_all_requests(GraphWiring &wiring, const ResolvedSignature &signature,
+                                             details::NestedBindingIdentity identity,
+                                             std::span<const std::size_t> lifted_parameters,
+                                             bool bind_clients) const {
+    return request_reply_definition().wire_catch_all_requests(wiring, signature, identity, lifted_parameters,
+                                                              bind_clients);
+}
+
+void Service::wire_forwarding_requests(GraphWiring &wiring, details::NestedBindingIdentity original_identity,
+                                       details::NestedBindingIdentity catch_all_identity,
+                                       std::span<const WiringArgument> lifted_scalars) const {
+    request_reply_definition().wire_forwarding_requests(wiring, original_identity, catch_all_identity,
+                                                        lifted_scalars);
+}
+
 std::vector<ServiceImplementationRequestInput>
-Service::implementation_request_inputs(const ResolvedSignature &signature) const {
+details::RequestReplyServiceWiringDefinition::implementation_request_inputs(const ResolvedSignature &signature) const {
     auto inputs = std::vector<ServiceImplementationRequestInput>{};
     const auto &client_id_type = cpp_scalar_type<service_client_id_t>();
     for (const auto &parameter : signature.parameters) {
@@ -612,14 +720,16 @@ Service::implementation_request_inputs(const ResolvedSignature &signature) const
     return inputs;
 }
 
-const TimeSeriesType *Service::implementation_output_type(const ResolvedSignature &signature) const {
+const TimeSeriesType *details::RequestReplyServiceWiringDefinition::implementation_output_type(
+    const ResolvedSignature &signature) const {
     return signature.output == nullptr
                ? nullptr
                : &time_series_dictionary_type(cpp_scalar_type<service_client_id_t>(), *signature.output,
                                               TimeSeriesGuarantee::ordinary);
 }
 
-std::vector<std::size_t> Service::lifted_scalar_parameters(const Signature &implementation) const {
+std::vector<std::size_t>
+details::RequestReplyServiceWiringDefinition::lifted_scalar_parameters(const Signature &implementation) const {
     auto result = std::vector<std::size_t>{};
     for (auto parameter_index = std::size_t{}; parameter_index < signature().parameter_count(); ++parameter_index) {
         const auto &parameter = signature().parameter(parameter_index);
@@ -647,15 +757,15 @@ std::vector<std::size_t> Service::lifted_scalar_parameters(const Signature &impl
     return result;
 }
 
-WiringPoint Service::wire_implementation_requests(GraphWiring &wiring, const ResolvedSignature &signature,
-                                                  details::NestedBindingIdentity identity, bool bind_clients) const {
+WiringPoint details::RequestReplyServiceWiringDefinition::wire_implementation_requests(
+    GraphWiring &wiring, const ResolvedSignature &signature, details::NestedBindingIdentity identity,
+    bool bind_clients) const {
     return wire_catch_all_requests(wiring, signature, identity, {}, bind_clients);
 }
 
-WiringPoint Service::wire_catch_all_requests(GraphWiring &wiring, const ResolvedSignature &signature,
-                                              details::NestedBindingIdentity identity,
-                                              std::span<const std::size_t> lifted_parameters,
-                                              bool bind_clients) const {
+WiringPoint details::RequestReplyServiceWiringDefinition::wire_catch_all_requests(
+    GraphWiring &wiring, const ResolvedSignature &signature, details::NestedBindingIdentity identity,
+    std::span<const std::size_t> lifted_parameters, bool bind_clients) const {
     const auto &client_id_type = cpp_scalar_type<service_client_id_t>();
     auto fields = std::vector<SchemaField>{};
     for (const auto &parameter : signature.parameters) {
@@ -688,34 +798,33 @@ WiringPoint Service::wire_catch_all_requests(GraphWiring &wiring, const Resolved
     return output;
 }
 
-void Service::wire_forwarding_requests(GraphWiring &wiring, details::NestedBindingIdentity original_identity,
-                                       details::NestedBindingIdentity catch_all_identity,
-                                       std::span<const WiringArgument> lifted_scalars) const {
+void details::RequestReplyServiceWiringDefinition::wire_forwarding_requests(
+    GraphWiring &wiring, details::NestedBindingIdentity original_identity,
+    details::NestedBindingIdentity catch_all_identity, std::span<const WiringArgument> lifted_scalars) const {
     const auto target_binding = wiring.require_service_binding(
         catch_all_identity, GraphWiring::ServiceBindingOrdering::provider_after_consumers);
-    const auto &provider = wiring.own_node_template(
-        std::make_unique<RuntimeSignatureNodeTemplate<ForwardingServiceRequestProvider>>(
-            ForwardingServiceRequestProvider{lifted_scalars, target_binding}));
+    const auto provider = RuntimeSignatureNodeTemplate<ForwardingServiceRequestProvider>{
+        ForwardingServiceRequestProvider{lifted_scalars, target_binding}};
     const auto call = wiring.invoke_node(provider, lifted_scalars);
     wiring.register_service_binding_consumer(catch_all_identity, call.identity);
     wiring.provide_service_binding(original_identity, call.identity);
 }
 
-void Service::append_implementation_request_arguments(WiringPoint requests,
-                                                      std::vector<WiringArgument> &arguments) const {
+void details::RequestReplyServiceWiringDefinition::append_implementation_request_arguments(
+    WiringPoint requests, std::vector<WiringArgument> &arguments) const {
     details::append_wiring_arguments(arguments, kwargs(requests));
 }
 
 void Service::client_requests(const TypeMap &type_map, WiringPoint client_id,
                               std::span<const WiringArgument> arguments) const {
-    const auto wiring = ClientRequestsWiring{*this, client_id};
-    (void)wiring(type_map, arguments);
+    const auto wiring = WiringTemplate{std::make_shared<ClientRequestsWiring>(*this, client_id)};
+    (void)wiring(effective_type_map(&type_map), arguments);
 }
 
 std::optional<WiringPoint> Service::client_replies(const TypeMap &type_map, WiringPoint client_id,
                                                    std::span<const WiringArgument> scalar_arguments) const {
-    const auto wiring = ClientRepliesWiring{*this, client_id};
-    return wiring(type_map, scalar_arguments);
+    const auto wiring = WiringTemplate{std::make_shared<ClientRepliesWiring>(*this, client_id)};
+    return wiring(effective_type_map(&type_map), scalar_arguments);
 }
 
 void Service::wire_client_requests(GraphWiring &wiring, details::ServiceInstance &instance,
@@ -736,9 +845,8 @@ void Service::wire_client_requests(GraphWiring &wiring, details::ServiceInstance
         client_arguments.emplace_back(input);
     }
 
-    const auto &client_template = wiring.own_node_template(
-        std::make_unique<RuntimeSignatureNodeTemplate<ServiceRequestClient>>(
-            ServiceRequestClient{instance.signature, binding_index}));
+    const auto client_template = RuntimeSignatureNodeTemplate<ServiceRequestClient>{
+        ServiceRequestClient{instance.signature, binding_index}};
     const auto client_call = wiring.invoke_node(client_template, client_arguments);
     wiring.register_service_binding_consumer(identity, client_call.identity);
 }
@@ -762,21 +870,23 @@ std::optional<WiringPoint> Service::wire_client_replies(GraphWiring &wiring, det
     return operators::getitem(response, client_id);
 }
 
-std::optional<WiringPoint> Service::wire_client(GraphWiring &wiring, ResolvedSignature signature,
-                                                const TypeMap &type_map,
-                                                std::span<const WiringArgument> arguments) const {
-    auto &instance = wiring.root_service_instances().find_or_create(*this, signature, type_map, arguments,
+std::optional<WiringPoint> details::RequestReplyServiceWiringDefinition::wire_client(
+    const ServiceDefinition &caller, GraphWiring &wiring, ResolvedSignature signature, const TypeMap &type_map,
+    std::span<const WiringArgument> arguments) const {
+    auto &instance = wiring.root_service_instances().find_or_create(caller, signature, type_map, arguments,
                                                                     WiringContext::current().path());
     const auto client_id = service_client_id();
-    wire_client_requests(wiring, instance, arguments, client_id);
-    return wire_client_replies(wiring, instance, client_id);
+    const auto service = Service{caller};
+    service.wire_client_requests(wiring, instance, arguments, client_id);
+    return service.wire_client_replies(wiring, instance, client_id);
 }
 
 wp<TS<service_client_id_t, TimeSeriesGuarantee::const_>> service_client_id() {
     return service_client_id_source();
 }
 
-ReferenceService::ReferenceService(Signature signature) : ServiceDefinition{std::move(signature)} {
+details::ReferenceServiceWiringDefinition::ReferenceServiceWiringDefinition(Signature signature)
+    : ServiceWiringDefinition{std::move(signature)} {
     auto has_time_series_parameter = false;
     for (auto index = std::size_t{}; index < this->signature().parameter_count(); ++index) {
         has_time_series_parameter |= this->signature().parameter(index).type->is_time_series();
@@ -786,30 +896,22 @@ ReferenceService::ReferenceService(Signature signature) : ServiceDefinition{std:
     }
 }
 
-std::vector<ServiceImplementationRequestInput>
-ReferenceService::implementation_request_inputs(const ResolvedSignature &) const {
-    return {};
-}
+ReferenceService::ReferenceService(Signature signature)
+    : ServiceDefinition{std::make_shared<details::ReferenceServiceWiringDefinition>(std::move(signature))} {}
 
-const TimeSeriesType *ReferenceService::implementation_output_type(const ResolvedSignature &signature) const {
-    return signature.output;
-}
-
-WiringPoint ReferenceService::wire_implementation_requests(GraphWiring &, const ResolvedSignature &,
-                                                           details::NestedBindingIdentity, bool) const {
+WiringPoint details::ReferenceServiceWiringDefinition::wire_implementation_requests(
+    GraphWiring &, const ResolvedSignature &, details::NestedBindingIdentity, bool) const {
     throw WiringError{"reference services do not have request time series"};
 }
 
-void ReferenceService::append_implementation_request_arguments(WiringPoint,
-                                                               std::vector<WiringArgument> &) const {}
-
-std::optional<WiringPoint> ReferenceService::wire_client(GraphWiring &wiring, ResolvedSignature signature,
-                                                         const TypeMap &type_map,
-                                                         std::span<const WiringArgument> arguments) const {
-    return wiring.require_service(*this, std::move(signature), type_map, arguments);
+std::optional<WiringPoint> details::ReferenceServiceWiringDefinition::wire_client(
+    const ServiceDefinition &caller, GraphWiring &wiring, ResolvedSignature signature, const TypeMap &type_map,
+    std::span<const WiringArgument> arguments) const {
+    return wiring.require_service(caller, std::move(signature), type_map, arguments);
 }
 
-SubscriptionService::SubscriptionService(Signature signature) : ServiceDefinition{std::move(signature)} {
+details::SubscriptionServiceWiringDefinition::SubscriptionServiceWiringDefinition(Signature signature)
+    : ServiceWiringDefinition{std::move(signature)} {
     const auto *key_type = this->signature().parameter_count() != 0
                                ? type_cast<TimeSeriesValueType>(this->signature().parameter(0).type)
                                : nullptr;
@@ -833,13 +935,17 @@ SubscriptionService::SubscriptionService(Signature signature) : ServiceDefinitio
     }
 }
 
+SubscriptionService::SubscriptionService(Signature signature)
+    : ServiceDefinition{std::make_shared<details::SubscriptionServiceWiringDefinition>(std::move(signature))} {}
+
 std::vector<ServiceImplementationRequestInput>
-SubscriptionService::implementation_request_inputs(const ResolvedSignature &signature) const {
+details::SubscriptionServiceWiringDefinition::implementation_request_inputs(const ResolvedSignature &signature) const {
     const auto &key_type = static_cast<const TimeSeriesValueType &>(*signature.parameters[0].type);
     return {{std::nullopt, &time_series_set_type(key_type.value_type(), TimeSeriesGuarantee::ordinary)}};
 }
 
-const TimeSeriesType *SubscriptionService::implementation_output_type(const ResolvedSignature &signature) const {
+const TimeSeriesType *details::SubscriptionServiceWiringDefinition::implementation_output_type(
+    const ResolvedSignature &signature) const {
     if (signature.output == nullptr) {
         return nullptr;
     }
@@ -847,10 +953,9 @@ const TimeSeriesType *SubscriptionService::implementation_output_type(const Reso
     return &time_series_dictionary_type(key_type.value_type(), *signature.output, TimeSeriesGuarantee::ordinary);
 }
 
-WiringPoint SubscriptionService::wire_implementation_requests(GraphWiring &wiring,
-                                                              const ResolvedSignature &signature,
-                                                              details::NestedBindingIdentity identity,
-                                                              bool bind_clients) const {
+WiringPoint details::SubscriptionServiceWiringDefinition::wire_implementation_requests(
+    GraphWiring &wiring, const ResolvedSignature &signature, details::NestedBindingIdentity identity,
+    bool bind_clients) const {
     const auto &key_type = static_cast<const TimeSeriesValueType &>(*signature.parameters[0].type);
     const auto &request_type = time_series_dictionary_type(key_type.value_type(), TS<std::int64_t>::type(),
                                                           TimeSeriesGuarantee::ordinary);
@@ -865,21 +970,21 @@ WiringPoint SubscriptionService::wire_implementation_requests(GraphWiring &wirin
     return output.record()->wiring().output_item(output, key_set_item_id, type.key_set_type());
 }
 
-void SubscriptionService::append_implementation_request_arguments(WiringPoint requests,
-                                                                  std::vector<WiringArgument> &arguments) const {
+void details::SubscriptionServiceWiringDefinition::append_implementation_request_arguments(
+    WiringPoint requests, std::vector<WiringArgument> &arguments) const {
     arguments.emplace_back(requests);
 }
 
-std::optional<WiringPoint> SubscriptionService::wire_client(GraphWiring &wiring, ResolvedSignature signature,
-                                                            const TypeMap &type_map,
-                                                            std::span<const WiringArgument> arguments) const {
+std::optional<WiringPoint> details::SubscriptionServiceWiringDefinition::wire_client(
+    const ServiceDefinition &caller, GraphWiring &wiring, ResolvedSignature signature, const TypeMap &type_map,
+    std::span<const WiringArgument> arguments) const {
     const auto *key_type = type_cast<TimeSeriesValueType>(signature.parameters[0].type);
     if (key_type == nullptr || !key_type->value_type().supports_hash() ||
         !key_type->value_type().supports_equality()) {
         throw WiringError{"subscription service keys must support hashing and equality"};
     }
 
-    auto &instance = wiring.root_service_instances().find_or_create(*this, signature, type_map, arguments,
+    auto &instance = wiring.root_service_instances().find_or_create(caller, signature, type_map, arguments,
                                                                     WiringContext::current().path());
     const auto identity = details::NestedBindingIdentity::object(&instance);
     const auto binding_index =
@@ -947,7 +1052,8 @@ details::ServiceInstance &details::ServiceInstanceRegistry::find_or_create(const
     };
 
     const auto existing = std::ranges::find_if(instances_, [&](const auto &instance) {
-        return instance->service == &service && same_resolved_signature(instance->signature, signature) &&
+        return instance->service.definition() == service.definition() &&
+               same_resolved_signature(instance->signature, signature) &&
                same_scalars(*instance);
     });
     if (existing != instances_.end()) {
@@ -961,7 +1067,7 @@ details::ServiceInstance &details::ServiceInstanceRegistry::find_or_create(const
     }
 
     auto instance =
-        std::make_unique<ServiceInstance>(&service, std::move(signature), type_map.copy(), std::move(scalars), false,
+        std::make_unique<ServiceInstance>(service, std::move(signature), type_map.copy(), std::move(scalars), false,
                                           false, false, false);
     instance->call_contexts = std::move(call_contexts);
     auto &result = *instance;

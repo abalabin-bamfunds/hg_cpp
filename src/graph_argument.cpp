@@ -22,14 +22,13 @@
 namespace hg {
 namespace {
 
-class GraphArgumentBoundaryNode final : public NodeTemplate {
+class GraphArgumentBoundaryNodeDefinition final : public NodeWiringDefinition {
   public:
-    explicit GraphArgumentBoundaryNode(const TimeSeriesType &type)
+    explicit GraphArgumentBoundaryNodeDefinition(const TimeSeriesType &type)
         : signature_{util::symbol{"graph_boundary"}, {}, type} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
     bool deduplicate_wiring() const noexcept final { return false; }
-    EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept final { return nullptr; }
 
   private:
     Signature signature_;
@@ -220,9 +219,9 @@ bool GraphArgumentConstraint::matches_pattern(const details::GraphWiringStructur
     arguments.reserve(supplied.boundary_count());
 
     for (auto index = std::size_t{}; index < supplied.boundary_count(); ++index) {
-        auto boundary = std::make_unique<GraphArgumentBoundaryNode>(supplied.boundary_type(index));
-        const auto &owned = wiring.own_node_template(std::move(boundary));
-        const auto point = *owned(std::span<const WiringArgument>{});
+        const auto boundary = NodeTemplate{
+            std::make_shared<GraphArgumentBoundaryNodeDefinition>(supplied.boundary_type(index))};
+        const auto point = *boundary(std::span<const WiringArgument>{});
         boundaries.push_back(point);
         arguments.emplace_back(point);
     }

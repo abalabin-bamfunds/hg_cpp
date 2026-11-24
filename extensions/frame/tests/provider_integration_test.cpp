@@ -37,7 +37,7 @@ class SeriesType final : public hg::TimeSeriesType {
     explicit SeriesType(hg::GuaranteeParameter guarantee) : TimeSeriesType{guarantee} {}
 
     bool is_resolved() const noexcept override { return guarantee().is_resolved(); }
-    const hg::TimeSeriesType &with_guarantee(hg::TimeSeriesGuarantee guarantee) const override;
+    const hg::TimeSeriesType &with_guarantee(hg::GuaranteeParameter guarantee) const override;
     const hg::Type &resolve(const hg::TypeMap &type_map) const override;
 
   protected:
@@ -69,11 +69,24 @@ const SeriesType &series_type(hg::TimeSeriesGuarantee guarantee) {
 }
 
 const hg::Type &SeriesType::resolve(const hg::TypeMap &type_map) const {
-    return series_type(guarantee().resolve(type_map));
+    const auto resolved_guarantee = guarantee().resolve(type_map);
+    if (resolved_guarantee == guarantee()) {
+        return *this;
+    }
+    if (!resolved_guarantee.value()) {
+        throw std::invalid_argument{"provider series cannot resolve an aliased guarantee"};
+    }
+    return series_type(*resolved_guarantee.value());
 }
 
-const hg::TimeSeriesType &SeriesType::with_guarantee(hg::TimeSeriesGuarantee guarantee) const {
-    return series_type(guarantee);
+const hg::TimeSeriesType &SeriesType::with_guarantee(hg::GuaranteeParameter guarantee) const {
+    if (guarantee == this->guarantee()) {
+        return *this;
+    }
+    if (!guarantee.value()) {
+        throw std::invalid_argument{"provider series cannot replace its unresolved guarantee"};
+    }
+    return series_type(*guarantee.value());
 }
 
 bool SeriesType::do_match(const hg::Type &supplied, hg::TypeMap &type_map) const {

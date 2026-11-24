@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/scalar/value.hpp>
+#include <hg/graph/service.hpp>
 #include <hg/graph/wiring_path.hpp>
 #include <hg/graph/wiring_error.hpp>
 #include <hg/type/signature.hpp>
@@ -13,7 +14,6 @@
 
 namespace hg {
 
-class ServiceDefinition;
 class WiringArgument;
 class GraphWiring;
 class WiringPoint;
@@ -21,7 +21,7 @@ class WiringPoint;
 namespace details {
 
 struct ServiceInstance {
-    const ServiceDefinition *service;
+    ServiceDefinition service;
     ResolvedSignature signature;
     TypeMap type_map;
     std::vector<ScalarValue<>> scalar_arguments;

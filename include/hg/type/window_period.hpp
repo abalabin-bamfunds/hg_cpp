@@ -21,6 +21,7 @@ namespace hg {
 
 class TypeMap;
 class SizeVariable;
+class WindowPeriodParameter;
 template <util::compile_time_string Name> struct SizeVariableDeclaration;
 
 namespace details {
@@ -143,7 +144,7 @@ class WindowPeriodVariable final : public Variable {
     using Variable::Variable;
 
     [[nodiscard]] bool match(WindowPeriod supplied, TypeMap &type_map) const;
-    [[nodiscard]] WindowPeriod resolve(const TypeMap &type_map) const;
+    [[nodiscard]] WindowPeriodParameter resolve(const TypeMap &type_map) const;
 };
 
 class WindowPeriodParameter {
@@ -179,7 +180,7 @@ class WindowPeriodParameter {
         return nullptr;
     }
     [[nodiscard]] bool match(WindowPeriod supplied, TypeMap &type_map) const;
-    [[nodiscard]] WindowPeriod resolve(const TypeMap &type_map) const;
+    [[nodiscard]] WindowPeriodParameter resolve(const TypeMap &type_map) const;
 
     bool operator==(const WindowPeriodParameter &) const noexcept = default;
 

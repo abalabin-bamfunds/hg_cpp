@@ -23,7 +23,7 @@ struct ServiceCatalogue::State {
     };
 
     struct Registration {
-        const ServiceDefinition *service;
+        ServiceDefinition service;
         TypeMap type_map;
         std::shared_ptr<const WiringTemplate> implementation;
         std::vector<ScalarFilter> scalar_filters;
@@ -32,7 +32,7 @@ struct ServiceCatalogue::State {
     };
 
     struct Claim {
-        const ServiceDefinition *service;
+        ServiceDefinition service;
         TypeMap type_map;
         std::optional<util::symbol> lifted_scalar;
         std::vector<ScalarFilter> scalar_filters;
@@ -40,7 +40,7 @@ struct ServiceCatalogue::State {
 
     struct MultiserviceRegistration {
         struct Reply {
-            const ServiceDefinition *service;
+            ServiceDefinition service;
             ResolvedSignature signature;
             TypeMap type_map;
             std::vector<ScalarValue<>> scalar_arguments;
@@ -54,7 +54,7 @@ struct ServiceCatalogue::State {
 
     struct MultiserviceBuildState {
         struct CatchAllPort {
-            const ServiceDefinition *service;
+            ServiceDefinition service;
             ResolvedSignature signature;
             TypeMap type_map;
             std::size_t lifted_parameter;
@@ -134,7 +134,7 @@ struct ServiceCatalogue::BuildOperation {
 
     struct CatchAllGroup {
         const State::Registration *registration;
-        const ServiceDefinition *service;
+        ServiceDefinition service;
         ResolvedSignature signature;
         std::vector<ScalarValue<>> unlifted_scalars;
         std::optional<WiringPoint> replies;
@@ -173,7 +173,8 @@ void ServiceCatalogue::MultiserviceRegistration::register_impl(const ServiceDefi
     if (!state) {
         throw std::logic_error{"the multiservice registration's catalogue no longer exists"};
     }
-    ServiceCatalogue::add_multiservice_impl(state, index_, service, TypeMap{}, std::nullopt, filters);
+    ServiceCatalogue::add_multiservice_impl(state, index_, service, service.effective_type_map(), std::nullopt,
+                                            filters);
 }
 
 bool ServiceCatalogue::BuildOperation::same_scalars(std::span<const ScalarValue<>> left,
@@ -218,7 +219,8 @@ ServiceCatalogue::BuildOperation::ImplementationCandidates
 ServiceCatalogue::BuildOperation::implementation_candidates(const details::ServiceInstance &instance) const {
     auto candidates = ImplementationCandidates{};
     for (const auto &registration : catalogue_.registrations) {
-        if (registration.service != instance.service || !instance.type_map.includes(registration.type_map) ||
+        if (registration.service.definition() != instance.service.definition() ||
+            !instance.type_map.includes(registration.type_map) ||
             !matches_scalar_filters(registration.scalar_filters, instance.signature.parameters,
                                     instance.scalar_arguments)) {
             continue;
@@ -233,7 +235,8 @@ ServiceCatalogue::BuildOperation::implementation_candidates(const details::Servi
     for (auto index = std::size_t{}; index < catalogue_.multiservice_registrations.size(); ++index) {
         const auto &registration = catalogue_.multiservice_registrations[index];
         for (const auto &claim : registration.claims) {
-            if (claim.service != instance.service || !instance.type_map.includes(claim.type_map) ||
+            if (claim.service.definition() != instance.service.definition() ||
+                !instance.type_map.includes(claim.type_map) ||
                 !matches_scalar_filters(claim.scalar_filters, instance.signature.parameters,
                                         instance.scalar_arguments)) {
                 continue;
@@ -253,6 +256,7 @@ ServiceCatalogue::BuildOperation::implementation_candidates(const details::Servi
 void ServiceCatalogue::add_impl(const ServiceDefinition &service, TypeMap type_map,
                                 std::shared_ptr<const WiringTemplate> implementation,
                                 std::span<const WiringArgument> arguments) {
+    type_map = service.effective_type_map(&type_map);
     auto filters = std::vector<State::ScalarFilter>{};
     auto installation_arguments = std::vector<WiringArgument>{};
     filters.reserve(arguments.size());
@@ -290,14 +294,14 @@ void ServiceCatalogue::add_impl(const ServiceDefinition &service, TypeMap type_m
     }
 
     auto lifted_parameters = service.lifted_scalar_parameters(implementation->signature());
-    state_->registrations.push_back({&service, std::move(type_map), std::move(implementation), std::move(filters),
+    state_->registrations.push_back({service, std::move(type_map), std::move(implementation), std::move(filters),
                                      std::move(installation_arguments), std::move(lifted_parameters)});
 }
 
 void ServiceCatalogue::register_impl(const ServiceDefinition &service,
                                      std::shared_ptr<const WiringTemplate> implementation,
                                      std::span<const WiringArgument> arguments) {
-    add_impl(service, TypeMap{}, std::move(implementation), arguments);
+    add_impl(service, service.effective_type_map(), std::move(implementation), arguments);
 }
 
 std::size_t ServiceCatalogue::add_multiservice(std::shared_ptr<const WiringTemplate> implementation,
@@ -323,11 +327,12 @@ void ServiceCatalogue::add_multiservice_impl(const std::shared_ptr<State> &state
                                              const ServiceDefinition &service, TypeMap type_map,
                                              std::optional<util::symbol> lifted_scalar,
                                              std::span<const WiringArgument> filters) {
+    type_map = service.effective_type_map(&type_map);
     if (index >= state->multiservice_registrations.size()) {
         throw std::out_of_range{"unknown multiservice registration"};
     }
-    if (lifted_scalar && dynamic_cast<const Service *>(&service) == nullptr) {
-        throw std::invalid_argument{"a multiservice catch-all requires a service implementation"};
+    if (lifted_scalar) {
+        (void)Service{service};
     }
 
     if (lifted_scalar) {
@@ -374,7 +379,7 @@ void ServiceCatalogue::add_multiservice_impl(const std::shared_ptr<State> &state
 
     auto &claims = state->multiservice_registrations[index].claims;
     const auto duplicate = std::ranges::find_if(claims, [&](const auto &claim) {
-        if (claim.service != &service || !claim.type_map.has_same_mappings(type_map) ||
+        if (claim.service.definition() != service.definition() || !claim.type_map.has_same_mappings(type_map) ||
             claim.lifted_scalar != lifted_scalar ||
             claim.scalar_filters.size() != scalar_filters.size()) {
             return false;
@@ -388,7 +393,7 @@ void ServiceCatalogue::add_multiservice_impl(const std::shared_ptr<State> &state
         throw std::invalid_argument{"a multiservice registration repeats a service claim"};
     }
 
-    claims.push_back({&service, std::move(type_map), lifted_scalar, std::move(scalar_filters)});
+    claims.push_back({service, std::move(type_map), lifted_scalar, std::move(scalar_filters)});
 }
 
 void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registration_index) {
@@ -437,7 +442,7 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
             }
         }
 
-        auto type_map = seed.copy();
+        auto type_map = service.effective_type_map(&seed);
         auto scalar_parameters = std::vector<std::size_t>{};
         for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
             if (signature.parameter(index).type->is_scalar() && (!lifted_parameter || index != *lifted_parameter)) {
@@ -496,7 +501,7 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
 
         auto matching_instances = std::vector<details::ServiceInstance *>{};
         for (auto &candidate : registry_.instances()) {
-            if (candidate->service != &service || !candidate->type_map.includes(type_map)) {
+            if (candidate->service.definition() != service.definition() || !candidate->type_map.includes(type_map)) {
                 continue;
             }
             auto scalar_index = std::size_t{};
@@ -559,7 +564,8 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
                                                            const ServiceCall &call) -> const State::Claim & {
         auto matched = static_cast<const State::Claim *>(nullptr);
         for (const auto &claim : catalogue_.multiservice_registrations[registration_index].claims) {
-            if (claim.service != &service || claim.lifted_scalar.has_value() != call.lifted_parameter.has_value() ||
+            if (claim.service.definition() != service.definition() ||
+                claim.lifted_scalar.has_value() != call.lifted_parameter.has_value() ||
                 !call.type_map.includes(claim.type_map) ||
                 !matches_scalar_filters(claim.scalar_filters, call.signature.parameters, call.scalars,
                                         call.lifted_parameter)) {
@@ -592,7 +598,7 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
                                          std::optional<WiringPoint> reply) {
         auto &build_state = session.multiservice_state[registration_index];
         const auto found = std::ranges::find_if(build_state.catch_all_ports, [&](const auto &port) {
-            return port->service == &service && call.lifted_parameter &&
+            return port->service.definition() == service.definition() && call.lifted_parameter &&
                    port->lifted_parameter == *call.lifted_parameter &&
                    same_resolved_signature(port->signature, call.signature) &&
                    port->type_map.has_same_mappings(call.type_map) &&
@@ -608,13 +614,10 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
             return found->get();
         }
 
-        auto port = std::make_unique<State::MultiserviceBuildState::CatchAllPort>();
-        port->service = &service;
-        port->signature = std::move(call.signature);
-        port->type_map = call.type_map.copy();
-        port->lifted_parameter = *call.lifted_parameter;
-        port->unlifted_scalars = copy_scalars(call.scalars);
-        port->replies = reply;
+        auto port = std::make_unique<State::MultiserviceBuildState::CatchAllPort>(
+            State::MultiserviceBuildState::CatchAllPort{service, std::move(call.signature), call.type_map.copy(),
+                                                        *call.lifted_parameter, copy_scalars(call.scalars), {}, false,
+                                                        reply});
         auto *result = port.get();
         build_state.catch_all_ports.push_back(std::move(port));
         return result;
@@ -624,7 +627,7 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
         if (instance.implementation_replies_wired) {
             throw WiringError{"a multiservice service reply was declared more than once"};
         }
-        const auto *expected_output = instance.service->implementation_output_type(instance.signature);
+        const auto *expected_output = instance.service.implementation_output_type(instance.signature);
         if (expected_output == nullptr || !expected_output->accepts(output.type())) {
             throw WiringError{"a multiservice reply has an incompatible output time series"};
         }
@@ -633,13 +636,14 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
         wiring_.provide_inherited_time_series(identity, *expected_output, output);
         instance.implementation_replies_wired = true;
         instance.implementation_wired =
-            !instance.service->implementation_requests_required() || instance.implementation_requests_wired;
+            !instance.service.implementation_requests_required() || instance.implementation_requests_wired;
     };
 
     const auto matching_reply = [this, registration_index](const details::ServiceInstance &instance) {
         const auto &replies = session_.multiservice_state[registration_index].replies;
         return std::ranges::find_if(replies, [&](const auto &reply) {
-            if (reply.service != instance.service || !same_resolved_signature(reply.signature, instance.signature) ||
+            if (reply.service.definition() != instance.service.definition() ||
+                !same_resolved_signature(reply.signature, instance.signature) ||
                 !instance.type_map.includes(reply.type_map) ||
                 !same_scalars(reply.scalar_arguments, instance.scalar_arguments)) {
                 return false;
@@ -666,7 +670,7 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
                 (void)wiring_.require_service_binding(
                     identity, GraphWiring::ServiceBindingOrdering::provider_after_consumers);
                 auto context = WiringContext{wiring_};
-                port->requests = static_cast<const Service &>(service).wire_catch_all_requests(
+                port->requests = Service{service}.wire_catch_all_requests(
                     wiring_, signature, identity,
                     std::span<const std::size_t>{&port->lifted_parameter, 1});
                 port->requests_wired = true;
@@ -711,14 +715,15 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
             auto call = resolve_call(service, type_map, scalar_arguments, std::nullopt, false);
             (void)matching_claim(service, call);
             auto reply_instance = details::ServiceInstance{
-                &service, call.signature, call.type_map.copy(), copy_scalars(call.scalars), false, false, false, false};
+                service, call.signature, call.type_map.copy(), copy_scalars(call.scalars), false, false, false, false};
             const auto *expected_output = service.implementation_output_type(reply_instance.signature);
             if (expected_output == nullptr || !output || !expected_output->accepts(output.type())) {
                 throw WiringError{"a multiservice reply has an incompatible output time series"};
             }
 
             const auto duplicate = std::ranges::find_if(build_state.replies, [&](const auto &reply) {
-                if (reply.service != &service || !same_resolved_signature(reply.signature, call.signature) ||
+                if (reply.service.definition() != service.definition() ||
+                    !same_resolved_signature(reply.signature, call.signature) ||
                     !reply.type_map.has_same_mappings(call.type_map) ||
                     reply.scalar_arguments.size() != call.scalars.size()) {
                     return false;
@@ -733,7 +738,7 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
             }
 
             build_state.replies.push_back(
-                {&service, call.signature, call.type_map.copy(), copy_scalars(call.scalars), output});
+                {service, call.signature, call.type_map.copy(), copy_scalars(call.scalars), output});
             if (call.instance == nullptr) {
                 return;
             }
@@ -796,10 +801,10 @@ void ServiceCatalogue::BuildOperation::wire_multiservice(std::size_t registratio
     for (const auto &port_owner : build_state.catch_all_ports) {
         auto &port = *port_owner;
         const auto lifted_name = port.signature.parameters[port.lifted_parameter].name;
-        const auto &service = static_cast<const Service &>(*port.service);
+        const auto service = Service{port.service};
         for (const auto &instance_owner : registry_.instances()) {
             auto &instance = *instance_owner;
-            if (instance.service != port.service ||
+            if (instance.service.definition() != port.service.definition() ||
                 !same_resolved_signature(instance.signature, port.signature) ||
                 !instance.type_map.has_same_mappings(port.type_map) || !same_unlifted_scalars(instance, port)) {
                 continue;
@@ -887,16 +892,14 @@ void ServiceCatalogue::BuildOperation::wire_catch_all(details::ServiceInstance &
     }
 
     auto found = std::ranges::find_if(catch_all_groups_, [&](const auto &group) {
-        return group->registration == &registration && group->service == instance.service &&
+        return group->registration == &registration &&
+               group->service.definition() == instance.service.definition() &&
                same_resolved_signature(group->signature, instance.signature) &&
                same_scalars(group->unlifted_scalars, unlifted_scalars);
     });
     if (found == catch_all_groups_.end()) {
-        auto group = std::make_unique<CatchAllGroup>();
-        group->registration = &registration;
-        group->service = instance.service;
-        group->signature = instance.signature;
-        group->unlifted_scalars = std::move(unlifted_scalars);
+        auto group = std::make_unique<CatchAllGroup>(CatchAllGroup{
+            &registration, instance.service, instance.signature, std::move(unlifted_scalars), std::nullopt});
         auto &created = *group;
         catch_all_groups_.push_back(std::move(group));
 
@@ -904,7 +907,7 @@ void ServiceCatalogue::BuildOperation::wire_catch_all(details::ServiceInstance &
         auto context = WiringContext{wiring_};
         const auto identity = details::NestedBindingIdentity::object(&created);
         (void)wiring_.require_service_binding(identity, GraphWiring::ServiceBindingOrdering::provider_after_consumers);
-        const auto &service = static_cast<const Service &>(*instance.service);
+        const auto service = Service{instance.service};
         const auto requests = service.wire_catch_all_requests(wiring_, instance.signature, identity,
                                                               registration.lifted_parameters);
         auto arguments = std::vector<WiringArgument>{};
@@ -926,7 +929,7 @@ void ServiceCatalogue::BuildOperation::wire_catch_all(details::ServiceInstance &
                                 instance, std::current_exception());
         }
 
-        const auto *expected = instance.service->implementation_output_type(instance.signature);
+        const auto *expected = instance.service.implementation_output_type(instance.signature);
         if (expected == nullptr ? created.replies.has_value()
                                 : !created.replies || !expected->accepts(created.replies->type())) {
             throw service_error("catch-all service implementation has an incompatible output", instance);
@@ -936,11 +939,11 @@ void ServiceCatalogue::BuildOperation::wire_catch_all(details::ServiceInstance &
 
     auto &group = **found;
     auto context = WiringContext{wiring_};
-    static_cast<const Service &>(*instance.service)
-        .wire_forwarding_requests(wiring_, details::NestedBindingIdentity::object(&instance),
-                                  details::NestedBindingIdentity::object(&group), lifted_scalars);
+    Service{instance.service}.wire_forwarding_requests(
+        wiring_, details::NestedBindingIdentity::object(&instance), details::NestedBindingIdentity::object(&group),
+        lifted_scalars);
     if (group.replies) {
-        const auto &expected = *instance.service->implementation_output_type(instance.signature);
+        const auto &expected = *instance.service.implementation_output_type(instance.signature);
         wiring_.provide_inherited_time_series(details::NestedBindingIdentity::object(&instance), expected,
                                               *group.replies);
     }
@@ -957,7 +960,7 @@ bool ServiceCatalogue::BuildOperation::run() {
         for (const auto registration_index :
              std::views::iota(std::size_t{}, catalogue_.multiservice_registrations.size())) {
             for (const auto &reply : session_.multiservice_state[registration_index].replies) {
-                if (reply.service != instance.service ||
+                if (reply.service.definition() != instance.service.definition() ||
                     !same_resolved_signature(reply.signature, instance.signature) ||
                     !instance.type_map.includes(reply.type_map) ||
                     !same_scalars(reply.scalar_arguments, instance.scalar_arguments)) {
@@ -975,7 +978,7 @@ bool ServiceCatalogue::BuildOperation::run() {
             return false;
         }
 
-        const auto *expected_output = instance.service->implementation_output_type(instance.signature);
+        const auto *expected_output = instance.service.implementation_output_type(instance.signature);
         if (expected_output == nullptr || !expected_output->accepts(matching_reply->output.type())) {
             throw service_error("a multiservice reply no longer matches service '" +
                                     std::string{instance.signature.name.text()} + "'",
@@ -986,7 +989,7 @@ bool ServiceCatalogue::BuildOperation::run() {
         wiring_.provide_inherited_time_series(identity, *expected_output, matching_reply->output);
         instance.implementation_replies_wired = true;
         instance.implementation_wired =
-            !instance.service->implementation_requests_required() || instance.implementation_requests_wired;
+            !instance.service.implementation_requests_required() || instance.implementation_requests_wired;
         return true;
     };
 
@@ -1044,10 +1047,10 @@ bool ServiceCatalogue::BuildOperation::run() {
         auto arguments = std::vector<WiringArgument>{};
         arguments.reserve(instance.scalar_arguments.size() + instance.signature.parameters.size() +
                           candidates.exact.front()->installation_arguments.size());
-        if (instance.service->implementation_requests_required()) {
-            const auto requests = instance.service->wire_implementation_requests(
+        if (instance.service.implementation_requests_required()) {
+            const auto requests = instance.service.wire_implementation_requests(
                 wiring_, instance.signature, details::NestedBindingIdentity::object(&instance), true);
-            instance.service->append_implementation_request_arguments(requests, arguments);
+            instance.service.append_implementation_request_arguments(requests, arguments);
         }
         for (const auto &scalar : instance.scalar_arguments) {
             arguments.emplace_back(ScalarValue<>{scalar.view()});
@@ -1066,7 +1069,7 @@ bool ServiceCatalogue::BuildOperation::run() {
             throw service_error("service implementation wiring failed for '" + service_name + "'", instance,
                                 std::current_exception());
         }
-        const auto *expected_output = instance.service->implementation_output_type(instance.signature);
+        const auto *expected_output = instance.service.implementation_output_type(instance.signature);
 
         if (expected_output == nullptr) {
             if (output) {
@@ -1132,7 +1135,7 @@ void ServiceCatalogue::BuildOperation::validate() const {
             }
 
             const auto service_name = std::string{instance.signature.name.text()};
-            if (instance.service->implementation_requests_required() && !instance.implementation_requests_wired) {
+            if (instance.service.implementation_requests_required() && !instance.implementation_requests_wired) {
                 throw service_error("multiservice implementation is missing implementation_requests for service '" +
                                         service_name + "'",
                                     instance);

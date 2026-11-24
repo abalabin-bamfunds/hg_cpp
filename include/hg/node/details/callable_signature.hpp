@@ -4,6 +4,7 @@
 #include <hg/graph/details/wiring_callable.hpp>
 #include <hg/node/details/aggregate_node.hpp>
 #include <hg/type/details/time_series_type.hpp>
+#include <hg/type/type_resolution_error.hpp>
 #include <hg/type/variable_registry.hpp>
 #include <hg/util/compile_time_string.hpp>
 #include <hg/util/static_storage.hpp>
@@ -169,7 +170,12 @@ VariableResolver callable_output_guarantee_resolver(std::vector<Parameter> param
                 }
 
                 const auto &time_series = static_cast<const TimeSeriesType &>(type);
-                guarantee = weakest(guarantee, time_series.guarantee().resolve(type_map));
+                const auto resolved_guarantee = time_series.guarantee().resolve(type_map).value();
+                if (!resolved_guarantee) {
+                    throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"guarantee"},
+                                              "callable output guarantee requires resolved time series inputs"};
+                }
+                guarantee = weakest(guarantee, *resolved_guarantee);
                 all_scalar = false;
                 has_active_time_series = has_active_time_series || parameter.activity == active;
             }

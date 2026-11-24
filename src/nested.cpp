@@ -286,9 +286,9 @@ WiringPoint wire_validity_filtered_nested_output(WiringPoint output, const TimeS
         validity_filtered_nested_output_node(type_map, std::move(reference_argument), std::move(target_argument)));
 }
 
-std::unique_ptr<NodeTemplate> make_nested_node(NestedGraphWiring wiring, const ResolvedSignature &graph_signature) {
-    return std::make_unique<RuntimeSignatureNodeTemplate<NestedNodeDefinition>>(
-        NestedNodeDefinition{std::move(wiring), graph_signature});
+NodeTemplate make_nested_node(NestedGraphWiring wiring, const ResolvedSignature &graph_signature) {
+    return NodeTemplate{RuntimeSignatureNodeTemplate<NestedNodeDefinition>{
+        NestedNodeDefinition{std::move(wiring), graph_signature}}};
 }
 
 } // namespace hg::details

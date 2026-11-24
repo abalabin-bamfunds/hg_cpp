@@ -5,6 +5,8 @@
 
 namespace hg {
 
+class TypeMap;
+
 class Variable {
   public:
     explicit Variable(util::symbol name) : name_(name), registry_entry_{*this} {}
@@ -13,6 +15,9 @@ class Variable {
     Variable(Variable &&) = delete;
     Variable &operator=(Variable &&) = delete;
     virtual ~Variable();
+
+    // Add this variable's identity mapping when a signature preserves an unbound variable.
+    virtual void map_to_self(TypeMap &type_map) const;
 
     util::symbol name() const noexcept { return name_; }
     // Engine registration hook for variables with process-static storage.

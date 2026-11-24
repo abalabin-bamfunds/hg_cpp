@@ -81,7 +81,7 @@ void TimeSeriesSetType::format_qualified_name(std::string &result) const {
     result += '>';
 }
 
-const TimeSeriesType &TimeSeriesSetType::with_guarantee(TimeSeriesGuarantee guarantee) const {
+const TimeSeriesType &TimeSeriesSetType::with_guarantee(GuaranteeParameter guarantee) const {
     return time_series_set_type(item_type(), guarantee);
 }
 
@@ -115,7 +115,7 @@ const Type &GenericTimeSeriesSetType::resolve(const TypeMap &type_map) const {
     }
 
     const auto resolved_guarantee = guarantee().resolve(type_map);
-    return time_series_set_type(*scalar, GuaranteeParameter{resolved_guarantee});
+    return time_series_set_type(*scalar, resolved_guarantee);
 }
 
 const GenericTimeSeriesSetType &generic_time_series_set_type(const ScalarType &item_type,

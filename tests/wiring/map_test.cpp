@@ -84,7 +84,7 @@ inline constexpr auto first_argument_pattern = graph_pattern(
         return first;
     });
 
-class PatternMapOverload final : public WiringTemplate {
+class PatternMapOverload final : public WiringDefinition {
   public:
     template <typename Pattern>
     PatternMapOverload(util::symbol name, const Pattern &pattern,
@@ -95,9 +95,9 @@ class PatternMapOverload final : public WiringTemplate {
           signature_{make_signature(name, graph_constraint_, output_type)},
           forwarded_argument_{forwarded_argument}, requirement_calls_{&requirement_calls} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    RequirementResult requirement(const WiringArguments &) const final {
+    RequirementResult check_requirements(const WiringArguments &) const final {
         ++*requirement_calls_;
         return accept;
     }
@@ -115,7 +115,8 @@ class PatternMapOverload final : public WiringTemplate {
                          output_type};
     }
 
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         return arguments[forwarded_argument_].time_series();
     }
@@ -126,7 +127,7 @@ class PatternMapOverload final : public WiringTemplate {
     int *requirement_calls_;
 };
 
-class MapOptionOverload final : public WiringTemplate {
+class MapOptionOverload final : public WiringDefinition {
   public:
     template <typename Pattern>
     MapOptionOverload(const Pattern &pattern, bool &selected)
@@ -135,9 +136,9 @@ class MapOptionOverload final : public WiringTemplate {
           signature_{make_signature(graph_constraint_)},
           selected_{&selected} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    RequirementResult requirement(const WiringArguments &arguments) const final {
+    RequirementResult check_requirements(const WiringArguments &arguments) const final {
         const auto key_set_argument = arguments.scalar("__key_set_arg__");
         if (!key_set_argument || scalar_cast<i64>(*key_set_argument).value() != 0) {
             return reject("the key selector was not forwarded");
@@ -160,7 +161,8 @@ class MapOptionOverload final : public WiringTemplate {
             TSD<i64, TS<i64>>::type()};
     }
 
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         *selected_ = true;
         return arguments[1].time_series();
@@ -203,12 +205,10 @@ TEST_CASE("map overloads distinguish graph structure and reuse alpha-equivalent 
     auto add_requirements = 0;
     auto multiply_requirements = 0;
     auto operation = std::remove_cvref_t<decltype(map)>{"map", {"graph", "args", "kwargs"}};
-    operation.overload(PatternMapOverload{
-        util::symbol{"add_map"}, add, TSD<i64, TS<i64>>::type(), 1,
-        add_requirements});
-    operation.overload(PatternMapOverload{
-        util::symbol{"multiply_map"}, multiply, TSD<i64, TS<float>>::type(), 2,
-        multiply_requirements});
+    operation.overload(WiringTemplate{std::make_shared<PatternMapOverload>(
+        util::symbol{"add_map"}, add, TSD<i64, TS<i64>>::type(), 1, add_requirements)});
+    operation.overload(WiringTemplate{std::make_shared<PatternMapOverload>(
+        util::symbol{"multiply_map"}, multiply, TSD<i64, TS<float>>::type(), 2, multiply_requirements)});
 
     testing::test_wiring([&] {
         const auto integer_values = integers();
@@ -319,7 +319,7 @@ TEST_CASE("map overloads receive map options",
 
     auto selected = false;
     auto operation = std::remove_cvref_t<decltype(map)>{"map", {"graph", "args", "kwargs"}};
-    operation.overload(MapOptionOverload{identity, selected});
+    operation.overload(WiringTemplate{std::make_shared<MapOptionOverload>(identity, selected)});
 
     testing::test_wiring([&] {
         const auto input = values();

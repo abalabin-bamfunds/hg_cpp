@@ -68,6 +68,7 @@ struct DispatchBranch {
     SignatureResolution resolution;
     std::vector<const TimeSeriesType *> argument_forms;
     std::vector<std::pair<std::size_t, std::size_t>> dispatch_parameters;
+    std::shared_ptr<PreparedWiringTemplateCall> prepared_call;
 };
 
 struct DispatchTypeCombination {
@@ -87,11 +88,11 @@ struct DispatchImplementationConstraint {
     std::vector<const ScalarType *> resolved_types;
 };
 
-class DispatchBranchTemplate final : public WiringTemplate {
+class DispatchBranchDefinition final : public WiringDefinition {
   public:
-    DispatchBranchTemplate(const Signature &dispatch_signature, const TimeSeriesType *output_type,
-                           DispatchBranch branch)
-        : branch_{std::move(branch)}, dispatch_signature_{&dispatch_signature}, signature_{[&] {
+    DispatchBranchDefinition(const Signature &dispatch_signature, const TimeSeriesType *output_type,
+                             DispatchBranch branch)
+        : branch_{std::move(branch)}, dispatch_signature_{dispatch_signature}, signature_{[&] {
               auto parameters = std::vector<Parameter>{};
               parameters.reserve(dispatch_signature.parameter_count());
               for (auto index = std::size_t{}; index < dispatch_signature.parameter_count(); ++index) {
@@ -103,10 +104,10 @@ class DispatchBranchTemplate final : public WiringTemplate {
               return Signature{util::symbol{"dispatch_branch"}, std::move(parameters), *output_type};
           }()} {}
 
-  private:
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    std::optional<WiringPoint> wire(GraphWiring &wiring, ResolvedSignature signature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &wiring, ResolvedSignature signature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         auto adapted = std::vector<WiringArgument>{};
         adapted.reserve(arguments.size());
@@ -136,16 +137,22 @@ class DispatchBranchTemplate final : public WiringTemplate {
             adapted[dispatch_input].set_resolution_type(dispatch_form);
         }
 
-        const auto &implementation_signature = branch_.implementation->signature();
-        auto committed = normalize_wiring_arguments(implementation_signature, adapted, wiring.allocation(),
-                                                     dispatch_signature_, &branch_.resolution.type_map);
-        bind_materialisation_forms(wiring, *branch_.implementation, committed.arguments, branch_.argument_forms);
-        require_concrete_materialisation_forms(wiring, *branch_.implementation, committed.arguments,
-                                               branch_.argument_forms);
-        auto resolution = SignatureResolution{branch_.resolution.signature, branch_.resolution.type_map.copy(),
-                                              branch_.resolution.infer_output};
-        const auto result = invoke_resolved(wiring, *branch_.implementation, std::move(resolution),
-                                            committed.arguments, committed.descriptors, dispatch_signature_->name());
+        auto result = std::optional<WiringPoint>{};
+        if (branch_.prepared_call != nullptr) {
+            result = branch_.prepared_call->commit(wiring, adapted, dispatch_signature_.name());
+        } else {
+            const auto &implementation_signature = branch_.implementation->signature();
+            auto committed = normalize_wiring_arguments(implementation_signature, adapted, wiring.allocation(),
+                                                         &dispatch_signature_, &branch_.resolution.type_map);
+            bind_materialisation_forms(wiring, *branch_.implementation, committed.arguments,
+                                       branch_.argument_forms);
+            require_concrete_materialisation_forms(wiring, *branch_.implementation, committed.arguments,
+                                                   branch_.argument_forms);
+            auto resolution = SignatureResolution{branch_.resolution.signature, branch_.resolution.type_map.copy(),
+                                                  branch_.resolution.infer_output};
+            result = wiring.invoke_resolved(*branch_.implementation, std::move(resolution), committed.arguments,
+                                            committed.descriptors, dispatch_signature_.name());
+        }
         if (!result) {
             return std::nullopt;
         }
@@ -160,14 +167,15 @@ class DispatchBranchTemplate final : public WiringTemplate {
         return result;
     }
 
+  private:
     DispatchBranch branch_;
-    const Signature *dispatch_signature_;
+    Signature dispatch_signature_;
     Signature signature_;
 };
 
-class DispatchUnmatchedTemplate final : public WiringTemplate {
+class DispatchUnmatchedDefinition final : public WiringDefinition {
   public:
-    explicit DispatchUnmatchedTemplate(const Signature &dispatch_signature)
+    explicit DispatchUnmatchedDefinition(const Signature &dispatch_signature)
         : signature_{[&] {
               auto parameters = std::vector<Parameter>{};
               parameters.reserve(dispatch_signature.parameter_count());
@@ -178,9 +186,10 @@ class DispatchUnmatchedTemplate final : public WiringTemplate {
           }()} {}
 
   private:
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument>) const final {
         return std::nullopt;
     }
@@ -541,7 +550,7 @@ std::optional<WiringPoint> wire_dispatch(GraphWiring &wiring, const Signature &d
         wiring, prototype, selected_inputs, supplied, implementations, seed_type_map, combinations, failed_probes);
 
     auto selector_candidates = std::vector<DispatchSelectorCandidate>{};
-    auto branches = std::vector<std::unique_ptr<DispatchBranchTemplate>>{};
+    auto branches = std::vector<std::unique_ptr<WiringTemplate>>{};
     auto switch_cases = std::vector<SwitchCaseArgument>{};
     selector_candidates.reserve(combinations.size());
     branches.reserve(combinations.size());
@@ -627,13 +636,14 @@ std::optional<WiringPoint> wire_dispatch(GraphWiring &wiring, const Signature &d
             }
         }
         auto branch = DispatchBranch{selected.implementation, std::move(selected.resolution),
-                                     std::move(selected.argument_forms), std::move(dispatch_parameters)};
+                                     std::move(selected.argument_forms), std::move(dispatch_parameters),
+                                     std::move(selected.prepared_call)};
         const auto *branch_output = output_contract == nullptr ? implementation_output : output_contract;
 
         const auto selector_index = selector_candidates.size();
         selector_candidates.push_back({dispatch_types});
-        branches.push_back(
-            std::make_unique<DispatchBranchTemplate>(dispatch_signature, branch_output, std::move(branch)));
+        branches.push_back(std::make_unique<WiringTemplate>(std::make_shared<DispatchBranchDefinition>(
+            dispatch_signature, branch_output, std::move(branch))));
         switch_cases.emplace_back(WiringArgument{ScalarValue<>{static_cast<i64>(selector_index)}}, *branches.back());
     }
 
@@ -654,8 +664,7 @@ std::optional<WiringPoint> wire_dispatch(GraphWiring &wiring, const Signature &d
     }
 
     auto selector_template = make_dispatch_selector(selector_inputs, selector_candidates);
-    const auto &selector_node = wiring.own_node_template(std::move(selector_template));
-    const auto selector_output = wiring.invoke_node(selector_node, selector_inputs).output;
+    const auto selector_output = wiring.invoke_node(selector_template, selector_inputs).output;
     if (!selector_output) {
         throw WiringError{"dispatch selector did not produce an output"};
     }
@@ -665,7 +674,7 @@ std::optional<WiringPoint> wire_dispatch(GraphWiring &wiring, const Signature &d
     for (const auto &argument : supplied) {
         arguments.push_back(WiringArgument::borrow(argument));
     }
-    auto unmatched = DispatchUnmatchedTemplate{dispatch_signature};
+    auto unmatched = WiringTemplate{std::make_shared<DispatchUnmatchedDefinition>(dispatch_signature)};
     switch_cases.emplace_back(DEFAULT, unmatched);
     auto result = switch_(*selector_output, std::span<const SwitchCaseArgument>{switch_cases},
                           std::span<const WiringArgument>{arguments});

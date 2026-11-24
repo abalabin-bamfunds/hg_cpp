@@ -167,9 +167,8 @@ template <typename SERIES> class Feedback {
     void initialize_source() {
         auto &wiring = WiringContext::current().wiring();
         using SourceTemplate = AggregateNodeTemplate<details::FeedbackSource<SERIES>, details::FeedbackSourceLabel>;
-        const auto &source_template =
-            wiring.own_node_template(std::make_unique<SourceTemplate>(details::FeedbackSourceLabel{label_}));
-        source_ = *source_template(type_map_);
+        const auto source_template = SourceTemplate{details::FeedbackSourceLabel{label_}};
+        source_ = source_template(type_map_);
     }
 
     template <typename SOURCE> void bind(SOURCE &&input) {
@@ -183,8 +182,7 @@ template <typename SERIES> class Feedback {
         }
 
         using SinkTemplate = AggregateNodeTemplate<details::FeedbackSink<SERIES>, details::FeedbackSinkLabel>;
-        const auto &sink_template =
-            wiring.own_node_template(std::make_unique<SinkTemplate>(details::FeedbackSinkLabel{label_}));
+        const auto sink_template = SinkTemplate{details::FeedbackSinkLabel{label_}};
         (void)sink_template(type_map_, std::forward<SOURCE>(input), source_);
         assigned_ = true;
     }

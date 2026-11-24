@@ -45,7 +45,7 @@ template <typename Implementation>
     }
 
     auto graph = std::make_shared<const Graph>(std::forward<Implementation>(implementation));
-    auto code = [source = &service, graph](const WiringArguments &call,
+    auto code = [source = ServiceDefinition{service}, graph](const WiringArguments &call,
                                            wp<TSB<details::SERVICE_FEEDBACK_POSITIONAL>, var_args> positional,
                                            wp<TSB<details::SERVICE_FEEDBACK_NAMED>, var_kwargs> named)
         -> wp<details::SERVICE_FEEDBACK_OUTPUT> {
@@ -53,11 +53,11 @@ template <typename Implementation>
         details::append_wiring_arguments(supplied, args(positional));
         details::append_wiring_arguments(supplied, kwargs(named));
 
-        auto type_map = call.type_map().copy();
-        const auto signature = source->signature().complete_resolution(type_map);
+        auto type_map = source.effective_type_map(&call.type_map());
+        const auto signature = source.signature().complete_resolution(type_map);
         auto next_positional = std::size_t{};
         auto request_index = std::size_t{};
-        for (const auto &request : source->implementation_request_inputs(signature)) {
+        for (const auto &request : source.implementation_request_inputs(signature)) {
             auto found = supplied.end();
             const auto name = request.name ? *request.name : graph->signature().parameter(request_index).name;
             if (name.has_value()) {
@@ -89,16 +89,16 @@ template <typename Implementation>
         }
 
         const auto bound = details::bind_wiring_arguments(graph->signature(), supplied);
-        const auto result = nested((*graph)[call.type_map()], operators::const_(true),
+        const auto result = nested((*graph)[type_map], operators::const_(true),
                                    std::span<const WiringArgument>{bound});
         return wp<details::SERVICE_FEEDBACK_OUTPUT>{result};
     };
 
     const auto &result = details::TimeSeriesVariableInstance<details::SERVICE_FEEDBACK_OUTPUT>::get();
-    auto resolver = VariableResolver{&result, [source = &service](const TypeMap &type_map) -> TypeMapValue {
-                                         auto resolved_map = type_map.copy();
-                                         const auto signature = source->signature().complete_resolution(resolved_map);
-                                         return static_cast<const Type *>(source->implementation_output_type(signature));
+    auto resolver = VariableResolver{&result, [source = ServiceDefinition{service}](const TypeMap &type_map) -> TypeMapValue {
+                                         auto resolved_map = source.effective_type_map(&type_map);
+                                         const auto signature = source.signature().complete_resolution(resolved_map);
+                                         return static_cast<const Type *>(source.implementation_output_type(signature));
                                      }};
     auto signature = details::make_graph_signature<decltype(code)>(
         util::symbol{"feedback_service_implementation"}, {}, {std::move(resolver)});

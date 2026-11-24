@@ -71,7 +71,7 @@ def test_client_auth_schemas_keep_the_derived_type_through_a_base_input():
         NegotiateAuth: {},
         NtlmAuth: {"username": "dave", "password": "secret"},
         BearerAuth: {"token": "token-value"},
-        HeaderAuth: {"headers": (("X-Token", "header-value"),)},
+        HeaderAuth: {"headers": [("X-Token", "header-value")]},
     }
 
     @hg.compute_node

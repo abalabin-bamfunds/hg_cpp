@@ -7,6 +7,8 @@
 
 namespace hg {
 
+class SizeParameter;
+
 class SizeVariable final : public Variable {
   public:
     using Variable::Variable;
@@ -25,20 +27,7 @@ class SizeVariable final : public Variable {
         return true;
     }
 
-    [[nodiscard]] std::size_t resolve(const TypeMap &type_map) const {
-        const auto *mapping = type_map.find(*this);
-        if (mapping == nullptr) {
-            throw TypeResolutionError{TypeResolutionErrorCode::unmapped_variable, name(),
-                                      "size variable has no type map entry"};
-        }
-
-        const auto *size = std::get_if<Size>(mapping);
-        if (size == nullptr) {
-            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
-                                      "size variable has a non-size mapping"};
-        }
-        return size->value;
-    }
+    [[nodiscard]] SizeParameter resolve(const TypeMap &type_map) const;
 };
 
 } // namespace hg

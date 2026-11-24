@@ -64,6 +64,12 @@ One implementation instance serves requirements with the same:
 - resolved service signature
 - scalar service argument values
 
+Service identity belongs to the shared declaration. Copies and explicitly
+configured service templates retain that identity. Their effective signatures
+contain their type bindings, so different resolved signatures still select
+separate implementation instances. Registrations and client requirements retain
+the definitions and configurations they use.
+
 A generic implementation graph can therefore be wired more than once for different
 resolved types or scalar values. More than one implementation candidate can be
 installed for a service. A registration can restrict applicability by matching named

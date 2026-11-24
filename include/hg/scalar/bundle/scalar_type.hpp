@@ -256,13 +256,17 @@ const hg::Schema &cpp_hierarchical_scalar_schema() {
     const auto name = util::symbol{util::unqualified_type_name<Schema<hierarchical_scalar_schema_field>>()};
     auto metadata = declared_schema_metadata<Schema, hierarchical_scalar_schema_field>();
     const auto qualified_name = util::symbol{cpp_schema_qualified_name<Schema, hierarchical_scalar_schema_field>()};
+    auto identity = schema_identity<Schema<schema_identity_field>>();
     auto declared_variables = std::vector<const Variable *>{};
     for_each_declaration_variable<Bundle<Schema>>([&]<typename>(const Variable &variable) {
         if (!std::ranges::contains(declared_variables, &variable)) {
             declared_variables.push_back(&variable);
         }
     });
-    return hg::schema(name, schema_identity<Schema<schema_identity_field>>(), base, fields,
+    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+        template_identity->remove_argument_variables(declared_variables);
+    }
+    return hg::schema(name, std::move(identity), base, fields,
                       std::move(metadata), qualified_name, std::move(declared_variables), {},
                       cpp_schema_is_local<Schema>());
 }

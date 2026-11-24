@@ -194,9 +194,9 @@ class DefaultMapNodeDefinition : public MapNodeDefinition {
 
 } // namespace
 
-std::unique_ptr<NodeTemplate> make_map_node(MapGraphWiring wiring, const ResolvedSignature &outer_signature) {
-    return std::make_unique<RuntimeSignatureNodeTemplate<DefaultMapNodeDefinition>>(
-        DefaultMapNodeDefinition{std::move(wiring), outer_signature});
+NodeTemplate make_map_node(MapGraphWiring wiring, const ResolvedSignature &outer_signature) {
+    return NodeTemplate{RuntimeSignatureNodeTemplate<DefaultMapNodeDefinition>{
+        DefaultMapNodeDefinition{std::move(wiring), outer_signature}}};
 }
 
 } // namespace hg::details

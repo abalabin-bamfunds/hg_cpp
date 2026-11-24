@@ -1,6 +1,7 @@
 #include <hg/graph/operator.hpp>
 
 #include <hg/graph/context.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/details/normalized_wiring_arguments.hpp>
 #include <hg/graph/details/variadic_wiring_record.hpp>
 #include <hg/graph/details/wiring_materialisation.hpp>
@@ -40,9 +41,11 @@ struct OverloadCandidate {
     std::vector<unsigned char> argument_valid_items;
     std::vector<std::size_t> scalar_lifted_inputs;
     std::vector<std::size_t> literal_inputs;
+    std::vector<const Variable *> observed_type_variables;
     std::vector<WiringArgumentFormMatch> argument_forms;
     double materialisation_cost;
     double binding_cost;
+    std::shared_ptr<details::PreparedWiringTemplateCall> prepared_call;
 };
 
 WiringFailureStage failure_stage(TypeResolutionErrorCode code) noexcept {
@@ -495,12 +498,13 @@ void record_scalar_read(void *context, std::size_t index, Scalar<> value) {
 
 } // namespace
 
-Operator::Operator(Signature prototype, std::span<const Variable *const> type_parameters)
+OperatorWiringDefinition::OperatorWiringDefinition(Signature prototype,
+                                                   std::span<const Variable *const> type_parameters)
     : prototype_{std::move(prototype)}, type_parameters_{type_parameters.begin(), type_parameters.end()} {}
 
-Operator::~Operator() = default;
+OperatorWiringDefinition::~OperatorWiringDefinition() = default;
 
-void Operator::add_overload(std::unique_ptr<WiringTemplate> implementation) {
+void OperatorWiringDefinition::add_overload(std::unique_ptr<WiringTemplate> implementation) {
     if (!prototype_.has_output() && implementation->signature().has_output()) {
         throw std::invalid_argument{"an outputless operator cannot have an output overload"};
     }
@@ -508,12 +512,12 @@ void Operator::add_overload(std::unique_ptr<WiringTemplate> implementation) {
 }
 
 template <typename CandidateRange>
-auto Operator::analyze_overloads(
-    GraphWiring &wiring, std::span<const WiringArgument> arguments, const TypeMap *seed_type_map,
+auto OperatorWiringDefinition::analyze_overloads(
+    GraphWiring &wiring, const Signature &prototype, std::span<const WiringArgument> arguments,
+    const TypeMap *seed_type_map,
     const CandidateRange &candidates, bool record_reads) const {
     auto analysis = OperatorResolutionAnalysis{};
     auto &scalar_reads = analysis.scalar_reads;
-    const auto &prototype = signature();
     auto explicit_type_parameters = std::vector<const Variable *>{};
     if (seed_type_map != nullptr) {
         for (const auto *variable : type_parameters_) {
@@ -523,16 +527,17 @@ auto Operator::analyze_overloads(
         }
     }
 
-    const auto matches_prototype_parameter = [&](const Variable &variable, const ResolvedSignature &resolved) {
-        const auto *mapped = std::get_if<const Type *>(seed_type_map->find(variable));
+    const auto matches_prototype_parameter = [&](const Variable &variable, const ResolvedSignature &resolved,
+                                                 const TypeMap *type_map) {
+        const auto *mapped = type_map == nullptr ? nullptr : std::get_if<const Type *>(type_map->find(variable));
         const auto *variable_type = dynamic_cast<const Type *>(&variable);
         if (mapped == nullptr || *mapped == nullptr || variable_type == nullptr) {
             return false;
         }
 
         auto used = false;
-        for (auto index = std::size_t{}; index < prototype.parameter_count(); ++index) {
-            if (prototype.parameter(index).type != variable_type) {
+        for (auto index = std::size_t{}; index < prototype_.parameter_count(); ++index) {
+            if (prototype_.parameter(index).type != variable_type) {
                 continue;
             }
             used = true;
@@ -555,7 +560,105 @@ auto Operator::analyze_overloads(
                 continue;
             }
 
+            auto candidate_type_map = std::optional<TypeMap>{};
+            auto *candidate_seed_type_map = seed_type_map;
+            if (implementation->configured_type_map() != nullptr) {
+                try {
+                    candidate_type_map.emplace(implementation->effective_type_map(seed_type_map));
+                } catch (const TypeResolutionError &error) {
+                    failures.push_back(failure(*implementation, error));
+                    continue;
+                }
+                candidate_seed_type_map = &*candidate_type_map;
+            }
             const auto &signature = implementation->signature();
+            if (implementation->has_forwarded_signature()) {
+                auto prepared = details::PreparedWiringTemplateCalls{};
+                try {
+                    prepared = implementation->prepare_calls(wiring, arguments, candidate_seed_type_map, &prototype);
+                } catch (const TypeResolutionError &error) {
+                    failures.push_back(failure(*implementation, error));
+                    continue;
+                } catch (const WiringError &error) {
+                    const auto callback_failure = std::ranges::any_of(error.contexts(), [](const auto &context) {
+                        return context.stage == WiringFailureStage::callback;
+                    });
+                    if (!callback_failure) {
+                        failures.push_back(
+                            failure(*implementation, WiringFailureStage::argument_count, error.what()));
+                        continue;
+                    }
+                    failures.push_back(failure(*implementation, WiringFailureStage::callback, error.what()));
+                    throw WiringError{diagnostic(prototype, current_path(), arguments, std::move(failures)),
+                                      std::current_exception()};
+                } catch (const std::exception &error) {
+                    failures.push_back(failure(*implementation, WiringFailureStage::callback, error.what()));
+                    throw WiringError{diagnostic(prototype, current_path(), arguments, std::move(failures)),
+                                      std::current_exception()};
+                } catch (...) {
+                    failures.push_back(failure(*implementation, WiringFailureStage::callback,
+                                               "non-standard exception"));
+                    throw WiringError{diagnostic(prototype, current_path(), arguments, std::move(failures)),
+                                      std::current_exception()};
+                }
+                if (prepared.calls.empty()) {
+                    if (prepared.completion_error != nullptr) {
+                        try {
+                            std::rethrow_exception(prepared.completion_error);
+                        } catch (const TypeResolutionError &error) {
+                            failures.push_back(failure(*implementation, error));
+                        } catch (const std::exception &error) {
+                            failures.push_back(failure(*implementation, WiringFailureStage::callback, error.what()));
+                            throw WiringError{diagnostic(prototype, current_path(), arguments, std::move(failures)),
+                                              prepared.completion_error};
+                        } catch (...) {
+                            failures.push_back(failure(*implementation, WiringFailureStage::callback,
+                                                       "non-standard exception"));
+                            throw WiringError{diagnostic(prototype, current_path(), arguments, std::move(failures)),
+                                              prepared.completion_error};
+                        }
+                    } else if (!prepared.rejection_message.empty()) {
+                        failures.push_back(failure(*implementation, WiringFailureStage::requirement,
+                                                   std::move(prepared.rejection_message)));
+                    } else {
+                        failures.push_back(failure(*implementation, WiringFailureStage::type_match,
+                                                   "no forwarded target call satisfies the signature"));
+                    }
+                    continue;
+                }
+
+                for (auto &call : prepared.calls) {
+                    const auto unused = std::ranges::find_if(explicit_type_parameters, [&](const auto *variable) {
+                        return !std::ranges::contains(call.observed_type_variables, variable) &&
+                               !matches_prototype_parameter(*variable, call.match.resolution.signature,
+                                                            candidate_seed_type_map);
+                    });
+                    if (unused != explicit_type_parameters.end()) {
+                        failures.push_back(failure(*implementation, TypeResolutionError{
+                            TypeResolutionErrorCode::mismatch, (*unused)->name(),
+                            "overload does not accept the explicit type argument"}));
+                        continue;
+                    }
+
+                    auto prepared_call = std::make_shared<details::PreparedWiringTemplateCall>(std::move(call));
+                    auto resolution = SignatureResolution{prepared_call->match.resolution.signature,
+                                                          prepared_call->match.resolution.type_map.copy(),
+                                                          prepared_call->match.resolution.infer_output};
+                    applicable.push_back({implementation, std::move(resolution),
+                                          std::move(prepared_call->argument_types),
+                                          std::move(prepared_call->supplied_argument_indices),
+                                          std::move(prepared_call->argument_validity),
+                                          std::move(prepared_call->argument_valid_items),
+                                          std::move(prepared_call->scalar_lifted_inputs),
+                                          std::move(prepared_call->literal_inputs),
+                                          std::move(prepared_call->observed_type_variables),
+                                          std::move(prepared_call->match.argument_forms),
+                                          prepared_call->match.materialisation_cost,
+                                          prepared_call->binding_cost, std::move(prepared_call)});
+                }
+                continue;
+            }
+
             auto preserved_inputs = std::vector<unsigned char>{};
             preserved_inputs.reserve(signature.parameter_count());
             for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
@@ -565,7 +668,7 @@ auto Operator::analyze_overloads(
             try {
                 temporary_records.clear();
                 normalized = details::probe_wiring_arguments(signature, arguments, temporary_records, &prototype,
-                                                              seed_type_map);
+                                                              candidate_seed_type_map);
             } catch (const std::exception &error) {
                 failures.push_back(failure(*implementation, WiringFailureStage::argument_count, error.what()));
                 continue;
@@ -582,7 +685,7 @@ auto Operator::analyze_overloads(
 
             auto matches = std::vector<WiringSignatureMatch>{};
             try {
-                matches = signature.match_wiring_arguments(normalized.arguments, seed_type_map);
+                matches = signature.match_wiring_arguments(normalized.arguments, candidate_seed_type_map);
             } catch (const TypeResolutionError &error) {
                 failures.push_back(failure(*implementation, error));
                 continue;
@@ -605,7 +708,7 @@ auto Operator::analyze_overloads(
                     supplied_types.push_back(options.empty() ? &argument.type() : options.front().target_type);
                 }
                 try {
-                    (void)signature.match_arguments(supplied_types, seed_type_map);
+                    (void)signature.match_arguments(supplied_types, candidate_seed_type_map);
                     failures.push_back(failure(*implementation, WiringFailureStage::type_match,
                                                "no supplied form satisfies the signature"));
                 } catch (const TypeResolutionError &error) {
@@ -631,9 +734,10 @@ auto Operator::analyze_overloads(
                 try {
                     completed.emplace(signature.complete_wiring_match(
                         std::move(match), argument_context, [&](const TypeMap &resolved_type_map) {
-                            implementation->resolve_additional_types(resolved_type_map);
+                            implementation->definition()->resolve_additional_types(resolved_type_map);
                             try {
-                                requirement = implementation->requirement(make_arguments(resolved_type_map));
+                                requirement = implementation->definition()->check_requirements(
+                                    make_arguments(resolved_type_map));
                             } catch (const details::ResolverTypeResolutionError &) {
                                 throw;
                             } catch (...) {
@@ -687,7 +791,8 @@ auto Operator::analyze_overloads(
 
                 const auto unused = std::ranges::find_if(explicit_type_parameters, [&](const auto *variable) {
                     return !std::ranges::contains(observed_type_variables, variable) &&
-                           !matches_prototype_parameter(*variable, completed->resolution.signature);
+                           !matches_prototype_parameter(*variable, completed->resolution.signature,
+                                                        candidate_seed_type_map);
                 });
                 if (unused != explicit_type_parameters.end()) {
                     failures.push_back(failure(*implementation, TypeResolutionError{
@@ -720,8 +825,9 @@ auto Operator::analyze_overloads(
                 applicable.push_back({implementation, std::move(prepared_call.resolution),
                                       std::move(candidate_types), normalized.supplied_argument_indices,
                                       argument_validity, argument_valid_items, std::move(scalar_lifted_inputs),
-                                      std::move(literal_inputs), std::move(prepared_call.argument_forms),
-                                      prepared_call.materialisation_cost, binding_cost});
+                                      std::move(literal_inputs), std::move(prepared_call.observed_type_variables),
+                                      std::move(prepared_call.argument_forms),
+                                      prepared_call.materialisation_cost, binding_cost, nullptr});
             }
         }
 
@@ -757,6 +863,11 @@ auto Operator::analyze_overloads(
             if (left.implementation != right.implementation ||
                 left.resolution.signature.output != right.resolution.signature.output ||
                 !left.implementation->same_binding_type_map(left.resolution.type_map, right.resolution.type_map)) {
+                return false;
+            }
+            if (static_cast<bool>(left.prepared_call) != static_cast<bool>(right.prepared_call) ||
+                (left.prepared_call != nullptr &&
+                 !details::same_prepared_wiring_template_binding(*left.prepared_call, *right.prepared_call))) {
                 return false;
             }
             const auto &signature = left.implementation->signature();
@@ -820,10 +931,23 @@ auto Operator::analyze_overloads(
             auto selected_forms = selected->argument_forms |
                                   std::views::transform(&WiringArgumentFormMatch::materialisation_target) |
                                   std::ranges::to<std::vector>();
+            auto preserved_inputs = std::vector<unsigned char>{};
+            preserved_inputs.reserve(selected->implementation->signature().parameter_count());
+            for (auto index = std::size_t{};
+                 index < selected->implementation->signature().parameter_count(); ++index) {
+                preserved_inputs.push_back(
+                    static_cast<unsigned char>(selected->implementation->preserves_input_point(index)));
+            }
             analysis.resolution.selected.emplace(details::OperatorResolutionMatch{
                 selected->implementation,
                 std::move(selected->resolution),
-                std::move(selected_forms), std::move(selected->supplied_argument_indices)});
+                std::move(selected_forms), std::move(selected->supplied_argument_indices),
+                std::move(selected->argument_forms),
+                std::move(preserved_inputs), std::move(selected->argument_types),
+                std::move(selected->argument_validity), std::move(selected->argument_valid_items),
+                std::move(selected->scalar_lifted_inputs), std::move(selected->literal_inputs),
+                std::move(selected->observed_type_variables),
+                selected->materialisation_cost, selected->binding_cost, selected->prepared_call});
             analysis.resolution.failures = std::move(failures);
         }
     }
@@ -831,24 +955,119 @@ auto Operator::analyze_overloads(
     return analysis;
 }
 
-details::OperatorResolutionResult Operator::resolve_overloads(
-    GraphWiring &wiring, std::span<const WiringArgument> arguments, const TypeMap *seed_type_map,
+details::OperatorResolutionResult OperatorWiringDefinition::resolve_overloads(
+    const WiringTemplate &caller, GraphWiring &wiring, std::span<const WiringArgument> arguments,
+    const TypeMap *seed_type_map,
     std::span<const WiringTemplate *const> candidates) const {
-    auto analysis = analyze_overloads(wiring, arguments, seed_type_map, candidates, false);
+    auto configured_type_map = std::optional<TypeMap>{};
+    if (caller.configured_type_map() != nullptr || seed_type_map != nullptr) {
+        configured_type_map.emplace(caller.effective_type_map(seed_type_map));
+        seed_type_map = &*configured_type_map;
+    }
+    auto analysis = analyze_overloads(wiring, caller.signature(), arguments, seed_type_map, candidates, false);
     return std::move(analysis.resolution);
 }
 
-std::optional<WiringPoint> Operator::invoke(GraphWiring &wiring, std::span<const WiringArgument> arguments,
-                                            const TypeMap *seed_type_map) const {
-    auto &cache = wiring.operator_resolution_cache(*this);
-    if (cache.operator_identity != cache_identity_ || cache.overload_count != overloads_.size()) {
+details::PreparedWiringTemplateCalls
+OperatorWiringDefinition::prepare(const WiringTemplate &caller, GraphWiring &wiring,
+                                  std::span<const WiringArgument> arguments, const TypeMap *seed_type_map,
+                                  const Signature *) const {
+    auto configured_type_map = std::optional<TypeMap>{};
+    if (caller.configured_type_map() != nullptr || seed_type_map != nullptr) {
+        configured_type_map.emplace(caller.effective_type_map(seed_type_map));
+        seed_type_map = &*configured_type_map;
+    }
+
+    auto candidates = overloads_ | std::views::transform([](const auto &implementation) {
+                         return implementation.get();
+                     });
+    auto analysis = analyze_overloads(wiring, caller.signature(), arguments, seed_type_map, candidates, false);
+    auto result = details::PreparedWiringTemplateCalls{};
+    if (!analysis.resolution.selected) {
+        result.rejection_message = WiringError{diagnostic(caller.signature(), current_path(), arguments,
+                                                          std::move(analysis.resolution.failures),
+                                                          analysis.resolution.ambiguous)}.what();
+        return result;
+    }
+
+    auto selected = std::move(*analysis.resolution.selected);
+    auto resolved = std::make_shared<SignatureResolution>(SignatureResolution{
+        selected.resolution.signature, selected.resolution.type_map.copy(), selected.resolution.infer_output});
+    auto implementation = *selected.implementation;
+    auto aliases = caller.signature();
+    auto selected_forms = selected.argument_forms;
+    auto commit = std::function<std::optional<WiringPoint>(GraphWiring &, std::span<const WiringArgument>,
+                                                           util::symbol)>{};
+    if (selected.prepared_call != nullptr) {
+        auto target_call = selected.prepared_call;
+        commit = [target_call](GraphWiring &target_wiring, std::span<const WiringArgument> supplied,
+                               util::symbol path_name) {
+            return target_call->commit(target_wiring, supplied, path_name);
+        };
+    } else {
+        commit = [implementation, resolved, aliases = std::move(aliases),
+                  selected_forms = std::move(selected_forms)](GraphWiring &target_wiring,
+                                                              std::span<const WiringArgument> supplied,
+                                                              util::symbol path_name) mutable {
+            auto committed = details::normalize_wiring_arguments(implementation.signature(), supplied,
+                                                                  target_wiring.allocation(), &aliases,
+                                                                  &resolved->type_map);
+            details::bind_materialisation_forms(target_wiring, implementation, committed.arguments, selected_forms);
+            details::require_concrete_materialisation_forms(target_wiring, implementation, committed.arguments,
+                                                            selected_forms);
+            return target_wiring.invoke_resolved(implementation, SignatureResolution{
+                                                                     resolved->signature,
+                                                                     resolved->type_map.copy(),
+                                                                     resolved->infer_output},
+                                                 committed.arguments, committed.descriptors, path_name);
+        };
+    }
+
+    auto prepared_call = details::PreparedWiringTemplateCall{};
+    prepared_call.match = ResolvedWiringSignatureMatch{
+        SignatureResolution{resolved->signature, resolved->type_map.copy(), resolved->infer_output},
+        std::move(selected.argument_form_matches), selected.materialisation_cost};
+    prepared_call.definition = selected.implementation->shared_definition();
+    prepared_call.target_call = std::move(selected.prepared_call);
+    prepared_call.preserved_inputs = std::move(selected.preserved_inputs);
+    prepared_call.argument_types = std::move(selected.argument_types);
+    prepared_call.supplied_argument_indices = std::move(selected.supplied_argument_indices);
+    prepared_call.argument_validity = std::move(selected.argument_validity);
+    prepared_call.argument_valid_items = std::move(selected.argument_valid_items);
+    prepared_call.scalar_lifted_inputs = std::move(selected.scalar_lifted_inputs);
+    prepared_call.literal_inputs = std::move(selected.literal_inputs);
+    prepared_call.observed_type_variables = std::move(selected.observed_type_variables);
+    prepared_call.binding_cost = selected.binding_cost;
+    prepared_call.commit = std::move(commit);
+    result.calls.push_back(std::move(prepared_call));
+    return result;
+}
+
+Operator::Operator(Signature prototype, std::span<const Variable *const> type_parameters)
+    : WiringTemplate{std::make_shared<OperatorWiringDefinition>(std::move(prototype), type_parameters)} {}
+
+Operator::~Operator() = default;
+
+std::optional<WiringPoint> OperatorWiringDefinition::invoke(const WiringTemplate &caller, GraphWiring &wiring,
+                                                      std::span<const WiringArgument> arguments,
+                                                      const TypeMap *seed_type_map) const {
+    const auto cacheable = std::ranges::none_of(overloads_, [](const auto &implementation) {
+        return implementation->has_forwarded_signature();
+    });
+    auto &cache = wiring.operator_resolution_cache(caller.shared_definition());
+    if (cache.definition.get() != this || cache.overload_count != overloads_.size()) {
         cache.entries.clear();
-        cache.operator_identity = cache_identity_;
+        cache.definition = caller.shared_definition();
         cache.overload_count = overloads_.size();
     }
 
-    const auto &prototype = signature();
-    auto cache_key = argument_key(arguments);
+    auto configured_type_map = std::optional<TypeMap>{};
+    if (caller.configured_type_map() != nullptr || seed_type_map != nullptr) {
+        configured_type_map.emplace(caller.effective_type_map(seed_type_map));
+        seed_type_map = &*configured_type_map;
+    }
+    const auto &prototype = caller.signature();
+    auto cache_key = cacheable ? argument_key(arguments) : std::optional<std::vector<ArgumentKey>>{};
     if (cache_key) {
         auto sources = std::vector<const details::WiringRecord *>{};
         for (const auto &argument : arguments) {
@@ -960,15 +1179,15 @@ std::optional<WiringPoint> Operator::invoke(GraphWiring &wiring, std::span<const
                                                 entry.argument_forms);
             details::require_concrete_materialisation_forms(wiring, *entry.implementation, committed.arguments,
                                                             entry.argument_forms);
-            return invoke_resolved(wiring, *entry.implementation, std::move(resolution), committed.arguments,
-                                   committed.descriptors, prototype.name());
+            return wiring.invoke_resolved(*entry.implementation, std::move(resolution), committed.arguments,
+                                          committed.descriptors, prototype.name());
         }
     }
 
     auto candidates = overloads_ | std::views::transform([](const auto &implementation) {
                          return implementation.get();
                      });
-    auto analysis = analyze_overloads(wiring, arguments, seed_type_map, candidates, true);
+    auto analysis = analyze_overloads(wiring, prototype, arguments, seed_type_map, candidates, true);
     auto &resolution = analysis.resolution;
     if (!resolution.selected) {
         throw WiringError{diagnostic(prototype, current_path(), arguments, std::move(resolution.failures),
@@ -988,6 +1207,10 @@ std::optional<WiringPoint> Operator::invoke(GraphWiring &wiring, std::span<const
                                  selected.argument_forms});
     }
 
+    if (selected.prepared_call != nullptr) {
+        return selected.prepared_call->commit(wiring, arguments, prototype.name());
+    }
+
     auto committed = details::normalize_wiring_arguments(selected.implementation->signature(), arguments,
                                                          wiring.allocation(), &prototype,
                                                          &selected.resolution.type_map);
@@ -995,12 +1218,13 @@ std::optional<WiringPoint> Operator::invoke(GraphWiring &wiring, std::span<const
                                         selected.argument_forms);
     details::require_concrete_materialisation_forms(wiring, *selected.implementation, committed.arguments,
                                                     selected.argument_forms);
-    return invoke_resolved(wiring, *selected.implementation, std::move(selected.resolution), committed.arguments,
-                           committed.descriptors, prototype.name());
+    return wiring.invoke_resolved(*selected.implementation, std::move(selected.resolution), committed.arguments,
+                                  committed.descriptors, prototype.name());
 }
 
-std::optional<WiringPoint> Operator::wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
-                                          std::span<const WiringArgument>) const {
+std::optional<WiringPoint> OperatorWiringDefinition::wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                                    const WiringArguments &,
+                                                    std::span<const WiringArgument>) const {
     throw std::logic_error{"an operator must select an overload before wiring"};
 }
 

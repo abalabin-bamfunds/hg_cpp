@@ -114,7 +114,7 @@ const TimeSeriesType &TimeSeriesDictionaryType::item_type(std::size_t index) con
     return key_set_type();
 }
 
-const TimeSeriesType &TimeSeriesDictionaryType::with_guarantee(TimeSeriesGuarantee guarantee) const {
+const TimeSeriesType &TimeSeriesDictionaryType::with_guarantee(GuaranteeParameter guarantee) const {
     return time_series_dictionary_type(key_type(), value_type(), guarantee);
 }
 
@@ -207,7 +207,7 @@ const Type &GenericTimeSeriesDictionaryType::resolve(const TypeMap &type_map) co
                                   "time series dictionary key set did not resolve to a set type"};
     }
 
-    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    const auto resolved_guarantee = guarantee().resolve(type_map);
     return time_series_dictionary_type(*key_scalar, *value, *key_set, resolved_guarantee);
 }
 

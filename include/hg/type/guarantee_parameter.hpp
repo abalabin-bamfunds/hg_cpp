@@ -34,7 +34,7 @@ class GuaranteeParameter {
     bool operator==(const GuaranteeParameter &) const noexcept = default;
 
     [[nodiscard]] bool match(TimeSeriesGuarantee supplied, TypeMap &type_map) const;
-    [[nodiscard]] TimeSeriesGuarantee resolve(const TypeMap &type_map) const;
+    [[nodiscard]] GuaranteeParameter resolve(const TypeMap &type_map) const;
 
   private:
     std::variant<std::monostate, TimeSeriesGuarantee, const GuaranteeVariable *> value_;

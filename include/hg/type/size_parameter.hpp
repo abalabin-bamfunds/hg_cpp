@@ -37,11 +37,11 @@ class SizeParameter {
         return std::get<const SizeVariable *>(value_)->match(supplied, type_map);
     }
 
-    [[nodiscard]] std::size_t resolve(const TypeMap &type_map) const {
-        if (const auto size = value()) {
-            return *size;
+    [[nodiscard]] SizeParameter resolve(const TypeMap &type_map) const {
+        if (value()) {
+            return *this;
         }
-        return std::get<const SizeVariable *>(value_)->resolve(type_map);
+        return variable()->resolve(type_map);
     }
 
     bool operator==(const SizeParameter &) const noexcept = default;
@@ -49,5 +49,21 @@ class SizeParameter {
   private:
     std::variant<std::size_t, const SizeVariable *> value_{std::dynamic_extent};
 };
+
+inline SizeParameter SizeVariable::resolve(const TypeMap &type_map) const {
+    const auto *mapping = type_map.find(*this);
+    if (mapping == nullptr) {
+        throw TypeResolutionError{TypeResolutionErrorCode::unmapped_variable, name(),
+                                  "size variable has no type map entry"};
+    }
+    if (const auto *size = std::get_if<Size>(mapping)) {
+        return SizeParameter{size->value};
+    }
+    if (const auto *alias = std::get_if<VariableAlias>(mapping); alias != nullptr && alias->variable == this) {
+        return SizeParameter{*this};
+    }
+    throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
+                              "size variable has a non-size mapping"};
+}
 
 } // namespace hg

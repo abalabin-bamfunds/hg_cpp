@@ -182,7 +182,7 @@ TEST_CASE("TSB schema template arguments participate in identity, matching, and 
         auto(TSB<RequestBundleFamily<VALUE>::template schema>) -> TSB<ReplyBundleFamily<VALUE>::template schema>>{
         "generic_websocket", {"request"}};
     const auto request_types = std::array<const Type *, 1>{&bytes_request};
-    const auto service_signature = generic_service.default_signature().resolve(request_types);
+    const auto service_signature = generic_service.signature().resolve(request_types);
     CHECK(service_signature.parameters[0].type == &bytes_request);
     CHECK(service_signature.output == &TSB<ReplyBundleFamily<hg::bytes>::template schema>::type());
 

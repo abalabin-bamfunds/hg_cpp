@@ -1,4 +1,6 @@
 #include <hg/graph/context.hpp>
+#include <hg/graph/graph_wiring.hpp>
+#include <hg/graph/wiring_context.hpp>
 
 #include <hg/graph/details/inherited_time_series_section.hpp>
 #include <hg/type/signature.hpp>

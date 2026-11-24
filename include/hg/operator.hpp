@@ -69,7 +69,7 @@ class OperatorTemplate final
 
     template <typename... Arguments>
     auto operator()(Arguments &&...arguments) const & {
-        const auto type_map = TypeMap{};
+        const auto type_map = effective_type_map();
         const auto select_overload = [this]<typename... Prepared>(Prepared &&...prepared) {
             return public_result(WiringTemplate::operator()(std::forward<Prepared>(prepared)...));
         };
@@ -83,21 +83,18 @@ class OperatorTemplate final
 
     template <typename... Arguments>
     auto operator()(const TypeMap &type_map, Arguments &&...arguments) const & {
-        const auto select_overload = [this, &type_map]<typename... Prepared>(Prepared &&...prepared) {
+        const auto effective_type_map = this->effective_type_map(&type_map);
+        const auto select_overload = [this, &effective_type_map]<typename... Prepared>(Prepared &&...prepared) {
             return public_result(
-                WiringTemplate::operator()(type_map, std::forward<Prepared>(prepared)...));
+                WiringTemplate::operator()(effective_type_map, std::forward<Prepared>(prepared)...));
         };
 
-        return Implementation::invoke(type_map, select_overload, std::forward<Arguments>(arguments)...);
+        return Implementation::invoke(effective_type_map, select_overload, std::forward<Arguments>(arguments)...);
     }
 
     auto operator()(const TypeMap &type_map, std::span<const WiringPoint> arguments) const & {
         return public_result(WiringTemplate::operator()(type_map, arguments));
     }
-
-    template <typename... Mappings> auto operator[](Mappings...) && = delete;
-
-    template <typename... Arguments> auto operator()(Arguments &&...) const && = delete;
 
   private:
     static std::span<const Variable *const> declared_type_parameters() {

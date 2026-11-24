@@ -20,10 +20,17 @@
 
 namespace hg {
 
+template <typename Category> class TypeVariableType;
+
 namespace details {
 
 // Provides the Category behavior that a type variable derives from its alternatives and constraints.
 template <typename Category, typename Derived> class TypeVariableCategory : public Category {};
+
+template <> class TypeVariableCategory<TimeSeriesType, TypeVariableType<TimeSeriesType>> : public TimeSeriesType {
+  public:
+    [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
+};
 
 // A scalar type variable supports an operation when a constraint requires it or every alternative supports it.
 template <typename Derived> class TypeVariableCategory<ScalarType, Derived> : public ScalarType {
@@ -62,6 +69,8 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
 
     bool is_resolved() const noexcept override { return false; }
     void format_name(std::string &result) const override { result += name().text(); }
+
+    void map_to_self(TypeMap &type_map) const override { type_map.set(*this, static_cast<const Type *>(this)); }
 
     // Alternatives may constrain the reference itself; constraints and mappings observe its limited target.
     [[nodiscard]] bool match(const Type &supplied, TypeMap &type_map,

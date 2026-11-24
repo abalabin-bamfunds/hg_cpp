@@ -1300,21 +1300,18 @@ class NestedReduceNodeTemplate : public details::NestedReduceNodeDefinition {
 
 } // namespace
 
-std::unique_ptr<NodeTemplate> make_nested_reduce_node(ReduceNestedGraphWiring wiring,
-                                                      const ResolvedSignature &signature,
-                                                      std::uint32_t keys_parameter,
-                                                      std::uint32_t items_parameter,
-                                                      std::optional<std::uint32_t> default_parameter) {
-    return std::make_unique<RuntimeSignatureNodeTemplate<NestedReduceNodeTemplate>>(NestedReduceNodeTemplate{
-        std::move(wiring), signature, keys_parameter, items_parameter, default_parameter});
+NodeTemplate make_nested_reduce_node(ReduceNestedGraphWiring wiring, const ResolvedSignature &signature,
+                                     std::uint32_t keys_parameter, std::uint32_t items_parameter,
+                                     std::optional<std::uint32_t> default_parameter) {
+    return NodeTemplate{RuntimeSignatureNodeTemplate<NestedReduceNodeTemplate>{NestedReduceNodeTemplate{
+        std::move(wiring), signature, keys_parameter, items_parameter, default_parameter}}};
 }
 
-std::unique_ptr<NodeTemplate> make_compact_reduce_node(ReduceCompactGraphWiring wiring,
-                                                       const ResolvedSignature &signature,
-                                                       std::uint32_t dictionary_parameter,
-                                                       std::optional<std::uint32_t> default_parameter) {
-    return std::make_unique<RuntimeSignatureNodeTemplate<CompactReduceNodeTemplate>>(
-        CompactReduceNodeTemplate{std::move(wiring), signature, dictionary_parameter, default_parameter});
+NodeTemplate make_compact_reduce_node(ReduceCompactGraphWiring wiring, const ResolvedSignature &signature,
+                                      std::uint32_t dictionary_parameter,
+                                      std::optional<std::uint32_t> default_parameter) {
+    return NodeTemplate{RuntimeSignatureNodeTemplate<CompactReduceNodeTemplate>{
+        CompactReduceNodeTemplate{std::move(wiring), signature, dictionary_parameter, default_parameter}}};
 }
 
 } // namespace hg::details

@@ -321,7 +321,7 @@ Signature graph_overload_signature(util::symbol name,
     return Signature{name, std::move(parameters)};
 }
 
-class GraphOverload final : public WiringTemplate {
+class GraphOverload final : public WiringDefinition {
   public:
     GraphOverload(util::symbol name, details::GraphWiringStructure structure, bool output,
                   std::string &selected, int *requirements = nullptr,
@@ -334,9 +334,9 @@ class GraphOverload final : public WiringTemplate {
         : signature_{graph_overload_signature(name, {}, output)},
           output_{output}, selected_{&selected}, requirements_{requirements} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    RequirementResult requirement(const WiringArguments &arguments) const final {
+    RequirementResult check_requirements(const WiringArguments &arguments) const final {
         if (arguments.graph("function") == nullptr) {
             return reject("the function argument is not a graph");
         }
@@ -347,7 +347,8 @@ class GraphOverload final : public WiringTemplate {
     }
 
   private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument>) const final {
         *selected_ = signature_.name().text();
         if (!output_) {
@@ -365,12 +366,12 @@ class GraphOverload final : public WiringTemplate {
     decltype(node<graph_result_node>()) result_source_{node<graph_result_node>()};
 };
 
-class GraphNode final : public NodeTemplate {
+class GraphNodeDefinition final : public NodeWiringDefinition {
   public:
-    GraphNode() : signature_{util::symbol{"invalid_graph_node"},
+    GraphNodeDefinition() : signature_{util::symbol{"invalid_graph_node"},
                              {{util::symbol{"function"}, &GraphArgument::type()}}} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
     EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept final { return nullptr; }
 
   private:
@@ -668,8 +669,8 @@ TEST_CASE("graph structure diagnostics retain the reason for identical graph typ
     auto selected = std::string{};
     auto operation = Operator{Signature{
         util::symbol{"identity"}, {{util::symbol{"function"}, &graph_type}}}};
-    operation.overload(GraphOverload{util::symbol{"identity"}, expected_structure, false, selected, nullptr,
-                                     graph_type});
+    operation.overload(WiringTemplate{std::make_shared<GraphOverload>(
+        util::symbol{"identity"}, expected_structure, false, selected, nullptr, graph_type)});
 
     try {
         testing::test_wiring([&] { (void)operation(supplied); });
@@ -867,9 +868,12 @@ TEST_CASE("an output operator selects source, value, and sink graph overloads",
     auto selected = std::string{};
     auto operation = Operator{
         Signature{util::symbol{"map"}, {{util::symbol{"function"}, &GraphArgument::type()}}, TS_T::type()}};
-    operation.overload(GraphOverload{util::symbol{"value"}, identity_structure(), true, selected});
-    operation.overload(GraphOverload{util::symbol{"source"}, source_structure(), true, selected});
-    operation.overload(GraphOverload{util::symbol{"sink"}, sink_structure(), false, selected});
+    operation.overload(WiringTemplate{
+        std::make_shared<GraphOverload>(util::symbol{"value"}, identity_structure(), true, selected)});
+    operation.overload(WiringTemplate{
+        std::make_shared<GraphOverload>(util::symbol{"source"}, source_structure(), true, selected)});
+    operation.overload(WiringTemplate{
+        std::make_shared<GraphOverload>(util::symbol{"sink"}, sink_structure(), false, selected)});
 
     testing::test_wiring([&] {
         const auto result = operation(argument(identity_structure()));
@@ -896,7 +900,8 @@ TEST_CASE("operator caching uses graph structure and bypasses uncacheable struct
     auto requirements = 0;
     auto operation = Operator{
         Signature{util::symbol{"map"}, {{util::symbol{"function"}, &GraphArgument::type()}}, TS_T::type()}};
-    operation.overload(GraphOverload{util::symbol{"generic"}, true, selected, &requirements});
+    operation.overload(
+        WiringTemplate{std::make_shared<GraphOverload>(util::symbol{"generic"}, true, selected, &requirements)});
 
     testing::test_wiring([&] {
         (void)operation(argument(identity_structure<boundary_node>()));
@@ -937,7 +942,8 @@ TEST_CASE("root GraphWiring owns cached graph scalar copies through nested wirin
     auto requirements = 0;
     auto operation = Operator{
         Signature{util::symbol{"map"}, {{util::symbol{"function"}, &GraphArgument::type()}}, TS_T::type()}};
-    operation.overload(GraphOverload{util::symbol{"generic"}, true, selected, &requirements});
+    operation.overload(
+        WiringTemplate{std::make_shared<GraphOverload>(util::symbol{"generic"}, true, selected, &requirements)});
 
     {
         auto root = GraphWiring{};
@@ -1175,7 +1181,7 @@ TEST_CASE("a graph argument cannot become node runtime storage",
     auto wiring = GraphWiring{};
     {
         const auto context = WiringContext{wiring};
-        const auto invalid = GraphNode{};
+        const auto invalid = NodeTemplate{std::make_shared<GraphNodeDefinition>()};
         CHECK_THROWS_WITH(invalid(argument(identity_structure())),
                           Catch::Matchers::ContainsSubstring("a graph argument cannot be stored by a node"));
     }

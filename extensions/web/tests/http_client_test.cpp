@@ -131,7 +131,7 @@ ObservedResponse run_https_attempt(HttpClientOptions options, std::string_view h
                 }
             })(port);
             (void)node([&](In<TS<Bundle<HttpResponse>>> response) {
-                result = observe(response.value());
+                result = observe(response.value_view());
                 stop.request_stop();
             })(reply);
         },
@@ -231,7 +231,7 @@ TEST_CASE("HTTP client runtime handles Basic and Negotiate authentication", "[fe
         if (!replies.valid() || !replies.modified() || !replies.contains(client_id)) return;
         const auto value = replies[client_id];
         if (!value.valid() || !value.modified()) return;
-        response.emplace(observe(value.value()));
+        response.emplace(observe(value.value_view()));
         stop.request_stop();
     });
 
@@ -273,7 +273,7 @@ TEST_CASE("HTTP client runtime rejects a base-only authentication value", "[feat
         if (!replies.valid() || !replies.modified() || !replies.contains(client_id)) return;
         const auto value = replies[client_id];
         if (!value.valid() || !value.modified()) return;
-        response.emplace(observe(value.value()));
+        response.emplace(observe(value.value_view()));
         stop.request_stop();
     });
 
@@ -352,7 +352,7 @@ TEST_CASE("HTTP client credential graph fetches a token from an anonymous origin
     const auto route = http_handler("/client-auth-roundtrip", handler);
     const auto collect = node([&](In<TS<Bundle<HttpResponse>>> reply) {
         if (!reply.valid() || !reply.modified()) return;
-        response.emplace(observe(reply.value()));
+        response.emplace(observe(reply.value_view()));
         stop.request_stop();
     });
 
@@ -490,7 +490,7 @@ TEST_CASE("HTTP client keeps only the latest request while credentials are pendi
             const auto bearer = bundle<BearerAuth>(memory, "token"_n = "delayed-token");
             output.set_value(bearer.view());
         })(ready);
-        return wp<TS<Bundle<BearerAuth>>>{*credential};
+        return credential;
     });
     const auto route = http_handler("/wait-for-auth", handler);
     const auto collect = node([&](In<TS<Bundle<HttpResponse>>> response) {
@@ -553,7 +553,7 @@ TEST_CASE("HTTP client keeps waiting when matched credentials stay invalid", "[f
     });
     const auto collect = node([&](In<TS<Bundle<HttpResponse>>> reply) {
         if (!reply.valid() || !reply.modified()) return;
-        response.emplace(observe(reply.value()));
+        response.emplace(observe(reply.value_view()));
         stop.request_stop();
     });
 
@@ -717,7 +717,7 @@ TEST_CASE("HTTP client preserves binary payloads, ordered headers, and sequentia
             })(port);
             (void)node([&](In<TS<Bundle<HttpResponse>>> reply) {
                 if (!reply.valid() || !reply.modified()) return;
-                auto observed = observe(reply.value());
+                auto observed = observe(reply.value_view());
                 if (observed.status == 204) {
                     responses.push_back(std::move(observed));
                     stop.request_stop();
@@ -795,7 +795,7 @@ TEST_CASE("HTTP client continues after a 599 response", "[feature:http][feature:
             })(port);
             (void)node([&](In<TS<Bundle<HttpResponse>>> reply) {
                 if (!reply.valid() || !reply.modified()) return;
-                responses.push_back(observe(reply.value()));
+                responses.push_back(observe(reply.value_view()));
                 if (responses.size() == 1) {
                     const auto request = make_request(
                         "GET", "http://127.0.0.1:" + std::to_string(bound_port_value) + "/small");
@@ -854,7 +854,7 @@ TEST_CASE("HTTP client returns queue replies for mapped callers",
                     return;
                 }
                 if (!response.valid() || !response.modified()) return;
-                observed.push_back(observe(response.value()));
+                observed.push_back(observe(response.value_view()));
                 if (activation == 0) {
                     activation = 1;
                     if (!request_writer.write(literal::TimeSeriesLiteral{{client_id, literal::INVALID}})) {

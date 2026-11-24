@@ -16,7 +16,7 @@ namespace details {
 
 WiringPoint wire_mesh_dependency(const WiringArgument &key, std::size_t mesh_depth, const TimeSeriesType &target_type);
 
-std::unique_ptr<NodeTemplate> make_mesh_node(MapGraphWiring wiring, const ResolvedSignature &outer_signature);
+NodeTemplate make_mesh_node(MapGraphWiring wiring, const ResolvedSignature &outer_signature);
 
 } // namespace details
 } // namespace hg

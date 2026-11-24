@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <stdexcept>
 
 namespace hg {
 namespace {
@@ -27,9 +28,10 @@ template <typename T> void combine_pointer(std::size_t &result, const T *value) 
 
 std::optional<std::size_t> node_hash(const NodeTemplate &node_template, const ResolvedSignature &signature,
                                      std::span<const WiredInput> inputs, std::span<const ScalarType *const> state_types,
+                                     std::span<const TimeSeriesType *const> dynamic_input_types,
                                      std::span<const WiringArgument> arguments) {
     auto result = std::size_t{};
-    combine_pointer(result, &node_template);
+    combine_pointer(result, node_template.definition());
     combine_pointer(result, signature.output);
     for (const auto &parameter : signature.parameters) {
         combine_pointer(result, parameter.type);
@@ -41,6 +43,9 @@ std::optional<std::size_t> node_hash(const NodeTemplate &node_template, const Re
     }
     for (const auto *state_type : state_types) {
         combine_pointer(result, state_type);
+    }
+    for (const auto *input_type : dynamic_input_types) {
+        combine_pointer(result, input_type);
     }
 
     for (const auto &argument : arguments) {
@@ -66,11 +71,21 @@ std::optional<std::size_t> node_hash(const NodeTemplate &node_template, const Re
 
 } // namespace
 
-std::optional<WiringPoint> NodeTemplate::wire(GraphWiring &wiring, ResolvedSignature signature,
-                                              const WiringArguments &argument_view,
-                                              std::span<const WiringArgument> arguments) const {
-    for (auto index = std::size_t{}; index < this->signature().parameter_count(); ++index) {
-        const auto *variable = dynamic_cast<const TypeVariableType<Type> *>(this->signature().parameter(index).type);
+NodeTemplate::NodeTemplate(const WiringTemplate &wiring_template) : WiringTemplate{wiring_template} {
+    if (dynamic_cast<const NodeWiringDefinition *>(definition()) == nullptr) {
+        throw std::invalid_argument{"the wiring template does not contain a node definition"};
+    }
+}
+
+std::optional<WiringPoint> NodeWiringDefinition::wire(const WiringTemplate &caller, GraphWiring &wiring,
+                                                      ResolvedSignature signature,
+                                                      const WiringArguments &argument_view,
+                                                      std::span<const WiringArgument> arguments) const {
+    const auto node_template = NodeTemplate{caller};
+    const auto &definition_signature = this->signature();
+    for (auto index = std::size_t{}; index < definition_signature.parameter_count(); ++index) {
+        const auto *variable =
+        dynamic_cast<const TypeVariableType<Type> *>(definition_signature.parameter(index).type);
         if (variable == nullptr || variable->alternatives().empty()) {
             continue;
         }
@@ -98,7 +113,7 @@ std::optional<WiringPoint> NodeTemplate::wire(GraphWiring &wiring, ResolvedSigna
 
     auto selected_output_runtime_type = static_cast<const TimeSeriesRuntimeType *>(nullptr);
     if (signature.output != nullptr) {
-        selected_output_runtime_type = output_runtime_type(argument_view);
+        selected_output_runtime_type = node_template.output_runtime_type(argument_view);
         if (selected_output_runtime_type != nullptr && &selected_output_runtime_type->type() != signature.output) {
             auto context = WiringErrorContext{
                 .stage = WiringFailureStage::type_match,
@@ -112,7 +127,7 @@ std::optional<WiringPoint> NodeTemplate::wire(GraphWiring &wiring, ResolvedSigna
         }
     }
 
-    auto output = wiring.defer_node_call(*this, std::move(signature), argument_view.type_map(), arguments,
+    auto output = wiring.defer_node_call(node_template, std::move(signature), argument_view.type_map(), arguments,
                                          selected_output_runtime_type);
     if (!output) {
         return std::nullopt;
@@ -155,11 +170,12 @@ std::optional<WiringPoint> NodeTemplate::bind(GraphWiring &wiring, ResolvedSigna
     }
 
     const auto hash = deduplicate_wiring() && has_output
-                          ? node_hash(*this, signature, inputs, state_types, binding_arguments)
+                          ? node_hash(*this, signature, inputs, state_types, dynamic_inputs, binding_arguments)
                           : std::nullopt;
     if (hash) {
         if (const auto existing =
-                wiring.find_wired_node(*hash, *this, signature, inputs, state_types, binding_arguments)) {
+                wiring.find_wired_node(*hash, *this, signature, inputs, state_types, dynamic_inputs,
+                                        binding_arguments)) {
             return existing;
         }
     }

@@ -13,6 +13,7 @@
 #include <catch2/matchers/catch_matchers.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <tuple>
 
 namespace {
@@ -32,7 +33,7 @@ const auto final_integer_source = node([](Out<TS<i64, TimeSeriesGuarantee::final
 
 const auto integer_transform = node([](In<TS<i64>>, Out<TS<i64>>) {});
 
-class SwitchCacheOverload final : public WiringTemplate {
+class SwitchCacheOverload final : public WiringDefinition {
   public:
     explicit SwitchCacheOverload(int &requirement_calls)
         : signature_{util::symbol{"cached_switch"},
@@ -41,15 +42,15 @@ class SwitchCacheOverload final : public WiringTemplate {
                      TS<i64>::type()},
           requirement_calls_{&requirement_calls} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    RequirementResult requirement(const WiringArguments &) const final {
+    RequirementResult check_requirements(const WiringArguments &) const final {
         ++*requirement_calls_;
         return accept;
     }
 
   private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature, const WiringArguments &,
                                     std::span<const WiringArgument>) const final {
         return integer_source();
     }
@@ -359,7 +360,7 @@ TEST_CASE("switch resolution cache includes every case graph",
     auto requirement_calls = 0;
     auto operation = std::remove_cvref_t<decltype(switch_)>{
         "cached_switch", {"key", "cases", "args", "kwargs"}};
-    operation.overload(SwitchCacheOverload{requirement_calls});
+    operation.overload(WiringTemplate{std::make_shared<SwitchCacheOverload>(requirement_calls)});
 
     testing::test_wiring([&] {
         (void)operation(key(), cases{case_(1, first), case_(2, first)});

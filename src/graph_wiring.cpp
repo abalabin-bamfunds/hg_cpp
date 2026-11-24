@@ -34,7 +34,7 @@ struct GraphWiring::PendingNodeCall {
                     std::span<const WiringArgument> arguments, const TimeSeriesRuntimeType *output_runtime_type,
                     const WiringPath *path,
                     details::MultiservicePorts *multiservice_ports, bool generated_label)
-        : node_template{&node_template}, signature{std::move(signature)}, type_map{type_map.copy()},
+        : node_template{node_template}, signature{std::move(signature)}, type_map{type_map.copy()},
           arguments{arguments.begin(), arguments.end()}, output_runtime_type{output_runtime_type},
           context{details::ContextSnapshot::capture()}, path{path}, multiservice_ports{multiservice_ports},
           generated_label{generated_label} {
@@ -42,7 +42,7 @@ struct GraphWiring::PendingNodeCall {
         this->diagnostic_contexts.assign(diagnostic_contexts.begin(), diagnostic_contexts.end());
     }
 
-    const NodeTemplate *node_template;
+    NodeTemplate node_template;
     ResolvedSignature signature;
     TypeMap type_map;
     std::vector<WiringArgument> arguments;
@@ -398,23 +398,18 @@ GraphWiring::~GraphWiring() {
     prepared_materialisations_index_.release(fixed_memory_);
 }
 
-details::OperatorResolutionCache &GraphWiring::operator_resolution_cache(const Operator &operation) {
+details::OperatorResolutionCache &
+GraphWiring::operator_resolution_cache(std::shared_ptr<const WiringDefinition> definition) {
     if (parent_ != nullptr) {
-        return parent_->operator_resolution_cache(operation);
+        return parent_->operator_resolution_cache(std::move(definition));
     }
 
-    auto *cache = operator_caches_.try_emplace(&operation, fixed_memory_).first;
+    auto *cache = operator_caches_.try_emplace(definition.get(), fixed_memory_).first;
     if (!*cache) {
         *cache = std::make_unique<details::OperatorResolutionCache>();
+        (*cache)->definition = std::move(definition);
     }
     return **cache;
-}
-
-const NodeTemplate &GraphWiring::own_node_template(std::unique_ptr<NodeTemplate> node_template) {
-    ensure_open();
-    auto &result = *node_template;
-    node_templates_.push_back(std::move(node_template));
-    return result;
 }
 
 void GraphWiring::retain_wiring_owner(std::shared_ptr<const void> owner) {
@@ -474,7 +469,7 @@ std::optional<WiringPoint> GraphWiring::invoke(const WiringTemplate &wiring_temp
 
 GraphWiring::NodeCallResult GraphWiring::invoke_node(const NodeTemplate &node_template,
                                                      std::span<const WiringArgument> arguments) {
-    auto capture = NodeCallCapture{&node_template, std::nullopt};
+    auto capture = NodeCallCapture{node_template, std::nullopt};
     node_call_captures_.push_back(&capture);
     auto remove_capture = util::scope_exit{[&]() noexcept { node_call_captures_.pop_back(); }};
 
@@ -494,7 +489,7 @@ std::optional<WiringPoint> GraphWiring::invoke_resolved(const WiringTemplate &wi
         throw WiringError{"a finalized GraphWiring cannot accept more calls"};
     }
 
-    auto signature = std::move(resolution.signature);
+    auto signature = resolution.signature;
     auto resolved_arguments = std::optional<details::NormalizedWiringArguments>{};
     if (std::ranges::any_of(arguments, &WiringArgument::is_untyped_absent_scalar)) {
         resolved_arguments.emplace();
@@ -508,10 +503,7 @@ std::optional<WiringPoint> GraphWiring::invoke_resolved(const WiringTemplate &wi
         descriptors = resolved_arguments->descriptors;
     }
 
-    const auto *expected_output = signature.output;
-    const auto *declared_output = wiring_template.signature().output();
-    const auto infer_output = resolution.infer_output;
-    const auto label = wiring_template.label(signature, arguments);
+    const auto label = wiring_template.definition()->label(signature, arguments);
     const auto generated_label = !label.has_value();
     const auto &path = make_path(path_name, label.value_or(default_label()));
     auto context = WiringContext{*this, path, generated_label};
@@ -527,6 +519,22 @@ std::optional<WiringPoint> GraphWiring::invoke_resolved(const WiringTemplate &wi
         throw WiringError::from_exception("wiring callback failed", call_context, std::current_exception());
     }
 
+    return validate_resolved_result(wiring_template, std::move(resolution), descriptors, std::move(output));
+}
+
+std::optional<WiringPoint> GraphWiring::validate_resolved_result(
+    const WiringTemplate &wiring_template, SignatureResolution resolution,
+    std::span<const details::WiringArgumentDescriptor> descriptors, std::optional<WiringPoint> output) {
+    auto signature = std::move(resolution.signature);
+    const auto *expected_output = signature.output;
+    const auto *declared_output = wiring_template.signature().output();
+    const auto infer_output = resolution.infer_output;
+    const auto *path = WiringContext::current().path();
+    auto call_context = WiringErrorContext{.stage = WiringFailureStage::callback,
+                                           .path = path == nullptr ? std::string{} : path->text(),
+                                           .operation = signature.name};
+    auto diagnostics = details::WiringDiagnosticContext{*this, std::span{&call_context, std::size_t{1}}};
+    auto argument_view = WiringArguments{wiring_template.signature(), resolution.type_map, descriptors};
     try {
         const auto has_result = output.has_value() && output->has_output();
         const auto expects_result = infer_output ? declared_output != nullptr : expected_output != nullptr;
@@ -611,7 +619,8 @@ WiringPoint GraphWiring::defer_node_call(const NodeTemplate &node_template, Reso
         pending->pending_output = result;
     }
     pending_node_calls_.push_back(std::move(pending));
-    if (!node_call_captures_.empty() && node_call_captures_.back()->node_template == &node_template) {
+    if (!node_call_captures_.empty() &&
+        node_call_captures_.back()->node_template.definition() == node_template.definition()) {
         auto &captured_identity = node_call_captures_.back()->identity;
         if (captured_identity) {
             throw WiringError{"a node invocation collected more than one node call"};
@@ -649,7 +658,7 @@ WiringPoint GraphWiring::resolve_pending_node_call(std::size_t identity) {
                               ? WiringContext{*this, *call.path, call.generated_label}
                               : WiringContext{*this, *call.path, *call.multiservice_ports, call.generated_label};
     const auto expected_output = call.signature.output;
-    auto output = call.node_template->bind(*this, call.signature, call.type_map, call.arguments,
+    auto output = call.node_template.bind(*this, call.signature, call.type_map, call.arguments,
                                           call.output_runtime_type);
     if ((expected_output == nullptr) != !output.has_value()) {
         throw WiringError{"a pending node result does not match its output declaration"};
@@ -910,11 +919,14 @@ std::optional<WiringPoint> GraphWiring::find_wired_node(std::size_t hash, const 
                                                         const ResolvedSignature &signature,
                                                         std::span<const WiredInput> inputs,
                                                         std::span<const ScalarType *const> state_types,
+                                                        std::span<const TimeSeriesType *const> dynamic_input_types,
                                                         std::span<const WiringArgument> arguments) {
     const auto found = wired_nodes_.find(util::linear_hash_table::hash_code(hash), [&](auto position) {
         const auto &node = nodes_[position];
-        return &node.node_template() == &node_template && same_resolved_signature(node.signature(), signature) &&
+        return node.node_template().definition() == node_template.definition() &&
+               same_resolved_signature(node.signature(), signature) &&
                std::ranges::equal(node.inputs(), inputs) && std::ranges::equal(node.state_types(), state_types) &&
+               std::ranges::equal(node.dynamic_input_types(), dynamic_input_types) &&
                same_scalar_arguments(node.scalar_values(), arguments);
     });
     if (!found) {

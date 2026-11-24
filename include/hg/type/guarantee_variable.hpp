@@ -7,6 +7,8 @@
 
 namespace hg {
 
+class GuaranteeParameter;
+
 class GuaranteeVariable final : public Variable {
   public:
     explicit GuaranteeVariable(util::symbol name, std::optional<TimeSeriesGuarantee> minimum = std::nullopt)
@@ -32,21 +34,7 @@ class GuaranteeVariable final : public Variable {
         return true;
     }
 
-    [[nodiscard]] TimeSeriesGuarantee resolve(const TypeMap &type_map) const {
-        const auto *mapping = type_map.find(*this);
-        if (mapping == nullptr) {
-            throw TypeResolutionError{TypeResolutionErrorCode::unmapped_variable, name(),
-                                      "guarantee variable has no type map entry"};
-        }
-
-        const auto *guarantee = std::get_if<TimeSeriesGuarantee>(mapping);
-        if (guarantee == nullptr) {
-            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
-                                      "guarantee variable has a non-guarantee mapping"};
-        }
-
-        return *guarantee;
-    }
+    [[nodiscard]] GuaranteeParameter resolve(const TypeMap &type_map) const;
 
     std::optional<TimeSeriesGuarantee> minimum() const noexcept { return minimum_; }
 

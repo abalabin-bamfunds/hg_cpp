@@ -49,10 +49,10 @@ DispatchSelectorData DispatchSelectorDefinition::compile(const ResolvedSignature
     return result;
 }
 
-std::unique_ptr<NodeTemplate> make_dispatch_selector(std::span<const WiringArgument> inputs,
-                                                      std::span<const DispatchSelectorCandidate> candidates) {
-    return std::make_unique<RuntimeSignatureNodeTemplate<DispatchSelectorDefinition>>(
-        DispatchSelectorDefinition{inputs, candidates});
+NodeTemplate make_dispatch_selector(std::span<const WiringArgument> inputs,
+                                    std::span<const DispatchSelectorCandidate> candidates) {
+    return NodeTemplate{RuntimeSignatureNodeTemplate<DispatchSelectorDefinition>{
+        DispatchSelectorDefinition{inputs, candidates}}};
 }
 
 } // namespace hg::details

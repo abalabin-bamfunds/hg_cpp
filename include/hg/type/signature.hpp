@@ -122,6 +122,7 @@ class Signature {
     }
 
     [[nodiscard]] ResolvedSignature resolve(std::span<const Type *const> arguments) const;
+    [[nodiscard]] Signature resolve(const TypeMap &type_map) const;
     [[nodiscard]] SignatureResolution resolve_with_type_map(std::span<const Type *const> arguments) const;
     [[nodiscard]] SignatureResolution resolve_with_type_map(std::span<const Type *const> arguments,
                                                             const TypeMap &type_map) const;

@@ -190,8 +190,8 @@ const TimeSeriesType &TimeSeriesBundleType::reference_free_type() const {
     return &schema == &this->schema() ? *this : time_series_bundle_type(schema, *guarantee().value());
 }
 
-const TimeSeriesType &TimeSeriesBundleType::with_guarantee(TimeSeriesGuarantee guarantee) const {
-    return time_series_bundle_type(schema(), guarantee);
+const TimeSeriesType &TimeSeriesBundleType::with_guarantee(GuaranteeParameter guarantee) const {
+    return time_series_bundle_type(schema_type(), guarantee);
 }
 
 const TimeSeriesType &TimeSeriesBundleType::with_guarantee_limit(TimeSeriesGuarantee limit) const {
@@ -378,7 +378,7 @@ const Type &GenericTimeSeriesBundleType::resolve(const TypeMap &type_map) const 
                                   "schema did not resolve to a schema type"};
     }
 
-    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    const auto resolved_guarantee = guarantee().resolve(type_map);
     if (const auto *schema = dynamic_cast<const Schema *>(resolved_schema_type)) {
         if (!is_time_series_schema(*schema)) {
             throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, schema->name(),

@@ -145,11 +145,8 @@ const TimeSeriesType &TimeSeriesListType::item_type(std::size_t index) const {
     return item_type();
 }
 
-const TimeSeriesType &TimeSeriesListType::with_guarantee(TimeSeriesGuarantee guarantee) const {
-    if (const auto resolved_size = size().value()) {
-        return time_series_list_type(item_type(), *resolved_size, guarantee);
-    }
-    return TimeSeriesType::with_guarantee(guarantee);
+const TimeSeriesType &TimeSeriesListType::with_guarantee(GuaranteeParameter guarantee) const {
+    return time_series_list_type(item_type(), size(), guarantee);
 }
 
 const TimeSeriesType &TimeSeriesListType::with_guarantee_limit(TimeSeriesGuarantee limit) const {
@@ -214,8 +211,8 @@ const Type &GenericTimeSeriesListType::resolve(const TypeMap &type_map) const {
                                   "time series list item did not resolve to a time series type"};
     }
 
-    const auto resolved_size = SizeParameter{size().resolve(type_map)};
-    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    const auto resolved_size = size().resolve(type_map);
+    const auto resolved_guarantee = guarantee().resolve(type_map);
     return time_series_list_type(*time_series, resolved_size, resolved_guarantee);
 }
 

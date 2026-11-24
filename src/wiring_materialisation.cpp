@@ -54,7 +54,36 @@ bool PreparedWiringCall::same_concrete_binding(const PreparedWiringCall &other) 
     return true;
 }
 
-double PreparedWiringCall::binding_cost(std::span<const WiringArgument> arguments) const {
+bool same_prepared_wiring_template_binding(const PreparedWiringTemplateCall &left,
+                                           const PreparedWiringTemplateCall &right) {
+    if (left.definition.get() != right.definition.get() ||
+        static_cast<bool>(left.target_call) != static_cast<bool>(right.target_call) ||
+        (left.target_call != nullptr &&
+         !same_prepared_wiring_template_binding(*left.target_call, *right.target_call)) ||
+        left.match.resolution.signature.output != right.match.resolution.signature.output ||
+        left.match.argument_forms.size() != right.match.argument_forms.size() ||
+        left.preserved_inputs != right.preserved_inputs ||
+        (left.definition != nullptr && !left.definition->same_binding_type_map(
+                                           left.match.resolution.type_map,
+                                           right.match.resolution.type_map))) {
+        return false;
+    }
+    for (auto index = std::size_t{}; index < left.match.argument_forms.size(); ++index) {
+        if (left.preserved_inputs[index] != 0) {
+            continue;
+        }
+        if (left.match.resolution.signature.parameters[index].type !=
+                right.match.resolution.signature.parameters[index].type ||
+            left.match.argument_forms[index].materialisation_target !=
+                right.match.argument_forms[index].materialisation_target) {
+            return false;
+        }
+    }
+    return true;
+}
+
+double PreparedWiringCall::binding_cost(std::span<const WiringArgument> arguments,
+                                        bool include_reference_adaptation) const {
     // Reference adaptation costs are charged once per input binding.
     constexpr auto top_level_reference_adaptation_cost = 1.0;
     constexpr auto contained_reference_adaptation_cost = 2.0;
@@ -78,7 +107,7 @@ double PreparedWiringCall::binding_cost(std::span<const WiringArgument> argument
 
         const auto *parameter = type_cast<TimeSeriesType>(resolution.signature.parameters[index].type);
         const auto *offered = type_cast<TimeSeriesType>(form.offered_type);
-        if (parameter == nullptr || offered == nullptr) {
+        if (!include_reference_adaptation || parameter == nullptr || offered == nullptr) {
             continue;
         }
 
@@ -110,9 +139,10 @@ WiringCallPreparationResult WiringCallPreparation::complete(
     result.calls.reserve(matches.size());
     for (auto &match : matches) {
         try {
+            auto observed_type_variables = std::vector<const Variable *>{};
             auto resolved = signature_->complete_wiring_match(std::move(match), argument_context, completion,
-                                                              nullptr, allow_inferred_output);
-            result.calls.push_back({std::move(resolved), preserved_inputs});
+                                                              &observed_type_variables, allow_inferred_output);
+            result.calls.push_back({std::move(resolved), preserved_inputs, std::move(observed_type_variables)});
         } catch (const TypeResolutionError &) {
             if (result.completion_error == nullptr) {
                 result.completion_error = std::current_exception();

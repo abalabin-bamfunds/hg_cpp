@@ -135,22 +135,34 @@ class PythonArguments {
     allocator *memory_;
 };
 
-class PythonDispatchTemplate final : public WiringTemplate {
+class PythonDispatchWiringDefinition final : public WiringDefinition {
   public:
-    PythonDispatchTemplate(const Signature &signature, std::span<const WiringTemplate *const> implementations)
-        : signature_{&signature}, implementations_{implementations}, resolver_{signature} {}
+    PythonDispatchWiringDefinition(const Signature &signature,
+                                  std::span<const WiringTemplate *const> implementations)
+        : signature_{signature}, resolver_{signature} {
+        implementations_.reserve(implementations.size());
+        for (const auto *implementation : implementations) {
+            implementations_.emplace_back(*implementation);
+        }
+    }
 
-    const Signature &default_signature() const override { return *signature_; }
+    const Signature &signature() const final { return signature_; }
 
-    std::optional<WiringPoint> wire(GraphWiring &wiring, ResolvedSignature signature, const WiringArguments &arguments,
-                                    std::span<const WiringArgument> supplied) const override {
-        return hg::details::wire_dispatch(wiring, *signature_, signature_->has_output(), signature.output,
-                                          *signature_, supplied, implementations_, resolver_, arguments.type_map(), {});
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &wiring, ResolvedSignature signature,
+                                    const WiringArguments &arguments,
+                                    std::span<const WiringArgument> supplied) const final {
+        auto implementations = std::vector<const WiringTemplate *>{};
+        implementations.reserve(implementations_.size());
+        for (const auto &implementation : implementations_) {
+            implementations.push_back(&implementation);
+        }
+        return hg::details::wire_dispatch(wiring, signature_, signature_.has_output(), signature.output, signature_,
+                                          supplied, implementations, resolver_, arguments.type_map(), {});
     }
 
   private:
-    const Signature *signature_;
-    std::span<const WiringTemplate *const> implementations_;
+    Signature signature_;
+    std::vector<WiringTemplate> implementations_;
     Operator resolver_;
 };
 
@@ -222,7 +234,7 @@ nb::object wire_reduce(nb::handle function, nb::handle values, bool has_default,
         if (nb::isinstance<PythonGraphDefinition>(function)) {
             const auto &graph = nb::cast<const PythonGraphDefinition &>(function);
             reducer = &graph;
-            const auto &signature = graph.default_signature();
+            const auto &signature = graph.signature();
             if (signature.parameter_count() == 2 &&
                 (!signature.parameter(0).type->is_time_series() || !signature.parameter(1).type->is_time_series())) {
                 const auto input_types = std::array<const Type *, 2>{&reducer_item_type, &reducer_item_type};
@@ -356,21 +368,20 @@ nb::object wire_dispatch(const PythonGraphDefinition &contract, nb::sequence imp
         const auto &definition = nb::cast<const PythonNodeDefinition &>(native);
         auto *node_template = scope->node_template(definition.identity());
         if (node_template == nullptr) {
-            auto retained = std::make_unique<RuntimeSignatureNodeTemplate<PythonNodeDefinition>>(
-                definition.retain_function());
-            node_template = &wiring.own_node_template(std::move(retained));
-            scope->add_node_template(definition.identity(), *node_template);
+            const auto retained = RuntimeSignatureNodeTemplate<PythonNodeDefinition>{definition.retain_function()};
+            scope->add_node_template(definition.identity(), retained);
+            node_template = scope->node_template(definition.identity());
         }
         implementation_templates.push_back(node_template);
     }
 
-    auto dispatch = PythonDispatchTemplate{contract.signature(), implementation_templates};
+    auto dispatch = WiringTemplate{
+        std::make_shared<PythonDispatchWiringDefinition>(contract.signature(), implementation_templates)};
     try {
-        const auto result = contract.seed_type_map() == nullptr
-                                ? static_cast<const WiringTemplate &>(dispatch)(
-                                      std::span<const WiringArgument>{arguments})
-                                : static_cast<const WiringTemplate &>(dispatch)(
-                                      *contract.seed_type_map(), std::span<const WiringArgument>{arguments});
+        const auto *type_map = contract.configured_type_map();
+        const auto result = type_map == nullptr
+                                ? dispatch(std::span<const WiringArgument>{arguments})
+                                : dispatch(*type_map, std::span<const WiringArgument>{arguments});
         return result ? wiring_result(*result) : nb::none();
     } catch (const nb::python_error &) {
         throw;

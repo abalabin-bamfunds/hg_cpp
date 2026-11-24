@@ -144,7 +144,7 @@ const TimeSeriesReferenceType &time_series_reference_type(const TimeSeriesType &
     return generic_time_series_reference_type(target_type, guarantee);
 }
 
-const TimeSeriesType &TimeSeriesReferenceType::with_guarantee(TimeSeriesGuarantee guarantee) const {
+const TimeSeriesType &TimeSeriesReferenceType::with_guarantee(GuaranteeParameter guarantee) const {
     return time_series_reference_type(target_type(), guarantee);
 }
 
@@ -171,7 +171,7 @@ const Type &GenericTimeSeriesReferenceType::resolve(const TypeMap &type_map) con
                                   "reference target did not resolve to a non-reference time series type"};
     }
 
-    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    const auto resolved_guarantee = guarantee().resolve(type_map);
     return time_series_reference_type(*target, resolved_guarantee);
 }
 

@@ -28,6 +28,7 @@
 namespace hg {
 
 class NodeTemplate;
+class WiringDefinition;
 class Operator;
 class ReferenceService;
 class Service;
@@ -140,7 +141,6 @@ class GraphWiring {
     void register_service_binding_consumer(const details::NestedBindingIdentity &identity, NodeCallIdentity consumer);
     void register_nested_service_consumers(const GraphWiring &nested, NodeCallIdentity consumer);
 
-    [[nodiscard]] const NodeTemplate &own_node_template(std::unique_ptr<NodeTemplate> node_template);
     // Engine operation: retain an owner while deferred node calls may reference it.
     void retain_wiring_owner(std::shared_ptr<const void> owner);
 
@@ -154,6 +154,9 @@ class GraphWiring {
                                                              std::span<const WiringArgument> arguments,
                                                              std::span<const details::WiringArgumentDescriptor> descriptors,
                                                              util::symbol path_name);
+    [[nodiscard]] std::optional<WiringPoint> validate_resolved_result(
+        const WiringTemplate &wiring_template, SignatureResolution resolution,
+        std::span<const details::WiringArgumentDescriptor> descriptors, std::optional<WiringPoint> output);
     [[nodiscard]] WiringPoint defer_node_call(const NodeTemplate &node_template, ResolvedSignature signature,
                                               const TypeMap &type_map,
                                               std::span<const WiringArgument> arguments,
@@ -207,6 +210,7 @@ class GraphWiring {
                                                              const ResolvedSignature &signature,
                                                              std::span<const WiredInput> inputs,
                                                              std::span<const ScalarType *const> state_types,
+                                                             std::span<const TimeSeriesType *const> dynamic_input_types,
                                                              std::span<const WiringArgument> arguments);
     void cache_wired_node(std::size_t hash, std::size_t node_index);
     [[nodiscard]] WiringPoint import_context(util::symbol name, WiringPoint provider);
@@ -214,7 +218,8 @@ class GraphWiring {
                                                         const TimeSeriesType &type, WiringPoint provider);
     [[nodiscard]] WiringPoint inherited_requirement_point(std::size_t index) const;
     [[nodiscard]] WiredInput wire_input(WiringPoint point, const TimeSeriesType &type);
-    [[nodiscard]] std::optional<WiringPoint> require_service(const ServiceDefinition &service, ResolvedSignature signature,
+    [[nodiscard]] std::optional<WiringPoint> require_service(const ServiceDefinition &service,
+                                                             ResolvedSignature signature,
                                                              const TypeMap &type_map,
                                                              std::span<const WiringArgument> arguments);
     std::size_t
@@ -223,7 +228,8 @@ class GraphWiring {
     void provide_service_binding(const details::NestedBindingIdentity &identity, NodeCallIdentity provider);
     void provide_service_binding(const details::NestedBindingIdentity &identity, WiringPoint provider);
     details::ServiceInstanceRegistry &root_service_instances();
-    details::OperatorResolutionCache &operator_resolution_cache(const Operator &operation);
+    details::OperatorResolutionCache &
+    operator_resolution_cache(std::shared_ptr<const WiringDefinition> definition);
 
     [[nodiscard]] const WiringPath &make_path(util::symbol name, util::symbol label);
     util::symbol default_label() const;
@@ -244,17 +250,16 @@ class GraphWiring {
   private:
     allocator allocator_;
     GraphWiring *parent_{};
-    util::hash_dictionary<const Operator *, std::unique_ptr<details::OperatorResolutionCache>> operator_caches_;
+    util::hash_dictionary<const WiringDefinition *, std::unique_ptr<details::OperatorResolutionCache>> operator_caches_;
     std::pmr::unsynchronized_pool_resource fixed_memory_;
     std::optional<std::pmr::unsynchronized_pool_resource> variable_memory_;
     allocator variable_allocator_;
-    std::vector<std::unique_ptr<NodeTemplate>> node_templates_;
     std::vector<std::shared_ptr<const void>> wiring_owners_;
     struct PendingNodeCall;
     std::vector<std::unique_ptr<PendingNodeCall>> pending_node_calls_;
     std::vector<std::size_t> active_pending_node_calls_;
     struct NodeCallCapture {
-        const NodeTemplate *node_template;
+        NodeTemplate node_template;
         std::optional<std::size_t> identity;
     };
     std::vector<NodeCallCapture *> node_call_captures_;

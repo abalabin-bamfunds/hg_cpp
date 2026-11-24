@@ -8,11 +8,12 @@ applicable overload matching the supplied arguments.
 
 ## Declaration and registration
 
-An operator has object identity, a fully qualified name, and a prototype. The
+An operator has declaration identity, a fully qualified name, and a prototype. The
 prototype describes intended use. It does not restrict overload parameter
 names, parameter count, parameter types, or output type.
 
-C++ uses the operator object as its identity.
+Copies and explicitly configured templates share the operator definition and
+its declaration identity.
 
 Public headers declare an operator from a function type. The definition supplies
 its name and parameter names:
@@ -107,10 +108,10 @@ reference path.
 The [standard library](library.md) defines supported operators, scalar types,
 optional behavior, and C++ and Python wiring syntax.
 
-An operator owns its registered overloads. Registration is permanent and is
-not concurrent with graph wiring. Adding an overload clears that operator's
-resolution cache. Existing wired graphs remain valid because the operator
-retains every registered implementation.
+The shared operator definition owns its registered overloads. Registration is
+permanent and is not concurrent with graph wiring. Adding an overload through
+any copy makes it available to every copy and invalidates cached resolutions.
+Existing wired graphs retain the definitions of their selected implementations.
 
 Node templates and graph templates can both be overloads. Their normal wiring
 behavior runs only after overload selection.
@@ -542,8 +543,10 @@ payload. A graph structure that contains a value without equality or hashing
 bypasses the cache.
 
 Resolution is not cached when a read scalar does not provide equality and
-hashing. Cache entries retain the selected operator-owned implementation and
-the completed type map.
+hashing, or when an overload uses `with_signature`. Forwarded target preparation
+can read scalars and context values outside the public argument view. Cache
+entries retain the selected operator-owned implementation and the completed type
+map.
 
 ## Diagnostics
 

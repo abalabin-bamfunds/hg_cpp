@@ -6,6 +6,7 @@
 #include <hg/graph/details/variadic_wiring_record.hpp>
 #include <hg/graph/details/wiring_record_overlay.hpp>
 #include <hg/graph/graph_template.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_error.hpp>
 #include <hg/node/node_template.hpp>
@@ -162,7 +163,6 @@ auto wire(const Graph &graph, const TypeMap *seed_type_map, Run &&run,
         .output_node = output_node,
     };
     auto node_template = details::make_nested_node(std::move(nested_wiring), flattened);
-    const auto &owned_nested = outer_wiring.own_node_template(std::move(node_template));
     auto outer_arguments = std::vector<WiringArgument>{};
     outer_arguments.reserve(flattened.parameters.size() + 1);
     outer_arguments.emplace_back(std::forward<Run>(run));
@@ -192,7 +192,7 @@ auto wire(const Graph &graph, const TypeMap *seed_type_map, Run &&run,
     for (const auto provider : inherited_providers) {
         outer_arguments.emplace_back(provider);
     }
-    auto call = outer_wiring.invoke_node(owned_nested, outer_arguments);
+    auto call = outer_wiring.invoke_node(node_template, outer_arguments);
     if (!call.output) {
         throw WiringError{"a nested graph node did not produce its declared output"};
     }
@@ -216,23 +216,6 @@ template <typename Graph, details::graph_code_argument Run>
     requires std::derived_from<Graph, WiringTemplate> && requires { typename Graph::result_type; }
 [[nodiscard]] auto nested(const Graph &graph, Run &&run, std::span<const WiringArgument> arguments) {
     return nested_details::wire(graph, nullptr, std::forward<Run>(run), arguments);
-}
-
-template <typename Graph, typename... TypeParameters, details::graph_code_argument Run,
-          details::graph_code_argument... Arguments>
-    requires std::derived_from<Graph, WiringTemplate> && requires { typename Graph::result_type; }
-[[nodiscard]] auto nested(const details::MappedWiring<Graph, TypeParameters...> &graph, Run &&run,
-                          Arguments &&...arguments) {
-    auto supplied = details::make_wiring_arguments(std::forward<Arguments>(arguments)...);
-    return nested_details::wire(graph.target(), &graph.type_map(), std::forward<Run>(run),
-                                std::span<const WiringArgument>{supplied});
-}
-
-template <typename Graph, typename... TypeParameters, details::graph_code_argument Run>
-    requires std::derived_from<Graph, WiringTemplate> && requires { typename Graph::result_type; }
-[[nodiscard]] auto nested(const details::MappedWiring<Graph, TypeParameters...> &graph, Run &&run,
-                          std::span<const WiringArgument> arguments) {
-    return nested_details::wire(graph.target(), &graph.type_map(), std::forward<Run>(run), arguments);
 }
 
 } // namespace hg

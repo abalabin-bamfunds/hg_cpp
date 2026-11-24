@@ -29,7 +29,7 @@ class TimeSeriesBundleType : public FixedItemTimeSeriesType {
     const TimeSeriesType &item_type(std::size_t index) const final;
     util::symbol item_name(std::size_t index) const;
     std::optional<std::size_t> find_item_index(util::symbol name) const;
-    [[nodiscard]] const TimeSeriesType &with_guarantee(TimeSeriesGuarantee guarantee) const override;
+    [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
     const TimeSeriesType &with_guarantee_limit(TimeSeriesGuarantee limit) const override;
     const TimeSeriesType *common_type(const TimeSeriesType &other) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;

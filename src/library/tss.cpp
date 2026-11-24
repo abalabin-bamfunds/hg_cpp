@@ -1,6 +1,7 @@
 #include "registration.hpp"
 
 #include <hg/graph.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/node.hpp>

@@ -257,7 +257,7 @@ class FrameSeriesType final : public FixedItemTimeSeriesType {
     bool is_resolved() const noexcept override { return schema_->is_resolved() && guarantee().is_resolved(); }
     std::size_t item_count() const noexcept override { return schema_->field_count(); }
     const TimeSeriesType &item_type(std::size_t index) const override;
-    const TimeSeriesType &with_guarantee(TimeSeriesGuarantee guarantee) const override;
+    const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
     const TimeSeriesType &with_guarantee_limit(TimeSeriesGuarantee limit) const override;
     const Type &resolve(const TypeMap &type_map) const override;
 

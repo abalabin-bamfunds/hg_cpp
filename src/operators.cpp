@@ -13,9 +13,9 @@ namespace hg::operators {
 
 namespace {
 
-class ConstantNodeTemplate final : public NodeTemplate {
+class ConstantNodeDefinition final : public NodeWiringDefinition {
   public:
-    const Signature &default_signature() const override {
+    const Signature &signature() const override {
         static const auto signature = Signature{util::symbol{"const"},
                                                 {{util::symbol{"value"}, &SCALAR::type()}},
                                                 TS<SCALAR, TimeSeriesGuarantee::const_>::type()};
@@ -29,9 +29,9 @@ class ConstantNodeTemplate final : public NodeTemplate {
     }
 };
 
-class NothingNodeTemplate final : public NodeTemplate {
+class NothingNodeDefinition final : public NodeWiringDefinition {
   public:
-    const Signature &default_signature() const override {
+    const Signature &signature() const override {
         static const auto signature =
             Signature{util::symbol{"nothing"}, {}, TS_T::with<TimeSeriesGuarantee::final>::type()};
         return signature;
@@ -42,11 +42,11 @@ class NothingNodeTemplate final : public NodeTemplate {
     bool produces_nothing(const ResolvedSignature &) const noexcept override { return true; }
 };
 
-const auto nothing_node = NothingNodeTemplate{};
+const auto nothing_node = NodeTemplate{std::make_shared<NothingNodeDefinition>()};
 
-class DefaultInputNodeTemplate final : public NodeTemplate {
+class DefaultInputNodeDefinition final : public NodeWiringDefinition {
   public:
-    const Signature &default_signature() const override {
+    const Signature &signature() const override {
         static const auto signature =
             Signature{util::symbol{"default input"},
                       {{util::symbol{"value"}, &TS<SCALAR>::type(), active, optional},
@@ -62,11 +62,11 @@ class DefaultInputNodeTemplate final : public NodeTemplate {
     }
 };
 
-const auto default_input_node = DefaultInputNodeTemplate{};
+const auto default_input_node = NodeTemplate{std::make_shared<DefaultInputNodeDefinition>()};
 
-class DefaultValueTemplate final : public WiringTemplate {
+class DefaultValueDefinition final : public WiringDefinition {
   public:
-    const Signature &default_signature() const override {
+    const Signature &signature() const override {
         static const auto signature =
             Signature{util::symbol{"default"},
                       {{util::symbol{"value"}, &TS<SCALAR>::type(), active, optional},
@@ -76,7 +76,8 @@ class DefaultValueTemplate final : public WiringTemplate {
     }
 
   private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const override {
         const auto fallback = std::array{arguments[1]};
         const auto result = static_cast<const WiringTemplate &>(const_)(std::span<const WiringArgument>{fallback});
@@ -97,8 +98,8 @@ operator_<VALUE, auto(TS_T, SCALAR)->ITEM> getattr{"getattr", {"bundle", "name"}
 namespace {
 
 const auto registered = [] {
-    const_.overload(ConstantNodeTemplate{});
-    default_.overload(DefaultValueTemplate{});
+    const_.overload(NodeTemplate{std::make_shared<ConstantNodeDefinition>()});
+    default_.overload(WiringTemplate{std::make_shared<DefaultValueDefinition>()});
     nothing.overload(nothing_node);
     details::register_time_series_list_operators(getitem);
     details::register_time_series_dict_operators(getitem);

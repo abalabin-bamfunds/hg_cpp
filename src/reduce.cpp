@@ -118,10 +118,10 @@ std::optional<WiringPoint> DefaultReduceWiring::wire(const WiringArgument &dicti
     const auto &item_type = source_type.value_type().target_type();
     auto parameters = std::vector<ResolvedParameter>{};
     auto arguments = std::vector<WiringArgument>{};
-    auto node_template = std::unique_ptr<NodeTemplate>{};
     auto default_parameter = std::optional<std::uint32_t>{};
 
-    if (const auto *compact = std::get_if<ReduceCompactGraphWiring>(&graph)) {
+    const auto node_template = [&] {
+      if (const auto *compact = std::get_if<ReduceCompactGraphWiring>(&graph)) {
         const auto &value_dictionary_type = time_series_dictionary_type(
             source_type.key_type(), item_type, *source_type.guarantee().value());
         parameters.push_back({util::symbol{"dictionary"}, &value_dictionary_type, active, optional});
@@ -135,8 +135,9 @@ std::optional<WiringPoint> DefaultReduceWiring::wire(const WiringArgument &dicti
             arguments.back().clear_name();
         }
         const auto signature = ResolvedSignature{util::symbol{"reduce"}, std::move(parameters), output_type};
-        node_template = make_compact_reduce_node(*compact, signature, 0, default_parameter);
-    } else {
+        return make_compact_reduce_node(*compact, signature, 0, default_parameter);
+      }
+
         const auto &nested = std::get<ReduceNestedGraphWiring>(graph);
         const auto &value_dictionary_type = time_series_dictionary_type(
             source_type.key_type(), item_type, *source_type.guarantee().value());
@@ -171,12 +172,11 @@ std::optional<WiringPoint> DefaultReduceWiring::wire(const WiringArgument &dicti
         const auto &nested_output_type =
             time_series_reference_type(reducer_item_type, TimeSeriesGuarantee::ordinary);
         const auto signature = ResolvedSignature{util::symbol{"reduce"}, std::move(parameters), &nested_output_type};
-        node_template = make_nested_reduce_node(nested, signature, 0, items_parameter, default_parameter);
-    }
+        return make_nested_reduce_node(nested, signature, 0, items_parameter, default_parameter);
+    }();
 
     auto &outer = WiringContext::current().wiring();
-    const auto &owned = outer.own_node_template(std::move(node_template));
-    const auto invocation = outer.invoke_node(owned, std::span<const WiringArgument>{arguments});
+    const auto invocation = outer.invoke_node(node_template, std::span<const WiringArgument>{arguments});
     const auto *nested = std::get_if<ReduceNestedGraphWiring>(&graph);
     if (nested != nullptr) {
         outer.register_nested_service_consumers(*nested->wiring, invocation.identity);
@@ -254,8 +254,7 @@ using ReduceReferenceCopyTemplate = RuntimeSignatureNodeTemplate<ReduceReference
 
 WiringPoint project_reduce_keys(WiringPoint dictionary, const TimeSeriesDictionaryType &dictionary_type) {
     auto &wiring = WiringContext::current().wiring();
-    const auto &node_template = wiring.own_node_template(
-        std::make_unique<ReduceKeyProjectionTemplate>(ReduceKeyProjectionNode{dictionary_type}));
+    const auto node_template = ReduceKeyProjectionTemplate{ReduceKeyProjectionNode{dictionary_type}};
     const auto output = node_template(dictionary);
     if (!output) {
         throw WiringError{"reduce key projection produced no output"};
@@ -265,8 +264,7 @@ WiringPoint project_reduce_keys(WiringPoint dictionary, const TimeSeriesDictiona
 
 WiringPoint forward_reduce_reference(WiringPoint reference) {
     auto &wiring = WiringContext::current().wiring();
-    const auto &node_template =
-        wiring.own_node_template(std::make_unique<ReduceReferenceCopyTemplate>(ReduceReferenceCopyNode{}));
+    const auto node_template = ReduceReferenceCopyTemplate{ReduceReferenceCopyNode{}};
     const auto output = node_template(reference);
     if (!output) {
         throw WiringError{"reduce reference forwarding produced no output"};
@@ -297,13 +295,12 @@ Signature default_reduce_signature() {
     return {util::symbol{"default_reduce"}, std::move(parameters), result, std::move(resolvers)};
 }
 
-class DefaultReduceTemplate final : public WiringTemplate {
+class DefaultReduceDefinition final : public WiringDefinition {
   public:
-    DefaultReduceTemplate() : signature_{default_reduce_signature()} {}
+    DefaultReduceDefinition() : signature_{default_reduce_signature()} {}
+    const Signature &signature() const noexcept final { return signature_; }
 
-    const Signature &default_signature() const noexcept final { return signature_; }
-
-    RequirementResult requirement(const WiringArguments &arguments) const final {
+    RequirementResult check_requirements(const WiringArguments &arguments) const final {
         const auto *function = arguments.graph(0);
         if (function == nullptr) {
             return reject("a reduce call requires a reducer graph");
@@ -313,23 +310,21 @@ class DefaultReduceTemplate final : public WiringTemplate {
                    : reject("the graph was not prepared for reduce");
     }
 
-  private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         auto supplied = std::vector<WiringArgument>{};
-        details::append_wiring_arguments(supplied, details::WiringArgumentExpansion{
-                                                        arguments[1].time_series(),
-                                                        details::VariadicMode::positional,
-                                                        {}});
-        details::append_wiring_arguments(supplied, details::WiringArgumentExpansion{
-                                                        arguments[2].time_series(),
-                                                        details::VariadicMode::named,
-                                                        {}});
+        const auto positional = details::WiringArgumentExpansion{
+            arguments[1].time_series(), details::VariadicMode::positional, {}};
+        details::append_wiring_arguments(supplied, positional);
+        details::append_wiring_arguments(
+            supplied, details::WiringArgumentExpansion{arguments[2].time_series(), details::VariadicMode::named, {}});
         const auto parsed = details::parse_reduce_call_arguments(supplied);
         return details::DefaultReduceWiring::from(arguments.front().graph())
             .wire(*parsed.dictionary, parsed.default_value);
     }
 
+  private:
     Signature signature_;
 };
 
@@ -342,7 +337,7 @@ operator_<auto(GRAPH_T, TSB<details::REDUCE_POSITIONAL>, TSB<details::REDUCE_NAM
 namespace {
 
 const auto register_default_reduce = [] {
-    reduce.overload(DefaultReduceTemplate{});
+    reduce.overload(WiringTemplate{std::make_shared<DefaultReduceDefinition>()});
     return true;
 }();
 

@@ -25,8 +25,9 @@ using namespace hg;
 using namespace hg::literals;
 
 using RESULT = TimeSeriesVariable<"RESULT">;
+using MESH_CONFIGURATION = TimeSeriesVariable<"MESH_CONFIGURATION">;
 
-class MeshOverload final : public WiringTemplate {
+class MeshOverload final : public WiringDefinition {
   public:
     template <typename Pattern>
     MeshOverload(const Pattern &pattern, bool &selected)
@@ -35,7 +36,7 @@ class MeshOverload final : public WiringTemplate {
           signature_{make_signature(graph_constraint_)},
           selected_{&selected} {}
 
-    const Signature &default_signature() const final { return signature_; }
+    const Signature &signature() const final { return signature_; }
 
   private:
     static Signature make_signature(std::shared_ptr<const GraphArgumentConstraint> graph_constraint) {
@@ -47,7 +48,8 @@ class MeshOverload final : public WiringTemplate {
                          TSD<i64, TS<i64>>::type()};
     }
 
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         *selected_ = true;
         return arguments[1].time_series();
@@ -100,6 +102,26 @@ TEST_CASE("mesh runtime declarations preserve valid_items inputs",
                               [](const auto &parameter) { return parameter.valid_items; }));
 }
 
+TEST_CASE("mesh resolves configured branch types outside its signature",
+          "[feature:mesh][feature:wiring][feature:type-system][declaration:generic]") {
+    auto resolved_configuration = false;
+    auto branch = graph("name"_n = "configured_mesh_branch",
+                        require = [&](const WiringArguments &arguments) {
+                            resolved_configuration =
+                                arguments.type_map().find(details::TimeSeriesVariableInstance<
+                                    MESH_CONFIGURATION>::get()) != nullptr;
+                            return true;
+                        },
+                        [](wp<TS<i64>> value) { return value; });
+    branch.configure_type_map(details::make_type_map<MESH_CONFIGURATION>(
+        type<MESH_CONFIGURATION> = type<TS<i64>>));
+
+    const auto values = node([](Out<TSD<i64, TS<i64>>>) {});
+    testing::test_wiring([&] { (void)mesh(branch, values()); });
+
+    CHECK(resolved_configuration);
+}
+
 TEST_CASE("mesh dependencies accept a scalar key",
           "[feature:mesh][feature:wiring][feature:operator][shape:nested][scalar:integer]") {
     const auto values = node([](Out<TSD<i64, TS<i64>>>) {});
@@ -116,12 +138,12 @@ TEST_CASE("mesh dependencies accept a scalar key",
     });
 }
 
-class CountingMeshBranch final : public WiringTemplate {
+class CountingMeshBranch final : public WiringDefinition {
   public:
     explicit CountingMeshBranch(std::size_t &requirement_calls)
         : requirement_calls_{&requirement_calls} {}
 
-    const Signature &default_signature() const final {
+    const Signature &signature() const final {
         static const auto value = Signature{
             util::symbol{"counting_mesh_branch"},
             {{util::symbol{"value"}, &TS<i64>::type()}},
@@ -130,13 +152,14 @@ class CountingMeshBranch final : public WiringTemplate {
         return value;
     }
 
-    RequirementResult requirement(const WiringArguments &) const final {
+    RequirementResult check_requirements(const WiringArguments &) const final {
         ++*requirement_calls_;
         return accept;
     }
 
   private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         const auto selected = mesh()[i64{1}];
         CHECK(&selected.type() == &REF<TS<i64>, TimeSeriesGuarantee::deduplicated>::type());
@@ -150,7 +173,7 @@ TEST_CASE("mesh resolves and checks its branch graph once",
           "[feature:mesh][feature:wiring][feature:operator][shape:nested]") {
     const auto values = node([](Out<TSD<i64, TS<i64>>>) {});
     auto requirement_calls = std::size_t{};
-    const auto branch = CountingMeshBranch{requirement_calls};
+    const auto branch = WiringTemplate{std::make_shared<CountingMeshBranch>(requirement_calls)};
 
     testing::test_wiring([&] {
         const auto arguments = std::vector<MapArgument>{{WiringArgument{values()}}};
@@ -241,7 +264,7 @@ TEST_CASE("mesh selects a custom operator overload",
 
     auto selected = false;
     auto operation = std::remove_cvref_t<decltype(mesh)>{"mesh", {"graph", "args", "kwargs"}};
-    operation.overload(MeshOverload{identity, selected});
+    operation.overload(WiringTemplate{std::make_shared<MeshOverload>(identity, selected)});
 
     testing::test_wiring([&] {
         const auto input = values();

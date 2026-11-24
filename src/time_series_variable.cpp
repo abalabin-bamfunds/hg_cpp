@@ -2,11 +2,51 @@
 
 #include <hg/type/type_resolution_error.hpp>
 
+#include <memory>
+#include <optional>
+
 namespace hg {
+namespace {
+
+struct GenericTimeSeriesVariableTypeKey {
+    const TypeVariableType<TimeSeriesType> *variable;
+    GuaranteeParameter guarantee;
+
+    bool operator==(const GenericTimeSeriesVariableTypeKey &) const = default;
+};
+
+struct GenericTimeSeriesVariableTypeKeyHash {
+    std::size_t operator()(const GenericTimeSeriesVariableTypeKey &key) const noexcept {
+        auto result = std::hash<const TypeVariableType<TimeSeriesType> *>{}(key.variable);
+        const auto guarantee = key.guarantee.value()
+                                   ? std::hash<int>{}(static_cast<int>(*key.guarantee.value())) ^ std::size_t{1}
+                                   : std::hash<const GuaranteeVariable *>{}(key.guarantee.variable()) ^ std::size_t{2};
+        return result ^ (guarantee + (result << 6U) + (result >> 2U));
+    }
+};
+
+} // namespace
+
+const GenericTimeSeriesVariableType &generic_time_series_variable_type(
+    const TypeVariableType<TimeSeriesType> &variable, GuaranteeParameter guarantee) {
+    const auto key = GenericTimeSeriesVariableTypeKey{&variable, guarantee};
+    return TypeRegistry::instance().get_or_create<GenericTimeSeriesVariableType, GenericTimeSeriesVariableTypeKeyHash>(
+        key, [&] { return std::make_unique<GenericTimeSeriesVariableType>(variable, guarantee); });
+}
+
+const TimeSeriesType &details::TypeVariableCategory<TimeSeriesType,
+                                                    TypeVariableType<TimeSeriesType>>::with_guarantee(
+    GuaranteeParameter guarantee) const {
+    return generic_time_series_variable_type(static_cast<const TypeVariableType<TimeSeriesType> &>(*this), guarantee);
+}
 
 void GenericTimeSeriesVariableType::format_name(std::string &result) const {
     variable().format_name(result);
     append_guarantee(result);
+}
+
+const TimeSeriesType &GenericTimeSeriesVariableType::with_guarantee(GuaranteeParameter guarantee) const {
+    return generic_time_series_variable_type(*variable_, guarantee);
 }
 
 bool GenericTimeSeriesVariableType::do_match(const Type &supplied, TypeMap &type_map) const {

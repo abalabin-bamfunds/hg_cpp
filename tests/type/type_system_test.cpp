@@ -3,6 +3,8 @@
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/set/scalar_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
+#include <hg/scalar/value.hpp>
+#include <hg/graph/wiring_parameter.hpp>
 #include <hg/node.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
@@ -16,11 +18,15 @@
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/type/time_series_variable.hpp>
 #include <hg/type/guarantee_variable_instance.hpp>
+#include <hg/type/guarantee_parameter.hpp>
 #include <hg/type/scalar_variable.hpp>
+#include <hg/type/size_parameter.hpp>
+#include <hg/type/size_variable.hpp>
 #include <hg/type/type_of.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/type/variable_registry.hpp>
+#include <hg/type/window_period.hpp>
 #include <hg/util/static_storage.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -60,11 +66,117 @@ TEST_CASE("a time series reference exposes its target type",
     CHECK(&REF<TS<float>>::type().target_type() == &target);
 }
 
+TEST_CASE("a time-series variable alias keeps the requested guarantee",
+          "[type_system][feature:type-system][declaration:generic]") {
+    using SOURCE = TimeSeriesVariable<"GUARANTEE_ALIAS_SOURCE">;
+    using TARGET = TimeSeriesVariable<"GUARANTEE_ALIAS_TARGET">;
+    using SOURCE_FINAL = SOURCE::with<TimeSeriesGuarantee::final>;
+    using TARGET_ORDINARY = TARGET::with<TimeSeriesGuarantee::ordinary>;
+    using TARGET_FINAL = TARGET::with<TimeSeriesGuarantee::final>;
+
+    const auto &source = details::TimeSeriesVariableInstance<SOURCE>::get();
+    const auto &target_ordinary = details::TimeSeriesVariableInstance<TARGET_ORDINARY>::get();
+    const auto &target_final = details::TimeSeriesVariableInstance<TARGET_FINAL>::get();
+
+    auto type_map = TypeMap{};
+    type_map.set(source, static_cast<const Type *>(&target_ordinary));
+
+    const auto &resolved = details::TimeSeriesVariableInstance<SOURCE_FINAL>::get().resolve(type_map);
+    CHECK(&resolved == &target_final);
+    CHECK(&target_final == &details::TimeSeriesVariableInstance<TARGET_FINAL>::get());
+}
+
 TEST_CASE("a semantic type cast preserves const", "[type_system][feature:type-system]") {
     const hg::Type *type = &TS<float>::type();
 
     static_assert(std::same_as<decltype(type_cast<TimeSeriesValueType>(type)), const TimeSeriesValueType *>);
     CHECK(type_cast<TimeSeriesValueType>(type) == type);
+}
+
+TEST_CASE("signature resolution preserves unbound variables and applies type mappings",
+          "[type_system][feature:type-system][declaration:generic]") {
+    using SERIES = TimeSeriesVariable<"SIGNATURE_SERIES">;
+    using OTHER = TimeSeriesVariable<"SIGNATURE_OTHER">;
+    constexpr auto GUARANTEE = guarantee_variable<"SIGNATURE_GUARANTEE">;
+    using SERIES_WITH_GUARANTEE = SERIES::with<GUARANTEE>;
+    using OTHER_WITH_GUARANTEE = OTHER::with<GUARANTEE>;
+
+    const auto &series_variable = details::TimeSeriesVariableInstance<SERIES>::get();
+    const auto &other_variable = details::TimeSeriesVariableInstance<OTHER>::get();
+    const auto &guarantee_variable = details::guarantee_variable_instance<GUARANTEE>();
+    const auto &series = details::time_series_variable_instance<SERIES_WITH_GUARANTEE>();
+
+    auto parameter = Parameter{util::symbol{"series"}, &series};
+    parameter.activity = passive;
+    parameter.validity = optional;
+    parameter.accepts_absent_scalar = true;
+    parameter.dynamic_activity = true;
+    parameter.valid_items = true;
+    auto resolver_calls = 0;
+    const auto signature = Signature{
+        util::symbol{"resolve_signature"}, {parameter}, series,
+        {VariableResolver{&guarantee_variable, [&](const TypeMap &) {
+             ++resolver_calls;
+             return TypeMapValue{TimeSeriesGuarantee::ordinary};
+         }}}};
+    const auto defaults = std::array{WiringParameter{"series", ScalarValue<i64>{7}}};
+    const auto defaulted_signature = signature.with_defaults(defaults);
+
+    auto input_map = TypeMap{};
+    const auto resolved = defaulted_signature.resolve(input_map);
+    CHECK(resolved.parameter(0).type == &series);
+    CHECK(resolved.output() == &series);
+    CHECK(resolved.parameter(0).activity == passive);
+    CHECK(resolved.parameter(0).validity == optional);
+    CHECK(resolved.parameter(0).accepts_absent_scalar);
+    CHECK(resolved.parameter(0).dynamic_activity);
+    CHECK(resolved.parameter(0).valid_items);
+    REQUIRE(resolved.default_argument(0) != nullptr);
+    CHECK(resolved.default_argument(0)->scalar().equals(ScalarValue<i64>{7}));
+    CHECK(resolver_calls == 0);
+    CHECK(input_map.find(series_variable) == nullptr);
+    CHECK(input_map.find(guarantee_variable) == nullptr);
+
+    auto first_map = TypeMap{};
+    first_map.set(series_variable, static_cast<const Type *>(&other_variable));
+    const auto partially_resolved = signature.resolve(first_map);
+    CHECK(partially_resolved.parameter(0).type == &details::time_series_variable_instance<OTHER_WITH_GUARANTEE>());
+
+    auto second_map = TypeMap{};
+    second_map.set(other_variable, &TS<i64>::type());
+    second_map.set(guarantee_variable, TimeSeriesGuarantee::final);
+    const auto fully_resolved = partially_resolved.resolve(second_map);
+    CHECK(fully_resolved.parameter(0).type == &TS<i64, TimeSeriesGuarantee::final>::type());
+    CHECK(fully_resolved.output() == &TS<i64, TimeSeriesGuarantee::final>::type());
+
+    auto completion_map = TypeMap{};
+    completion_map.set(series_variable, &TS<i64>::type());
+    const auto completed = resolved.complete_resolution(completion_map);
+    CHECK(completed.parameters.front().type == &TS<i64>::type());
+    CHECK(resolver_calls == 1);
+}
+
+TEST_CASE("size and window period variables preserve identity mappings",
+          "[type_system][feature:type-system][declaration:generic]") {
+    static const auto size = util::static_storage<SizeVariable>{util::symbol{"PRESERVED_SIZE"}};
+    static const auto guarantee = util::static_storage<GuaranteeVariable>{util::symbol{"PRESERVED_GUARANTEE"}};
+    static const auto period = util::static_storage<WindowPeriodVariable>{util::symbol{"PRESERVED_PERIOD"}};
+    auto type_map = TypeMap{};
+    type_map.set(size.get(), VariableAlias{&size.get()});
+    type_map.set(guarantee.get(), VariableAlias{&guarantee.get()});
+    type_map.set(period.get(), VariableAlias{&period.get()});
+
+    const auto resolved_size = SizeParameter{size.get()}.resolve(type_map);
+    CHECK_FALSE(resolved_size.is_resolved());
+    CHECK(resolved_size.variable() == &size.get());
+
+    const auto resolved_guarantee = GuaranteeParameter{guarantee.get()}.resolve(type_map);
+    CHECK_FALSE(resolved_guarantee.is_resolved());
+    CHECK(resolved_guarantee.variable() == &guarantee.get());
+
+    const auto resolved_period = WindowPeriodParameter{period.get()}.resolve(type_map);
+    CHECK_FALSE(resolved_period.is_resolved());
+    CHECK(resolved_period.variable() == &period.get());
 }
 
 TEST_CASE("semantic types cast through their visitor categories", "[type_system][feature:type-system]") {

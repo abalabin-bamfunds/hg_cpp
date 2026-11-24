@@ -44,16 +44,16 @@ struct AggregateNodeDescriptor {
     bool deduplicate_wiring;
 };
 
-class AggregateNodeTemplateBase : public NodeTemplate {
+class AggregateNodeDefinitionBase : public NodeWiringDefinition {
   public:
-    explicit AggregateNodeTemplateBase(const AggregateNodeDescriptor &descriptor)
-        : NodeTemplate{NodeTemplateIdentity::persistent(&descriptor)}, descriptor_{&descriptor} {}
+    explicit AggregateNodeDefinitionBase(const AggregateNodeDescriptor &descriptor)
+        : NodeWiringDefinition{NodeTemplateIdentity::persistent(&descriptor)}, descriptor_{&descriptor} {}
 
-    const Signature &default_signature() const final;
+    const Signature &signature() const final;
     bool deduplicate_wiring() const noexcept final;
     bool may_pend_evaluation(const ResolvedSignature &) const noexcept final;
     bool schedule_on_start(const ResolvedSignature &) const noexcept final;
-    RequirementResult requirement(const WiringArguments &arguments) const final;
+    RequirementResult check_requirements(const WiringArguments &arguments) const final;
     EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept final;
     NodeFunction start_function(const ResolvedSignature &) const noexcept final;
     NodeFunction stop_function(const ResolvedSignature &) const noexcept final;

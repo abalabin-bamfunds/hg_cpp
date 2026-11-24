@@ -32,7 +32,10 @@ struct add {
 inline const auto add_node = hg::node<add>();
 ```
 
-`node()` creates the node template. `NodeTemplate` is its polymorphic interface.
+`node()` creates the node template. `NodeTemplate` retains a shared
+`NodeWiringDefinition` and its call configuration. The definition provides the
+polymorphic compilation interface; deferred calls and wired nodes retain the
+template by value. See [wiring templates](graph-wiring.md#wiring-template-call).
 An aggregate node class:
 
 - uses `In<>` fields for time series inputs

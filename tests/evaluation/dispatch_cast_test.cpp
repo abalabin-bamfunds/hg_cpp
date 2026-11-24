@@ -79,10 +79,10 @@ TEST_CASE("dispatch casts preserve reference bindings for reference and value in
 
     REQUIRE(wiring.nodes().size() == 5);
     const auto reference_sink_node = std::ranges::find_if(wiring.nodes(), [&](const auto &candidate) {
-        return &candidate.node_template() == &reference_sink;
+        return candidate.node_template().definition() == reference_sink.definition();
     });
     const auto value_sink_node = std::ranges::find_if(wiring.nodes(), [&](const auto &candidate) {
-        return &candidate.node_template() == &value_sink;
+        return candidate.node_template().definition() == value_sink.definition();
     });
     REQUIRE(value_sink_node != wiring.nodes().end());
     REQUIRE(reference_sink_node != wiring.nodes().end());

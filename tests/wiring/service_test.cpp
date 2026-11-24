@@ -318,6 +318,53 @@ TEST_CASE("catalogue type mappings select a generic reference service implementa
     CHECK_NOTHROW(CompiledGraph{wiring});
 }
 
+TEST_CASE("configured local service handles retain independent type mappings after their scope ends",
+          "[feature:service][feature:wiring][declaration:generic][lifetime]") {
+    auto catalogue = ServiceCatalogue{};
+    auto wiring = GraphWiring{};
+
+    {
+        const auto service = reference_service<RESULT, auto() -> RESULT>{"mapped_lookup"};
+        const auto integer_service = service[type<TS<i64>>];
+        const auto floating_service = service[type<TS<float>>];
+        const auto integer_source = node([](Out<TS<i64>>) {});
+        const auto floating_source = node([](Out<TS<float>>) {});
+        const auto integer_implementation =
+            graph("name"_n = "integer_lookup", [integer_source] { return integer_source(); });
+        const auto floating_implementation =
+            graph("name"_n = "floating_lookup", [floating_source] { return floating_source(); });
+
+        catalogue.register_impl(integer_service, integer_implementation);
+        catalogue.register_impl(floating_service, floating_implementation);
+
+        const auto context = WiringContext{wiring};
+        (void)integer_service();
+        (void)floating_service();
+    }
+
+    catalogue.build(wiring);
+    wiring.finalize();
+    CHECK_NOTHROW(CompiledGraph{wiring});
+}
+
+TEST_CASE("independent service declarations with the same name keep separate identities",
+          "[feature:service][feature:wiring][declaration:generic]") {
+    const auto registered = reference_service<RESULT, auto() -> RESULT>{"same_name"};
+    const auto requested = reference_service<RESULT, auto() -> RESULT>{"same_name"};
+    const auto source = node([](Out<TS<i64>>) {});
+    const auto implementation = graph("name"_n = "same_name_impl", [&] { return source(); });
+    auto catalogue = ServiceCatalogue{};
+    catalogue.register_impl(registered[type<TS<i64>>], implementation);
+
+    auto wiring = GraphWiring{};
+    {
+        const auto context = WiringContext{wiring};
+        (void)requested[type<TS<i64>>]();
+    }
+
+    CHECK_THROWS_WITH(catalogue.build(wiring), Catch::Matchers::ContainsSubstring("same_name"));
+}
+
 TEST_CASE("service building includes requirements introduced by implementation graphs",
           "[feature:service][feature:wiring]") {
     const auto outer = reference_service<auto()->TS<i64>>{"outer"};

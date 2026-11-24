@@ -390,40 +390,40 @@ Signature default_switch_signature(bool output) {
     return {util::symbol{"default_switch"}, std::move(parameters), result, std::move(resolvers)};
 }
 
-class DefaultValueSwitchTemplate final : public WiringTemplate {
+class DefaultValueSwitchDefinition final : public WiringDefinition {
   public:
-    DefaultValueSwitchTemplate() : signature_{default_switch_signature(true)} {}
+    DefaultValueSwitchDefinition() : signature_{default_switch_signature(true)} {}
+    const Signature &signature() const noexcept final { return signature_; }
 
-    const Signature &default_signature() const noexcept final { return signature_; }
-
-  private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         return DefaultSwitchWiring::from(arguments[1].graph()).wire();
     }
 
+  private:
     Signature signature_;
 };
 
-class DefaultSinkSwitchTemplate final : public WiringTemplate {
+class DefaultSinkSwitchDefinition final : public WiringDefinition {
   public:
-    DefaultSinkSwitchTemplate() : signature_{default_switch_signature(false)} {}
+    DefaultSinkSwitchDefinition() : signature_{default_switch_signature(false)} {}
+    const Signature &signature() const noexcept final { return signature_; }
 
-    const Signature &default_signature() const noexcept final { return signature_; }
-
-    RequirementResult requirement(const WiringArguments &arguments) const final {
+    RequirementResult check_requirements(const WiringArguments &arguments) const final {
         const auto *cases = arguments.graph(1);
         return cases != nullptr && DefaultSwitchWiring::from(*cases).outer_signature.output == nullptr
                    ? accept
                    : reject("the switch case graphs produce an output");
     }
 
-  private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         return DefaultSwitchWiring::from(arguments[1].graph()).wire();
     }
 
+  private:
     Signature signature_;
 };
 
@@ -445,8 +445,7 @@ const DefaultSwitchWiring &DefaultSwitchWiring::from(const GraphArgument &argume
 std::optional<WiringPoint> DefaultSwitchWiring::wire() const {
     auto node_template = make_switch_node(node, outer_signature);
     auto &outer = WiringContext::current().wiring();
-    const auto &owned = outer.own_node_template(std::move(node_template));
-    auto call = outer.invoke_node(owned, outer_arguments);
+    auto call = outer.invoke_node(node_template, outer_arguments);
     for (const auto &branch : node.cases) {
         outer.register_nested_service_consumers(*branch.branch.wiring, call.identity);
     }
@@ -464,8 +463,8 @@ operator_<auto(TS<SCALAR>, GRAPH_T, TSB<details::SWITCH_POSITIONAL>, TSB<details
 namespace {
 
 const auto register_default_switch_overloads = [] {
-    switch_.overload(details::DefaultValueSwitchTemplate{});
-    switch_.overload(details::DefaultSinkSwitchTemplate{});
+    switch_.overload(WiringTemplate{std::make_shared<details::DefaultValueSwitchDefinition>()});
+    switch_.overload(WiringTemplate{std::make_shared<details::DefaultSinkSwitchDefinition>()});
     return true;
 }();
 

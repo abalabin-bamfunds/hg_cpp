@@ -2,6 +2,7 @@
 
 #include <hg/graph/wired_input.hpp>
 #include <hg/graph/wired_scalar.hpp>
+#include <hg/node/node_template.hpp>
 #include <hg/type/signature.hpp>
 
 #include <cstddef>
@@ -11,7 +12,6 @@
 
 namespace hg {
 
-class NodeTemplate;
 struct WiringPath;
 
 class WiredNode {
@@ -19,7 +19,7 @@ class WiredNode {
     WiredNode(const NodeTemplate &node_template, ResolvedSignature signature, std::vector<WiredInput> inputs,
               std::vector<WiredScalar> scalar_values, std::vector<const ScalarType *> state_types,
               std::vector<const TimeSeriesType *> dynamic_input_types, const WiringPath &path)
-        : node_template_(&node_template), signature_(std::move(signature)), inputs_(std::move(inputs)),
+        : node_template_(node_template), signature_(std::move(signature)), inputs_(std::move(inputs)),
           scalar_values_(std::move(scalar_values)), state_types_(std::move(state_types)),
           dynamic_input_types_(std::move(dynamic_input_types)), path_(&path) {}
 
@@ -28,7 +28,7 @@ class WiredNode {
     WiredNode(WiredNode &&) noexcept = default;
     WiredNode &operator=(WiredNode &&) = delete;
 
-    const NodeTemplate &node_template() const noexcept { return *node_template_; }
+    const NodeTemplate &node_template() const noexcept { return node_template_; }
 
     const ResolvedSignature &signature() const noexcept { return signature_; }
 
@@ -45,7 +45,7 @@ class WiredNode {
     const WiringPath &path() const noexcept { return *path_; }
 
   private:
-    const NodeTemplate *node_template_;
+    NodeTemplate node_template_;
     ResolvedSignature signature_;
     std::vector<WiredInput> inputs_;
     std::vector<WiredScalar> scalar_values_;

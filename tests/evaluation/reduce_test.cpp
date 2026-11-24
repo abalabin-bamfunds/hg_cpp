@@ -186,7 +186,7 @@ TEST_CASE("compact reduce does not propagate a dirty path when a child reducer d
                     output.set(*left_value + *right_value);
                 }
             })(left, right);
-            return wp<TS<i64>>{*selected};
+            return selected;
         });
 
     const auto tested = [=](wp<TSD<i64, TS<i64>>> dictionary) {

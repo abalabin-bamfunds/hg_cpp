@@ -32,12 +32,12 @@
 namespace hg::details {
 namespace {
 
-class FreeFixedTimeSeriesListNodeTemplate final : public NodeTemplate {
+class FreeFixedTimeSeriesListNodeDefinition final : public NodeWiringDefinition {
   public:
-    explicit FreeFixedTimeSeriesListNodeTemplate(const TimeSeriesListType &type)
+    explicit FreeFixedTimeSeriesListNodeDefinition(const TimeSeriesListType &type)
         : signature_{make_signature(type)} {}
 
-    const Signature &default_signature() const override { return signature_; }
+    const Signature &signature() const override { return signature_; }
     EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept override {
         return &evaluate;
     }
@@ -106,16 +106,15 @@ class FreeFixedTimeSeriesListNodeTemplate final : public NodeTemplate {
 };
 
 const NodeTemplate &free_fixed_time_series_list_node_template(const TimeSeriesListType &type) {
-    static auto templates = std::vector<std::unique_ptr<FreeFixedTimeSeriesListNodeTemplate>>{};
+    static auto templates = std::vector<NodeTemplate>{};
 
     const auto existing = std::ranges::find_if(
-        templates, [&](const auto &node_template) { return node_template->signature().output() == &type; });
+        templates, [&](const auto &node_template) { return node_template.signature().output() == &type; });
     if (existing != templates.end()) {
-        return **existing;
+        return *existing;
     }
 
-    auto &result = *templates.emplace_back(std::make_unique<FreeFixedTimeSeriesListNodeTemplate>(type));
-    return result;
+    return templates.emplace_back(std::make_shared<FreeFixedTimeSeriesListNodeDefinition>(type));
 }
 
 WiringPoint materialize_fixed_time_series_list(std::span<const WiringPoint> items,
@@ -274,7 +273,7 @@ class TimeSeriesListVariadicWiringOperations final : public VariadicWiringOperat
         }
 
         try {
-            return {&time_series_list_type(*item, 0, parameter.guarantee().resolve(type_map)),
+            return {&time_series_list_type(*item, SizeParameter{0}, parameter.guarantee().resolve(type_map)),
                     std::move(captured)};
         } catch (const TypeResolutionError &) {
             throw WiringError{"an empty variadic TSL requires a concrete collection guarantee"};

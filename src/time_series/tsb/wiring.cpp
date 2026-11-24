@@ -30,25 +30,14 @@
 namespace hg::details {
 namespace {
 
-class FreeTimeSeriesBundleNodeTemplate final : public NodeTemplate {
+class FreeTimeSeriesBundleNodeDefinition final : public NodeWiringDefinition {
   public:
-    FreeTimeSeriesBundleNodeTemplate(const TimeSeriesBundleType &type, std::span<const WiringArgument> fields)
+    FreeTimeSeriesBundleNodeDefinition(const TimeSeriesBundleType &type, std::span<const WiringArgument> fields)
         : signature_{make_signature(type, fields)} {}
 
-    const Signature &default_signature() const override { return signature_; }
+    const Signature &signature() const override { return signature_; }
     EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept override { return &evaluate; }
     NodeFunction start_function(const ResolvedSignature &) const noexcept override { return &start; }
-    bool matches(const TimeSeriesBundleType &type, std::span<const WiringArgument> fields) const {
-        if (signature_.output() != &type || signature_.parameter_count() != fields.size()) {
-            return false;
-        }
-        for (auto index = std::size_t{}; index < fields.size(); ++index) {
-            if (signature_.parameter(index).valid_items != fields[index].annotations().valid_items) {
-                return false;
-            }
-        }
-        return true;
-    }
     const TimeSeriesRuntimeType *output_runtime_type(const WiringArguments &arguments) const override {
         return &free_time_series_bundle_runtime_type(
             static_cast<const TimeSeriesBundleType &>(*arguments.resolved_output_type()));
@@ -110,17 +99,25 @@ class FreeTimeSeriesBundleNodeTemplate final : public NodeTemplate {
 
 const NodeTemplate &free_time_series_bundle_node_template(const TimeSeriesBundleType &type,
                                                           std::span<const WiringArgument> fields) {
-    static auto templates = std::vector<std::unique_ptr<FreeTimeSeriesBundleNodeTemplate>>{};
+    static auto templates = std::vector<NodeTemplate>{};
 
     const auto existing = std::ranges::find_if(templates, [&](const auto &node_template) {
-        return node_template->matches(type, fields);
+        const auto &signature = node_template.signature();
+        if (signature.output() != &type || signature.parameter_count() != fields.size()) {
+            return false;
+        }
+        for (auto index = std::size_t{}; index < fields.size(); ++index) {
+            if (signature.parameter(index).valid_items != fields[index].annotations().valid_items) {
+                return false;
+            }
+        }
+        return true;
     });
     if (existing != templates.end()) {
-        return **existing;
+        return *existing;
     }
 
-    auto &result = *templates.emplace_back(std::make_unique<FreeTimeSeriesBundleNodeTemplate>(type, fields));
-    return result;
+    return templates.emplace_back(std::make_shared<FreeTimeSeriesBundleNodeDefinition>(type, fields));
 }
 
 const TimeSeriesType &time_series_bundle_field_type(const WiringArgument &argument) {

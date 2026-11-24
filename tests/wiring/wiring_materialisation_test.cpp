@@ -1414,19 +1414,19 @@ TEST_CASE("operator materialisation selects the cheapest concrete form and adapt
 
 TEST_CASE("operator cache hits rebind concrete demands to the current source",
           "[feature:wiring-materialisation][feature:operator][series:reference]") {
-    class PassFloat final : public hg::WiringTemplate {
+    class PassFloat final : public hg::WiringDefinition {
       public:
         explicit PassFloat(int &requirement_calls)
             : signature_{hg::util::symbol{"pass_float"},
                          {{hg::util::symbol{"value"}, &hg::TS<float>::type()}}, hg::TS<float>::type()},
               requirement_calls_{&requirement_calls} {}
 
-        const hg::Signature &default_signature() const final { return signature_; }
-        hg::RequirementResult requirement(const hg::WiringArguments &) const final {
+        const hg::Signature &signature() const final { return signature_; }
+        hg::RequirementResult check_requirements(const hg::WiringArguments &) const final {
             ++*requirement_calls_;
             return hg::accept;
         }
-        std::optional<hg::WiringPoint> wire(hg::GraphWiring &, hg::ResolvedSignature,
+        std::optional<hg::WiringPoint> wire(const hg::WiringTemplate &, hg::GraphWiring &, hg::ResolvedSignature,
                                             const hg::WiringArguments &,
                                             std::span<const hg::WiringArgument> arguments) const final {
             return arguments.front().time_series();
@@ -1439,7 +1439,7 @@ TEST_CASE("operator cache hits rebind concrete demands to the current source",
 
     auto requirement_calls = 0;
     auto operation = hg::operator_<auto(hg::TS_T)->hg::TS_T>{"cached_form", {"value"}};
-    operation.overload(PassFloat{requirement_calls});
+    operation.overload(hg::WiringTemplate{std::make_shared<PassFloat>(requirement_calls)});
 
     const auto integer_source = hg::node([](hg::Out<hg::TS<hg::i64>>) {});
 
@@ -1471,19 +1471,19 @@ TEST_CASE("operator cache hits rebind concrete demands to the current source",
 
 TEST_CASE("rejected overload diagnostics distinguish offered forms from the joint binding",
           "[feature:wiring-materialisation][feature:operator][feature:wiring]") {
-    class RejectFloat final : public hg::WiringTemplate {
+    class RejectFloat final : public hg::WiringDefinition {
       public:
         explicit RejectFloat(int &requirement_calls)
             : signature_{hg::util::symbol{"reject_float"},
                          {{hg::util::symbol{"value"}, &hg::TS<float>::type()}}, hg::TS<float>::type()},
               requirement_calls_{&requirement_calls} {}
 
-        const hg::Signature &default_signature() const final { return signature_; }
-        hg::RequirementResult requirement(const hg::WiringArguments &) const final {
+        const hg::Signature &signature() const final { return signature_; }
+        hg::RequirementResult check_requirements(const hg::WiringArguments &) const final {
             ++*requirement_calls_;
             return hg::reject("rejected after form matching");
         }
-        std::optional<hg::WiringPoint> wire(hg::GraphWiring &, hg::ResolvedSignature,
+        std::optional<hg::WiringPoint> wire(const hg::WiringTemplate &, hg::GraphWiring &, hg::ResolvedSignature,
                                             const hg::WiringArguments &,
                                             std::span<const hg::WiringArgument> arguments) const final {
             return arguments.front().time_series();
@@ -1497,7 +1497,7 @@ TEST_CASE("rejected overload diagnostics distinguish offered forms from the join
     using namespace hg::literals;
     auto requirement_calls = 0;
     auto operation = hg::operator_<auto(hg::TS_T)->hg::TS_T>{"form_diagnostic", {"value"}};
-    operation.overload(RejectFloat{requirement_calls});
+    operation.overload(hg::WiringTemplate{std::make_shared<RejectFloat>(requirement_calls)});
 
     const auto integer_source = hg::node([](hg::Out<hg::TS<hg::i64>>) {});
 

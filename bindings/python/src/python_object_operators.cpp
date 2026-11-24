@@ -378,9 +378,8 @@ WiringPoint wire_python_dataclass_constructor(GraphWiring &wiring, const TypeMap
             std::move(wiring_parameter_types),
             Signature{util::symbol{"dataclass_constructor"}, std::move(parameters), output_type}),
         true, true, std::move(evaluation), {}, {}, {}, nb::none(), true, false, QueueMode::standard};
-    auto node_template = std::make_unique<RuntimeSignatureNodeTemplate<PythonNodeDefinition>>(definition.retain_function());
-    const auto &retained = wiring.own_node_template(std::move(node_template));
-    const auto result = wiring.invoke(retained, arguments, &type_map);
+    const auto node_template = RuntimeSignatureNodeTemplate<PythonNodeDefinition>{definition.retain_function()};
+    const auto result = wiring.invoke(node_template, arguments, &type_map);
     if (!result) {
         throw WiringError{"dataclass constructor node has no time-series output"};
     }

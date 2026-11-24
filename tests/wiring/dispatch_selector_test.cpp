@@ -1,5 +1,6 @@
 #include <hg/dispatch/details/dispatch_selector.hpp>
 #include <hg/graph.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/node.hpp>
 #include <hg/scalar/bundle/value.hpp>
 

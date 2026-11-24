@@ -2386,14 +2386,14 @@ nanobind::object PythonScalarConversions::python_type_annotation(const Type &typ
 
     if (resolved_type.is_time_series()) {
         const auto *time_series = type_cast<TimeSeriesType>(&resolved_type);
-        const auto guarantee = time_series->guarantee().resolve(type_map);
-        if (guarantee == TimeSeriesGuarantee::ordinary) {
+        const auto guarantee = time_series->guarantee().resolve(type_map).value();
+        if (!guarantee || *guarantee == TimeSeriesGuarantee::ordinary) {
             return remember(nanobind::cast(TypeDescriptor{resolved_type}));
         }
 
         const auto &ordinary_type = time_series->with_guarantee(TimeSeriesGuarantee::ordinary);
         auto annotation = nanobind::module_::import_("hgraph").attr("_with_guarantee")(
-            nanobind::cast(TypeDescriptor{ordinary_type}), nanobind::cast(guarantee));
+            nanobind::cast(TypeDescriptor{ordinary_type}), nanobind::cast(*guarantee));
         return remember(std::move(annotation));
     }
     if (const auto *schema = dynamic_cast<const Schema *>(&resolved_type)) {

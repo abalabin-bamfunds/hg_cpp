@@ -131,7 +131,7 @@ class DispatchSelectorDefinition {
     Signature signature_;
 };
 
-std::unique_ptr<NodeTemplate> make_dispatch_selector(std::span<const WiringArgument> inputs,
-                                                      std::span<const DispatchSelectorCandidate> candidates);
+NodeTemplate make_dispatch_selector(std::span<const WiringArgument> inputs,
+                                    std::span<const DispatchSelectorCandidate> candidates);
 
 } // namespace hg::details

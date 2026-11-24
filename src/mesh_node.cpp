@@ -865,9 +865,9 @@ WiringPoint wire_mesh_dependency(const WiringArgument &key, std::size_t mesh_dep
     throw WiringError{"mesh()[key] requires a scalar or scalar-value time series key"};
 }
 
-std::unique_ptr<NodeTemplate> make_mesh_node(MapGraphWiring wiring, const ResolvedSignature &outer_signature) {
-    return std::make_unique<RuntimeSignatureNodeTemplate<MeshNodeDefinition>>(
-        MeshNodeDefinition{std::move(wiring), outer_signature});
+NodeTemplate make_mesh_node(MapGraphWiring wiring, const ResolvedSignature &outer_signature) {
+    return NodeTemplate{RuntimeSignatureNodeTemplate<MeshNodeDefinition>{
+        MeshNodeDefinition{std::move(wiring), outer_signature}}};
 }
 
 } // namespace hg::details

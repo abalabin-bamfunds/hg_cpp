@@ -18,29 +18,22 @@ using service_client_id_t = std::int64_t;
 
 namespace details {
 struct ServiceInstance;
+class RequestReplyServiceWiringDefinition;
 }
+
+class ServiceDefinition;
 
 struct ServiceImplementationRequestInput {
     std::optional<util::symbol> name;
     const TimeSeriesType *type;
 };
 
-class ServiceDefinition : public WiringTemplate {
+class ServiceWiringDefinition : public WiringDefinition {
   public:
-    explicit ServiceDefinition(Signature signature);
-    ~ServiceDefinition() override;
+    explicit ServiceWiringDefinition(Signature signature);
+    ~ServiceWiringDefinition() override;
 
-    const Signature &default_signature() const final { return signature_; }
-
-    WiringPoint implementation_requests(const TypeMap &type_map,
-                                        std::span<const WiringArgument> scalar_arguments) const;
-    WiringPoint implementation_requests_for_catch_all(const TypeMap &type_map, util::symbol lifted_scalar,
-                                                      std::span<const WiringArgument> scalar_arguments) const;
-    void implementation_replies(const TypeMap &type_map, WiringPoint replies,
-                                std::span<const WiringArgument> scalar_arguments) const;
-    void implementation_replies_for_catch_all(const TypeMap &type_map, WiringPoint replies,
-                                               util::symbol lifted_scalar,
-                                               std::span<const WiringArgument> scalar_arguments) const;
+    const Signature &signature() const final { return signature_; }
 
     virtual bool implementation_requests_required() const noexcept = 0;
     virtual std::vector<ServiceImplementationRequestInput>
@@ -53,20 +46,67 @@ class ServiceDefinition : public WiringTemplate {
     virtual void append_implementation_request_arguments(WiringPoint requests,
                                                          std::vector<WiringArgument> &arguments) const = 0;
 
-  private:
-    [[nodiscard]] std::optional<WiringPoint> wire(GraphWiring &wiring, ResolvedSignature signature,
-                                                  const WiringArguments &argument_view,
+    [[nodiscard]] std::optional<WiringPoint> wire(const WiringTemplate &caller, GraphWiring &wiring,
+                                                  ResolvedSignature signature, const WiringArguments &argument_view,
                                                   std::span<const WiringArgument> arguments) const final;
 
-  protected:
     void validate_resolved_signature(const ResolvedSignature &signature) const;
 
   private:
-    virtual std::optional<WiringPoint> wire_client(GraphWiring &wiring, ResolvedSignature signature,
+    virtual std::optional<WiringPoint> wire_client(const ServiceDefinition &caller, GraphWiring &wiring,
+                                                   ResolvedSignature signature,
                                                    const TypeMap &type_map,
                                                    std::span<const WiringArgument> arguments) const = 0;
 
     Signature signature_;
+};
+
+class ServiceDefinition : public WiringTemplate {
+  public:
+    explicit ServiceDefinition(std::shared_ptr<ServiceWiringDefinition> definition)
+        : WiringTemplate{std::move(definition)} {}
+    explicit ServiceDefinition(const WiringTemplate &wiring_template);
+
+    const ServiceWiringDefinition &service_definition() const noexcept {
+        return static_cast<const ServiceWiringDefinition &>(*definition());
+    }
+
+    WiringPoint implementation_requests(const TypeMap &type_map,
+                                        std::span<const WiringArgument> scalar_arguments) const;
+    WiringPoint implementation_requests_for_catch_all(const TypeMap &type_map, util::symbol lifted_scalar,
+                                                      std::span<const WiringArgument> scalar_arguments) const;
+    void implementation_replies(const TypeMap &type_map, WiringPoint replies,
+                                std::span<const WiringArgument> scalar_arguments) const;
+    void implementation_replies_for_catch_all(const TypeMap &type_map, WiringPoint replies,
+                                               util::symbol lifted_scalar,
+                                               std::span<const WiringArgument> scalar_arguments) const;
+
+    bool implementation_requests_required() const noexcept {
+        return service_definition().implementation_requests_required();
+    }
+    std::vector<ServiceImplementationRequestInput>
+    implementation_request_inputs(const ResolvedSignature &signature) const {
+        return service_definition().implementation_request_inputs(signature);
+    }
+    const TimeSeriesType *implementation_output_type(const ResolvedSignature &signature) const {
+        return service_definition().implementation_output_type(signature);
+    }
+    std::vector<std::size_t> lifted_scalar_parameters(const Signature &implementation) const {
+        return service_definition().lifted_scalar_parameters(implementation);
+    }
+    WiringPoint wire_implementation_requests(GraphWiring &wiring, const ResolvedSignature &signature,
+                                             details::NestedBindingIdentity identity,
+                                             bool bind_clients) const {
+        return service_definition().wire_implementation_requests(wiring, signature, identity, bind_clients);
+    }
+    void append_implementation_request_arguments(WiringPoint requests,
+                                                 std::vector<WiringArgument> &arguments) const {
+        service_definition().append_implementation_request_arguments(requests, arguments);
+    }
+    void validate_resolved_signature(const ResolvedSignature &signature) const {
+        service_definition().validate_resolved_signature(signature);
+    }
+
 };
 
 class Service : public ServiceDefinition {
@@ -74,17 +114,7 @@ class Service : public ServiceDefinition {
     static constexpr bool supports_implementation_requests = true;
 
     explicit Service(Signature signature);
-
-    bool implementation_requests_required() const noexcept final { return true; }
-    std::vector<ServiceImplementationRequestInput>
-    implementation_request_inputs(const ResolvedSignature &signature) const final;
-    const TimeSeriesType *implementation_output_type(const ResolvedSignature &signature) const final;
-    std::vector<std::size_t> lifted_scalar_parameters(const Signature &implementation) const final;
-    WiringPoint wire_implementation_requests(GraphWiring &wiring, const ResolvedSignature &signature,
-                                             details::NestedBindingIdentity identity,
-                                             bool bind_clients) const final;
-    void append_implementation_request_arguments(WiringPoint requests,
-                                                 std::vector<WiringArgument> &arguments) const final;
+    explicit Service(const ServiceDefinition &service);
     WiringPoint wire_catch_all_requests(GraphWiring &wiring, const ResolvedSignature &signature,
                                         details::NestedBindingIdentity identity,
                                         std::span<const std::size_t> lifted_parameters,
@@ -102,11 +132,7 @@ class Service : public ServiceDefinition {
                                                    WiringPoint client_id) const;
 
   private:
-    class ClientRequestsWiring;
-    class ClientRepliesWiring;
-    std::optional<WiringPoint> wire_client(GraphWiring &wiring, ResolvedSignature signature,
-                                           const TypeMap &type_map,
-                                           std::span<const WiringArgument> arguments) const final;
+    const details::RequestReplyServiceWiringDefinition &request_reply_definition() const;
 };
 
 class ReferenceService : public ServiceDefinition {
@@ -114,21 +140,6 @@ class ReferenceService : public ServiceDefinition {
     static constexpr bool supports_implementation_requests = false;
 
     explicit ReferenceService(Signature signature);
-
-    bool implementation_requests_required() const noexcept final { return false; }
-    std::vector<ServiceImplementationRequestInput>
-    implementation_request_inputs(const ResolvedSignature &signature) const final;
-    const TimeSeriesType *implementation_output_type(const ResolvedSignature &signature) const final;
-    WiringPoint wire_implementation_requests(GraphWiring &wiring, const ResolvedSignature &signature,
-                                             details::NestedBindingIdentity identity,
-                                             bool bind_clients) const final;
-    void append_implementation_request_arguments(WiringPoint requests,
-                                                 std::vector<WiringArgument> &arguments) const final;
-
-  private:
-    std::optional<WiringPoint> wire_client(GraphWiring &wiring, ResolvedSignature signature,
-                                           const TypeMap &type_map,
-                                           std::span<const WiringArgument> arguments) const final;
 };
 
 class SubscriptionService : public ServiceDefinition {
@@ -136,21 +147,6 @@ class SubscriptionService : public ServiceDefinition {
     static constexpr bool supports_implementation_requests = true;
 
     explicit SubscriptionService(Signature signature);
-
-    bool implementation_requests_required() const noexcept final { return true; }
-    std::vector<ServiceImplementationRequestInput>
-    implementation_request_inputs(const ResolvedSignature &signature) const final;
-    const TimeSeriesType *implementation_output_type(const ResolvedSignature &signature) const final;
-    WiringPoint wire_implementation_requests(GraphWiring &wiring, const ResolvedSignature &signature,
-                                             details::NestedBindingIdentity identity,
-                                             bool bind_clients) const final;
-    void append_implementation_request_arguments(WiringPoint requests,
-                                                 std::vector<WiringArgument> &arguments) const final;
-
-  private:
-    std::optional<WiringPoint> wire_client(GraphWiring &wiring, ResolvedSignature signature,
-                                           const TypeMap &type_map,
-                                           std::span<const WiringArgument> arguments) const final;
 };
 
 } // namespace hg

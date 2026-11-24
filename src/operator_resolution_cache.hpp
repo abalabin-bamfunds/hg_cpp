@@ -61,7 +61,7 @@ struct OperatorResolutionCache {
         std::vector<const TimeSeriesType *> argument_forms;
     };
 
-    std::shared_ptr<const void> operator_identity;
+    std::shared_ptr<const WiringDefinition> definition;
     std::size_t overload_count{};
     std::deque<Entry> entries;
 };

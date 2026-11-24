@@ -88,6 +88,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <typeinfo>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -146,6 +147,12 @@ nb::object python_type_map_value(const PythonWiringArgumentsView &view, const Ty
                 return nb::cast(mapped);
             } else if constexpr (std::same_as<T, Size>) {
                 return nb::int_{mapped.value};
+            } else if constexpr (std::same_as<T, VariableAlias>) {
+                const auto *type = dynamic_cast<const Type *>(mapped.variable);
+                if (type == nullptr) {
+                    throw nb::type_error("an identity mapping for a non-type variable cannot be read as a type");
+                }
+                return nb::cast(TypeDescriptor{*type});
             } else {
                 if (mapped.is_count()) {
                     return nb::int_{mapped.value};
@@ -308,31 +315,29 @@ resolve_python_schema_template(const Schema *scalar_template, const Schema &time
 
 class PythonServiceDefinition {
   public:
-    PythonServiceDefinition(std::unique_ptr<ServiceDefinition> service,
+    PythonServiceDefinition(ServiceDefinition service,
                             std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature)
-        : owned_service_{std::move(service)}, service_{owned_service_.get()}, signature_{std::move(signature)} {}
+        : service_{std::move(service)}, signature_{std::move(signature)} {}
 
-    const ServiceDefinition &service() const noexcept { return *service_; }
+    const ServiceDefinition &service() const noexcept { return service_; }
     const PythonNodeDefinition::SignatureDefinition &signature() const noexcept { return *signature_; }
 
     void bind_native_service(const ServiceDefinition &service) {
-        if (service_ == &service) return;
-        if (!owned_service_) {
+        if (service_.definition() == service.definition() &&
+            service_.effective_type_map().has_same_mappings(service.effective_type_map())) {
+            return;
+        }
+        if (!native_binding_available_) {
             throw std::invalid_argument{"a Python service declaration is already bound to a different native service"};
         }
 
-        const auto same_family =
-            (dynamic_cast<const ReferenceService *>(service_) != nullptr &&
-             dynamic_cast<const ReferenceService *>(&service) != nullptr) ||
-            (dynamic_cast<const Service *>(service_) != nullptr && dynamic_cast<const Service *>(&service) != nullptr) ||
-            (dynamic_cast<const SubscriptionService *>(service_) != nullptr &&
-             dynamic_cast<const SubscriptionService *>(&service) != nullptr);
+        const auto same_family = typeid(service_.service_definition()) == typeid(service.service_definition());
         if (!same_family) {
             throw std::invalid_argument{"a Python service declaration does not match the native service family"};
         }
 
         const auto &python_signature = signature_->signature;
-        const auto &native_signature = service.default_signature();
+        const auto &native_signature = service.signature();
         auto python_to_native = TypeMap{};
         auto native_to_python = TypeMap{};
         if (!python_signature.match(native_signature, python_to_native) ||
@@ -340,8 +345,8 @@ class PythonServiceDefinition {
             throw std::invalid_argument{"a Python service declaration does not match the native service signature"};
         }
 
-        owned_service_.reset();
-        service_ = &service;
+        service_ = service;
+        native_binding_available_ = false;
     }
 
     nb::object wire(nb::sequence arguments) const {
@@ -351,7 +356,7 @@ class PythonServiceDefinition {
         auto memory = allocator{temporary_memory};
         auto wiring_arguments = service_arguments(arguments, memory);
 
-        const auto result = service_->operator()(std::span<const WiringArgument>{wiring_arguments});
+        const auto result = service_(std::span<const WiringArgument>{wiring_arguments});
         if (!result) {
             return nb::none();
         }
@@ -360,32 +365,38 @@ class PythonServiceDefinition {
 
     void client_requests(nb::handle client_id, nb::sequence arguments) const {
         details::activate_contexts();
-        auto *service = dynamic_cast<const Service *>(service_);
-        if (service == nullptr) {
-            throw std::invalid_argument{"split client wiring requires a request/reply service"};
-        }
+        auto service = [&]() {
+            try {
+                return Service{service_};
+            } catch (const std::invalid_argument &) {
+                throw std::invalid_argument{"split client wiring requires a request/reply service"};
+            }
+        }();
 
         auto &wiring = WiringContext::current().wiring();
         const auto id = nb::cast<const PythonWiringPoint &>(client_id).get(wiring);
         auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
         auto memory = allocator{temporary_memory};
         auto wiring_arguments = service_arguments(arguments, memory);
-        service->client_requests(TypeMap{}, id, wiring_arguments);
+        service.client_requests(TypeMap{}, id, wiring_arguments);
     }
 
     nb::object client_replies(nb::handle client_id, nb::sequence arguments) const {
         details::activate_contexts();
-        auto *service = dynamic_cast<const Service *>(service_);
-        if (service == nullptr) {
-            throw std::invalid_argument{"split client wiring requires a request/reply service"};
-        }
+        auto service = [&]() {
+            try {
+                return Service{service_};
+            } catch (const std::invalid_argument &) {
+                throw std::invalid_argument{"split client wiring requires a request/reply service"};
+            }
+        }();
 
         auto &wiring = WiringContext::current().wiring();
         const auto id = nb::cast<const PythonWiringPoint &>(client_id).get(wiring);
         auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
         auto memory = allocator{temporary_memory};
         auto wiring_arguments = service_arguments(arguments, memory, true);
-        const auto result = service->client_replies(TypeMap{}, id, wiring_arguments);
+        const auto result = service.client_replies(TypeMap{}, id, wiring_arguments);
         if (!result) return nb::none();
         return nb::cast(PythonWiringPoint{*result, PythonWiringScope::current()});
     }
@@ -395,7 +406,7 @@ class PythonServiceDefinition {
         auto memory_resource = std::pmr::unsynchronized_pool_resource{};
         auto memory = allocator{memory_resource};
         auto arguments = implementation_arguments(positional, named, memory);
-        const auto requests = service_->implementation_requests(TypeMap{}, arguments);
+        const auto requests = service_.implementation_requests(TypeMap{}, arguments);
         return nb::cast(PythonWiringPoint{requests, PythonWiringScope::current()});
     }
 
@@ -409,7 +420,7 @@ class PythonServiceDefinition {
         auto memory = allocator{memory_resource};
         auto arguments = implementation_arguments(positional, named, memory);
         const auto output = nb::cast<const PythonWiringPoint &>(reply).get(WiringContext::current().wiring());
-        service_->implementation_replies(TypeMap{}, output, arguments);
+        service_.implementation_replies(TypeMap{}, output, arguments);
     }
 
   private:
@@ -467,28 +478,9 @@ class PythonServiceDefinition {
         return arguments;
     }
 
-    std::unique_ptr<ServiceDefinition> owned_service_;
-    const ServiceDefinition *service_;
+    ServiceDefinition service_;
     std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature_;
-};
-
-class PythonFeedbackGraphAdapter final : public WiringTemplate,
-                                         public hg::details::TypeParameterizedWiring<PythonFeedbackGraphAdapter> {
-  public:
-    using result_type = wp<hg::details::SERVICE_FEEDBACK_OUTPUT>;
-
-    explicit PythonFeedbackGraphAdapter(std::shared_ptr<const PythonGraphDefinition> implementation)
-        : implementation_{std::move(implementation)} {}
-
-    const Signature &default_signature() const override { return implementation_->signature(); }
-
-  private:
-    std::optional<WiringPoint> wire(GraphWiring &wiring, ResolvedSignature, const WiringArguments &arguments,
-                                    std::span<const WiringArgument> supplied) const override {
-        return wiring.invoke(*implementation_, supplied, &arguments.type_map());
-    }
-
-    std::shared_ptr<const PythonGraphDefinition> implementation_;
+    bool native_binding_available_{true};
 };
 
 class PythonFeedbackServiceImplementation {
@@ -499,8 +491,7 @@ class PythonFeedbackServiceImplementation {
             throw std::invalid_argument{"a feedback service implementation must have an output"};
         }
 
-        auto adapter = PythonFeedbackGraphAdapter{std::move(implementation)};
-        auto definition = hg::feedback_service_implementation(service, adapter);
+        auto definition = hg::feedback_service_implementation(service, *implementation);
         graph_ = std::make_shared<const decltype(definition)>(std::move(definition));
     }
 
@@ -814,19 +805,16 @@ PythonServiceDefinition make_service(std::string name, std::string kind,
                                      const std::vector<PythonParameter> &parameters,
                                      const std::optional<TypeDescriptor> &output) {
     auto signature = make_signature(name, parameters, output, std::nullopt, std::nullopt, {}, false);
-    auto service = [&]() -> std::unique_ptr<ServiceDefinition> {
-        if (kind == "reference") {
-            return std::make_unique<ReferenceService>(signature->signature);
-        }
-        if (kind == "request_reply") {
-            return std::make_unique<Service>(signature->signature);
-        }
-        if (kind == "subscription") {
-            return std::make_unique<SubscriptionService>(signature->signature);
-        }
-        throw std::invalid_argument{"unknown Python service kind"};
-    }();
-    return {std::move(service), std::move(signature)};
+    if (kind == "reference") {
+        return {ServiceDefinition{ReferenceService{signature->signature}}, std::move(signature)};
+    }
+    if (kind == "request_reply") {
+        return {ServiceDefinition{Service{signature->signature}}, std::move(signature)};
+    }
+    if (kind == "subscription") {
+        return {ServiceDefinition{SubscriptionService{signature->signature}}, std::move(signature)};
+    }
+    throw std::invalid_argument{"unknown Python service kind"};
 }
 
 nb::object wire_graph(const PythonGraphDefinition &definition, nb::sequence fixed_values,
@@ -846,7 +834,7 @@ nb::object run_graph(const PythonGraphDefinition &definition, nb::sequence fixed
     }};
 
     auto inputs = details::GraphRunInputs{definition.signature(), definition.wiring_parameter_types(), fixed_values,
-                                          positional_values, named_values, definition.seed_type_map()};
+                                          positional_values, named_values, definition.configured_type_map()};
     const auto &signature = definition.signature();
     auto run = [&]() -> std::optional<WiringPoint> {
         auto acquire_gil = nb::gil_scoped_acquire{};
@@ -958,10 +946,9 @@ nb::object wire_node(const PythonNodeDefinition &definition, nb::sequence fixed_
     const auto scope = PythonWiringScope::current();
     auto *node_template = scope->node_template(definition.identity());
     if (node_template == nullptr) {
-        auto retained =
-            std::make_unique<RuntimeSignatureNodeTemplate<PythonNodeDefinition>>(definition.retain_function());
-        node_template = &wiring.own_node_template(std::move(retained));
-        scope->add_node_template(definition.identity(), *node_template);
+        const auto retained = RuntimeSignatureNodeTemplate<PythonNodeDefinition>{definition.retain_function()};
+        scope->add_node_template(definition.identity(), retained);
+        node_template = scope->node_template(definition.identity());
     }
 
     try {
@@ -993,7 +980,7 @@ nb::object wire_graph(const PythonGraphDefinition &definition, nb::sequence fixe
     auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
     auto memory = allocator{temporary_memory};
     const auto parameter_types = resolved_parameter_types(definition.wiring_parameter_types(),
-                                                          definition.seed_type_map());
+                                                          definition.configured_type_map());
     auto arguments = details::wiring_arguments(definition.signature(), fixed_values, positional_values, named_values,
                                                memory, wiring, parameter_types);
 
@@ -1661,7 +1648,7 @@ void bind_core(nb::module_ &module) {
                                  bool lift_scalar_output, const nb::dict &defaults, nb::handle requirement,
                                  bool allows_output_inference) {
         auto signature = make_signature(name, parameters, output, std::nullopt, std::nullopt, {}, true, defaults);
-        return PythonGraphDefinition{std::move(signature), function, lift_scalar_output, {}, requirement,
+        return PythonGraphDefinition{std::move(signature), function, lift_scalar_output, requirement,
                                      allows_output_inference};
     }, "name"_a, "parameters"_a, "output"_a, "function"_a, "lift_scalar_output"_a,
        "defaults"_a, "requirement"_a = nb::none(), "allows_output_inference"_a = false);
@@ -1679,7 +1666,7 @@ void bind_core(nb::module_ &module) {
             variables.push_back(variable);
             types.push_back(&parameter.type());
         }
-        auto operation = std::make_shared<Operator>(prototype.default_signature(), variables);
+        auto operation = std::make_shared<Operator>(prototype.signature(), variables);
         return details::PythonOperator{std::move(operation), types};
     });
     module.def("_make_service", &make_service, "name"_a, "kind"_a, "parameters"_a, "output"_a);
@@ -1782,9 +1769,9 @@ void bind_core(nb::module_ &module) {
         auto type_map = std::shared_ptr<const TypeMap>{};
         if (nb::isinstance<PythonGraphDefinition>(definition)) {
             const auto &graph = nb::cast<const PythonGraphDefinition &>(definition);
-            signature = &graph.default_signature();
-            if (graph.seed_type_map() != nullptr) {
-                type_map = std::make_shared<TypeMap>(graph.seed_type_map()->copy());
+            signature = &graph.signature();
+            if (graph.configured_type_map() != nullptr) {
+                type_map = std::make_shared<TypeMap>(graph.configured_type_map()->copy());
             }
         } else if (nb::isinstance<PythonNodeDefinition>(definition)) {
             const auto &node = nb::cast<const PythonNodeDefinition &>(definition);
@@ -2035,7 +2022,10 @@ void bind_core(nb::module_ &module) {
             }
             if (value.type_map() != nullptr) {
                 try {
-                    return list->size().resolve(*value.type_map());
+                    const auto resolved_size = list->size().resolve(*value.type_map()).value();
+                    if (resolved_size) {
+                        return *resolved_size;
+                    }
                 } catch (const TypeResolutionError &) {
                 }
             }

@@ -42,9 +42,9 @@ struct integer_source_definition {
     void evaluate() const {}
 };
 
-class scale_template final : public NodeTemplate {
+class ScaleNodeDefinition final : public NodeWiringDefinition {
   public:
-    [[nodiscard]] const Signature &default_signature() const override {
+    [[nodiscard]] const Signature &signature() const override {
         static const auto input_type = util::static_storage<GenericTimeSeriesValueType>{
             float_type(), TimeSeriesGuarantee::ordinary};
         [[maybe_unused]] static const auto &input_type_registration = TypeRegistry::register_static(input_type.get());
@@ -68,7 +68,7 @@ class scale_template final : public NodeTemplate {
 
 TEST_CASE("compiled nodes keep hot data in node-local sections", "[compiled_graph][feature:graph-compilation]") {
     const auto source = node<source_definition>();
-    const auto scale = scale_template{};
+    const auto scale = NodeTemplate{std::make_shared<ScaleNodeDefinition>()};
     GraphWiring wiring;
 
     {
@@ -631,7 +631,7 @@ TEST_CASE("compiled reference notifications identify each receiving input slot",
 
 TEST_CASE("graph wiring can compile more than once", "[compiled_graph][feature:graph-compilation]") {
     const auto source = node<source_definition>();
-    const auto scale = scale_template{};
+    const auto scale = NodeTemplate{std::make_shared<ScaleNodeDefinition>()};
     GraphWiring wiring;
 
     {
@@ -683,7 +683,7 @@ TEST_CASE("compiled parameters retain validity without a passive subscription",
 
 TEST_CASE("a compiled graph owns its scalar copies", "[compiled_graph][feature:graph-compilation]") {
     const auto source = node<source_definition>();
-    const auto scale = scale_template{};
+    const auto scale = NodeTemplate{std::make_shared<ScaleNodeDefinition>()};
     std::unique_ptr<CompiledGraph> graph;
 
     {
@@ -726,7 +726,7 @@ class counting_memory_resource final : public std::pmr::memory_resource {
 
 TEST_CASE("compiled fixed storage uses one allocation", "[compiled_graph][feature:graph-compilation][storage:fixed]") {
     const auto source = node<source_definition>();
-    const auto scale = scale_template{};
+    const auto scale = NodeTemplate{std::make_shared<ScaleNodeDefinition>()};
     GraphWiring wiring;
 
     {

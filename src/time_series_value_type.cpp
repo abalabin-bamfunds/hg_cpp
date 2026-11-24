@@ -106,7 +106,7 @@ const TimeSeriesValueType &time_series_value_type(const ScalarType &value_type, 
     return generic_time_series_value_type(value_type, guarantee);
 }
 
-const TimeSeriesType &TimeSeriesValueType::with_guarantee(TimeSeriesGuarantee guarantee) const {
+const TimeSeriesType &TimeSeriesValueType::with_guarantee(GuaranteeParameter guarantee) const {
     return time_series_value_type(value_type(), guarantee);
 }
 
@@ -135,16 +135,6 @@ const Type &GenericTimeSeriesValueType::resolve(const TypeMap &type_map) const {
     }
 
     const auto resolved_guarantee = guarantee().resolve(type_map);
-    if (!scalar_type->is_resolved()) {
-        if (resolved_guarantee == TimeSeriesGuarantee::deduplicated && !scalar_type->supports_equality()) {
-            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TS"},
-                                      "a deduplicated time series requires a scalar type that supports equality",
-                                      nullptr, scalar_type};
-        }
-
-        return generic_time_series_value_type(*scalar_type, resolved_guarantee);
-    }
-
     return time_series_value_type(*scalar_type, resolved_guarantee);
 }
 

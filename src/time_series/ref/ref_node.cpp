@@ -20,15 +20,13 @@
 namespace hg::details {
 namespace {
 
-class ReferenceNodeTemplate final : public NodeTemplate {
+class ReferenceNodeDefinition final : public NodeWiringDefinition {
   public:
-    ReferenceNodeTemplate(const TimeSeriesType &input_type, const TimeSeriesReferenceType &type)
+    ReferenceNodeDefinition(const TimeSeriesType &input_type, const TimeSeriesReferenceType &type)
         : signature_{util::symbol{"reference"}, {{util::symbol{"target"}, &input_type, passive, optional}}, type},
           uses_cycle_callbacks_{input_type.reference_changes_require_cycle_cleanup()} {}
 
-    const Signature &default_signature() const override { return signature_; }
-
-    EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept override { return nullptr; }
+    const Signature &signature() const override { return signature_; }
 
     NodeFunction start_function(const ResolvedSignature &) const noexcept override { return &start; }
 
@@ -110,11 +108,11 @@ class InheritedReferenceForwarder {
 
 } // namespace
 
-const NodeTemplate &reference_node_template(const TimeSeriesType &argument, const TimeSeriesReferenceType &type) {
+NodeTemplate reference_node_template(const TimeSeriesType &argument, const TimeSeriesReferenceType &type) {
     struct Entry {
         const TimeSeriesType *argument;
         const TimeSeriesReferenceType *type;
-        std::unique_ptr<ReferenceNodeTemplate> node_template;
+        std::shared_ptr<ReferenceNodeDefinition> definition;
     };
 
     static auto templates = std::vector<Entry>{};
@@ -122,11 +120,11 @@ const NodeTemplate &reference_node_template(const TimeSeriesType &argument, cons
     const auto existing = std::ranges::find_if(
         templates, [&](const auto &entry) { return entry.argument == &argument && entry.type == &type; });
     if (existing != templates.end()) {
-        return *existing->node_template;
+        return NodeTemplate{existing->definition};
     }
 
-    auto &entry = templates.emplace_back(&argument, &type, std::make_unique<ReferenceNodeTemplate>(argument, type));
-    return *entry.node_template;
+    auto &entry = templates.emplace_back(&argument, &type, std::make_shared<ReferenceNodeDefinition>(argument, type));
+    return NodeTemplate{entry.definition};
 }
 
 WiringPoint materialize_reference(WiringPoint argument, const TimeSeriesType &requested_type) {
@@ -203,10 +201,9 @@ WiringPoint materialize_late_inherited_reference(WiringPoint argument, const Tim
 
 WiringPoint forward_inherited_reference(WiringPoint source, const TimeSeriesReferenceType &type) {
     auto &wiring = source.record()->wiring();
-    auto node_template = std::make_unique<RuntimeSignatureNodeTemplate<InheritedReferenceForwarder>>(
-        InheritedReferenceForwarder{type});
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    const auto result = owned(source);
+    const auto node_template = RuntimeSignatureNodeTemplate<InheritedReferenceForwarder>{
+        InheritedReferenceForwarder{type}};
+    const auto result = node_template(source);
     if (!result) {
         throw WiringError{"an inherited reference forwarder produced no output"};
     }

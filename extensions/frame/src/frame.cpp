@@ -733,7 +733,7 @@ const TimeSeriesType &FrameSeriesType::item_type(std::size_t index) const {
     return *item_types_.at(index);
 }
 
-const TimeSeriesType &FrameSeriesType::with_guarantee(TimeSeriesGuarantee guarantee) const {
+const TimeSeriesType &FrameSeriesType::with_guarantee(GuaranteeParameter guarantee) const {
     return frame_series_type(*schema_, guarantee);
 }
 

@@ -309,6 +309,27 @@ ResolvedSignature Signature::resolve(std::span<const Type *const> arguments) con
     return std::move(resolve_with_type_map(arguments).signature);
 }
 
+Signature Signature::resolve(const TypeMap &type_map) const {
+    auto mappings = type_map.copy();
+    mappings.missing_mapping_handler(nullptr, [](void *, TypeMap &map, const Variable &variable) {
+        variable.map_to_self(map);
+        return map.find(variable);
+    });
+
+    auto result = *this;
+    for (auto &parameter : result.parameters_) {
+        parameter.type = &parameter.type->resolve(mappings);
+    }
+    if (result.output_ != nullptr) {
+        result.output_ = type_cast<TimeSeriesType>(&result.output_->resolve(mappings));
+        if (result.output_ == nullptr) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name_,
+                                      "signature output did not resolve to a time series type"};
+        }
+    }
+    return result;
+}
+
 bool Signature::match(const Signature &supplied, TypeMap &type_map) const {
     if (parameters_.size() != supplied.parameters_.size() || (output_ == nullptr) != (supplied.output_ == nullptr)) {
         return false;

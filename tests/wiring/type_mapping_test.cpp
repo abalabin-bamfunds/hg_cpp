@@ -17,6 +17,9 @@
 
 #include <array>
 #include <functional>
+#include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -28,6 +31,7 @@ using namespace hg::literals;
 using RESULT = TimeSeriesVariable<"RESULT">;
 using KEY = ScalarVariable<"KEY", Hashable>;
 using VALUE = ScalarVariable<"VALUE">;
+using CANDIDATE_CONFIGURATION = TimeSeriesVariable<"CANDIDATE_CONFIGURATION">;
 inline constexpr auto MAPPED_GUARANTEE = guarantee_variable<"MAPPED_GUARANTEE">;
 inline constexpr auto MINIMUM_GUARANTEE = guarantee_variable<"MINIMUM_GUARANTEE", TimeSeriesGuarantee::deduplicated>;
 
@@ -112,6 +116,28 @@ struct cached_generic_sink_definition {
     }
 
     void evaluate() const {}
+};
+
+class ConfiguredCandidateDefinition final : public WiringDefinition {
+  public:
+    inline static bool resolved_configuration{};
+
+    ConfiguredCandidateDefinition()
+        : signature_{util::symbol{"configured_candidate"}, {{util::symbol{"value"}, &TS<i64>::type()}},
+                     TS<i64>::type()} {}
+
+    const Signature &signature() const final { return signature_; }
+    void resolve_additional_types(const TypeMap &type_map) const final {
+        resolved_configuration =
+            type_map.find(details::TimeSeriesVariableInstance<CANDIDATE_CONFIGURATION>::get()) != nullptr;
+    }
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &, std::span<const WiringArgument> arguments) const final {
+        return arguments.front().time_series();
+    }
+
+  private:
+    Signature signature_;
 };
 
 struct type_argument_node_definition {
@@ -578,7 +604,6 @@ TEST_CASE("type argument sources reject unresolved and incompatible declarations
     CHECK_THROWS_AS(WiringArgument{TypeOf<SCALAR>{}}, TypeResolutionError);
     CHECK_THROWS_AS(WiringArgument{TypeOf<i64>{cpp_scalar_type<float>()}}, TypeResolutionError);
 }
-
 TEST_CASE("scalar wiring arguments preserve declared types and actual runtime types",
           "[feature:wiring][scalar:hierarchical][binding:covariant]") {
     auto memory = allocator{};
@@ -928,10 +953,62 @@ TEST_CASE("operator resolution caches explicit type mappings",
     CHECK(cached_generic_sink_definition::requirement_calls == 1);
 }
 
-TEST_CASE("a mapped wiring proxy can be reused",
+TEST_CASE("operator overloads resolve configured types outside their signatures",
+          "[feature:wiring][feature:type-system][feature:operator][declaration:generic]") {
+    ConfiguredCandidateDefinition::resolved_configuration = false;
+    auto implementation = WiringTemplate{std::make_shared<ConfiguredCandidateDefinition>()};
+    implementation.configure_type_map(details::make_type_map<CANDIDATE_CONFIGURATION>(
+        type<CANDIDATE_CONFIGURATION> = type<TS<i64>>));
+
+    auto operation = operator_<auto(TS<i64>) -> TS<i64>>{"configured_candidate", {"value"}};
+    operation.overload(implementation);
+
+    const auto source = node([](Out<TS<i64>>) {});
+    testing::test_wiring([&] {
+        const auto output = operation(source());
+        CHECK(&output.type() == &TS<i64>::type());
+    });
+
+    CHECK(ConfiguredCandidateDefinition::resolved_configuration);
+}
+
+TEST_CASE("configured operator handles share overload registrations and cached selections",
+          "[feature:wiring][feature:type-system][feature:operator][declaration:generic][cache]") {
+    auto selected = std::string{};
+    auto operation = operator_<TS_T, auto(TS_T) -> TS_T>{"configured_identity", {"value"}};
+    auto configured = operation[type<TS<i64>>];
+    const auto source = node([](Out<TS<i64>>) {});
+
+    operation.overload(graph("name"_n = "generic_identity", [&](wp<TS<SCALAR>> value) {
+                                 selected = "generic";
+                                 return value;
+                             }));
+
+    auto wiring = GraphWiring{};
+    const auto context = WiringContext{wiring};
+    (void)configured(source());
+    CHECK(selected == "generic");
+
+    configured.overload(graph("name"_n = "integer_identity", [&](wp<TS<i64>> value) {
+                                selected = "integer";
+                                return value;
+                            }));
+
+    selected.clear();
+    (void)operation(source());
+    CHECK(selected == "integer");
+
+    selected.clear();
+    (void)configured(source());
+    CHECK(selected == "integer");
+}
+
+TEST_CASE("a configured wiring template can be reused",
           "[feature:wiring][feature:type-system][definition:function][declaration:generic]"
           "[shape:multiple]") {
     const auto source = node<RESULT>([](Out<RESULT>) {});
+    static_assert(std::same_as<std::remove_cvref_t<decltype(source[type<TS<i64>>])>,
+                               std::remove_cvref_t<decltype(source)>>);
     const auto integer_source = source[type<TS<i64>>];
     auto wiring = GraphWiring{};
     const auto context = WiringContext{wiring};
@@ -948,8 +1025,7 @@ TEST_CASE("a mapped temporary callable node transfers ownership to graph wiring"
     testing::test_wiring([] {
         const auto output =
             node<RESULT>([](Out<RESULT>) {})[type<TS<i64>>][type<RESULT> = type<TS<i64>>]();
-        REQUIRE(output);
-        CHECK(&output->type() == &TS<i64>::type());
+        CHECK(&output.type() == &TS<i64>::type());
     });
 }
 
@@ -957,10 +1033,26 @@ TEST_CASE("a mapped temporary callable graph is valid for its wiring call",
           "[feature:wiring][feature:type-system][definition:function][declaration:generic][lifetime]") {
     testing::test_wiring([] {
         const auto output = graph<RESULT>("name"_n = "temporary", []() -> wp<RESULT> {
-                                return wp<RESULT>{*node([](Out<TS<i64>>) {})()};
+                                return wp<RESULT>{node([](Out<TS<i64>>) {})()};
                             })[type<TS<i64>>]();
         CHECK(&output.type() == &TS<i64>::type());
     });
+}
+
+TEST_CASE("a configured graph retains its move-only callback after the original handle is destroyed",
+          "[feature:wiring][feature:type-system][definition:function][declaration:generic][lifetime]") {
+    const auto configured = [] {
+        const auto add = node([](i64 value, i64 amount) { return value + amount; });
+        auto original = graph<RESULT>(
+            "name"_n = "move_only_configured_graph",
+            [add, amount = std::make_unique<i64>(5)](wp<TS<i64>> value) -> wp<RESULT> {
+                return wp<RESULT>{add(value, *amount)};
+            });
+        return original[type<TS<i64>>];
+    }();
+
+    const auto tested = [&](wp<TS<i64>> value) { return configured(value); };
+    CHECK(hg::run_graph(tested, {1, 2, 3}).equals<i64>({6, 7, 8}));
 }
 
 TEST_CASE("an incompatible explicit type argument is rejected",

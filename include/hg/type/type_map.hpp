@@ -14,7 +14,13 @@
 
 namespace hg {
 
-using TypeMapValue = std::variant<const Type *, TimeSeriesGuarantee, Size, WindowPeriod>;
+struct VariableAlias {
+    const Variable *variable;
+
+    bool operator==(const VariableAlias &) const noexcept = default;
+};
+
+using TypeMapValue = std::variant<const Type *, TimeSeriesGuarantee, Size, WindowPeriod, VariableAlias>;
 
 template <typename Category> class TypeVariableType;
 
@@ -46,6 +52,19 @@ class TypeMap {
         for (auto &[variable, value] : overlay.values_) {
             set(*variable, std::move(value));
         }
+    }
+
+    [[nodiscard]] bool apply_compatible(TypeMap &&overlay) {
+        const auto compatible = std::ranges::all_of(overlay.values_, [&](const auto &entry) {
+            const auto *current = find(*entry.first);
+            return current == nullptr || *current == entry.second;
+        });
+        if (!compatible) {
+            return false;
+        }
+
+        apply(std::move(overlay));
+        return true;
     }
 
     bool has_same_mappings(const TypeMap &other) const {
@@ -103,19 +122,6 @@ class TypeMap {
         return missing_mapping_ == nullptr
                    ? nullptr
                    : missing_mapping_(missing_mapping_context_, lookup_map, variable);
-    }
-
-    [[nodiscard]] bool apply_compatible(TypeMap &&overlay) {
-        const auto compatible = std::ranges::all_of(overlay.values_, [&](const auto &entry) {
-            const auto *current = find(*entry.first);
-            return current == nullptr || *current == entry.second;
-        });
-        if (!compatible) {
-            return false;
-        }
-
-        apply(std::move(overlay));
-        return true;
     }
 
     void missing_mapping_handler(void *context, MissingMappingFunction function) noexcept {

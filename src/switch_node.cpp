@@ -451,9 +451,9 @@ class SwitchNodeDefinition {
 
 } // namespace
 
-std::unique_ptr<NodeTemplate> make_switch_node(SwitchNodeWiring wiring, const ResolvedSignature &outer_signature) {
-    return std::make_unique<RuntimeSignatureNodeTemplate<SwitchNodeDefinition>>(
-        SwitchNodeDefinition{std::move(wiring), outer_signature});
+NodeTemplate make_switch_node(SwitchNodeWiring wiring, const ResolvedSignature &outer_signature) {
+    return NodeTemplate{RuntimeSignatureNodeTemplate<SwitchNodeDefinition>{
+        SwitchNodeDefinition{std::move(wiring), outer_signature}}};
 }
 
 } // namespace hg::details

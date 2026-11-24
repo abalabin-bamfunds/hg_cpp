@@ -16,6 +16,10 @@ namespace hg {
 template <typename Declaration> struct type_token;
 
 namespace details {
+template <typename Target, typename... Parameters> class TypeParameterizedWiring;
+}
+
+namespace details {
 
 template <typename Parameter, typename Value> struct type_mapping {};
 template <typename Parameter> struct runtime_type_mapping {
@@ -135,13 +139,6 @@ TypeMap make_type_map(Mappings... mappings) {
     return result;
 }
 
-template <typename... Parameters, typename... Mappings>
-TypeMap extend_type_map(const TypeMap &base, Mappings... mappings) {
-    auto result = base.copy();
-    add_type_mappings<std::tuple<Parameters...>, 0>(result, mappings...);
-    return result;
-}
-
 } // namespace details
 
 template <typename Declaration> struct type_token {
@@ -160,127 +157,30 @@ template <typename Declaration> inline constexpr auto type = type_token<Declarat
 
 namespace details {
 
-template <typename Target, typename... Parameters> class MappedWiring {
-  public:
-    MappedWiring(const Target &target, TypeMap type_map) : target_{&target}, type_map_{std::move(type_map)} {}
-
-    template <typename... Arguments> decltype(auto) operator()(Arguments &&...arguments) const {
-        return (*target_)(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-    decltype(auto) client_requests(Arguments &&...arguments) const
-        requires requires(const Target &target) {
-            target.client_requests(std::declval<const TypeMap &>(), std::declval<Arguments>()...);
-        }
-    {
-        return target_->client_requests(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-    decltype(auto) client_replies(Arguments &&...arguments) const
-        requires requires(const Target &target) {
-            target.client_replies(std::declval<const TypeMap &>(), std::declval<Arguments>()...);
-        }
-    {
-        return target_->client_replies(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Mappings> auto operator[](Mappings... mappings) const & {
-        return MappedWiring{*target_, extend_type_map<Parameters...>(type_map_, mappings...)};
-    }
-
-    template <typename... Arguments>
-    decltype(auto) implementation_requests(Arguments &&...arguments) const
-        requires requires(const Target &target) {
-            target.implementation_requests(std::declval<const TypeMap &>(),
-                                          std::declval<Arguments>()...);
-        }
-    {
-        return target_->implementation_requests(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-    decltype(auto) implementation_requests_for_catch_all(Arguments &&...arguments) const
-        requires requires(const Target &target) {
-            target.implementation_requests_for_catch_all(std::declval<const TypeMap &>(),
-                                                         std::declval<Arguments>()...);
-        }
-    {
-        return target_->implementation_requests_for_catch_all(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-    decltype(auto) implementation_replies(Arguments &&...arguments) const
-        requires requires(const Target &target) {
-            target.implementation_replies(std::declval<const TypeMap &>(),
-                                         std::declval<Arguments>()...);
-        }
-    {
-        return target_->implementation_replies(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-    decltype(auto) implementation_replies_for_catch_all(Arguments &&...arguments) const
-        requires requires(const Target &target) {
-            target.implementation_replies_for_catch_all(std::declval<const TypeMap &>(),
-                                                        std::declval<Arguments>()...);
-        }
-    {
-        return target_->implementation_replies_for_catch_all(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Mappings> auto operator[](Mappings...) const && = delete;
-
-    const Target &target() const noexcept { return *target_; }
-    const TypeMap &type_map() const noexcept { return type_map_; }
-
-  private:
-    const Target *target_;
-    TypeMap type_map_;
-};
-
-template <typename Target, typename... Parameters> class OwningMappedWiring {
-  public:
-    OwningMappedWiring(Target target, TypeMap type_map)
-        : target_{std::move(target)}, type_map_{std::move(type_map)} {}
-
-    template <typename... Arguments> decltype(auto) operator()(Arguments &&...arguments) & = delete;
-
-    template <typename... Arguments> decltype(auto) operator()(Arguments &&...arguments) && {
-        return std::move(target_)(type_map_, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Mappings> auto operator[](Mappings...) const & = delete;
-
-    template <typename... Mappings> auto operator[](Mappings... mappings) && {
-        return OwningMappedWiring<Target, Parameters...>{
-            std::move(target_), extend_type_map<Parameters...>(type_map_, mappings...)};
-    }
-
-  private:
-    Target target_;
-    TypeMap type_map_;
-};
-
 template <typename Target, typename... Parameters> class TypeParameterizedWiring {
   public:
     auto operator[](const TypeMap &type_map) const & {
-        return MappedWiring<Target, Parameters...>{static_cast<const Target &>(*this), type_map.copy()};
+        auto configured = static_cast<const Target &>(*this);
+        configured.configure_type_map(type_map.copy());
+        return configured;
     }
 
     auto operator[](const TypeMap &type_map) && {
-        return OwningMappedWiring<Target, Parameters...>{static_cast<Target &&>(*this), type_map.copy()};
+        auto configured = static_cast<Target &&>(*this);
+        configured.configure_type_map(type_map.copy());
+        return configured;
     }
 
     template <typename... Mappings> auto operator[](Mappings... mappings) const & {
-        return MappedWiring<Target, Parameters...>{
-            static_cast<const Target &>(*this), make_type_map<Parameters...>(mappings...)};
+        auto configured = static_cast<const Target &>(*this);
+        configured.configure_type_map(make_type_map<Parameters...>(mappings...));
+        return configured;
     }
 
     template <typename... Mappings> auto operator[](Mappings... mappings) && {
-        return OwningMappedWiring<Target, Parameters...>{
-            static_cast<Target &&>(*this), make_type_map<Parameters...>(mappings...)};
+        auto configured = static_cast<Target &&>(*this);
+        configured.configure_type_map(make_type_map<Parameters...>(mappings...));
+        return configured;
     }
 };
 

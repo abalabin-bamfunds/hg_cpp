@@ -339,6 +339,9 @@ graph compilation or evaluation.
 - type variables, constraints, repeated variables, and lower bounds
 - type-map overlays and functional variable resolution
 - signature matching, resolution, and parameter category inference
+- partial signature resolution through identity mappings: nested collections, size and guarantee variables,
+  window periods, schema identity and inheritance, preserved defaults and parameter properties,
+  and deferred resolver callbacks
 - scalar-or-time-series node parameter resolution to a selected concrete form;
   graph-only unions between time series forms
 - plain callable and aggregate parameters mixed with explicit views, optional
@@ -349,6 +352,7 @@ graph compilation or evaluation.
   ordered fields, inheritance, optional presence, field-variable resolution, and recursive descriptor completion
 - unique schema names: qualified declarations, scalar template-name normalisation, aliases, explicit overrides,
   resolved generic bindings, binding preservation through guarantee and reference transformations,
+  direct and staged canonical identity when template arguments alias separate field variables,
   shared projection names, recursive declarations, canonical name binding, and Python/native name preservation
 - schema variables shared across reflection adapters, repeated-variable matching, and owning type field validation
 - hierarchical scalar schema capture through scalar arguments, time series values, and scalar collections;
@@ -395,6 +399,8 @@ graph compilation or evaluation.
   variadic and context boundaries, and operator requirements and caching
 - node-template and graph-template interchangeability
 - explicit positional type arguments, named type mappings, and mapping conflicts
+- configured templates retaining their concrete C++ type, effective signatures,
+  declaration identity, callback lifetime, and later operator overload registrations
 - type-valued scalar arguments, explicit descriptor preservation, `AUTO_RESOLVE`
   inference and defaults, argument order, unresolved mappings, and node deduplication
 - graph-template boundaries and inner graph isolation
@@ -436,7 +442,7 @@ graph compilation or evaluation.
 - `as` conversion of captured packs to collection arguments without implicit forwarding;
   retained annotations, scalar arguments, references, guarantees, lazy item selection,
   explicit TSB expansion, and continued forwarding of the original pack
-- signature wrappers for positional and named variadic graphs and nodes, type mapping, and output validation
+- signature configuration for positional and named variadic graphs and nodes, type mapping, and output validation
 - deferred wiring points, retained arguments, advertised materialisation options, signature form matching and completion,
   deduplicated materialisation cost, callback non-execution during matching and root collection, shared concrete demands
   across Union and concrete consumers, retained context bindings, failed transitive collection, unforced expansion,

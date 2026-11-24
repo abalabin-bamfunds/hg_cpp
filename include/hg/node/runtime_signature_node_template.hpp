@@ -48,17 +48,14 @@ concept runtime_signature_node = requires(const Definition &definition) {
 
 namespace hg {
 
-template <details::runtime_signature_node Definition, typename... TypeParameters>
-class RuntimeSignatureNodeTemplate final
-    : public NodeTemplate,
-      public details::TypeParameterizedWiring<RuntimeSignatureNodeTemplate<Definition, TypeParameters...>,
-                                              TypeParameters...> {
+template <details::runtime_signature_node Definition>
+class RuntimeSignatureNodeDefinition final : public NodeWiringDefinition {
     using CompiledData = details::node_compiled_data_t<Definition>;
     using State = details::node_state_t<Definition>;
     using Invocation = NodeInvocation<CompiledData, State>;
 
   public:
-    explicit RuntimeSignatureNodeTemplate(Definition definition) : definition_{std::move(definition)} {
+    explicit RuntimeSignatureNodeDefinition(Definition definition) : definition_{std::move(definition)} {
         if constexpr (!std::is_void_v<CompiledData>) {
             static_assert(std::is_nothrow_destructible_v<CompiledData>);
         }
@@ -67,86 +64,13 @@ class RuntimeSignatureNodeTemplate final
         }
     }
 
-    template <typename... Arguments>
-        requires(requires { typename Definition::output_time_series_type; } &&
-                 !std::same_as<typename Definition::output_time_series_type, void> &&
-                 (details::graph_code_argument<Arguments> && ...))
-    [[nodiscard]] auto operator()(Arguments &&...arguments) const & {
-        using Output = typename Definition::output_time_series_type;
-        return wp<Output>{*NodeTemplate::operator()(std::forward<Arguments>(arguments)...)};
-    }
-
-    template <typename... Arguments>
-        requires(requires { typename Definition::output_time_series_type; } &&
-                 !std::same_as<typename Definition::output_time_series_type, void> &&
-                 (details::graph_code_argument<Arguments> && ...))
-    [[nodiscard]] auto operator()(const TypeMap &type_map, Arguments &&...arguments) const & {
-        using Output = typename Definition::output_time_series_type;
-        return wp<Output>{*NodeTemplate::operator()(type_map, std::forward<Arguments>(arguments)...)};
-    }
-
-    template <typename... Arguments>
-        requires(requires { typename Definition::output_time_series_type; } &&
-                 std::same_as<typename Definition::output_time_series_type, void> &&
-                 (details::graph_code_argument<Arguments> && ...))
-    void operator()(Arguments &&...arguments) const & {
-        (void)NodeTemplate::operator()(std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-        requires(requires { typename Definition::output_time_series_type; } &&
-                 std::same_as<typename Definition::output_time_series_type, void> &&
-                 (details::graph_code_argument<Arguments> && ...))
-    void operator()(const TypeMap &type_map, Arguments &&...arguments) const & {
-        (void)NodeTemplate::operator()(type_map, std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-        requires(!requires { typename Definition::output_time_series_type; } &&
-                 (details::graph_code_argument<Arguments> && ...))
-    [[nodiscard]] std::optional<WiringPoint> operator()(Arguments &&...arguments) const & {
-        return NodeTemplate::operator()(std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-        requires(!requires { typename Definition::output_time_series_type; } &&
-                 (details::graph_code_argument<Arguments> && ...))
-    [[nodiscard]] std::optional<WiringPoint> operator()(const TypeMap &type_map, Arguments &&...arguments) const & {
-        return NodeTemplate::operator()(type_map, std::forward<Arguments>(arguments)...);
-    }
-
-    [[nodiscard]] std::optional<WiringPoint> operator()(std::span<const WiringPoint> arguments) const & {
-        return NodeTemplate::operator()(arguments);
-    }
-
-    [[nodiscard]] std::optional<WiringPoint> operator()(const TypeMap &type_map,
-                                                         std::span<const WiringPoint> arguments) const & {
-        return NodeTemplate::operator()(type_map, arguments);
-    }
-
-    template <typename... Arguments>
-        requires(details::graph_code_argument<Arguments> && ...)
-    [[nodiscard]] std::optional<WiringPoint> operator()(Arguments &&...arguments) && {
-        auto node_template = std::make_unique<RuntimeSignatureNodeTemplate>(std::move(*this));
-        const auto &owned = WiringContext::current().wiring().own_node_template(std::move(node_template));
-        return owned(std::forward<Arguments>(arguments)...);
-    }
-
-    template <typename... Arguments>
-        requires(details::graph_code_argument<Arguments> && ...)
-    [[nodiscard]] std::optional<WiringPoint> operator()(const TypeMap &type_map, Arguments &&...arguments) && {
-        auto node_template = std::make_unique<RuntimeSignatureNodeTemplate>(std::move(*this));
-        const auto &owned = WiringContext::current().wiring().own_node_template(std::move(node_template));
-        return owned(type_map, std::forward<Arguments>(arguments)...);
-    }
-
-    const Signature &default_signature() const override { return definition_.signature(); }
+    const Signature &signature() const override { return definition_.signature(); }
 
     NodeTemplateIdentity definition_identity() const override {
         if constexpr (requires { { definition_.definition_identity() } -> std::same_as<NodeTemplateIdentity>; }) {
             return definition_.definition_identity();
         } else {
-            return NodeTemplate::definition_identity();
+            return NodeWiringDefinition::definition_identity();
         }
     }
 
@@ -179,7 +103,7 @@ class RuntimeSignatureNodeTemplate final
         return false;
     }
 
-    RequirementResult requirement(const WiringArguments &arguments) const override {
+    RequirementResult check_requirements(const WiringArguments &arguments) const override {
         if constexpr (requires { requirement_result(definition_.requirement(arguments)); }) {
             return requirement_result(definition_.requirement(arguments));
         }
@@ -411,6 +335,79 @@ class RuntimeSignatureNodeTemplate final
     }
 
     Definition definition_;
+};
+
+template <details::runtime_signature_node Definition, typename... TypeParameters>
+class RuntimeSignatureNodeTemplate final
+    : public NodeTemplate,
+      public details::TypeParameterizedWiring<RuntimeSignatureNodeTemplate<Definition, TypeParameters...>,
+                                              TypeParameters...> {
+    using TypeMapping = details::TypeParameterizedWiring<
+        RuntimeSignatureNodeTemplate<Definition, TypeParameters...>, TypeParameters...>;
+
+  public:
+    using TypeMapping::operator[];
+
+    explicit RuntimeSignatureNodeTemplate(Definition definition)
+        : NodeTemplate{std::make_shared<RuntimeSignatureNodeDefinition<Definition>>(std::move(definition))} {}
+
+    template <typename... Arguments>
+        requires(requires { typename Definition::output_time_series_type; } &&
+                 !std::same_as<typename Definition::output_time_series_type, void> &&
+                 (details::graph_code_argument<Arguments> && ...))
+    [[nodiscard]] auto operator()(Arguments &&...arguments) const & {
+        using Output = typename Definition::output_time_series_type;
+        return wp<Output>{*NodeTemplate::operator()(std::forward<Arguments>(arguments)...)};
+    }
+
+    template <typename... Arguments>
+        requires(requires { typename Definition::output_time_series_type; } &&
+                 !std::same_as<typename Definition::output_time_series_type, void> &&
+                 (details::graph_code_argument<Arguments> && ...))
+    [[nodiscard]] auto operator()(const TypeMap &type_map, Arguments &&...arguments) const & {
+        using Output = typename Definition::output_time_series_type;
+        return wp<Output>{*NodeTemplate::operator()(type_map, std::forward<Arguments>(arguments)...)};
+    }
+
+    template <typename... Arguments>
+        requires(requires { typename Definition::output_time_series_type; } &&
+                 std::same_as<typename Definition::output_time_series_type, void> &&
+                 (details::graph_code_argument<Arguments> && ...))
+    void operator()(Arguments &&...arguments) const & {
+        (void)NodeTemplate::operator()(std::forward<Arguments>(arguments)...);
+    }
+
+    template <typename... Arguments>
+        requires(requires { typename Definition::output_time_series_type; } &&
+                 std::same_as<typename Definition::output_time_series_type, void> &&
+                 (details::graph_code_argument<Arguments> && ...))
+    void operator()(const TypeMap &type_map, Arguments &&...arguments) const & {
+        (void)NodeTemplate::operator()(type_map, std::forward<Arguments>(arguments)...);
+    }
+
+    template <typename... Arguments>
+        requires(!requires { typename Definition::output_time_series_type; } &&
+                 (details::graph_code_argument<Arguments> && ...))
+    [[nodiscard]] std::optional<WiringPoint> operator()(Arguments &&...arguments) const & {
+        return NodeTemplate::operator()(std::forward<Arguments>(arguments)...);
+    }
+
+    template <typename... Arguments>
+        requires(!requires { typename Definition::output_time_series_type; } &&
+                 (details::graph_code_argument<Arguments> && ...))
+    [[nodiscard]] std::optional<WiringPoint> operator()(const TypeMap &type_map, Arguments &&...arguments) const & {
+        return NodeTemplate::operator()(type_map, std::forward<Arguments>(arguments)...);
+    }
+
+    [[nodiscard]] std::optional<WiringPoint> operator()(std::span<const WiringPoint> arguments) const & {
+        return NodeTemplate::operator()(arguments);
+    }
+
+    [[nodiscard]] std::optional<WiringPoint> operator()(const TypeMap &type_map,
+                                                         std::span<const WiringPoint> arguments) const & {
+        return NodeTemplate::operator()(type_map, arguments);
+    }
+
 };
 
 } // namespace hg

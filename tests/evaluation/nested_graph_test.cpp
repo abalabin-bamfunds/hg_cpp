@@ -314,9 +314,10 @@ TEST_CASE("nested reference signature types outlive their node templates",
         return hg::details::make_nested_node({wiring, {}, 0}, graph_signature);
     };
 
-    auto first_node = make_node();
-    const auto *reference_type = first_node->signature().parameter(1).type;
-    first_node.reset();
+    const auto *reference_type = [&] {
+        const auto first_node = make_node();
+        return first_node.signature().parameter(1).type;
+    }();
 
     REQUIRE(reference_type == &input_type);
     CHECK(reference_type->is_time_series());
@@ -325,7 +326,7 @@ TEST_CASE("nested reference signature types outlive their node templates",
     CHECK(reference.guarantee().value() == TimeSeriesGuarantee::const_);
 
     const auto second_node = make_node();
-    CHECK(second_node->signature().parameter(1).type == reference_type);
+    CHECK(second_node.signature().parameter(1).type == reference_type);
 }
 
 struct FinalizingInner {

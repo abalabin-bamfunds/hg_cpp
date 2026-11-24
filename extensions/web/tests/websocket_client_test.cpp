@@ -353,7 +353,7 @@ TEST_CASE("WebSocket client transport waits for origin credentials before handsh
             const auto bearer = bundle<BearerAuth>(memory, "token"_n = "websocket-token");
             output.set_value(bearer.view());
         })(ready);
-        return wp<TS<Bundle<BearerAuth>>>{*credential};
+        return credential;
     });
     auto observed_authorization = std::string{};
     auto observed_target = std::string{};

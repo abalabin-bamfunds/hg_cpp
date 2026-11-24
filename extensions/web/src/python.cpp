@@ -104,17 +104,18 @@ python::PythonWiringPoint make_websocket_handler(std::string path,
     const auto arguments = python::details::wiring_arguments(
         ambient_signature, fixed_values, positional_values, named_values, memory, wiring, ambient_types);
 
-    const auto native_policy = [&]() -> const Service * {
-        if (policy.is_none()) return nullptr;
+    const auto native_policy = [&]() -> std::optional<Service> {
+        if (policy.is_none()) return std::nullopt;
         const auto &definition = python::service_definition(policy);
-        const auto *service = dynamic_cast<const Service *>(&definition);
-        if (service == nullptr) {
+        try {
+            return Service{definition};
+        } catch (const std::invalid_argument &) {
             throw std::invalid_argument{"a WebSocket authentication policy must be a service declaration"};
         }
-        return service;
     }();
-    details::validate_websocket_handler(path, handler, native_policy);
-    const auto output = details::wire_websocket_handler(path, handler, native_policy, arguments);
+    const auto *policy_service = native_policy ? &*native_policy : nullptr;
+    details::validate_websocket_handler(path, handler, policy_service);
+    const auto output = details::wire_websocket_handler(path, handler, policy_service, arguments);
     return python::PythonWiringPoint{output, python::PythonWiringScope::current()};
 }
 

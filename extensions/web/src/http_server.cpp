@@ -1,4 +1,5 @@
 #include <hg/graph.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/library.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/map.hpp>

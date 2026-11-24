@@ -304,7 +304,6 @@ const DefaultMapWiring &DefaultMapWiring::from(const GraphArgument &argument) {
 std::optional<WiringPoint> DefaultMapWiring::wire() const {
     auto node_template = make_map_node(graph, outer_signature);
     auto &outer = WiringContext::current().wiring();
-    const auto &owned = outer.own_node_template(std::move(node_template));
 
     auto arguments = outer_arguments;
     for (const auto &conversion : dictionary_conversions) {
@@ -321,7 +320,7 @@ std::optional<WiringPoint> DefaultMapWiring::wire() const {
         key_set = WiringArgument{outer.output_item(key_set.time_series(), key_set_item_id, key_set_type)};
     }
 
-    auto call = outer.invoke_node(owned, arguments);
+    auto call = outer.invoke_node(node_template, arguments);
     outer.register_nested_service_consumers(*graph.wiring, call.identity);
     return call.output;
 }
@@ -355,40 +354,40 @@ Signature default_map_signature(bool output) {
     return {util::symbol{"default_map"}, std::move(parameters), result, std::move(resolvers)};
 }
 
-class DefaultValueMapTemplate final : public WiringTemplate {
+class DefaultValueMapDefinition final : public WiringDefinition {
   public:
-    DefaultValueMapTemplate() : signature_{default_map_signature(true)} {}
+    DefaultValueMapDefinition() : signature_{default_map_signature(true)} {}
+    const Signature &signature() const noexcept final { return signature_; }
 
-    const Signature &default_signature() const noexcept final { return signature_; }
-
-  private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         return details::DefaultMapWiring::from(arguments.front().graph()).wire();
     }
 
+  private:
     Signature signature_;
 };
 
-class DefaultSinkMapTemplate final : public WiringTemplate {
+class DefaultSinkMapDefinition final : public WiringDefinition {
   public:
-    DefaultSinkMapTemplate() : signature_{default_map_signature(false)} {}
+    DefaultSinkMapDefinition() : signature_{default_map_signature(false)} {}
+    const Signature &signature() const noexcept final { return signature_; }
 
-    const Signature &default_signature() const noexcept final { return signature_; }
-
-    RequirementResult requirement(const WiringArguments &arguments) const final {
+    RequirementResult check_requirements(const WiringArguments &arguments) const final {
         const auto *function = arguments.graph(0);
         return function != nullptr && details::DefaultMapWiring::from(*function).outer_signature.output == nullptr
                    ? accept
                    : reject("the mapped graph produces an output");
     }
 
-  private:
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         return details::DefaultMapWiring::from(arguments.front().graph()).wire();
     }
 
+  private:
     Signature signature_;
 };
 
@@ -401,8 +400,8 @@ operator_<auto(GRAPH_T, TSB<details::MAP_POSITIONAL>, TSB<details::MAP_NAMED>)->
 namespace {
 
 const auto register_default_map_overloads = [] {
-    map.overload(DefaultValueMapTemplate{});
-    map.overload(DefaultSinkMapTemplate{});
+    map.overload(WiringTemplate{std::make_shared<DefaultValueMapDefinition>()});
+    map.overload(WiringTemplate{std::make_shared<DefaultSinkMapDefinition>()});
     return true;
 }();
 

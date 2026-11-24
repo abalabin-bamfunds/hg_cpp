@@ -3,6 +3,7 @@
 #include <hg/graph/details/typed_signature.hpp>
 #include <hg/graph/service.hpp>
 #include <hg/graph/type_mapping.hpp>
+#include <hg/time_series/time_series_type.hpp>
 #include <hg/type/type_parameter.hpp>
 
 #include <array>
@@ -152,9 +153,6 @@ class ServiceTemplate final
         Definition::implementation_replies_for_catch_all(type_map, static_cast<WiringPoint>(reply), lifted_scalar,
                                                           values);
     }
-
-    template <typename... Mappings> auto operator[](Mappings...) && = delete;
-    template <typename... Arguments> auto operator()(Arguments &&...) const && = delete;
 
   private:
     static auto public_result(std::optional<WiringPoint> result) {

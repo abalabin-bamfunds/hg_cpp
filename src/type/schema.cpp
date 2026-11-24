@@ -55,21 +55,17 @@ void collect_declared_variables(const Schema &schema, std::vector<const Variable
     for (const auto &field : schema.direct_fields()) {
         collect_declared_variables(*field.type, variables);
     }
+    if (const auto *identity = std::get_if<TemplateSchemaIdentity>(&schema.identity())) {
+        for (const auto *argument : identity->arguments) {
+            collect_declared_variables(*argument, variables);
+        }
+    }
 }
 
 void append_declared_variable(std::vector<const Variable *> &variables, const Variable &variable) {
     if (!std::ranges::contains(variables, &variable)) {
         variables.push_back(&variable);
     }
-}
-
-const TypeMapValue &mapped_value(const Variable &variable, const TypeMap &type_map) {
-    const auto *mapping = type_map.find(variable);
-    if (mapping == nullptr) {
-        throw TypeResolutionError{TypeResolutionErrorCode::unmapped_variable, variable.name(),
-                                  "variable has no type map entry"};
-    }
-    return *mapping;
 }
 
 void collect_declared_variables(const Type &type, std::vector<const Variable *> &variables) {
@@ -159,6 +155,8 @@ std::string type_map_value_name(const TypeMapValue &value) {
         } else if constexpr (std::same_as<T, WindowPeriod>) {
             return std::string{mapped.mode == WindowPeriodMode::count ? "count:" : "duration:"} +
                    std::to_string(mapped.value);
+        } else if constexpr (std::same_as<T, VariableAlias>) {
+            return std::string{mapped.variable->name().text()};
         } else {
             return std::to_string(mapped.value);
         }
@@ -181,6 +179,8 @@ bool type_map_value_less(const TypeMapValue &left, const TypeMapValue &right) no
         } else if constexpr (std::same_as<Left, WindowPeriod>) {
             return left_value.mode == right_value.mode ? left_value.value < right_value.value
                                                        : left_value.mode < right_value.mode;
+        } else if constexpr (std::same_as<Left, VariableAlias>) {
+            return std::less<const Variable *>{}(left_value.variable, right_value.variable);
         } else {
             return left_value.value < right_value.value;
         }
@@ -195,6 +195,28 @@ void normalize_declared_variables(std::vector<const Variable *> &variables) {
         return std::less<const Variable *>{}(left, right);
     });
     variables.erase(std::unique(variables.begin(), variables.end()), variables.end());
+}
+
+std::vector<const Variable *> infer_declared_variables(const SchemaIdentity &identity, const Schema *base,
+                                                        std::span<const SchemaField> fields) {
+    auto variables = std::vector<const Variable *>{};
+    if (base != nullptr) {
+        variables.assign(base->declared_variables().begin(), base->declared_variables().end());
+        if (const auto *base_identity = std::get_if<TemplateSchemaIdentity>(&base->identity())) {
+            for (const auto *argument : base_identity->arguments) {
+                collect_declared_variables(*argument, variables);
+            }
+        }
+    }
+    for (const auto &field : fields) {
+        if (field.type != nullptr) {
+            collect_declared_variables(*field.type, variables);
+        }
+    }
+    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+        template_identity->remove_argument_variables(variables);
+    }
+    return variables;
 }
 
 void normalize_schema_bindings(std::vector<SchemaBinding> &bindings) {
@@ -495,6 +517,8 @@ struct SchemaKeyHash {
                     auto hash = std::hash<std::int64_t>{}(mapped.value);
                     combine_hash(hash, std::hash<WindowPeriodMode>{}(mapped.mode));
                     return hash;
+                } else if constexpr (std::same_as<T, VariableAlias>) {
+                    return std::hash<const Variable *>{}(mapped.variable);
                 } else {
                     return std::hash<std::size_t>{}(mapped.value);
                 }
@@ -527,6 +551,16 @@ void cache_reserved_schema(const Schema &schema) {
 }
 
 } // namespace
+
+void TemplateSchemaIdentity::remove_argument_variables(std::vector<const Variable *> &variables) const {
+    auto argument_variables = std::vector<const Variable *>{};
+    for (const auto *argument : arguments) {
+        collect_declared_variables(*argument, argument_variables);
+    }
+    std::erase_if(variables, [&](const Variable *variable) {
+        return std::ranges::contains(argument_variables, variable);
+    });
+}
 
 Schema::Schema(util::symbol name, SchemaIdentity identity, const Schema *base, std::vector<SchemaField> fields,
                SchemaMetadata metadata, util::symbol qualified_name,
@@ -599,18 +633,8 @@ void Schema::finalize(std::span<const SchemaField> fields) {
 
     auto inherited_metadata = base_ == nullptr ? direct_metadata_ : base_->metadata().copy_with(direct_metadata_);
     if (infer_declared_variables_) {
-        if (base_ != nullptr) {
-            declared_variables_.assign(base_->declared_variables().begin(), base_->declared_variables().end());
-        }
-        for (const auto &field : direct_fields) {
-            collect_declared_variables(*field.type, declared_variables_);
-        }
+        declared_variables_ = infer_declared_variables(identity_, base_, direct_fields);
         infer_declared_variables_ = false;
-    }
-    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity_)) {
-        for (const auto *argument : template_identity->arguments) {
-            collect_declared_variables(*argument, declared_variables_);
-        }
     }
     normalize_declared_variables(declared_variables_);
     direct_fields_ = std::move(direct_fields);
@@ -688,10 +712,8 @@ const Schema &Schema::resolve(const TypeMap &type_map) const {
 
     const auto *resolved_base = base_ == nullptr ? nullptr : &base_->resolve(type_map);
     auto resolved_identity = identity_;
-    auto template_argument_variables = std::vector<const Variable *>{};
     if (auto *template_identity = std::get_if<TemplateSchemaIdentity>(&resolved_identity)) {
         for (auto *&argument : template_identity->arguments) {
-            collect_declared_variables(*argument, template_argument_variables);
             argument = &argument->resolve(type_map);
         }
     }
@@ -700,20 +722,54 @@ const Schema &Schema::resolve(const TypeMap &type_map) const {
     if (resolved_base != nullptr) {
         bindings.assign(resolved_base->bindings().begin(), resolved_base->bindings().end());
     }
+    const auto add_binding = [&](SchemaBinding binding) {
+        if (const auto *type = std::get_if<const Type *>(&binding.value)) {
+            if (const auto *variable = dynamic_cast<const Variable *>(*type);
+                variable == nullptr || type_map.find(*variable) != nullptr) {
+                binding.value = &(*type)->resolve(type_map);
+            }
+        }
+        bindings.push_back(std::move(binding));
+    };
+    for (const auto &binding : bindings_) {
+        add_binding(binding);
+    }
     bindings.reserve(bindings.size() + declared_variables_.size());
     for (const auto *variable : declared_variables_) {
-        if (std::ranges::contains(template_argument_variables, variable)) {
+        const auto *mapping = type_map.find(*variable);
+        if (mapping == nullptr) {
+            if (std::ranges::find(bindings, variable->name(), &SchemaBinding::name) != bindings.end()) {
+                continue;
+            }
+            throw TypeResolutionError{TypeResolutionErrorCode::unmapped_variable, variable->name(),
+                                      "variable has no type map entry"};
+        }
+        if (const auto *type = std::get_if<const Type *>(mapping);
+            type != nullptr && dynamic_cast<const Variable *>(*type) == variable) {
             continue;
         }
-        auto value = mapped_value(*variable, type_map);
-        if (const auto *type = std::get_if<const Type *>(&value)) {
-            value = &(*type)->resolve(type_map);
+        if (const auto *alias = std::get_if<VariableAlias>(mapping); alias != nullptr && alias->variable == variable) {
+            continue;
         }
-        bindings.push_back({variable->name(), std::move(value)});
+        add_binding({variable->name(), *mapping});
     }
+
+    const auto fully_resolved =
+        (resolved_base == nullptr || resolved_base->is_resolved()) &&
+        std::ranges::all_of(fields, [](const SchemaField &field) { return field.type->is_resolved(); }) &&
+        std::visit([](const auto &identity) {
+            using Identity = std::remove_cvref_t<decltype(identity)>;
+            if constexpr (std::same_as<Identity, TemplateSchemaIdentity>) {
+                return std::ranges::all_of(identity.arguments, [](const Type *argument) {
+                    return argument->is_resolved();
+                });
+            }
+            return true;
+        }, resolved_identity);
     return hg::schema(name_, std::move(resolved_identity), resolved_base, fields, direct_metadata_,
                       declaration_qualified_name_,
-                      std::vector<const Variable *>{}, bindings, local_cpp_type_);
+                      fully_resolved ? std::vector<const Variable *>{} : declared_variables_, bindings,
+                      local_cpp_type_);
 }
 
 bool Schema::do_match(const Type &supplied, TypeMap &type_map) const {
@@ -783,22 +839,8 @@ const Schema &schema(util::symbol name, SchemaIdentity identity, const Schema *b
                      std::span<const SchemaField> fields, SchemaMetadata metadata, util::symbol qualified_name,
                      std::optional<std::vector<const Variable *>> declared_variables,
                      std::span<const SchemaBinding> bindings, bool local_cpp_type) {
-    auto declared_variable_list = declared_variables ? std::move(*declared_variables) : std::vector<const Variable *>{};
-    if (!declared_variables.has_value()) {
-        if (base != nullptr) {
-            declared_variable_list.assign(base->declared_variables().begin(), base->declared_variables().end());
-        }
-        for (const auto &field : fields) {
-            if (field.type != nullptr) {
-                collect_declared_variables(*field.type, declared_variable_list);
-            }
-        }
-    }
-    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
-        for (const auto *argument : template_identity->arguments) {
-            collect_declared_variables(*argument, declared_variable_list);
-        }
-    }
+    auto declared_variable_list = declared_variables ? std::move(*declared_variables)
+                                                     : infer_declared_variables(identity, base, fields);
     normalize_declared_variables(declared_variable_list);
 
     auto binding_list = std::vector<SchemaBinding>{bindings.begin(), bindings.end()};

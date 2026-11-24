@@ -1,8 +1,28 @@
+import gc
+import weakref
 from typing import Optional
 
 import pytest
 
 import hgraph as hg
+
+
+def test_nested_node_callback_capturing_wiring_point_is_released_after_graph_wiring():
+    callback_references = []
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        def callback() -> int:
+            _ = value
+            return 1
+
+        callback_references.append(weakref.ref(callback))
+        return hg.node(callback)()
+
+    assert hg.run_graph(graph, [1]) == [1]
+    gc.collect()
+
+    assert callback_references[0]() is None
 
 
 def test_plain_graph_input_accepts_a_scalar_or_time_series():

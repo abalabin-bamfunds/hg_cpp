@@ -16,7 +16,7 @@ class TimeSeriesReferenceType : public TimeSeriesType {
     const TimeSeriesType &dereferenced_type() const override;
     const TimeSeriesType &reference_free_type() const override;
     TimeSeriesGuarantee reference_limit() const;
-    [[nodiscard]] const TimeSeriesType &with_guarantee(TimeSeriesGuarantee guarantee) const override;
+    [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
     const TimeSeriesType *common_type(const TimeSeriesType &other) const override;
 
   protected:

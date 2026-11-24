@@ -29,7 +29,7 @@ class TimeSeriesType : public Type {
     virtual const TimeSeriesType &dereferenced_type() const;
     // Return the resolved type observed by a value input, removing contained references recursively.
     virtual const TimeSeriesType &reference_free_type() const;
-    [[nodiscard]] virtual const TimeSeriesType &with_guarantee(TimeSeriesGuarantee guarantee) const;
+    [[nodiscard]] virtual const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const;
     // Returns a canonical resolved type capped at limit, including contained time series. Extension types with
     // contained time series must override this operation to cap them. A reference caps only its own guarantee and
     // preserves its target. The receiver and its contained time series must be resolved.

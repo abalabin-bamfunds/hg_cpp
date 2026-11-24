@@ -213,9 +213,7 @@ wp<TSD<i64, REF<TS<i64>>>> wire_map(wp<TSD<i64, REF<TS<i64>>>> values) {
          .key_input_node = key_node,
          .output_node = output_node},
         signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    return wp<TSD<i64, REF<TS<i64>>>>{*owned(values)};
+    return wp<TSD<i64, REF<TS<i64>>>>{*node_template(values)};
 }
 
 wp<TSD<i64, REF<TS<i64>>>> wire_union_map(wp<TSD<i64, REF<TS<i64>>>> left,
@@ -257,9 +255,7 @@ wp<TSD<i64, REF<TS<i64>>>> wire_union_map(wp<TSD<i64, REF<TS<i64>>>> left,
                     {.kind = details::MapInputKind::mapped, .parameter_index = 1, .input_node = right_node}},
          .output_node = output_node},
         signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    return wp<TSD<i64, REF<TS<i64>>>>{*owned(left, right)};
+    return wp<TSD<i64, REF<TS<i64>>>>{*node_template(left, right)};
 }
 
 template <typename KeySet>
@@ -288,9 +284,7 @@ wp<TSD<i64, REF<TS<i64, TimeSeriesGuarantee::const_>>>> wire_source_map(wp<KeySe
     auto node_template = details::make_map_node(
         {.wiring = std::move(inner), .key_input_node = key_node, .output_node = output_node, .key_set_parameter = 0},
         signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    return wp<TSD<i64, REF<TS<i64, TimeSeriesGuarantee::const_>>>>{*owned(keys)};
+    return wp<TSD<i64, REF<TS<i64, TimeSeriesGuarantee::const_>>>>{*node_template(keys)};
 }
 
 void wire_source_sink_map(wp<TSS<i64>> keys) {
@@ -314,9 +308,7 @@ void wire_source_sink_map(wp<TSS<i64>> keys) {
     };
     auto node_template = details::make_map_node(
         {.wiring = std::move(inner), .key_input_node = key_node, .key_set_parameter = 0}, signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    const auto output = owned(keys);
+    const auto output = node_template(keys);
     REQUIRE_FALSE(output);
 }
 
@@ -348,9 +340,7 @@ wp<TSD<i64, REF<TS<i64>>>> wire_delayed_map(wp<TSD<i64, REF<TS<i64>>>> values) {
          .inputs = {{.kind = details::MapInputKind::mapped, .parameter_index = 0, .input_node = value_node}},
          .output_node = output_node},
         signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    return wp<TSD<i64, REF<TS<i64>>>>{*owned(values)};
+    return wp<TSD<i64, REF<TS<i64>>>>{*node_template(values)};
 }
 
 wp<TSD<i64, REF<TS<i64>>>> wire_variable_delayed_map(wp<TSD<i64, REF<TS<i64>>>> values) {
@@ -381,9 +371,7 @@ wp<TSD<i64, REF<TS<i64>>>> wire_variable_delayed_map(wp<TSD<i64, REF<TS<i64>>>> 
          .inputs = {{.kind = details::MapInputKind::mapped, .parameter_index = 0, .input_node = value_node}},
          .output_node = output_node},
         signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    return wp<TSD<i64, REF<TS<i64>>>>{*owned(values)};
+    return wp<TSD<i64, REF<TS<i64>>>>{*node_template(values)};
 }
 
 void wire_sink_map(wp<TSD<i64, REF<TS<i64>>>> values) {
@@ -410,9 +398,7 @@ void wire_sink_map(wp<TSD<i64, REF<TS<i64>>>> values) {
         {.wiring = std::move(inner),
          .inputs = {{.kind = details::MapInputKind::mapped, .parameter_index = 0, .input_node = value_node}}},
         signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    const auto output = owned(values);
+    const auto output = node_template(values);
     REQUIRE_FALSE(output);
 }
 
@@ -452,9 +438,7 @@ wp<TSD<i64, REF<TS<i64>>>> wire_pass_through_map(wp<TSD<i64, REF<TS<i64>>>> valu
                     {.kind = details::MapInputKind::pass_through, .parameter_index = 1, .input_node = factor_node}},
          .output_node = output_node},
         signature);
-    auto &wiring = WiringContext::current().wiring();
-    const auto &owned = wiring.own_node_template(std::move(node_template));
-    return wp<TSD<i64, REF<TS<i64>>>>{*owned(values, factor)};
+    return wp<TSD<i64, REF<TS<i64>>>>{*node_template(values, factor)};
 }
 
 } // namespace

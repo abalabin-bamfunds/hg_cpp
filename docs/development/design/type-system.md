@@ -266,9 +266,13 @@ Type bindings call `Type::format_qualified_name`. Containers delegate to their
 contained types; schemas and native structs provide qualified names. The default
 implementation calls `Type::format_name`, preserving existing extension names.
 Extensions override qualified formatting when their diagnostic name differs.
-Schema factories accept an explicit declared-variable list. When omitted, they
-infer it from the supplied fields and base. C++ declaration adapters supply the
-list so node-injected guarantee variables do not become schema parameters.
+`Schema::declared_variables()` records variables whose bindings are named
+separately from the template arguments. Schema factories accept this list
+explicitly or infer it from the supplied fields and base, excluding variables
+in the declaration's template arguments. Resolution preserves the list even
+when substitution also places one of these variables in a template argument.
+C++ declaration adapters supply the list so node-injected guarantee variables
+do not become schema parameters.
 
 Python schema descriptors expose the concrete name as `qualified_name`.
 Names do not change compatibility, scalar storage, graph state, or serialisation
@@ -608,12 +612,17 @@ children remain generic. Repeated partial resolution reuses the descriptor.
 by `const Variable*` and stores:
 
 ```cpp
-std::variant<const Type*, TimeSeriesGuarantee, Size>
+std::variant<const Type*, TimeSeriesGuarantee, Size, WindowPeriod, VariableAlias>
 ```
 
 The variable declaration provides its identity. Each resolution operation uses
 a separate `TypeMap`, so the same declaration can resolve independently in
 different signatures.
+
+`VariableAlias` represents an identity mapping for a size, guarantee, or window-period
+variable. Type-variable aliases use `const Type*`. Parameter resolution retains an
+identity-mapped variable in its parameter representation, so existing composite
+resolution can rebuild generic types.
 
 ## Signature resolution
 
@@ -631,6 +640,12 @@ before graph compilation:
 
 Signature completion rejects unresolved parameter and output types. Concrete type
 factories reject unresolved children before creating a descriptor or runtime layout.
+
+`Signature::resolve(type_map)` returns a signature with the supplied mappings applied.
+It resolves parameter and output types through their existing `resolve()` operations.
+Its local map supplies identity mappings for otherwise unmapped variables. It preserves
+defaults, parameter properties, and resolver callbacks without executing the callbacks
+or modifying the supplied map.
 
 A wiring template call can seed the `TypeMap`. Argument matching must agree
 with each seeded map entry. This resolves variables that appear only in outputs.

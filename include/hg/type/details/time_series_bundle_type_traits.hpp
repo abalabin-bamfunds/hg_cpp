@@ -42,14 +42,18 @@ const hg::Schema &cpp_bundle_schema(GuaranteeParameter guarantee) {
         guarantee, std::make_index_sequence<direct_bundle_field_count<Schema>>{});
     auto metadata = declared_schema_metadata<Schema, bundle_schema_field>();
     const auto qualified_name = util::symbol{cpp_schema_qualified_name<Schema, bundle_schema_field>()};
+    auto identity = schema_identity<Schema<schema_identity_field>>();
     auto declared_variables = std::vector<const Variable *>{};
     for_each_declaration_variable<TSB<Schema>>([&]<typename>(const Variable &variable) {
         if (!std::ranges::contains(declared_variables, &variable)) {
             declared_variables.push_back(&variable);
         }
     });
+    if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+        template_identity->remove_argument_variables(declared_variables);
+    }
     return hg::schema(util::symbol{util::unqualified_type_name<Schema<bundle_schema_field>>()},
-                      schema_identity<Schema<schema_identity_field>>(), base, fields, std::move(metadata),
+                      std::move(identity), base, fields, std::move(metadata),
                       qualified_name, std::move(declared_variables), {}, cpp_schema_is_local<Schema>());
 }
 

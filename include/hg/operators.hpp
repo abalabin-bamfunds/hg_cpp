@@ -5,6 +5,7 @@
 #include <hg/scalar/declaration.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/time_series/time_series_variable.hpp>
+#include <hg/time_series/tss/tss_type.hpp>
 #include <hg/type/scalar_variable.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/util/symbol.hpp>

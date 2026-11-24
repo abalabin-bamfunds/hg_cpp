@@ -29,6 +29,59 @@ namespace {
 
 thread_local std::shared_ptr<PythonWiringLifetime> active_wiring_lifetime;
 
+class PythonGraphWiringDefinition final : public WiringDefinition {
+  public:
+    PythonGraphWiringDefinition(std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature,
+                                nanobind::handle function, bool lift_scalar_output, nanobind::handle requirement,
+                                bool allows_output_inference)
+        : signature_{std::move(signature)}, function_{function}, lift_scalar_output_{lift_scalar_output},
+          allows_output_inference_{allows_output_inference} {
+        if (signature_ == nullptr) {
+            throw std::invalid_argument{"a Python graph requires a signature"};
+        }
+        if (!PyCallable_Check(function.ptr())) {
+            throw std::invalid_argument{"a Python graph definition requires a callable"};
+        }
+        if (requirement.ptr() != nullptr && !requirement.is_none() && !PyCallable_Check(requirement.ptr())) {
+            throw std::invalid_argument{"a Python wiring requirement must be callable"};
+        }
+        if (requirement.ptr() != nullptr && !requirement.is_none()) {
+            requirement_function_.emplace(requirement);
+        }
+    }
+
+    const Signature &signature() const final { return signature_->signature; }
+
+    RequirementResult check_requirements(const WiringArguments &arguments) const final {
+        if (!requirement_function_) {
+            return accept;
+        }
+        auto gil = GilScope{};
+        gil.check_error();
+        const auto requirement = requirement_function_->lock();
+        return python_requirement(requirement.get(), arguments);
+    }
+
+    bool allows_output_inference() const noexcept final { return allows_output_inference_; }
+
+    std::span<const Type *const> wiring_parameter_types() const noexcept {
+        return signature_->wiring_parameter_types;
+    }
+
+    PythonGraphDefinition specialize(std::span<const Type *const> input_types) const;
+
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
+                                    std::span<const WiringArgument> arguments) const final;
+
+  private:
+    std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature_;
+    WeakObject function_;
+    bool lift_scalar_output_;
+    std::optional<WeakObject> requirement_function_;
+    bool allows_output_inference_;
+};
+
 } // namespace
 
 PythonWiringScope::PythonWiringScope(GraphWiring &wiring) {
@@ -150,35 +203,24 @@ void PythonWiringLifetime::label_graph() {
 
 PythonGraphDefinition::PythonGraphDefinition(
     std::shared_ptr<const PythonNodeDefinition::SignatureDefinition> signature, nanobind::handle function,
-    bool lift_scalar_output, std::shared_ptr<const TypeMap> seed_type_map, nanobind::handle requirement,
-    bool allows_output_inference)
-    : signature_{std::move(signature)}, function_{function}, lift_scalar_output_{lift_scalar_output},
-      allows_output_inference_{allows_output_inference}, seed_type_map_{std::move(seed_type_map)} {
-    if (signature_ == nullptr) {
-        throw std::invalid_argument{"a Python graph requires a signature"};
-    }
-    if (!PyCallable_Check(function.ptr())) {
-        throw std::invalid_argument{"a Python graph definition requires a callable"};
-    }
-    if (requirement.ptr() != nullptr && !requirement.is_none() && !PyCallable_Check(requirement.ptr())) {
-        throw std::invalid_argument{"a Python wiring requirement must be callable"};
-    }
-    if (requirement.ptr() != nullptr && !requirement.is_none()) {
-        requirement_function_.emplace(requirement);
-    }
-}
+    bool lift_scalar_output, nanobind::handle requirement, bool allows_output_inference)
+    : WiringTemplate{std::make_shared<PythonGraphWiringDefinition>(std::move(signature), function,
+                                                                   lift_scalar_output, requirement,
+                                                                   allows_output_inference)} {}
 
-RequirementResult PythonGraphDefinition::requirement(const WiringArguments &arguments) const {
-    if (!requirement_function_) {
-        return accept;
-    }
-    auto gil = GilScope{};
-    gil.check_error();
-    const auto requirement = requirement_function_->lock();
-    return python_requirement(requirement.get(), arguments);
+std::span<const Type *const> PythonGraphDefinition::wiring_parameter_types() const noexcept {
+    return static_cast<const PythonGraphWiringDefinition &>(*definition()).wiring_parameter_types();
 }
 
 PythonGraphDefinition PythonGraphDefinition::specialize(std::span<const Type *const> input_types) const {
+    auto specialized = static_cast<const PythonGraphWiringDefinition &>(*definition()).specialize(input_types);
+    if (configured_type_map() != nullptr) {
+        specialized.configure_type_map(configured_type_map()->copy());
+    }
+    return specialized;
+}
+
+PythonGraphDefinition PythonGraphWiringDefinition::specialize(std::span<const Type *const> input_types) const {
     auto resolution = signature_->signature.resolve(input_types);
     auto parameters = std::vector<Parameter>{};
     parameters.reserve(signature_->signature.parameter_count());
@@ -208,38 +250,19 @@ PythonGraphDefinition PythonGraphDefinition::specialize(std::span<const Type *co
         std::move(wiring_parameter_types), std::move(specialized_signature));
     auto function = function_.lock();
     auto requirement = requirement_function_ ? requirement_function_->lock() : Object{};
-    return {std::move(definition), function.get(), lift_scalar_output_, {}, requirement.get(), allows_output_inference_};
+    return {std::move(definition), function.get(), lift_scalar_output_, requirement.get(), allows_output_inference_};
 }
 
 PythonGraphDefinition PythonGraphDefinition::specialize(const TypeMap &type_map) const {
-    auto function = function_.lock();
-    auto requirement = requirement_function_ ? requirement_function_->lock() : Object{};
-    auto seed_type_map = std::make_shared<TypeMap>(type_map.copy());
-    return {signature_, function.get(), lift_scalar_output_, std::move(seed_type_map), requirement.get(),
-            allows_output_inference_};
+    auto specialized = *this;
+    specialized.configure_type_map(type_map.copy());
+    return specialized;
 }
 
-std::optional<WiringPoint> PythonGraphDefinition::invoke(GraphWiring &wiring,
-                                                          std::span<const WiringArgument> arguments,
-                                                          const TypeMap *seed_type_map) const {
-    if (seed_type_map_ == nullptr) {
-        return WiringTemplate::invoke(wiring, arguments, seed_type_map);
-    }
-    if (seed_type_map == nullptr) {
-        return WiringTemplate::invoke(wiring, arguments, seed_type_map_.get());
-    }
-
-    auto combined_type_map = seed_type_map_->copy();
-    combined_type_map.apply(seed_type_map->copy());
-    if (!combined_type_map.includes(*seed_type_map_)) {
-        throw std::invalid_argument{"conflicting type maps for a specialized Python graph"};
-    }
-    return WiringTemplate::invoke(wiring, arguments, &combined_type_map);
-}
-
-std::optional<WiringPoint> PythonGraphDefinition::wire(GraphWiring &wiring, ResolvedSignature resolved_signature,
-                                                       const WiringArguments &,
-                                                       std::span<const WiringArgument> arguments) const {
+std::optional<WiringPoint> PythonGraphWiringDefinition::wire(const WiringTemplate &, GraphWiring &wiring,
+                                                             ResolvedSignature resolved_signature,
+                                                             const WiringArguments &,
+                                                             std::span<const WiringArgument> arguments) const {
     if (&WiringContext::current().wiring() != &wiring) {
         throw std::logic_error{"a Python graph must wire in its active graph context"};
     }
@@ -305,7 +328,7 @@ std::optional<WiringPoint> PythonGraphDefinition::wire(GraphWiring &wiring, Reso
     auto returned = nanobind::steal<nanobind::object>(result);
     scope.lifetime()->label_graph();
 
-    const auto *expected_output = signature_->signature.output();
+    const auto *expected_output = resolved_signature.output;
     if (returned.is_none()) {
         if (expected_output != nullptr) {
             throw std::invalid_argument{"a Python graph with an output annotation returned None"};

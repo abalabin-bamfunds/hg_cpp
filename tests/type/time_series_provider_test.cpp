@@ -32,6 +32,9 @@
 #include <hg/time_series/tsd/tsd_runtime_type.hpp>
 #include <hg/time_series/tss/tss_runtime_type.hpp>
 #include <hg/type/declaration_variables.hpp>
+#include <hg/type/guarantee_variable.hpp>
+#include <hg/type/scalar_variable.hpp>
+#include <hg/type/signature.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/type_resolution_error.hpp>
 #include <hg/util/static_storage.hpp>
@@ -233,7 +236,7 @@ class SeriesType final : public hg::TimeSeriesType {
 
     const hg::ScalarType &item_type() const noexcept { return *item_; }
     bool is_resolved() const noexcept override { return item_->is_resolved() && guarantee().is_resolved(); }
-    const hg::TimeSeriesType &with_guarantee(hg::TimeSeriesGuarantee guarantee) const override;
+    const hg::TimeSeriesType &with_guarantee(hg::GuaranteeParameter guarantee) const override;
     const hg::Type &resolve(const hg::TypeMap &type_map) const override;
 
   protected:
@@ -247,7 +250,7 @@ const hg::TimeSeriesRuntimeType &series_runtime_type(const hg::TimeSeriesType &t
 
 struct SeriesTypeKey {
     const hg::ScalarType *item;
-    hg::TimeSeriesGuarantee guarantee;
+    hg::GuaranteeParameter guarantee;
 
     bool operator==(const SeriesTypeKey &) const = default;
 };
@@ -255,12 +258,15 @@ struct SeriesTypeKey {
 struct SeriesTypeKeyHash {
     std::size_t operator()(const SeriesTypeKey &key) const noexcept {
         const auto item = std::hash<const hg::ScalarType *>{}(key.item);
-        const auto guarantee = std::hash<int>{}(static_cast<int>(key.guarantee));
+        const auto guarantee = key.guarantee.value()
+                                   ? std::hash<int>{}(static_cast<int>(*key.guarantee.value())) ^ std::size_t{1}
+                                   : std::hash<const hg::GuaranteeVariable *>{}(key.guarantee.variable()) ^
+                                         std::size_t{2};
         return item ^ (guarantee << 1);
     }
 };
 
-const SeriesType &series_type(const hg::ScalarType &item, hg::TimeSeriesGuarantee guarantee) {
+const SeriesType &series_type(const hg::ScalarType &item, hg::GuaranteeParameter guarantee) {
     return hg::TypeRegistry::instance().get_or_create<SeriesType, SeriesTypeKeyHash>(
         SeriesTypeKey{&item, guarantee}, [&] {
             auto type = std::make_unique<SeriesType>(item, guarantee);
@@ -269,7 +275,7 @@ const SeriesType &series_type(const hg::ScalarType &item, hg::TimeSeriesGuarante
         });
 }
 
-const hg::TimeSeriesType &SeriesType::with_guarantee(hg::TimeSeriesGuarantee guarantee) const {
+const hg::TimeSeriesType &SeriesType::with_guarantee(hg::GuaranteeParameter guarantee) const {
     return series_type(item_type(), guarantee);
 }
 
@@ -804,6 +810,28 @@ bool register_time_series_literal_handlers() {
 }
 
 } // namespace provider
+
+TEST_CASE("signature resolution uses the provider type's normal resolution API",
+          "[type][time_series][feature:type-system][declaration:generic]") {
+    using ITEM = ScalarVariable<"PROVIDER_SIGNATURE_ITEM">;
+    static const auto guarantee =
+        util::static_storage<GuaranteeVariable>{util::symbol{"PROVIDER_SIGNATURE_GUARANTEE"}};
+    const auto &generic_series = provider::series_type(ITEM::type(), guarantee.get());
+    const auto signature = Signature{util::symbol{"provider_signature"},
+                                     {Parameter{util::symbol{"series"}, &generic_series}}, generic_series};
+
+    const auto unresolved = signature.resolve(TypeMap{});
+    CHECK(unresolved.parameter(0).type == &generic_series);
+    CHECK(unresolved.output() == &generic_series);
+
+    auto type_map = TypeMap{};
+    type_map.set(ITEM::type(), &int64_type());
+    type_map.set(guarantee.get(), TimeSeriesGuarantee::final);
+    const auto resolved = signature.resolve(type_map);
+    const auto &expected = provider::series_type(int64_type(), TimeSeriesGuarantee::final);
+    CHECK(resolved.parameter(0).type == &expected);
+    CHECK(resolved.output() == &expected);
+}
 
 TEST_CASE("generic output copy uses the provider runtime for its output layout",
           "[feature:node-api][feature:test-graph][series:generic][declaration:runtime][transition:update]") {

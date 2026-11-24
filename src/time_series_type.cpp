@@ -50,8 +50,8 @@ void TimeSeriesType::append_guarantee(std::string &result) const {
     }
 }
 
-const TimeSeriesType &TimeSeriesType::with_guarantee(TimeSeriesGuarantee guarantee) const {
-    if (this->guarantee().value() == guarantee) {
+const TimeSeriesType &TimeSeriesType::with_guarantee(GuaranteeParameter guarantee) const {
+    if (this->guarantee() == guarantee) {
         return *this;
     }
 

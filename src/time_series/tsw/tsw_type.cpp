@@ -124,18 +124,21 @@ bool WindowPeriodVariable::match(WindowPeriod supplied, TypeMap &type_map) const
     return true;
 }
 
-WindowPeriod WindowPeriodVariable::resolve(const TypeMap &type_map) const {
+WindowPeriodParameter WindowPeriodVariable::resolve(const TypeMap &type_map) const {
     const auto *mapping = type_map.find(*this);
     if (mapping == nullptr) {
         throw TypeResolutionError{TypeResolutionErrorCode::unmapped_variable, name(),
                                   "window period variable has no type map entry"};
     }
     const auto *period = std::get_if<WindowPeriod>(mapping);
-    if (period == nullptr || !period->is_resolved()) {
-        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
-                                  "window period variable has a non-period mapping"};
+    if (period != nullptr && period->is_resolved()) {
+        return WindowPeriodParameter{*period};
     }
-    return *period;
+    if (const auto *alias = std::get_if<VariableAlias>(mapping); alias != nullptr && alias->variable == this) {
+        return WindowPeriodParameter{*this};
+    }
+    throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name(),
+                              "window period variable has a non-period mapping"};
 }
 
 bool WindowPeriodParameter::match(WindowPeriod supplied, TypeMap &type_map) const {
@@ -151,16 +154,20 @@ bool WindowPeriodParameter::match(WindowPeriod supplied, TypeMap &type_map) cons
     return variable()->match(supplied, type_map);
 }
 
-WindowPeriod WindowPeriodParameter::resolve(const TypeMap &type_map) const {
+WindowPeriodParameter WindowPeriodParameter::resolve(const TypeMap &type_map) const {
     if (const auto period = value()) {
         if (period->is_variable()) {
             throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSW"},
                                       "window period parameter contains an unresolved variable"};
         }
-        return *period;
+        return *this;
     }
     if (const auto *size = size_variable()) {
-        return WindowPeriod{size->resolve(type_map)};
+        const auto resolved_size = size->resolve(type_map);
+        if (const auto value = resolved_size.value()) {
+            return WindowPeriodParameter{WindowPeriod{*value}};
+        }
+        return WindowPeriodParameter{*size};
     }
     return variable()->resolve(type_map);
 }
@@ -217,11 +224,8 @@ void TimeSeriesWindowType::format_qualified_name(std::string &result) const {
     result += '>';
 }
 
-const TimeSeriesType &TimeSeriesWindowType::with_guarantee(TimeSeriesGuarantee guarantee) const {
-    if (period().value() && minimum().value()) {
-        return time_series_window_type(item_type(), *period().value(), *minimum().value(), guarantee);
-    }
-    return TimeSeriesType::with_guarantee(guarantee);
+const TimeSeriesType &TimeSeriesWindowType::with_guarantee(GuaranteeParameter guarantee) const {
+    return time_series_window_type(item_type(), period(), minimum(), guarantee);
 }
 
 const TimeSeriesType &TimeSeriesWindowType::with_guarantee_limit(TimeSeriesGuarantee limit) const {

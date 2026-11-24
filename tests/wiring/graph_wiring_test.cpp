@@ -17,6 +17,7 @@
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
 #include <hg/type/type_resolution_error.hpp>
+#include <hg/with_signature.hpp>
 
 #include "../value/scalar/test_scalar_provider.hpp"
 
@@ -60,14 +61,13 @@ struct generic_scalar_forward_graph {
 
 const auto aggregate_scalar_forward = graph<generic_scalar_forward_graph>();
 
-class OutputRuntimeSelectorNode final : public NodeTemplate {
+class OutputRuntimeSelectorNodeDefinition final : public NodeWiringDefinition {
   public:
-    OutputRuntimeSelectorNode(const TimeSeriesRuntimeType &selected_runtime_type, int &selector_calls)
+    OutputRuntimeSelectorNodeDefinition(const TimeSeriesRuntimeType &selected_runtime_type, int &selector_calls)
         : signature_{util::symbol{"output_runtime_selector"}, {}, TS<float>::type()},
           selected_runtime_type_{&selected_runtime_type}, selector_calls_{&selector_calls} {}
 
-    const Signature &default_signature() const final { return signature_; }
-    EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept final { return nullptr; }
+    const Signature &signature() const final { return signature_; }
     bool uses_output_runtime_type() const noexcept final { return true; }
 
     const TimeSeriesRuntimeType *output_runtime_type(const WiringArguments &) const final {
@@ -81,13 +81,12 @@ class OutputRuntimeSelectorNode final : public NodeTemplate {
     int *selector_calls_;
 };
 
-class ThrowingOutputRuntimeSelectorNode final : public NodeTemplate {
+class ThrowingOutputRuntimeSelectorNodeDefinition final : public NodeWiringDefinition {
   public:
-    ThrowingOutputRuntimeSelectorNode()
+    ThrowingOutputRuntimeSelectorNodeDefinition()
         : signature_{util::symbol{"throwing_output_runtime_selector"}, {}, TS<float>::type()} {}
 
-    const Signature &default_signature() const final { return signature_; }
-    EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept final { return nullptr; }
+    const Signature &signature() const final { return signature_; }
     bool uses_output_runtime_type() const noexcept final { return true; }
 
     const TimeSeriesRuntimeType *output_runtime_type(const WiringArguments &) const final {
@@ -121,8 +120,8 @@ TEST_CASE("node calls add wired nodes to the active graph", "[graph_wiring][feat
     (void)wiring.complete_pending_wiring();
     const auto nodes = wiring.nodes();
     REQUIRE(nodes.size() == 2);
-    CHECK(&nodes[0].node_template() == &source);
-    CHECK(&nodes[1].node_template() == &copy);
+    CHECK(nodes[0].node_template().definition() == source.definition());
+    CHECK(nodes[1].node_template().definition() == copy.definition());
     REQUIRE(nodes[1].inputs().size() == 1);
     CHECK(nodes[1].inputs()[0].index() == 0);
 }
@@ -681,9 +680,9 @@ TEST_CASE("a node call can seed type resolution", "[graph_wiring][type_system][f
 
 namespace {
 
-class scale_template final : public NodeTemplate {
+class ScaleNodeDefinition final : public NodeWiringDefinition {
   public:
-    [[nodiscard]] const Signature &default_signature() const override {
+    [[nodiscard]] const Signature &signature() const override {
         static const auto input_type = util::static_storage<GenericTimeSeriesValueType>{
             float_type(), TimeSeriesGuarantee::ordinary};
         [[maybe_unused]] static const auto &input_type_registration = TypeRegistry::register_static(input_type.get());
@@ -703,9 +702,9 @@ class scale_template final : public NodeTemplate {
     static bool evaluate(const CompiledNode &, void *, EvaluationContext *) { return true; }
 };
 
-class union_input_node_template final : public NodeTemplate {
+class UnionInputNodeDefinition final : public NodeWiringDefinition {
   public:
-    [[nodiscard]] const Signature &default_signature() const override {
+    [[nodiscard]] const Signature &signature() const override {
         using FORM = Union<"NODE_MULTIPLE_SERIES_FORMS", i64,
                                TS<i64>, TS<float>>;
         static const auto value = Signature{
@@ -713,28 +712,22 @@ class union_input_node_template final : public NodeTemplate {
         return value;
     }
 
-    [[nodiscard]] EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept override {
-        return nullptr;
-    }
 };
 
-class series_only_union_input_node_template final : public NodeTemplate {
+class SeriesOnlyUnionInputNodeDefinition final : public NodeWiringDefinition {
   public:
-    [[nodiscard]] const Signature &default_signature() const override {
+    [[nodiscard]] const Signature &signature() const override {
         using FORM = Union<"NODE_SERIES_ONLY_FORM", TS<float>>;
         static const auto value = Signature{
             util::symbol{"series_only_union_input_node"}, {{util::symbol{"input"}, &FORM::type()}}};
         return value;
     }
 
-    [[nodiscard]] EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept override {
-        return nullptr;
-    }
 };
 
-class scalar_or_time_series_node_template final : public NodeTemplate {
+class ScalarOrTimeSeriesNodeDefinition final : public NodeWiringDefinition {
   public:
-    [[nodiscard]] const Signature &default_signature() const override {
+    [[nodiscard]] const Signature &signature() const override {
         using FORM = Union<"NODE_SCALAR_OR_SERIES", float, TS<float>>;
         static const auto value = Signature{
             util::symbol{"scalar_or_time_series_node"}, {{util::symbol{"input"}, &FORM::type()}}};
@@ -754,7 +747,7 @@ class scalar_or_time_series_node_template final : public NodeTemplate {
 TEST_CASE("runtime node templates reject a Union with multiple time-series forms",
           "[feature:wiring][feature:type-system]") {
     const auto source = node([](Out<TS<float>>) {});
-    const auto sink = union_input_node_template{};
+    const auto sink = NodeTemplate{std::make_shared<UnionInputNodeDefinition>()};
     auto wiring = GraphWiring{};
     const auto context = WiringContext{wiring};
     const auto input = source();
@@ -765,7 +758,7 @@ TEST_CASE("runtime node templates reject a Union with multiple time-series forms
 TEST_CASE("runtime node templates reject a time-series-only Union",
           "[feature:wiring][feature:type-system]") {
     const auto source = node([](Out<TS<float>>) {});
-    const auto sink = series_only_union_input_node_template{};
+    const auto sink = NodeTemplate{std::make_shared<SeriesOnlyUnionInputNodeDefinition>()};
     auto wiring = GraphWiring{};
     const auto context = WiringContext{wiring};
     const auto input = source();
@@ -776,7 +769,7 @@ TEST_CASE("runtime node templates reject a time-series-only Union",
 TEST_CASE("runtime node templates resolve scalar and selected time-series Union forms",
           "[feature:wiring][feature:type-system][feature:wiring-materialisation]") {
     SECTION("the scalar alternative resolves to a scalar node input") {
-        const auto sink = scalar_or_time_series_node_template{};
+        const auto sink = NodeTemplate{std::make_shared<ScalarOrTimeSeriesNodeDefinition>()};
         auto wiring = GraphWiring{};
         const auto context = WiringContext{wiring};
         (void)sink(4.0F);
@@ -784,7 +777,7 @@ TEST_CASE("runtime node templates resolve scalar and selected time-series Union 
         wiring.finalize();
 
         const auto node = std::ranges::find_if(wiring.nodes(), [&](const auto &candidate) {
-            return &candidate.node_template() == &sink;
+            return candidate.node_template().definition() == sink.definition();
         });
         REQUIRE(node != wiring.nodes().end());
         CHECK(node->signature().parameters[0].type == &float_type());
@@ -796,7 +789,7 @@ TEST_CASE("runtime node templates resolve scalar and selected time-series Union 
         const auto integer_source = node([](Out<TS<i64>>) {});
 
         const auto float_source = node([](Out<TS<float>>) {});
-        const auto sink = scalar_or_time_series_node_template{};
+        const auto sink = NodeTemplate{std::make_shared<ScalarOrTimeSeriesNodeDefinition>()};
         auto wiring = GraphWiring{};
         const auto context = WiringContext{wiring};
         const auto semantic_source = integer_source();
@@ -815,7 +808,7 @@ TEST_CASE("runtime node templates resolve scalar and selected time-series Union 
         wiring.finalize();
 
         const auto node = std::ranges::find_if(wiring.nodes(), [&](const auto &candidate) {
-            return &candidate.node_template() == &sink;
+            return candidate.node_template().definition() == sink.definition();
         });
         REQUIRE(node != wiring.nodes().end());
         CHECK(node->signature().parameters[0].type == &TS<float>::type());
@@ -829,39 +822,77 @@ TEST_CASE("invoke_node captures the intended template while importing context",
           "[graph_wiring][feature:wiring]") {
     using namespace hg::literals;
 
-    const auto target = node([](In<TS<float>, "value"_n, context>, Out<TS<bool>>) {});
+    const auto target_node = node([](In<TS<float>, "value"_n, context>, In<TS<float>, "input"_n>,
+                                     Out<TS<bool>>) {});
+    const auto target = with_signature(target_node, target_node.signature());
 
     const auto provider = node([](Out<TS<float>>) {});
     auto outer = GraphWiring{};
     auto inner = GraphWiring{outer};
     auto call = GraphWiring::NodeCallResult{};
     auto outer_provider = WiringPoint{};
+    auto inner_provider = WiringPoint{};
     {
         const auto outer_context = WiringContext{outer};
         outer_provider = provider();
         const auto binding = with_context("value"_n = outer_provider);
         {
             const auto inner_context = WiringContext{inner};
-            call = inner.invoke_node(target, std::span<const WiringArgument>{});
+            inner_provider = provider();
+            const auto arguments = std::array{WiringArgument{inner_provider}};
+            call = inner.invoke_node(target, arguments);
         }
     }
 
-    CHECK(call.identity.value == 0);
     REQUIRE(call.output);
-    CHECK(inner.node_call_identity(*call.output)->value == 0);
+    CHECK(inner.node_call_identity(*call.output) == call.identity);
     inner.finalize();
-    REQUIRE(inner.nodes().size() == 1);
-    REQUIRE(inner.nodes()[0].inputs().size() == 1);
-    CHECK(inner.nodes()[0].inputs()[0].is_inherited());
+    REQUIRE(inner.nodes().size() == 2);
+    const auto wired_target = std::ranges::find_if(inner.nodes(), [&](const auto &candidate) {
+        return candidate.node_template().definition() == target_node.definition();
+    });
+    REQUIRE(wired_target != inner.nodes().end());
+    REQUIRE(wired_target->inputs().size() == 2);
+    CHECK(wired_target->inputs()[0].is_inherited());
+    CHECK(inner.input_consumes(wired_target->inputs()[1], inner_provider));
     outer.finalize();
     REQUIRE(outer.nodes().size() == 2);
     REQUIRE(outer.nodes()[1].inputs().size() == 1);
     CHECK(outer.nodes()[1].inputs()[0].index() == outer.output_index(outer_provider));
 }
 
+TEST_CASE("with_signature forwards an explicit context value by parameter name",
+          "[graph_wiring][feature:wiring]") {
+    using namespace hg::literals;
+
+    const auto target_node = node([](In<TS<float>, "value"_n, context>, In<TS<float>, "input"_n>,
+                                     Out<TS<bool>>) {});
+    const auto target = with_signature(target_node, target_node.signature());
+    const auto provider = node([](i64, Out<TS<float>>) {});
+    auto wiring = GraphWiring{};
+    const auto context = WiringContext{wiring};
+    const auto contextual_provider = provider(1);
+    const auto explicit_provider = provider(2);
+    const auto input_provider = provider(3);
+    const auto binding = with_context("value"_n = contextual_provider);
+    const auto arguments = std::array{WiringArgument{util::symbol{"value"}, explicit_provider},
+                                     WiringArgument{input_provider}};
+
+    const auto call = wiring.invoke_node(target, arguments);
+    REQUIRE(call.output);
+    wiring.finalize();
+
+    REQUIRE(wiring.nodes().size() == 4);
+    const auto &wired_target = wiring.nodes().back();
+    REQUIRE(wired_target.node_template().definition() == target_node.definition());
+    REQUIRE(wired_target.inputs().size() == 2);
+    CHECK(wiring.input_consumes(wired_target.inputs()[0], explicit_provider));
+    CHECK(wiring.input_consumes(wired_target.inputs()[1], input_provider));
+}
+
 TEST_CASE("wired nodes retain scalar arguments", "[graph_wiring][feature:wiring]") {
     const auto source = node<source_definition>();
-    const auto scale = scale_template{};
+    const auto scale = NodeTemplate{std::make_shared<ScaleNodeDefinition>()};
     GraphWiring wiring;
 
     {
@@ -890,15 +921,14 @@ struct optional_scalar_definition {
     void evaluate() const {}
 };
 
-class optional_scalar_type_node_template final : public NodeTemplate {
+class OptionalScalarTypeNodeDefinition final : public NodeWiringDefinition {
   public:
-    explicit optional_scalar_type_node_template(const Type &type)
+    explicit OptionalScalarTypeNodeDefinition(const Type &type)
         : signature_{util::symbol{"optional_scalar_type"},
                      {{util::symbol{"value"}, &type, active, required, true}},
                      TS<float>::type()} {}
 
-    const Signature &default_signature() const final { return signature_; }
-    EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept final { return nullptr; }
+    const Signature &signature() const final { return signature_; }
 
   private:
     Signature signature_;
@@ -928,8 +958,8 @@ TEST_CASE("omitted optional scalar parameters require one concrete scalar type",
           "[graph_wiring][feature:wiring][scalar:generic]") {
     using AMBIGUOUS = ScalarVariable<"AMBIGUOUS", float, double>;
 
-    const auto generic = optional_scalar_type_node_template{SCALAR::type()};
-    const auto ambiguous = optional_scalar_type_node_template{AMBIGUOUS::type()};
+    const auto generic = NodeTemplate{std::make_shared<OptionalScalarTypeNodeDefinition>(SCALAR::type())};
+    const auto ambiguous = NodeTemplate{std::make_shared<OptionalScalarTypeNodeDefinition>(AMBIGUOUS::type())};
     testing::test_wiring([&] {
         CHECK_THROWS_WITH(generic(), Catch::Matchers::ContainsSubstring("unique concrete scalar type"));
         CHECK_THROWS_WITH(ambiguous(), Catch::Matchers::ContainsSubstring("unique concrete scalar type"));
@@ -970,8 +1000,10 @@ TEST_CASE("node output runtime selector runs at the call and its result is reuse
     const auto &mismatched_runtime_type = cpp_time_series_runtime_type<TS<i64>>();
     auto mismatch_selector_calls = 0;
     auto matching_selector_calls = 0;
-    const auto mismatch = OutputRuntimeSelectorNode{mismatched_runtime_type, mismatch_selector_calls};
-    const auto matching = OutputRuntimeSelectorNode{matching_runtime_type, matching_selector_calls};
+    const auto mismatch = NodeTemplate{
+        std::make_shared<OutputRuntimeSelectorNodeDefinition>(mismatched_runtime_type, mismatch_selector_calls)};
+    const auto matching = NodeTemplate{
+        std::make_shared<OutputRuntimeSelectorNodeDefinition>(matching_runtime_type, matching_selector_calls)};
     auto wiring = GraphWiring{};
     {
         const WiringContext context{wiring};
@@ -994,7 +1026,7 @@ TEST_CASE("node output runtime selector runs at the call and its result is reuse
 
 TEST_CASE("an output runtime callback failure retains the node's wiring context",
           "[graph_wiring][feature:wiring][feature:node-api]") {
-    const auto node = ThrowingOutputRuntimeSelectorNode{};
+    const auto node = NodeTemplate{std::make_shared<ThrowingOutputRuntimeSelectorNodeDefinition>()};
     auto wiring = GraphWiring{};
     const WiringContext context{wiring};
 

@@ -186,8 +186,7 @@ inline void capture_output(WiringPoint output, CapturedValues &captured) {
     captured.set_type(input_type);
     auto definition = RuntimeSink{input_type, captured};
     auto &wiring = WiringContext::current().wiring();
-    const auto &sink_template = wiring.own_node_template(
-        std::make_unique<RuntimeSignatureNodeTemplate<RuntimeSink>>(std::move(definition)));
+    const auto sink_template = RuntimeSignatureNodeTemplate<RuntimeSink>{std::move(definition)};
     static_cast<const WiringTemplate &>(sink_template)(output);
 }
 
@@ -947,16 +946,14 @@ inline WiringPoint wire_literal_source(const GraphRunLiteralInput &input,
                                       const TimeSeriesRuntimeType &runtime_type) {
     auto definition = LiteralSource{input, runtime_type};
     auto &wiring = WiringContext::current().wiring();
-    const auto &source_template = wiring.own_node_template(
-        std::make_unique<RuntimeSignatureNodeTemplate<LiteralSource>>(std::move(definition)));
+    const auto source_template = RuntimeSignatureNodeTemplate<LiteralSource>{std::move(definition)};
     return *static_cast<const WiringTemplate &>(source_template)();
 }
 
 inline WiringPoint wire_runtime_source(const GraphRunInput &input) {
     auto definition = RuntimeSource{input};
     auto &wiring = WiringContext::current().wiring();
-    const auto &source_template = wiring.own_node_template(
-        std::make_unique<RuntimeSignatureNodeTemplate<RuntimeSource>>(std::move(definition)));
+    const auto source_template = RuntimeSignatureNodeTemplate<RuntimeSource>{std::move(definition)};
     const auto arguments = std::array{
         WiringArgument::absent_scalar(input.runtime_type.type(), input.runtime_type),
     };

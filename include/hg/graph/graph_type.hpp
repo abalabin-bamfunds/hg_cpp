@@ -109,20 +109,20 @@ template <typename Declaration> decltype(auto) declared_graph_argument(const Wir
 }
 
 template <typename Prototype, auto Pattern> class GraphPatternTemplate;
+template <typename Prototype, auto Pattern> class GraphPatternWiringDefinition;
 
 template <auto Pattern> inline constexpr auto graph_pattern_identity = 0;
 
 template <typename Result, typename... Arguments, auto Pattern>
-class GraphPatternTemplate<Result(Arguments...), Pattern> final : public WiringTemplate {
+class GraphPatternWiringDefinition<Result(Arguments...), Pattern> final : public WiringDefinition {
     using Function = decltype(Pattern.function);
 
     static_assert(std::invocable<const Function &, graph_api_argument_t<Arguments>...>,
                   "a graph pattern must accept the declared graph parameters");
 
   public:
-    GraphPatternTemplate() : signature_{make_signature(std::index_sequence_for<Arguments...>{})} {}
-
-    const Signature &default_signature() const final { return signature_; }
+    GraphPatternWiringDefinition() : signature_{make_signature(std::index_sequence_for<Arguments...>{})} {}
+    const Signature &signature() const final { return signature_; }
 
   private:
     template <std::size_t... Index>
@@ -141,7 +141,7 @@ class GraphPatternTemplate<Result(Arguments...), Pattern> final : public WiringT
                               std::invoke_result_t<const Function &, graph_api_argument_t<Arguments>...>>,
                           "an output graph pattern must return a wiring point");
             const auto &output =
-                declared_graph_output_type<GraphPatternTemplate, Result, sizeof...(Arguments)>();
+                declared_graph_output_type<GraphPatternWiringDefinition, Result, sizeof...(Arguments)>();
             return {util::symbol{"graph_pattern"}, std::move(parameters), output};
         }
     }
@@ -149,7 +149,7 @@ class GraphPatternTemplate<Result(Arguments...), Pattern> final : public WiringT
     template <typename Argument, std::size_t Index>
     static void add_parameter(std::vector<Parameter> &parameters) {
         auto parameter = Parameter{util::symbol{std::to_string(Index)},
-                                   &declared_graph_parameter_type<GraphPatternTemplate, Argument, Index>()};
+                                   &declared_graph_parameter_type<GraphPatternWiringDefinition, Argument, Index>()};
         if constexpr (requires { Argument::constraint(); }) {
             parameter.graph_constraint = Argument::constraint();
         }
@@ -168,12 +168,22 @@ class GraphPatternTemplate<Result(Arguments...), Pattern> final : public WiringT
         }
     }
 
-    std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
+  public:
+    std::optional<WiringPoint> wire(const WiringTemplate &, GraphWiring &, ResolvedSignature,
+                                    const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
         return invoke(arguments, std::index_sequence_for<Arguments...>{});
     }
 
+  private:
     Signature signature_;
+};
+
+template <typename Result, typename... Arguments, auto Pattern>
+class GraphPatternTemplate<Result(Arguments...), Pattern> final : public WiringTemplate {
+  public:
+    GraphPatternTemplate()
+        : WiringTemplate{std::make_shared<GraphPatternWiringDefinition<Result(Arguments...), Pattern>>()} {}
 };
 
 template <typename Prototype> struct graph_type_declaration;

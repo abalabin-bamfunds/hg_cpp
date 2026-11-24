@@ -1,4 +1,5 @@
 #include <hg/graph/details/normalized_wiring_arguments.hpp>
+#include <hg/graph/graph_wiring.hpp>
 
 #include <hg/graph/context.hpp>
 #include <hg/graph/details/variadic_wiring_record.hpp>
@@ -190,8 +191,7 @@ class LiteralTimeSeriesWiringRecord final : public WiringRecord {
     WiringPoint materialize(const TimeSeriesType &requested_type) const override {
         auto definition = LiteralStartSource{value_, *source_type_};
         auto &wiring = this->wiring();
-        const auto &node_template = wiring.own_node_template(
-            std::make_unique<RuntimeSignatureNodeTemplate<LiteralStartSource>>(std::move(definition)));
+        const auto node_template = RuntimeSignatureNodeTemplate<LiteralStartSource>{std::move(definition)};
         const auto source = *node_template();
         return wiring.materialize(source, requested_type);
     }

@@ -40,7 +40,7 @@ struct SwitchNodeWiring {
     std::vector<SwitchCaseWiring> cases;
 };
 
-std::unique_ptr<NodeTemplate> make_switch_node(SwitchNodeWiring wiring, const ResolvedSignature &outer_signature);
+NodeTemplate make_switch_node(SwitchNodeWiring wiring, const ResolvedSignature &outer_signature);
 
 } // namespace details
 } // namespace hg
