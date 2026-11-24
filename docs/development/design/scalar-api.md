@@ -369,6 +369,10 @@ type requires destruction.
 using `ScalarFieldConstruction` in index order. Every item is required. A missing
 item or exception destroys completed items before returning control to the caller.
 
+C++ `std::array<T, N>` sources canonicalize to `List<canonical_scalar_t<T>>`
+when `T` has a canonical scalar mapping. Construction copies the elements into
+owned list storage. C character arrays retain their `string` mapping.
+
 ## Collections
 
 `Set<T>` declares a homogeneous scalar set type and is also its borrowed

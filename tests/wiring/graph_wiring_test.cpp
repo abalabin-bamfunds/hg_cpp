@@ -8,6 +8,7 @@
 #include <hg/scalar/declaration.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/time_series/cpp_runtime_type.hpp>
+#include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/time_series_variable.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/type/scalar_type.hpp>
@@ -367,6 +368,59 @@ TEST_CASE("a graph resolves a scalar variable nested in a list view",
     const auto &wired_scalar = wiring.nodes()[0].scalar_values()[0];
     CHECK(&wired_scalar.runtime_type().type() == &value.runtime_type().type());
     CHECK(Scalar<>::from(wired_scalar.runtime_type(), wired_scalar.data()).equals(value));
+}
+
+namespace hg {
+
+struct ArrayPolicyItem {
+    i64 value;
+};
+
+template <> struct scalar_declaration_traits<ArrayPolicyItem> {
+    static constexpr bool generic = false;
+    static constexpr bool is_collection = false;
+    static constexpr bool supports_implicit_argument = false;
+    static constexpr bool supports_time_series = true;
+};
+
+} // namespace hg
+
+TEST_CASE("a graph canonicalizes named arrays to owned scalar lists",
+          "[feature:wiring][feature:variadic-wiring][scalar:list][scalar:symbol][scalar:string]") {
+    using namespace hg::literals;
+
+    STATIC_CHECK(scalar_source<std::array<ArrayPolicyItem, 2>>);
+    STATIC_CHECK(std::same_as<canonical_scalar_t<std::array<ArrayPolicyItem, 2>>, List<ArrayPolicyItem>>);
+    STATIC_CHECK_FALSE(details::supported_scalar_argument<std::array<ArrayPolicyItem, 2>>);
+
+    auto wired_symbols = std::optional<ScalarValue<>>{};
+    auto wired_names = std::optional<ScalarValue<>>{};
+    const auto tested = graph("name"_n = "array_options", [&](wp<TSB<SCHEMA>, var_kwargs> options) {
+        wired_symbols.emplace(options["on"].scalar());
+        wired_names.emplace(options["names"].scalar());
+    });
+
+    {
+        auto source_text = std::string{"venue"};
+        const auto names = std::array<std::string_view, 2>{source_text, "instrument"};
+        testing::test_wiring([&] {
+            tested("on"_n = std::array{symbol{"venue"}, symbol{"instrument"}}, "names"_n = names);
+        });
+        source_text.assign("changed");
+    }
+
+    REQUIRE(wired_symbols.has_value());
+    REQUIRE(wired_names.has_value());
+
+    const auto symbols = Scalar<List<symbol>>::from(*wired_symbols);
+    REQUIRE(symbols.size() == 2);
+    CHECK(symbols[0].value() == symbol{"venue"});
+    CHECK(symbols[1].value() == symbol{"instrument"});
+
+    const auto names = Scalar<List<string>>::from(*wired_names);
+    REQUIRE(names.size() == 2);
+    CHECK(names[0].value() == "venue");
+    CHECK(names[1].value() == "instrument");
 }
 
 TEST_CASE("an aggregate graph forwards an extension scalar through a generic field",

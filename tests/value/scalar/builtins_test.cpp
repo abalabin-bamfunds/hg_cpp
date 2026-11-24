@@ -2,6 +2,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -93,6 +94,12 @@ TEST_CASE("canonical scalar sources retain built-ins and normalize integers to i
     STATIC_CHECK(std::same_as<canonical_scalar_t<i64>, i64>);
     STATIC_CHECK(std::same_as<canonical_scalar_t<timedelta_t>, timedelta_t>);
     STATIC_CHECK(std::same_as<canonical_scalar_t<symbol>, symbol>);
+    STATIC_CHECK(std::same_as<canonical_scalar_t<std::array<int, 2>>, List<i64>>);
+    STATIC_CHECK(std::same_as<canonical_scalar_t<std::array<std::string_view, 2>>, List<string>>);
+    STATIC_CHECK(std::same_as<canonical_scalar_t<std::array<symbol, 2>>, List<symbol>>);
+    STATIC_CHECK(std::same_as<canonical_scalar_t<std::array<symbol, 2> &>, List<symbol>>);
+    STATIC_CHECK(std::same_as<canonical_scalar_t<const std::array<symbol, 2> &>, List<symbol>>);
+    STATIC_CHECK(std::same_as<canonical_scalar_t<const char (&)[3]>, string>);
     STATIC_CHECK_FALSE(scalar_source<char>);
     STATIC_CHECK_FALSE(scalar_source<signed char>);
     STATIC_CHECK_FALSE(scalar_source<unsigned char>);

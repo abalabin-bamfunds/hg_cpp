@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
@@ -41,6 +42,33 @@ TEST_CASE("a scalar list owns variable-size items",
     REQUIRE(list.size() == 2);
     CHECK(list[0].value() == "first");
     CHECK(list[1].value() == "second");
+}
+
+TEST_CASE("a std::array source canonicalizes to an owning scalar list",
+          "[feature:scalar-api][feature:scalar-collection][scalar:list][storage:variable]") {
+    auto numbers = std::array{1, 2};
+    auto integer_value = ScalarValue{numbers};
+    STATIC_CHECK(std::same_as<decltype(integer_value), ScalarValue<List<i64>>>);
+    numbers[0] = 9;
+
+    const auto integers = integer_value.view();
+    REQUIRE(integers.size() == 2);
+    CHECK(integers[0].value() == 1);
+    CHECK(integers[1].value() == 2);
+
+    auto source_text = std::string{"first"};
+    const auto texts = std::array<std::string_view, 2>{source_text, "second"};
+    const auto string_value = ScalarValue{texts};
+    source_text.assign("changed");
+
+    STATIC_CHECK(std::same_as<decltype(string_value), const ScalarValue<List<string>>>);
+    const auto strings = string_value.view();
+    REQUIRE(strings.size() == 2);
+    CHECK(strings[0].value() == "first");
+    CHECK(strings[1].value() == "second");
+
+    const auto empty_value = ScalarValue{std::array<int, 0>{}};
+    CHECK(empty_value.view().empty());
 }
 
 TEST_CASE("a scalar list can contain scalar lists", "[value][scalar][list][scalar:list][feature:scalar-collection]") {

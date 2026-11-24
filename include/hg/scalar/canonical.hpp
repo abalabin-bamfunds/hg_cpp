@@ -3,6 +3,7 @@
 #include <hg/scalar/builtins.hpp>
 #include <hg/scalar/struct/declaration.hpp>
 
+#include <array>
 #include <concepts>
 #include <cstdint>
 #include <limits>
@@ -13,7 +14,18 @@
 
 namespace hg {
 
+template <typename T> class List;
+
 namespace details {
+
+template <typename T> struct array_traits {
+    static constexpr bool is_array = false;
+};
+
+template <typename T, std::size_t Size> struct array_traits<std::array<T, Size>> {
+    static constexpr bool is_array = true;
+    using type = T;
+};
 
 template <typename T>
 concept canonical_integer_source =
@@ -84,9 +96,17 @@ struct canonical_scalar<T> {
 };
 
 template <typename T>
-    requires native_struct<std::remove_cvref_t<T>>
+    requires (!array_traits<std::remove_cvref_t<T>>::is_array) && native_struct<std::remove_cvref_t<T>>
 struct canonical_scalar<T> {
     using type = std::remove_cvref_t<T>;
+};
+
+template <typename T>
+    requires requires {
+        typename canonical_scalar<typename array_traits<std::remove_cvref_t<T>>::type>::type;
+    }
+struct canonical_scalar<T> {
+    using type = List<typename canonical_scalar<typename array_traits<std::remove_cvref_t<T>>::type>::type>;
 };
 
 } // namespace details
@@ -144,6 +164,11 @@ constexpr std::string_view canonical_scalar(const T &value) noexcept {
     return std::string_view{value};
 }
 
+template <typename T, std::size_t Size>
+constexpr const std::array<T, Size> &canonical_scalar(const std::array<T, Size> &value) noexcept {
+    return value;
+}
+
 constexpr date_time_t canonical_scalar(date_time_t value) noexcept {
     return value;
 }
@@ -157,7 +182,8 @@ template <std::same_as<double> T> constexpr double canonical_scalar(T value) noe
 }
 
 template <typename T>
-    requires native_struct<std::remove_cvref_t<T>>
+    requires (!details::array_traits<std::remove_cvref_t<T>>::is_array) &&
+             native_struct<std::remove_cvref_t<T>>
 constexpr decltype(auto) canonical_scalar(T &&value) noexcept {
     return std::forward<T>(value);
 }

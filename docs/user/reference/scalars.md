@@ -49,6 +49,11 @@ collection state creates an independent snapshot; later state changes preserve
 that snapshot. An explicitly supplied memory resource must outlive every owning
 copy that uses its storage.
 
+C++ `std::array` values become scalar lists when their elements have a canonical
+scalar mapping. For example, `ScalarValue{std::array{1, 2}}` owns a `List<i64>`.
+Arrays also work directly as graph arguments, including named arguments. The
+list owns its elements independently of the source array.
+
 ## Schemas
 
 To give record fields names and checked types, declare them with Python `@schema`. `Bundle[Schema]`
