@@ -3,6 +3,7 @@
 #include <hg/run_graph.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
+#include <hg/testing/time_series_tick_comparison.hpp>
 #include <hg/time_series/tick_serializer.hpp>
 
 #include <catch2/catch_test_macros.hpp>

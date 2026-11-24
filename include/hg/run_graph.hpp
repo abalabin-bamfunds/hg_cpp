@@ -5,6 +5,11 @@
 #include <hg/graph_run_result.hpp>
 #include <hg/details/graph_run.hpp>
 #include <hg/graph.hpp>
+#include <hg/graph/details/wiring_callable.hpp>
+#include <hg/graph/graph_wiring.hpp>
+#include <hg/graph/wiring_context.hpp>
+#include <hg/graph/wiring_point.hpp>
+#include <hg/graph/wiring_template.hpp>
 #include <hg/literal/sentinel.hpp>
 #include <hg/literal/matching.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
@@ -15,7 +20,10 @@
 #include <hg/scalar/struct/scalar_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
+#include <hg/scalar/canonical.hpp>
+#include <hg/scalar/value.hpp>
 #include <hg/operators.hpp>
+#include <hg/time_series/time_series_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
@@ -24,6 +32,8 @@
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/time_series/literal_operations.hpp>
+
+#include <hg/evaluation_time.hpp>
 
 #include <algorithm>
 #include <concepts>
@@ -50,6 +60,61 @@ struct GraphRunLiteralStorage {
     std::deque<std::vector<literal::TimeSeriesLiteral>> sequences;
     std::deque<ScalarValue<>> values;
 };
+
+template <typename T> struct optional_value : std::false_type {};
+template <typename T> struct optional_value<std::optional<T>> : std::true_type {};
+
+template <typename TimeSeries> struct graph_output_scalar {
+    using type = void;
+};
+
+template <typename T, auto... Properties> struct graph_output_scalar<TS<T, Properties...>> {
+    using type = T;
+};
+
+template <typename Target, auto... Properties>
+struct graph_output_scalar<REF<Target, Properties...>> : graph_output_scalar<Target> {};
+
+template <typename Result, bool = hg::details::is_typed_wiring_point<Result>> struct graph_result_scalar {
+    using type = void;
+};
+
+template <typename Result> struct graph_result_scalar<Result, true> {
+    using type = typename graph_output_scalar<typename hg::details::typed_wiring_point<Result>::time_series_type>::type;
+};
+
+template <typename Function> struct graph_function {
+    using callable = hg::details::callable<std::remove_cvref_t<Function>>;
+    using result = std::remove_cvref_t<typename callable::result_type>;
+    using output_scalar = typename graph_result_scalar<result>::type;
+
+    template <std::size_t Index> using argument = std::remove_cvref_t<typename callable::template argument_type<Index>>;
+};
+
+template <typename Graph>
+inline constexpr bool graph_run_has_unique_call_operator_v = [] {
+    if constexpr (requires { &std::remove_cvref_t<Graph>::operator(); }) {
+        return true;
+    } else if constexpr (std::is_pointer_v<std::remove_cvref_t<Graph>>) {
+        return std::is_function_v<std::remove_pointer_t<std::remove_cvref_t<Graph>>>;
+    } else {
+        return std::is_function_v<std::remove_cvref_t<Graph>>;
+    }
+}();
+
+template <typename Graph>
+concept graph_run_target = std::derived_from<std::remove_cvref_t<Graph>, WiringTemplate> ||
+                           graph_run_has_unique_call_operator_v<Graph>;
+
+template <typename Output> void capture_graph_output(const Output &output, CapturedValues &captured) {
+    if constexpr (optional_value<std::remove_cvref_t<Output>>::value) {
+        if (output) {
+            capture_output(static_cast<WiringPoint>(*output), captured);
+        }
+    } else {
+        capture_output(static_cast<WiringPoint>(output), captured);
+    }
+}
 
 template <typename T> struct graph_run_ticks : std::false_type {};
 

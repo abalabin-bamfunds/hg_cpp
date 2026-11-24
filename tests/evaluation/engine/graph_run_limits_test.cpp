@@ -7,6 +7,8 @@
 #include <hg/queue_node.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/graph/wiring_context.hpp>
+#include <hg/realtime_evaluation_engine.hpp>
+#include <hg/simulation_evaluation_engine.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 

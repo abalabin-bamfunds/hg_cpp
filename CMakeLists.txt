@@ -98,6 +98,7 @@ add_library(
     src/logging.cpp
     src/graph_instance_id.cpp
     src/graph_argument.cpp
+    src/graph_run.cpp
     src/graph_wiring.cpp
     src/dispatch_cast.cpp
     src/dispatch.cpp

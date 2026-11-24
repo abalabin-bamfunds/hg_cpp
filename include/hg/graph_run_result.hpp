@@ -1,9 +1,17 @@
 #pragma once
 
 #include <hg/details/graph_run.hpp>
+#include <hg/evaluation_time.hpp>
+#include <hg/literal/time_series_literal.hpp>
 #include <hg/scalar/format.hpp>
+#include <hg/scalar/storage_traits.hpp>
+#include <hg/scalar/value.hpp>
+#include <hg/time_series/native_tick_encoding.hpp>
 #include <hg/time_series/tick_format.hpp>
 #include <hg/time_series/tick_record.hpp>
+#include <hg/type/time_series_type.hpp>
+#include <hg/type/time_series_value_type.hpp>
+#include <hg/util/buffer.hpp>
 
 #include <cstddef>
 #include <functional>
@@ -15,10 +23,6 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
-
-namespace hg::details {
-class LiteralMatcher;
-}
 
 namespace hg {
 
