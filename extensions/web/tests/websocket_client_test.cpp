@@ -17,12 +17,12 @@
 #include "../src/websocket_client_output.hpp"
 #include "../src/websocket_client_runtime.hpp"
 #include "../src/websocket_client_source_replies.hpp"
+#include "test_data.hpp"
 
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -39,6 +39,7 @@
 using namespace hg;
 using namespace hg::literals;
 using namespace hg::web;
+using hg::web::test::test_data_file;
 
 namespace {
 
@@ -91,10 +92,6 @@ ScalarValue<Bundle<HttpResponse>> make_http_response(i64 status, HeaderValues he
 std::vector<std::byte> copy_bytes(Scalar<bytes> value) {
     const auto bytes = value.value();
     return {bytes.begin(), bytes.end()};
-}
-
-std::string test_data_file(std::string_view filename) {
-    return (std::filesystem::path{__FILE__}.parent_path() / "data" / filename).string();
 }
 
 int set_environment_variable(const char *name, const char *value) {

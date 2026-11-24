@@ -23,6 +23,7 @@
 
 #include "../src/http_server_internal.hpp"
 #include "../src/websocket_payload.hpp"
+#include "test_data.hpp"
 
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
@@ -36,7 +37,6 @@
 #include <atomic>
 #include <condition_variable>
 #include <exception>
-#include <filesystem>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -55,6 +55,7 @@
 using namespace hg;
 using namespace hg::literals;
 using namespace hg::web;
+using hg::web::test::test_data_file;
 
 namespace {
 
@@ -117,10 +118,6 @@ struct ServerTest {
     std::jthread client;
     std::exception_ptr client_failure;
 };
-
-std::string test_data_file(std::string_view filename) {
-    return (std::filesystem::path{__FILE__}.parent_path() / "data" / filename).string();
-}
 
 template <template <typename, auto...> typename Field> struct RichHandlerOutput {
     Field<TS<Bundle<HttpResponse>>> response;

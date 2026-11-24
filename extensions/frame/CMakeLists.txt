@@ -128,6 +128,15 @@ if(HG_FRAME_BUILD_PYTHON)
                 PROPERTIES ENVIRONMENT_MODIFICATION "${frame_python_import_environment}"
             )
         endforeach()
+
+        add_test(
+            NAME hg_frame_python_schema_declarations
+            COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/python/tests/schema_declarations.py"
+        )
+        set_tests_properties(
+            hg_frame_python_schema_declarations
+            PROPERTIES ENVIRONMENT_MODIFICATION "${frame_python_import_environment}"
+        )
     endif()
 endif()
 

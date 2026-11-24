@@ -830,7 +830,7 @@ const TimeSeriesType &generic_time_series_type(const TimeSeriesType &type, Guara
         return generic_time_series_bundle_type(bundle->schema_type(), guarantee);
     }
 
-    throw std::invalid_argument{"a Python definition uses an unsupported time-series type"};
+    return type.with_guarantee(std::move(guarantee));
 }
 
 std::shared_ptr<const PythonNodeDefinition::SignatureDefinition>

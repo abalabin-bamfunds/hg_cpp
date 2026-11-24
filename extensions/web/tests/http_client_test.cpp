@@ -16,6 +16,7 @@
 
 #include "../src/client_source.hpp"
 #include "../src/client_runtime.hpp"
+#include "test_data.hpp"
 
 #include "../src/http_header.hpp"
 
@@ -23,7 +24,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -39,6 +39,7 @@
 using namespace hg;
 using namespace hg::literals;
 using namespace hg::web;
+using hg::web::test::test_data_file;
 
 namespace {
 
@@ -95,10 +96,6 @@ ObservedResponse observe(Scalar<Bundle<HttpResponse>> response) {
     const auto body = scalar_cast<bytes>(response[2]).value();
     result.body.assign(body.begin(), body.end());
     return result;
-}
-
-std::string test_data_file(std::string_view filename) {
-    return (std::filesystem::path{__FILE__}.parent_path() / "data" / filename).string();
 }
 
 ObservedResponse run_https_attempt(HttpClientOptions options, std::string_view host) {

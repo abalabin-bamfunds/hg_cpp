@@ -307,6 +307,8 @@ _SCHEMA_T = TypeVar("_SCHEMA_T")
 _STATE_T = TypeVar("_STATE_T")
 
 _type_variables: WeakKeyDictionary[TypeVar, _Type] = WeakKeyDictionary()
+_schema_type_variables: WeakKeyDictionary[TypeVar, dict[str, _Type]] = WeakKeyDictionary()
+_schema_marker: _Type | None = None
 _type_variable_annotations: dict[_Type, TypeVar] = {}
 _callable_output_ids = count()
 
@@ -314,6 +316,9 @@ _callable_output_ids = count()
 def _shutdown() -> None:
     reflection._clear_python_schema_caches()
     _type_variables.clear()
+    _schema_type_variables.clear()
+    global _schema_marker
+    _schema_marker = None
     _type_variable_annotations.clear()
     _clear_python_type_annotations()
     _native_shutdown()
@@ -2176,10 +2181,48 @@ def _is_schema_declaration(annotation: Any) -> bool:
     return isinstance(annotation, type) and "_native_time_series_schema" in annotation.__dict__
 
 
-def _schema_type(annotation: Any) -> _Type:
+def _schema_projection(annotation: Any, projection: str) -> _Type:
+    global _schema_marker
+
+    if projection not in ("scalar", "time_series"):
+        raise ValueError("schema projection must be 'scalar' or 'time_series'")
+
+    if annotation is TS_SCHEMA:
+        if _schema_marker is None:
+            _schema_marker = _schema_variable_type("SCHEMA", [])
+        return _schema_marker
+
+    if isinstance(annotation, _Type):
+        if annotation.is_schema:
+            return annotation
+        raise TypeError("a schema type argument requires a schema descriptor")
+
+    if isinstance(annotation, TypeVar):
+        alternatives = _schema_typevar_alternatives(annotation)
+        if alternatives is None:
+            raise TypeError(f"TypeVar {annotation.__name__!r} must be bounded by schema declarations")
+        projections = _schema_type_variables.setdefault(annotation, {})
+        descriptor = projections.get(projection)
+        if descriptor is None:
+            descriptor = _schema_variable_type(
+                annotation.__name__, [_schema_projection(candidate, projection) for candidate in alternatives]
+            )
+            projections[projection] = descriptor
+            _type_variable_annotations[descriptor] = annotation
+        return descriptor
+
     if not _is_schema_declaration(annotation):
         raise TypeError("a schema type argument requires a schema declaration")
+    if projection == "scalar":
+        scalar_schema = annotation.__dict__.get("_native_schema")
+        if scalar_schema is None:
+            raise TypeError("this schema declaration has no scalar projection")
+        return scalar_schema
     return annotation._native_time_series_schema
+
+
+def _schema_type(annotation: Any) -> _Type:
+    return _schema_projection(annotation, "time_series")
 
 
 def _schema_typevar_alternatives(annotation: TypeVar) -> tuple[Any, ...] | None:
@@ -2206,21 +2249,15 @@ def _native_type(annotation: Any) -> Any:
     if annotation is TimeSeries:
         raise TypeError("hgraph.TimeSeries is only valid as a TypeVar bound")
     if isinstance(annotation, TypeVar):
+        if _schema_typevar_alternatives(annotation) is not None:
+            return _schema_projection(annotation, "time_series")
+
         existing = _type_variables.get(annotation)
         if existing is not None:
             return existing
 
         if annotation.__bound__ is _PythonEnum:
             descriptor = _enum_scalar_variable_type(annotation.__name__)
-            _type_variables[annotation] = descriptor
-            _type_variable_annotations[descriptor] = annotation
-            return descriptor
-
-        schema_alternatives = _schema_typevar_alternatives(annotation)
-        if schema_alternatives is not None:
-            descriptor = _schema_variable_type(
-                annotation.__name__, [_schema_type(candidate) for candidate in schema_alternatives]
-            )
             _type_variables[annotation] = descriptor
             _type_variable_annotations[descriptor] = annotation
             return descriptor

@@ -154,11 +154,16 @@ if(BUILD_TESTING)
         tests/http_client_test.cpp
         tests/http_server_test.cpp
         tests/protocol_test.cpp
+        tests/test_data.cpp
         tests/websocket_client_test.cpp
     )
     target_compile_features(hg_web_tests PRIVATE cxx_std_23)
     target_link_libraries(
         hg_web_tests PRIVATE hg::web Catch2::Catch2WithMain OpenSSL::SSL OpenSSL::Crypto ${HG_WEB_BOOST_TARGETS}
+    )
+    set_source_files_properties(
+        tests/test_data.cpp
+        PROPERTIES COMPILE_DEFINITIONS "HG_WEB_TEST_DATA_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/data\""
     )
     if(WIN32)
         set_property(TARGET hg_web_tests APPEND PROPERTY LINK_DEPENDS "$<TARGET_RUNTIME_DLLS:hg_web_tests>")
