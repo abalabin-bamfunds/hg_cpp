@@ -1,6 +1,24 @@
 #include <hg/type/schema.hpp>
-
+#include <hg/type/scalar_type.hpp>
+#include <hg/scalar/builtins.hpp>
+#include <hg/scalar/bundle/scalar_type.hpp>
+#include <hg/scalar/dict/scalar_type.hpp>
+#include <hg/scalar/list/scalar_type.hpp>
+#include <hg/scalar/set/scalar_type.hpp>
+#include <hg/scalar/tuple/scalar_type.hpp>
+#include <hg/schema/name.hpp>
+#include <hg/type/guarantee_variable.hpp>
+#include <hg/type/size_variable.hpp>
+#include <hg/type/time_series_bundle_type.hpp>
+#include <hg/type/time_series_dict_type.hpp>
+#include <hg/type/time_series_list_type.hpp>
+#include <hg/type/time_series_reference_type.hpp>
+#include <hg/type/time_series_set_type.hpp>
+#include <hg/type/time_series_value_type.hpp>
+#include <hg/type/time_series_variable.hpp>
+#include <hg/type/type_of.hpp>
 #include <hg/type/type_map.hpp>
+#include <hg/type/type_resolution_error.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
 
@@ -10,13 +28,333 @@
 #include <atomic>
 #include <limits>
 #include <memory>
+#include <array>
+#include <cctype>
+#include <ranges>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
 
 namespace hg {
+
+namespace {
+
+void collect_declared_variables(const Type &type, std::vector<const Variable *> &variables);
+
+void collect_declared_variables(const Schema &schema, std::vector<const Variable *> &variables) {
+    if (schema.is_resolved()) {
+        return;
+    }
+
+    if (schema.base() != nullptr) {
+        collect_declared_variables(*schema.base(), variables);
+    }
+    for (const auto &field : schema.direct_fields()) {
+        collect_declared_variables(*field.type, variables);
+    }
+}
+
+void append_declared_variable(std::vector<const Variable *> &variables, const Variable &variable) {
+    if (!std::ranges::contains(variables, &variable)) {
+        variables.push_back(&variable);
+    }
+}
+
+const TypeMapValue &mapped_value(const Variable &variable, const TypeMap &type_map) {
+    const auto *mapping = type_map.find(variable);
+    if (mapping == nullptr) {
+        throw TypeResolutionError{TypeResolutionErrorCode::unmapped_variable, variable.name(),
+                                  "variable has no type map entry"};
+    }
+    return *mapping;
+}
+
+void collect_declared_variables(const Type &type, std::vector<const Variable *> &variables) {
+    if (type.is_resolved()) {
+        return;
+    }
+
+    if (const auto *variable = dynamic_cast<const Variable *>(&type)) {
+        append_declared_variable(variables, *variable);
+        return;
+    }
+    if (const auto *schema = dynamic_cast<const Schema *>(&type)) {
+        collect_declared_variables(*schema, variables);
+        return;
+    }
+    if (const auto *time_series_variable = dynamic_cast<const GenericTimeSeriesVariableType *>(&type)) {
+        append_declared_variable(variables, time_series_variable->variable());
+        if (const auto *guarantee = time_series_variable->guarantee().variable()) {
+            append_declared_variable(variables, *guarantee);
+        }
+        return;
+    }
+
+    if (const auto *scalar = type_cast<ScalarType>(&type)) {
+        if (const auto *hierarchical = type_cast<HierarchicalScalarType>(scalar)) {
+            collect_declared_variables(hierarchical->schema_type(), variables);
+        } else if (const auto *type_of = dynamic_cast<const TypeScalarType *>(scalar)) {
+            collect_declared_variables(type_of->type(), variables);
+        } else if (const auto *list = type_cast<ListScalarType>(scalar)) {
+            collect_declared_variables(list->item_type(), variables);
+        } else if (const auto *set = type_cast<SetScalarType>(scalar)) {
+            collect_declared_variables(set->item_type(), variables);
+        } else if (const auto *dictionary = type_cast<DictScalarType>(scalar)) {
+            collect_declared_variables(dictionary->key_type(), variables);
+            collect_declared_variables(dictionary->mapped_type(), variables);
+        } else if (const auto *tuple = type_cast<TupleScalarType>(scalar)) {
+            for (const auto *item : tuple->item_types()) {
+                collect_declared_variables(*item, variables);
+            }
+        }
+        return;
+    }
+
+    const auto *time_series = type_cast<TimeSeriesType>(&type);
+    if (time_series == nullptr) {
+        return;
+    }
+
+    if (const auto *guarantee = time_series->guarantee().variable()) {
+        append_declared_variable(variables, *guarantee);
+    }
+    if (const auto *reference = type_cast<TimeSeriesReferenceType>(time_series)) {
+        collect_declared_variables(reference->target_type(), variables);
+    } else if (const auto *value = type_cast<TimeSeriesValueType>(time_series)) {
+        collect_declared_variables(value->value_type(), variables);
+    } else if (const auto *bundle = type_cast<TimeSeriesBundleType>(time_series)) {
+        collect_declared_variables(bundle->schema_type(), variables);
+    } else if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(time_series)) {
+        collect_declared_variables(dictionary->key_type(), variables);
+        collect_declared_variables(dictionary->value_type(), variables);
+    } else if (const auto *list = type_cast<TimeSeriesListType>(time_series)) {
+        collect_declared_variables(list->item_type(), variables);
+        if (const auto *size = list->size().variable()) {
+            append_declared_variable(variables, *size);
+        }
+    } else if (const auto *set = type_cast<TimeSeriesSetType>(time_series)) {
+        collect_declared_variables(set->item_type(), variables);
+    }
+}
+
+void append_guarantee_name(std::string &result, TimeSeriesGuarantee guarantee) {
+    constexpr auto names = std::array<std::string_view, 4>{"ordinary", "deduplicated", "final", "const"};
+    result += names[static_cast<std::size_t>(guarantee)];
+}
+
+std::string type_map_value_name(const TypeMapValue &value) {
+    return std::visit([](const auto &mapped) {
+        using T = std::remove_cvref_t<decltype(mapped)>;
+        if constexpr (std::same_as<T, const Type *>) {
+            auto result = std::string{};
+            mapped->format_qualified_name(result);
+            return result;
+        } else if constexpr (std::same_as<T, TimeSeriesGuarantee>) {
+            auto result = std::string{};
+            append_guarantee_name(result, mapped);
+            return result;
+        } else {
+            return std::to_string(mapped.value);
+        }
+    }, value);
+}
+
+bool type_map_value_less(const TypeMapValue &left, const TypeMapValue &right) noexcept {
+    if (left.index() != right.index()) {
+        return left.index() < right.index();
+    }
+    return std::visit([](const auto &left_value, const auto &right_value) {
+        using Left = std::remove_cvref_t<decltype(left_value)>;
+        using Right = std::remove_cvref_t<decltype(right_value)>;
+        if constexpr (!std::same_as<Left, Right>) {
+            return false;
+        } else if constexpr (std::same_as<Left, const Type *>) {
+            return std::less<const Type *>{}(left_value, right_value);
+        } else if constexpr (std::same_as<Left, TimeSeriesGuarantee>) {
+            return left_value < right_value;
+        } else {
+            return left_value.value < right_value.value;
+        }
+    }, left, right);
+}
+
+void normalize_declared_variables(std::vector<const Variable *> &variables) {
+    std::ranges::sort(variables, [](const Variable *left, const Variable *right) {
+        if (left->name() != right->name()) {
+            return left->name().text() < right->name().text();
+        }
+        return std::less<const Variable *>{}(left, right);
+    });
+    variables.erase(std::unique(variables.begin(), variables.end()), variables.end());
+}
+
+void normalize_schema_bindings(std::vector<SchemaBinding> &bindings) {
+    std::ranges::sort(bindings, [](const SchemaBinding &left, const SchemaBinding &right) {
+        if (left.name != right.name) {
+            return left.name.text() < right.name.text();
+        }
+        return type_map_value_less(left.value, right.value);
+    });
+    bindings.erase(std::unique(bindings.begin(), bindings.end()), bindings.end());
+}
+
+util::symbol concrete_schema_qualified_name(util::symbol declaration_name, std::span<const SchemaBinding> bindings) {
+    if (!declaration_name.has_value() || bindings.empty()) {
+        return declaration_name;
+    }
+
+    auto result = std::string{declaration_name.text()};
+    result += '[';
+    for (const auto &binding : bindings) {
+        if (result.back() != '[') {
+            result += ", ";
+        }
+        result += binding.name.text();
+        result += '=';
+        result += type_map_value_name(binding.value);
+    }
+    result += ']';
+    return util::symbol{result};
+}
+
+} // namespace
+
+std::string details::normalize_schema_qualified_name(std::string_view name) {
+    struct Replacement {
+        std::string_view source;
+        std::string target;
+    };
+    const auto canonical_spacing = [](std::string_view input) {
+        auto output = std::string{};
+        output.reserve(input.size());
+        for (auto index = std::size_t{}; index < input.size(); ++index) {
+            const auto character = input[index];
+            if (!std::isspace(static_cast<unsigned char>(character))) {
+                output.push_back(character);
+                continue;
+            }
+            auto next = index + 1;
+            while (next < input.size() && std::isspace(static_cast<unsigned char>(input[next]))) {
+                ++next;
+            }
+            const auto previous = output.empty() ? '\0' : output.back();
+            const auto following = next == input.size() ? '\0' : input[next];
+            const auto punctuation = [](char value) {
+                return value == '<' || value == '>' || value == ',' || value == ':';
+            };
+            if (!output.empty() && next != input.size() && !punctuation(previous) && !punctuation(following)) {
+                output.push_back(' ');
+            }
+            index = next - 1;
+        }
+        return output;
+    };
+
+    const auto replacement = []<typename T>(std::string_view source) {
+        auto target = std::string{};
+        cpp_scalar_type<T>().format_name(target);
+        return Replacement{source, std::move(target)};
+    };
+    const auto replacements = std::array{
+        replacement.template operator()<date_time_t>(util::type_name<date_time_t>()),
+        replacement.template operator()<timedelta_t>(util::type_name<timedelta_t>()),
+        replacement.template operator()<string>(util::type_name<string>()),
+        replacement.template operator()<string>(util::type_name<std::string>()),
+        replacement.template operator()<byte>(util::type_name<byte>()),
+        replacement.template operator()<i64>(util::type_name<i64>()),
+        replacement.template operator()<bool>(util::type_name<bool>()),
+        replacement.template operator()<int>(util::type_name<int>()),
+        replacement.template operator()<float>(util::type_name<float>()),
+        replacement.template operator()<double>(util::type_name<double>()),
+        replacement.template operator()<bytes>(util::type_name<bytes>()),
+        replacement.template operator()<symbol>(util::type_name<symbol>()),
+    };
+
+    auto sources = std::array<std::string, replacements.size()>{};
+    for (auto index = std::size_t{}; index < replacements.size(); ++index) {
+        auto source = canonical_spacing(replacements[index].source);
+        for (const auto keyword : {std::string_view{"class "}, std::string_view{"struct "},
+                                   std::string_view{"enum "}}) {
+            if (source.starts_with(keyword)) {
+                source.erase(0, keyword.size());
+                break;
+            }
+        }
+        sources[index] = std::move(source);
+    }
+
+    const auto normalize_expression = [&](auto &&self, std::string_view input) -> std::string {
+        auto expression = canonical_spacing(input);
+        for (const auto keyword : {std::string_view{"class "}, std::string_view{"struct "},
+                                   std::string_view{"enum "}}) {
+            if (expression.starts_with(keyword)) {
+                expression.erase(0, keyword.size());
+                break;
+            }
+        }
+        for (auto index = std::size_t{}; index < replacements.size(); ++index) {
+            if (!sources[index].empty() && expression == sources[index]) {
+                return std::string{replacements[index].target};
+            }
+        }
+
+        auto output = std::string{};
+        output.reserve(expression.size());
+        for (auto index = std::size_t{}; index < expression.size();) {
+            if (expression[index] != '<') {
+                output.push_back(expression[index++]);
+                continue;
+            }
+            auto depth = 1;
+            auto end = index + 1;
+            for (; end < expression.size() && depth != 0; ++end) {
+                if (expression[end] == '<') {
+                    ++depth;
+                } else if (expression[end] == '>') {
+                    --depth;
+                }
+            }
+            if (depth != 0) {
+                output.append(expression.substr(index));
+                break;
+            }
+            const auto body_end = end - 1;
+            output.push_back('<');
+            auto argument_start = index + 1;
+            auto argument_depth = 0;
+            for (auto cursor = argument_start; cursor <= body_end; ++cursor) {
+                const auto at_end = cursor == body_end;
+                if (!at_end && expression[cursor] == '<') {
+                    ++argument_depth;
+                } else if (!at_end && expression[cursor] == '>') {
+                    --argument_depth;
+                }
+                if (at_end || (expression[cursor] == ',' && argument_depth == 0)) {
+                    if (argument_start != index + 1) {
+                        output.push_back(',');
+                    }
+                    output += self(self, std::string_view{expression}.substr(argument_start, cursor - argument_start));
+                    argument_start = cursor + 1;
+                }
+            }
+            output.push_back('>');
+            index = end;
+        }
+        const auto normalized_output = canonical_spacing(output);
+        for (auto index = std::size_t{}; index < replacements.size(); ++index) {
+            if (!sources[index].empty() && normalized_output == sources[index]) {
+                return std::string{replacements[index].target};
+            }
+        }
+        return normalized_output;
+    };
+
+    return normalize_expression(normalize_expression, name);
+}
+
 namespace {
 
 void cache_reserved_schema(const Schema &schema);
@@ -35,11 +373,11 @@ SchemaRegistration::SchemaRegistration() {
 SchemaRegistration::~SchemaRegistration() = default;
 
 Schema &SchemaRegistration::reserve_schema(util::symbol name, SchemaIdentity identity, const Schema *base,
-                                           SchemaMetadata metadata) {
+                                           SchemaMetadata metadata, util::symbol qualified_name) {
     if (impl_->committed) {
         throw std::logic_error{"a committed schema registration cannot reserve descriptors"};
     }
-    auto descriptor = std::make_unique<Schema>(name, std::move(identity), base, std::move(metadata));
+    auto descriptor = std::make_unique<Schema>(name, std::move(identity), base, std::move(metadata), qualified_name);
     auto *result = descriptor.get();
     TypeRegistry::instance().register_owned(std::move(descriptor));
     impl_->reserved_schemas.push_back(result);
@@ -72,6 +410,8 @@ struct SchemaKey {
     const Schema *base;
     std::vector<SchemaField> direct_fields;
     SchemaMetadata metadata;
+    std::vector<const Variable *> declared_variables;
+    std::vector<SchemaBinding> bindings;
 
     bool operator==(const SchemaKey &) const = default;
 };
@@ -103,6 +443,22 @@ struct SchemaKeyHash {
             combine_hash(result, std::hash<bool>{}(field.optional));
         }
         combine_hash(result, key.metadata.hash());
+        for (const auto *variable : key.declared_variables) {
+            combine_hash(result, std::hash<const Variable *>{}(variable));
+        }
+        for (const auto &binding : key.bindings) {
+            combine_hash(result, std::hash<std::string_view>{}(binding.name.text()));
+            combine_hash(result, std::visit([](const auto &mapped) -> std::size_t {
+                using T = std::remove_cvref_t<decltype(mapped)>;
+                if constexpr (std::same_as<T, const Type *>) {
+                    return std::hash<const Type *>{}(mapped);
+                } else if constexpr (std::same_as<T, TimeSeriesGuarantee>) {
+                    return std::hash<TimeSeriesGuarantee>{}(mapped);
+                } else {
+                    return std::hash<std::size_t>{}(mapped.value);
+                }
+            }, binding.value));
+        }
         return result;
     }
 };
@@ -119,7 +475,9 @@ void cache_reserved_schema(const Schema &schema) {
         throw std::logic_error{"a reserved schema must be finalized before commit"};
     }
     auto key = SchemaKey{schema.name(), schema.identity(), schema.base(),
-                         {schema.direct_fields().begin(), schema.direct_fields().end()}, schema.direct_metadata()};
+                         {schema.direct_fields().begin(), schema.direct_fields().end()}, schema.direct_metadata(),
+                         {schema.declared_variables().begin(), schema.declared_variables().end()},
+                         {schema.bindings().begin(), schema.bindings().end()}};
     auto &cache = schema_cache();
     const auto [entry, inserted] = cache.try_emplace(std::move(key), &schema);
     if (!inserted && entry->second != &schema) {
@@ -130,13 +488,26 @@ void cache_reserved_schema(const Schema &schema) {
 } // namespace
 
 Schema::Schema(util::symbol name, SchemaIdentity identity, const Schema *base, std::vector<SchemaField> fields,
-               SchemaMetadata metadata)
-    : name_{name}, identity_{std::move(identity)}, base_{base}, direct_metadata_{std::move(metadata)} {
+               SchemaMetadata metadata, util::symbol qualified_name,
+               std::optional<std::vector<const Variable *>> declared_variables,
+               std::span<const SchemaBinding> bindings)
+    : Schema{name, std::move(identity), base, std::move(metadata), qualified_name, std::move(declared_variables),
+             bindings} {
     finalize(fields);
 }
 
-Schema::Schema(util::symbol name, SchemaIdentity identity, const Schema *base, SchemaMetadata metadata)
-    : name_{name}, identity_{std::move(identity)}, base_{base}, direct_metadata_{std::move(metadata)} {}
+Schema::Schema(util::symbol name, SchemaIdentity identity, const Schema *base, SchemaMetadata metadata,
+               util::symbol qualified_name, std::optional<std::vector<const Variable *>> declared_variables,
+               std::span<const SchemaBinding> bindings)
+    : name_{name}, identity_{std::move(identity)}, base_{base}, direct_metadata_{std::move(metadata)},
+      bindings_{bindings.begin(), bindings.end()}, infer_declared_variables_{!declared_variables.has_value()} {
+    if (declared_variables) {
+        declared_variables_ = std::move(*declared_variables);
+    }
+    normalize_declared_variables(declared_variables_);
+    normalize_schema_bindings(bindings_);
+    bind_qualified_name(qualified_name);
+}
 
 void Schema::finalize(std::span<const SchemaField> fields) {
     if (finalized_) {
@@ -185,10 +556,38 @@ void Schema::finalize(std::span<const SchemaField> fields) {
     }
 
     auto inherited_metadata = base_ == nullptr ? direct_metadata_ : base_->metadata().copy_with(direct_metadata_);
+    if (infer_declared_variables_) {
+        if (base_ != nullptr) {
+            declared_variables_.assign(base_->declared_variables().begin(), base_->declared_variables().end());
+        }
+        for (const auto &field : direct_fields) {
+            collect_declared_variables(*field.type, declared_variables_);
+        }
+        infer_declared_variables_ = false;
+    }
+    normalize_declared_variables(declared_variables_);
     direct_fields_ = std::move(direct_fields);
     fields_ = std::move(resolved_fields);
     metadata_ = std::move(inherited_metadata);
     finalized_ = true;
+}
+
+void Schema::bind_qualified_name(util::symbol qualified_name) const {
+    if (!qualified_name.has_value()) {
+        return;
+    }
+    if (!named()) {
+        throw std::invalid_argument{"an anonymous schema cannot have a qualified name"};
+    }
+    if (declaration_qualified_name_.has_value()) {
+        if (declaration_qualified_name_ != qualified_name) {
+            throw std::invalid_argument{"a canonical schema has conflicting qualified names"};
+        }
+        return;
+    }
+    auto concrete_name = concrete_schema_qualified_name(qualified_name, bindings_);
+    declaration_qualified_name_ = qualified_name;
+    concrete_qualified_name_ = concrete_name;
 }
 
 const SchemaField *Schema::find(util::symbol name) const noexcept {
@@ -217,7 +616,10 @@ const Schema &Schema::resolve(const TypeMap &type_map) const {
     if (!finalized_) {
         throw std::logic_error{"a reserved schema must be finalized before type resolution"};
     }
-    if (is_resolved()) {
+    if (is_resolved() && !bindings_.empty()) {
+        return *this;
+    }
+    if (is_resolved() && declared_variables_.empty() && (base_ == nullptr || base_->bindings().empty())) {
         return *this;
     }
 
@@ -228,7 +630,20 @@ const Schema &Schema::resolve(const TypeMap &type_map) const {
     }
 
     const auto *resolved_base = base_ == nullptr ? nullptr : &base_->resolve(type_map);
-    return hg::schema(name_, identity_, resolved_base, fields, direct_metadata_);
+    auto bindings = std::vector<SchemaBinding>{};
+    if (resolved_base != nullptr) {
+        bindings.assign(resolved_base->bindings().begin(), resolved_base->bindings().end());
+    }
+    bindings.reserve(bindings.size() + declared_variables_.size());
+    for (const auto *variable : declared_variables_) {
+        auto value = mapped_value(*variable, type_map);
+        if (const auto *type = std::get_if<const Type *>(&value)) {
+            value = &(*type)->resolve(type_map);
+        }
+        bindings.push_back({variable->name(), std::move(value)});
+    }
+    return hg::schema(name_, identity_, resolved_base, fields, direct_metadata_, declaration_qualified_name_,
+                      std::vector<const Variable *>{}, bindings);
 }
 
 RuntimeSchemaId new_runtime_schema_id() {
@@ -243,15 +658,36 @@ RuntimeSchemaId new_runtime_schema_id() {
 }
 
 const Schema &schema(util::symbol name, SchemaIdentity identity, const Schema *base,
-                     std::span<const SchemaField> fields, SchemaMetadata metadata) {
-    auto key = SchemaKey{name, std::move(identity), base, {fields.begin(), fields.end()}, std::move(metadata)};
+                     std::span<const SchemaField> fields, SchemaMetadata metadata, util::symbol qualified_name,
+                     std::optional<std::vector<const Variable *>> declared_variables,
+                     std::span<const SchemaBinding> bindings) {
+    auto declared_variable_list = declared_variables ? std::move(*declared_variables) : std::vector<const Variable *>{};
+    if (!declared_variables.has_value()) {
+        if (base != nullptr) {
+            declared_variable_list.assign(base->declared_variables().begin(), base->declared_variables().end());
+        }
+        for (const auto &field : fields) {
+            if (field.type != nullptr) {
+                collect_declared_variables(*field.type, declared_variable_list);
+            }
+        }
+    }
+    normalize_declared_variables(declared_variable_list);
+
+    auto binding_list = std::vector<SchemaBinding>{bindings.begin(), bindings.end()};
+    normalize_schema_bindings(binding_list);
+
+    auto key = SchemaKey{name, std::move(identity), base, {fields.begin(), fields.end()}, std::move(metadata),
+                         declared_variable_list, binding_list};
     auto &cache = schema_cache();
     if (const auto found = cache.find(key); found != cache.end()) {
+        found->second->bind_qualified_name(qualified_name);
         return *found->second;
     }
 
     const auto &descriptor = TypeRegistry::instance().register_owned(
-        std::make_unique<Schema>(key.name, key.identity, key.base, key.direct_fields, key.metadata));
+        std::make_unique<Schema>(key.name, key.identity, key.base, key.direct_fields, key.metadata, qualified_name,
+                                 std::move(declared_variable_list), key.bindings));
     cache.emplace(key, &descriptor);
     return descriptor;
 }

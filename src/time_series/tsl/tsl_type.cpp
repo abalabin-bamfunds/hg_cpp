@@ -67,6 +67,20 @@ void TimeSeriesListType::format_name(std::string &result) const {
     result += '>';
 }
 
+void TimeSeriesListType::format_qualified_name(std::string &result) const {
+    const auto size_value = size().value();
+    result += "TSL<";
+    item_type().format_qualified_name(result);
+    result += ", ";
+    if (size_value) {
+        result += std::to_string(*size_value);
+    } else {
+        result += size().variable()->name().text();
+    }
+    append_guarantee(result);
+    result += '>';
+}
+
 const TimeSeriesType &TimeSeriesListType::reference_free_type() const {
     if (!is_resolved()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSL"},

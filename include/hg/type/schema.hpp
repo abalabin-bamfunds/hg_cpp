@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/type/type.hpp>
+#include <hg/type/type_map.hpp>
 #include <hg/type/schema_metadata.hpp>
 #include <hg/util/symbol.hpp>
 
@@ -44,13 +45,30 @@ struct SchemaField {
     bool operator==(const SchemaField &) const noexcept = default;
 };
 
+struct SchemaBinding {
+    util::symbol name;
+    TypeMapValue value;
+
+    bool operator==(const SchemaBinding &) const = default;
+};
+
 class Schema final : public SchemaType {
   public:
     Schema(util::symbol name, SchemaIdentity identity, const Schema *base, std::vector<SchemaField> fields,
-           SchemaMetadata metadata = {});
-    Schema(util::symbol name, SchemaIdentity identity, const Schema *base, SchemaMetadata metadata = {});
+           SchemaMetadata metadata = {}, util::symbol qualified_name = {},
+           std::optional<std::vector<const Variable *>> declared_variables = std::nullopt,
+           std::span<const SchemaBinding> bindings = {});
+    Schema(util::symbol name, SchemaIdentity identity, const Schema *base, SchemaMetadata metadata = {},
+           util::symbol qualified_name = {},
+           std::optional<std::vector<const Variable *>> declared_variables = std::nullopt,
+           std::span<const SchemaBinding> bindings = {});
 
     util::symbol name() const noexcept { return name_; }
+    util::symbol qualified_name() const noexcept { return concrete_qualified_name_; }
+    util::symbol declaration_qualified_name() const noexcept { return declaration_qualified_name_; }
+    std::span<const Variable *const> declared_variables() const noexcept { return declared_variables_; }
+    std::span<const SchemaBinding> bindings() const noexcept { return bindings_; }
+    void bind_qualified_name(util::symbol qualified_name) const;
     const SchemaIdentity &identity() const noexcept { return identity_; }
     bool named() const noexcept { return !std::holds_alternative<std::monostate>(identity_); }
     const Schema *base() const noexcept { return base_; }
@@ -62,6 +80,10 @@ class Schema final : public SchemaType {
     bool is_finalized() const noexcept { return finalized_; }
     void finalize(std::span<const SchemaField> fields);
     void format_name(std::string &result) const override { result += name_.text(); }
+    void format_qualified_name(std::string &result) const override {
+        const auto name = qualified_name();
+        result += name.has_value() ? name.text() : name_.text();
+    }
     const SchemaField &field(std::size_t index) const { return fields_.at(index); }
     const SchemaField *find(util::symbol name) const noexcept;
     bool derives_from(const Schema &schema) const noexcept;
@@ -71,12 +93,17 @@ class Schema final : public SchemaType {
 
   private:
     util::symbol name_;
+    mutable util::symbol declaration_qualified_name_;
+    mutable util::symbol concrete_qualified_name_;
     SchemaIdentity identity_;
     const Schema *base_;
     SchemaMetadata direct_metadata_;
     SchemaMetadata metadata_;
     std::vector<SchemaField> direct_fields_;
     std::vector<SchemaField> fields_;
+    std::vector<const Variable *> declared_variables_;
+    std::vector<SchemaBinding> bindings_;
+    bool infer_declared_variables_{};
     bool finalized_{false};
 };
 
@@ -89,7 +116,7 @@ class SchemaRegistration {
     SchemaRegistration &operator=(const SchemaRegistration &) = delete;
 
     [[nodiscard]] Schema &reserve_schema(util::symbol name, SchemaIdentity identity, const Schema *base,
-                                         SchemaMetadata metadata = {});
+                                         SchemaMetadata metadata = {}, util::symbol qualified_name = {});
     [[nodiscard]] const Type &register_owned(std::unique_ptr<Type> type);
     void commit();
 
@@ -101,7 +128,10 @@ class SchemaRegistration {
 // Engine and extension APIs for runtime schema identity and canonical descriptors.
 [[nodiscard]] RuntimeSchemaId new_runtime_schema_id();
 [[nodiscard]] const Schema &schema(util::symbol name, SchemaIdentity identity, const Schema *base,
-                                   std::span<const SchemaField> fields, SchemaMetadata metadata = {});
+                                   std::span<const SchemaField> fields, SchemaMetadata metadata = {},
+                                   util::symbol qualified_name = {},
+                                   std::optional<std::vector<const Variable *>> declared_variables = std::nullopt,
+                                   std::span<const SchemaBinding> bindings = {});
 [[nodiscard]] const Schema &anonymous_schema(std::span<const SchemaField> fields, SchemaMetadata metadata = {});
 
 } // namespace hg

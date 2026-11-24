@@ -5,7 +5,9 @@
 #include <hg/scalar/bundle/type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/schema/reflection.hpp>
+#include <hg/schema/name.hpp>
 #include <hg/time_series/schema_variable.hpp>
+#include <hg/type/details/declaration_variables.hpp>
 #include <hg/type/schema.hpp>
 #include <hg/type/schema_variable_instance.hpp>
 #include <hg/type/scalar_type.hpp>
@@ -14,6 +16,7 @@
 #include <hg/util/static_storage.hpp>
 
 #include <array>
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <span>
@@ -21,6 +24,7 @@
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
+#include <vector>
 
 namespace hg {
 
@@ -52,6 +56,7 @@ class HierarchicalScalarType : public ScalarType {
 
     RuntimeTypeFactory default_runtime_type_factory() const noexcept override;
     void format_name(std::string &result) const override;
+    void format_qualified_name(std::string &result) const override;
     virtual const SchemaType &schema_type() const noexcept = 0;
 
   protected:
@@ -248,7 +253,15 @@ const hg::Schema &cpp_hierarchical_scalar_schema() {
         std::make_index_sequence<Reflection::direct_field_count>{});
     const auto name = util::symbol{util::unqualified_type_name<Schema<hierarchical_scalar_schema_field>>()};
     auto metadata = declared_schema_metadata<Schema, hierarchical_scalar_schema_field>();
-    return hg::schema(name, std::type_index{typeid(Schema<schema_identity_field>)}, base, fields, std::move(metadata));
+    const auto qualified_name = util::symbol{cpp_schema_qualified_name<Schema, hierarchical_scalar_schema_field>()};
+    auto declared_variables = std::vector<const Variable *>{};
+    for_each_declaration_variable<Bundle<Schema>>([&]<typename>(const Variable &variable) {
+        if (!std::ranges::contains(declared_variables, &variable)) {
+            declared_variables.push_back(&variable);
+        }
+    });
+    return hg::schema(name, std::type_index{typeid(Schema<schema_identity_field>)}, base, fields,
+                      std::move(metadata), qualified_name, std::move(declared_variables));
 }
 
 template <template <template <typename, auto...> typename> typename Schema>

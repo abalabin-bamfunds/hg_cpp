@@ -85,10 +85,11 @@ Typed wiring-point conversions reject discarding either annotation.
 
 `point[key]` forwards to `operators::getitem` and returns its `wp<>` unchanged.
 The selected overload determines the result's semantic type, including its
-reference and target guarantees. A scalar index into a
-fixed TSL selects its contained wiring point without adding a node. A time
-series index, or a TSD key supplied as either a scalar or time series, creates a
-node that tracks the selected item.
+reference and target guarantees. A scalar index into a fixed TSL selects its
+contained wiring point without adding a node when the member binding is known
+during wiring. Selection through a collection reference creates a node that
+tracks the selected item. A time series index, or a TSD key supplied as either a
+scalar or time series, also creates a node that tracks the selected item.
 
 `hg::tsl(a, b, ...)` groups item wiring points without creating item storage.
 The receiving parameter determines whether each item is a value or a reference.
@@ -104,6 +105,13 @@ an explicit item type: `hg::tsl<TS<i64>>()` or `hg::tsl(item_type)`, where
 
 The logical output preserves dependency ordering. Item updates schedule it as a
 normal node. It combines updates from the same cycle and copies no item value.
+
+Materialized free TSL and TSB wiring points retain their selected member
+bindings. Static item and field selection reuses those bindings, including
+materialization adaptations and wiring annotations. This metadata belongs to
+the owning `GraphWiring`; it does not change runtime storage or cross nested
+graph boundaries. An opaque collection reference selects from its current
+target through the normal reference operations.
 
 `hg::bundle("name"_n = a, "value"_n = b)` and `hg::bundle(fields)` create the
 same free TSB wiring point. Both forms accept named time series and scalar

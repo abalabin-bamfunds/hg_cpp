@@ -1,6 +1,8 @@
 #include <hg/time_series/tsl/details/wiring.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
 
+#include "../../materialized_collection_wiring_record.hpp"
+
 #include <hg/evaluation_context.hpp>
 #include <hg/graph/compiled_node.hpp>
 #include <hg/graph/details/variadic_wiring_operations.hpp>
@@ -8,6 +10,7 @@
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/runtime_graph.hpp>
 #include <hg/graph/wiring_arguments.hpp>
+#include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_error.hpp>
 #include <hg/operators.hpp>
 #include <hg/node/node_template.hpp>
@@ -121,7 +124,17 @@ WiringPoint materialize_fixed_time_series_list(std::span<const WiringPoint> item
         })) {
         throw WiringError{"a free TSL cannot retain borrowed input bindings"};
     }
-    return *free_fixed_time_series_list_node_template(type)(items);
+    auto &wiring = WiringContext::current().wiring();
+    auto materialized_items = std::vector<WiringArgument>{};
+    materialized_items.reserve(items.size());
+    for (auto index = std::size_t{}; index < items.size(); ++index) {
+        const auto item = wiring.materialize(items[index], type.item_type(index));
+        materialized_items.emplace_back(item);
+    }
+
+    const auto output = wiring.materialize(
+        *free_fixed_time_series_list_node_template(type)(std::span<const WiringArgument>{materialized_items}), type);
+    return retain_materialized_collection(output, std::move(materialized_items));
 }
 
 class FreeFixedTimeSeriesListWiringRecord final : public WiringRecord {
@@ -172,7 +185,7 @@ class FreeFixedTimeSeriesListWiringRecord final : public WiringRecord {
 class TimeSeriesListItemWiringRecord final : public WiringRecord {
   public:
     TimeSeriesListItemWiringRecord(WiringPoint list, const TimeSeriesListType &type, std::size_t index)
-        : WiringRecord{type.item_type(index)}, list_{list}, item_{type.item_id(index)} {}
+        : WiringRecord{type.item_type(index)}, list_{list}, item_{type.item_id(index)}, index_{index} {}
 
     bool materialisation_ready_impl() const noexcept override { return list_.record()->materialisation_ready(); }
 
@@ -188,12 +201,20 @@ class TimeSeriesListItemWiringRecord final : public WiringRecord {
         const auto &type = type_cast<TimeSeriesListType>(list_.type().target_type());
         auto &graph_wiring = wiring();
         const auto list = graph_wiring.materialize(list_, type);
+        if (const auto argument = list.record()->collection_argument(index_)) {
+            return graph_wiring.materialize(argument->time_series(), requested_type);
+        }
+        if (type_cast<TimeSeriesReferenceType>(&list.type()) != nullptr) {
+            const auto item = operators::getitem(list, static_cast<std::int64_t>(index_));
+            return graph_wiring.materialize(item, requested_type);
+        }
         const auto item = graph_wiring.output_item(list, item_, this->type());
         return graph_wiring.materialize(item, requested_type);
     }
 
     WiringPoint list_;
     item_id_t item_;
+    std::size_t index_;
 };
 
 class TimeSeriesListVariadicWiringOperations final : public VariadicWiringOperations {

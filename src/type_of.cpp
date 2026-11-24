@@ -24,6 +24,12 @@ void TypeScalarType::format_name(std::string &result) const {
     result += '>';
 }
 
+void TypeScalarType::format_qualified_name(std::string &result) const {
+    result += "Type<";
+    type().format_qualified_name(result);
+    result += '>';
+}
+
 const TypeScalarType &type_of(const Type &type) {
     return TypeRegistry::instance().get_or_create<ResolvedTypeScalarType, std::hash<const Type *>>(
         &type, [&] { return std::make_unique<ResolvedTypeScalarType>(type); });

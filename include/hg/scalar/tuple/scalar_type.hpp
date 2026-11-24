@@ -25,6 +25,7 @@ class TupleScalarType : public ScalarType {
 
     RuntimeTypeFactory default_runtime_type_factory() const noexcept override;
     void format_name(std::string &result) const override;
+    void format_qualified_name(std::string &result) const override;
     virtual std::span<const ScalarType *const> item_types() const noexcept = 0;
     std::size_t size() const noexcept { return item_types().size(); }
     const ScalarType &item_type(std::size_t index) const { return *item_types()[index]; }

@@ -51,6 +51,13 @@ void TimeSeriesValueType::format_name(std::string &result) const {
     result += '>';
 }
 
+void TimeSeriesValueType::format_qualified_name(std::string &result) const {
+    result += "TS<";
+    value_type().format_qualified_name(result);
+    append_guarantee(result);
+    result += '>';
+}
+
 const TimeSeriesValueType &time_series_value_type(const ScalarType &value_type, TimeSeriesGuarantee guarantee) {
     if (guarantee == TimeSeriesGuarantee::deduplicated && !value_type.supports_equality()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TS"},

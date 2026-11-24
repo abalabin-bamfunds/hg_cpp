@@ -10,6 +10,7 @@ class TimeSeriesReferenceType : public TimeSeriesType {
     VISITOR_SUPPORT()
 
     void format_name(std::string &result) const override;
+    void format_qualified_name(std::string &result) const override;
     bool contains_reference() const final { return true; }
     const TimeSeriesType &target_type() const noexcept override { return *target_type_; }
     const TimeSeriesType &dereferenced_type() const override;

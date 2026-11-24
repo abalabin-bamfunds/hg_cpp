@@ -24,3 +24,12 @@ article .highlight pre {
     font-size: .875rem;
     line-height: 1.5;
 }
+.highlight button.copybtn:focus-visible {
+    opacity: 1;
+    outline: auto;
+}
+@media (hover: none) {
+    .highlight button.copybtn {
+        opacity: 1;
+    }
+}

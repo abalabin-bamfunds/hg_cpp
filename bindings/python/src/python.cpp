@@ -1125,7 +1125,8 @@ void bind_core(nb::module_ &module) {
             *key, *item, key_set, TimeSeriesGuarantee::ordinary));
         return TypeDescriptor{type};
     });
-    module.def("_make_schema", [](std::string name, std::optional<TypeDescriptor> base_scalar,
+    module.def("_make_schema", [](std::string name, std::string qualified_name,
+                                   std::optional<TypeDescriptor> base_scalar,
                                    std::optional<TypeDescriptor> base_time_series,
                                    const std::vector<std::pair<std::string, nb::object>> &fields) {
         const auto *scalar_base = base_scalar ? base_scalar->schema() : nullptr;
@@ -1136,6 +1137,7 @@ void bind_core(nb::module_ &module) {
 
         const auto identity = SchemaIdentity{new_runtime_schema_id()};
         const auto name_symbol = util::symbol{name};
+        const auto qualified_name_symbol = util::symbol{qualified_name};
         auto registration = SchemaRegistration{};
         const auto has_recursive_field = std::ranges::any_of(fields, [](const auto &field) {
             return !nb::isinstance<TypeDescriptor>(field.second);
@@ -1143,8 +1145,9 @@ void bind_core(nb::module_ &module) {
         auto scalar_schema = static_cast<Schema *>(nullptr);
         auto time_series_schema = static_cast<Schema *>(nullptr);
         if (has_recursive_field) {
-            scalar_schema = &registration.reserve_schema(name_symbol, identity, scalar_base);
-            time_series_schema = &registration.reserve_schema(name_symbol, identity, time_series_base);
+            scalar_schema = &registration.reserve_schema(name_symbol, identity, scalar_base, {}, qualified_name_symbol);
+            time_series_schema = &registration.reserve_schema(name_symbol, identity, time_series_base, {},
+                                                               qualified_name_symbol);
         }
         auto recursive_scalar = static_cast<const ScalarType *>(nullptr);
         if (has_recursive_field) {
@@ -1193,8 +1196,10 @@ void bind_core(nb::module_ &module) {
             time_series_schema->finalize(time_series_fields);
             registration.commit();
         } else {
-            const auto &final_scalar_schema = schema(name_symbol, identity, scalar_base, scalar_fields);
-            const auto &final_time_series_schema = schema(name_symbol, identity, time_series_base, time_series_fields);
+            const auto &final_scalar_schema = schema(name_symbol, identity, scalar_base, scalar_fields, {},
+                                                     qualified_name_symbol);
+            const auto &final_time_series_schema = schema(name_symbol, identity, time_series_base, time_series_fields,
+                                                          {}, qualified_name_symbol);
             registration.commit();
             return std::pair{TypeDescriptor{final_scalar_schema}, TypeDescriptor{final_time_series_schema}};
         }
@@ -1531,6 +1536,12 @@ void bind_core(nb::module_ &module) {
 
     nb::class_<TypeDescriptor>(module, "_Type")
         .def_prop_ro("is_time_series", [](const TypeDescriptor &value) { return value.type().is_time_series(); })
+        .def_prop_ro("qualified_name", [](const TypeDescriptor &value) {
+            if (value.schema() == nullptr) {
+                throw nb::type_error("this type does not describe a schema");
+            }
+            return std::string{value.schema()->qualified_name().text()};
+        })
         .def_prop_ro("valid_items", &TypeDescriptor::valid_items)
         .def_prop_ro("context", &TypeDescriptor::context)
         .def_prop_ro("accepts_time_series_value", &TypeDescriptor::accepts_time_series_value)

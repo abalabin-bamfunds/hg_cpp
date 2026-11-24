@@ -5,7 +5,7 @@ from __future__ import annotations
 import atexit
 import inspect
 import types
-from collections.abc import Iterable as IterableABC
+from collections.abc import Callable, Iterable as IterableABC
 from datetime import datetime, timedelta
 from functools import update_wrapper
 from typing import Annotated, Any, Generic, Iterable, Tuple, TypeVar, get_args, get_origin, get_type_hints
@@ -411,8 +411,11 @@ def _schema_constructor(field_names: tuple[str, ...], optional_fields: dict[str,
     return initialize
 
 
-def schema(cls: type) -> type:
+def schema(cls: type | None = None, *, name: str | None = None) -> type | Callable[[type], type]:
     """Declare one scalar and time-series schema from an annotated class."""
+    if cls is None:
+        return lambda schema_type: schema(schema_type, name=name)
+
     schema_bases = [base for base in cls.__bases__ if base is not object]
     if len(schema_bases) > 1:
         raise TypeError("schemas support one schema base")
@@ -427,28 +430,29 @@ def schema(cls: type) -> type:
         raise TypeError("schema field annotations must resolve during schema declaration") from error
 
     fields = []
-    for name, annotation in direct_annotations.items():
-        resolved = resolved_annotations.get(name, annotation)
+    for field_name, annotation in direct_annotations.items():
+        resolved = resolved_annotations.get(field_name, annotation)
         union_arguments = get_args(resolved)
         if len(union_arguments) == 2 and type(None) in union_arguments:
             recursive_type = next(value for value in union_arguments if value is not type(None))
             if recursive_type is cls:
-                fields.append((name, None))
+                fields.append((field_name, None))
                 continue
         if resolved is cls:
-            fields.append((name, Ellipsis))
+            fields.append((field_name, Ellipsis))
             continue
 
         field_type = _native_type(resolved)
         if isinstance(field_type, _ScalarAnnotation):
             raise TypeError("schema fields cannot use Scalar[...] annotations")
-        fields.append((name, field_type))
+        fields.append((field_name, field_type))
 
-    name = f"{cls.__module__}.{cls.__qualname__}"
+    display_name = f"{cls.__module__}.{cls.__qualname__}"
+    qualified_name = name if name is not None else display_name
     base_scalar = base.__dict__.get("_native_schema") if base is not None else None
     base_time_series = base.__dict__.get("_native_time_series_schema") if base is not None else None
     cls._native_schema, cls._native_time_series_schema = _make_schema(
-        name, base_scalar, base_time_series, fields
+        display_name, qualified_name, base_scalar, base_time_series, fields
     )
 
     if base is None:

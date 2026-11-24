@@ -1,6 +1,8 @@
 #include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 
+#include "../../materialized_collection_wiring_record.hpp"
+
 #include <hg/evaluation_context.hpp>
 #include <hg/graph/compiled_node.hpp>
 #include <hg/graph/details/variadic_wiring_operations.hpp>
@@ -30,11 +32,23 @@ namespace {
 
 class FreeTimeSeriesBundleNodeTemplate final : public NodeTemplate {
   public:
-    explicit FreeTimeSeriesBundleNodeTemplate(const TimeSeriesBundleType &type) : signature_{make_signature(type)} {}
+    FreeTimeSeriesBundleNodeTemplate(const TimeSeriesBundleType &type, std::span<const WiringArgument> fields)
+        : signature_{make_signature(type, fields)} {}
 
     const Signature &default_signature() const override { return signature_; }
     EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept override { return &evaluate; }
     NodeFunction start_function(const ResolvedSignature &) const noexcept override { return &start; }
+    bool matches(const TimeSeriesBundleType &type, std::span<const WiringArgument> fields) const {
+        if (signature_.output() != &type || signature_.parameter_count() != fields.size()) {
+            return false;
+        }
+        for (auto index = std::size_t{}; index < fields.size(); ++index) {
+            if (signature_.parameter(index).valid_items != fields[index].annotations().valid_items) {
+                return false;
+            }
+        }
+        return true;
+    }
     const TimeSeriesRuntimeType *output_runtime_type(const WiringArguments &arguments) const override {
         return &free_time_series_bundle_runtime_type(
             static_cast<const TimeSeriesBundleType &>(*arguments.resolved_output_type()));
@@ -47,11 +61,12 @@ class FreeTimeSeriesBundleNodeTemplate final : public NodeTemplate {
     }
 
   private:
-    static Signature make_signature(const TimeSeriesBundleType &type) {
+    static Signature make_signature(const TimeSeriesBundleType &type, std::span<const WiringArgument> fields) {
         auto parameters = std::vector<Parameter>{};
         parameters.reserve(type.item_count());
         for (auto index = std::size_t{}; index < type.item_count(); ++index) {
             parameters.push_back({type.item_name(index), &type.item_type(index), active, optional});
+            parameters.back().valid_items = fields[index].annotations().valid_items;
         }
         return {util::symbol{"bundle"}, std::move(parameters), type};
     }
@@ -93,16 +108,18 @@ class FreeTimeSeriesBundleNodeTemplate final : public NodeTemplate {
     Signature signature_;
 };
 
-const NodeTemplate &free_time_series_bundle_node_template(const TimeSeriesBundleType &type) {
+const NodeTemplate &free_time_series_bundle_node_template(const TimeSeriesBundleType &type,
+                                                          std::span<const WiringArgument> fields) {
     static auto templates = std::vector<std::unique_ptr<FreeTimeSeriesBundleNodeTemplate>>{};
 
-    const auto existing = std::ranges::find_if(
-        templates, [&](const auto &node_template) { return node_template->signature().output() == &type; });
+    const auto existing = std::ranges::find_if(templates, [&](const auto &node_template) {
+        return node_template->matches(type, fields);
+    });
     if (existing != templates.end()) {
         return **existing;
     }
 
-    auto &result = *templates.emplace_back(std::make_unique<FreeTimeSeriesBundleNodeTemplate>(type));
+    auto &result = *templates.emplace_back(std::make_unique<FreeTimeSeriesBundleNodeTemplate>(type, fields));
     return result;
 }
 
@@ -194,7 +211,7 @@ class TimeSeriesBundleFieldWiringRecord final : public WiringRecord {
     TimeSeriesBundleFieldWiringRecord(WiringPoint bundle, const TimeSeriesBundleType &type,
                                       std::size_t index)
         : WiringRecord{type.item_type(index)}, bundle_{bundle}, field_{type.item_id(index)},
-          name_{type.item_name(index)} {}
+          name_{type.item_name(index)}, index_{index} {}
 
     bool materialisation_ready_impl() const noexcept override { return bundle_.record()->materialisation_ready(); }
 
@@ -208,6 +225,9 @@ class TimeSeriesBundleFieldWiringRecord final : public WiringRecord {
     WiringPoint materialize(const TimeSeriesType &requested_type) const override {
         auto &graph_wiring = wiring();
         const auto bundle = graph_wiring.materialize(bundle_, bundle_.type());
+        if (const auto argument = bundle.record()->collection_argument(index_)) {
+            return graph_wiring.materialize(argument->time_series(), requested_type);
+        }
         const auto &runtime_type = graph_wiring.output_runtime_type(bundle);
         if (!bundle.record()->has_wired_output() || !runtime_type.try_item_layout(field_)) {
             const auto field = reference_bundle_field(bundle, name_);
@@ -220,6 +240,7 @@ class TimeSeriesBundleFieldWiringRecord final : public WiringRecord {
     WiringPoint bundle_;
     item_id_t field_;
     util::symbol name_;
+    std::size_t index_;
 };
 
 class TimeSeriesBundleVariadicWiringOperations final : public VariadicWiringOperations {
@@ -392,7 +413,20 @@ WiringPoint materialize_time_series_bundle(std::span<const WiringArgument> field
         }
     }
 
-    return *free_time_series_bundle_node_template(type)(std::span<const WiringArgument>{ordered});
+    auto &wiring = WiringContext::current().wiring();
+    for (auto index = std::size_t{}; index < ordered.size(); ++index) {
+        auto &argument = ordered[index];
+        const auto item = wiring.materialize(argument.time_series(), type.item_type(index));
+        argument.replace_time_series(item);
+        argument.set_resolution_type(type.item_type(index));
+    }
+
+    const auto output = wiring.materialize(
+        *free_time_series_bundle_node_template(type, ordered)(std::span<const WiringArgument>{ordered}), type);
+    for (auto index = std::size_t{}; index < ordered.size(); ++index) {
+        ordered[index].set_name(type.item_name(index));
+    }
+    return retain_materialized_collection(output, std::move(ordered));
 }
 
 WiringPoint time_series_bundle_field(WiringPoint bundle, std::size_t index) {

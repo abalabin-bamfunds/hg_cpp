@@ -4,6 +4,7 @@
 #include <hg/scalar/set/scalar_type.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/type/schema.hpp>
+#include <hg/type/size_variable.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
@@ -19,6 +20,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <memory>
 #include <string>
 
 using namespace hg;
@@ -125,6 +127,7 @@ class ExtensionScalarType final : public ScalarType {
     bool is_resolved() const noexcept override { return true; }
     const hg::Type &resolve(const TypeMap &) const override { return *this; }
     void format_name(std::string &result) const override { result += "extension_scalar"; }
+    void format_qualified_name(std::string &result) const override { result += "extension.QualifiedScalar"; }
     bool supports_equality() const noexcept override { return true; }
     bool supports_hash() const noexcept override { return true; }
 };
@@ -156,4 +159,32 @@ TEST_CASE("extension types format through Type inside built-in composites",
     auto time_series_text = std::string{};
     time_series_type.format_name(time_series_text);
     CHECK(time_series_text == "TS<List<extension_scalar>>");
+
+    auto qualified_extension_text = std::string{};
+    extension_type.format_qualified_name(qualified_extension_text);
+    CHECK(qualified_extension_text == "extension.QualifiedScalar");
+
+    auto qualified_list_text = std::string{};
+    list_type.format_qualified_name(qualified_list_text);
+    CHECK(qualified_list_text == "List<extension.QualifiedScalar>");
+
+    auto qualified_time_series_text = std::string{};
+    time_series_type.format_qualified_name(qualified_time_series_text);
+    CHECK(qualified_time_series_text == "TS<List<extension.QualifiedScalar>>");
+
+    static const auto size_variable = util::static_storage<SizeVariable>{util::symbol{"SIZE"}};
+    const auto &variable_size_list = TypeRegistry::instance().register_owned(
+        std::make_unique<GenericTimeSeriesListType>(time_series, SizeParameter{size_variable.get()},
+                                                    TimeSeriesGuarantee::ordinary));
+    auto variable_size_list_text = std::string{};
+    variable_size_list.format_qualified_name(variable_size_list_text);
+    CHECK(variable_size_list_text == "TSL<TS<List<extension.QualifiedScalar>>, SIZE>");
+
+    static const auto fallback_scalar = util::static_storage<FallbackScalarType>{};
+    [[maybe_unused]] static const auto &fallback_scalar_registration =
+        TypeRegistry::register_static(fallback_scalar.get());
+    const auto &fallback_list = list_scalar_type(fallback_scalar.get());
+    auto fallback_list_text = std::string{};
+    fallback_list.format_qualified_name(fallback_list_text);
+    CHECK(fallback_list_text == "List<scalar>");
 }

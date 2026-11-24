@@ -406,9 +406,13 @@ TEST_CASE("bundle declarations remain generic when a field guarantee is unresolv
     CHECK_FALSE(reference.target_type().is_resolved());
 
     const auto fields = std::array{SchemaField{util::symbol{"value"}, &TS<i64, TimeSeriesGuarantee::final>::type()}};
+    const auto &guarantee = details::guarantee_variable_instance<guarantee_variable<"G1">>();
+    const auto declared_variables = std::vector<const Variable *>{};
+    const auto bindings = std::array{SchemaBinding{guarantee.name(), TimeSeriesGuarantee::final}};
     const auto &schema =
         hg::schema(util::symbol{"UnresolvedFieldBundle"},
-                   std::type_index{typeid(UnresolvedFieldBundle<details::schema_identity_field>)}, nullptr, fields);
+                   std::type_index{typeid(UnresolvedFieldBundle<details::schema_identity_field>)}, nullptr, fields,
+                   {}, {}, declared_variables, bindings);
     const auto &concrete = time_series_bundle_type(schema, TimeSeriesGuarantee::ordinary);
 
     auto bundle_type_map = TypeMap{};

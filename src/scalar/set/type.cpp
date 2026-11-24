@@ -36,6 +36,12 @@ void SetScalarType::format_name(std::string &result) const {
     result += '>';
 }
 
+void SetScalarType::format_qualified_name(std::string &result) const {
+    result += "Set<";
+    item_type().format_qualified_name(result);
+    result += '>';
+}
+
 bool SetScalarType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *set = type_cast<SetScalarType>(&supplied);
     if (set == nullptr || !set->is_resolved()) {

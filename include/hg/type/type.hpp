@@ -64,6 +64,8 @@ class Type : public ddv::visitable<Type, TypeVisitor> {
     // True when a type-specific value inspection can recover an accepted more-specific semantic type.
     virtual bool supports_value_covariance() const noexcept { return false; }
     virtual void format_name(std::string &result) const { result += "type"; }
+    // Qualified names default to the diagnostic name; types with stable declaration names may override this.
+    virtual void format_qualified_name(std::string &result) const { format_name(result); }
     // Engine registration hook. Static registration requires this Type to have process-static storage.
     details::StaticRegistryEntry<Type> &registry_entry() const noexcept { return registry_entry_; }
     [[nodiscard]] bool accepts(const Type &supplied) const;

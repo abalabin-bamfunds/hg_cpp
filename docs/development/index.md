@@ -69,3 +69,4 @@ history and are marked `superseded`.
 - [hgraph nested collection transitions sweep, 2026-11-04](reports/hgraph-nested-collection-transitions-sweep-2026-11-04.md): composed dictionary transforms, nested reductions, and collection-valued service replies.
 - [hgraph collection state and lifecycle sweep, 2026-11-04](reports/hgraph-collection-state-lifecycle-sweep-2026-11-04.md): collection feedback lifetimes, nested sampling and filtering, and independent resettable state.
 - [hgraph queued work and history sweep, 2026-11-04](reports/hgraph-queued-work-history-sweep-2026-11-04.md): buffered delivery, emission queues, and event history across branch lifetimes.
+- [hgraph predicate, set, and duration selection sweep, 2026-11-05](reports/hgraph-predicate-set-duration-sweep-2026-11-05.md): predicate filtering, named set operations, and duration selection across higher-order graphs.

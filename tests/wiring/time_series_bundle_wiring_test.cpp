@@ -176,8 +176,8 @@ TEST_CASE("typed TSB field access reuses its wiring record",
     CHECK(wiring.outputs().size() == 1);
 }
 
-TEST_CASE("field selection from a materialized free TSB uses its runtime field binding",
-          "[feature:getattr][feature:wiring][series:tsb][representation:free][representation:reference]") {
+TEST_CASE("field selection from a materialized free TSB reuses its member bindings",
+          "[feature:getattr][feature:wiring][series:tsb][representation:free]") {
     const auto value_source = node([](Out<TS<i64>>) {});
     const auto dictionary_source = node([](Out<TSD<i64, TS<i64>>>) {});
     const auto value_sink = node([](In<TS<i64>>) {});
@@ -190,17 +190,134 @@ TEST_CASE("field selection from a materialized free TSB uses its runtime field b
         WiringArgument{util::symbol{"dictionary"}, dictionary_source()},
     };
     const auto materialized = wiring.complete_pending_wiring(details::make_free_time_series_bundle(fields));
+    const auto output_count = wiring.outputs().size();
 
     const auto &runtime_type = wiring.output_runtime_type(materialized);
     CHECK_FALSE(runtime_type.try_item_layout(0));
     CHECK_THROWS_AS(runtime_type.item_layout(0), std::out_of_range);
 
-    value_sink(details::time_series_bundle_field(materialized, util::symbol{"value"}));
-    dictionary_sink(details::time_series_bundle_field(materialized, util::symbol{"dictionary"}));
+    const auto value = details::time_series_bundle_field(materialized, util::symbol{"value"});
+    const auto dictionary = details::time_series_bundle_field(materialized, util::symbol{"dictionary"});
+    CHECK(wiring.output_index(value) == wiring.output_index(fields[0].time_series()));
+    CHECK(wiring.output_index(dictionary) == wiring.output_index(fields[1].time_series()));
+    CHECK(wiring.outputs().size() == output_count);
+
+    value_sink(value);
+    dictionary_sink(dictionary);
     wiring.finalize();
 
     const auto compiled = CompiledGraph{wiring};
-    CHECK(compiled.node_count() > 4);
+    CHECK(compiled.node_count() == 5);
+}
+
+TEST_CASE("field selection from a materialized free TSB preserves scalar lifting",
+          "[feature:getattr][feature:wiring][series:tsb][representation:free][guarantee:const]") {
+    auto wiring = GraphWiring{};
+    const auto context = WiringContext{wiring};
+    const auto fields = std::array{WiringArgument{util::symbol{"count"}, i64{7}},
+                                   WiringArgument{util::symbol{"value"}, 3.5}};
+    const auto materialized = wiring.complete_pending_wiring(details::make_free_time_series_bundle(fields));
+    const auto node_count = wiring.nodes().size();
+
+    const auto count = details::time_series_bundle_field(materialized, util::symbol{"count"});
+    const auto value = details::time_series_bundle_field(materialized, util::symbol{"value"});
+    CHECK(&count.type() == &TS<i64, TimeSeriesGuarantee::const_>::type());
+    CHECK(&value.type() == &TS<double, TimeSeriesGuarantee::const_>::type());
+    CHECK(wiring.nodes().size() == node_count);
+}
+
+TEST_CASE("field selection finds a member after deferred TSB materialization",
+          "[feature:getattr][feature:wiring-materialisation][series:tsb][representation:free]") {
+    const auto count_source = node([](Out<TS<i64>>) {});
+    const auto value_source = node([](Out<TS<float>>) {});
+    auto wiring = GraphWiring{};
+
+    const auto context = WiringContext{wiring};
+    const auto count = count_source();
+    const auto value = value_source();
+    auto deferred = wiring.create_wp<TSB<TestBundle>>(count, value);
+    deferred.materialisation_option<TSB<TestBundle>>(
+        [](wp<TS<i64>> count, wp<TS<float>> value) {
+            const auto fields = std::array{WiringArgument{util::symbol{"count"}, count},
+                                           WiringArgument{util::symbol{"value"}, value}};
+            return details::make_free_time_series_bundle(fields);
+        },
+        0.0);
+
+    const auto selected = details::time_series_bundle_field(deferred, util::symbol{"value"});
+    const auto result = wiring.complete_pending_wiring(selected);
+    CHECK(wiring.output_index(result) == wiring.output_index(value));
+    CHECK(wiring.outputs().size() == 3);
+}
+
+TEST_CASE("materialized free TSB fields retain optional annotations",
+          "[feature:wiring][feature:variadic-wiring][series:tsb][schema:named][validity:optional]") {
+    const auto source = node([](Out<TSD<i64, TS<i64>>>) {});
+    auto wiring = GraphWiring{};
+    const auto context = WiringContext{wiring};
+    auto field = WiringArgument{util::symbol{"dictionary"}, source()};
+    field.require_optional();
+    const auto fields = std::array{std::move(field)};
+    const auto materialized = wiring.complete_pending_wiring(details::make_free_time_series_bundle(fields));
+
+    const auto argument = details::time_series_bundle_argument(materialized, 0);
+    CHECK(argument.name() == util::symbol{"dictionary"});
+    CHECK(argument.annotations().optional);
+    CHECK_FALSE(argument.annotations().valid_items);
+}
+
+TEST_CASE("free TSB materialization keeps each field's valid_items annotation",
+          "[feature:wiring][feature:variadic-wiring][series:tsb][schema:named][input-guarantee:valid-items]") {
+    for (const auto &[field_name, valid_items_first] :
+         std::array{std::pair{util::symbol{"plain_first"}, false},
+                    std::pair{util::symbol{"valid_first"}, true}}) {
+        testing::test_wiring([&] {
+            const auto source = node([](Out<TSD<i64, TS<i64>>>) {});
+            const auto dictionary = source();
+            const auto plain_bundle = [&] {
+                const auto fields = std::array{WiringArgument{field_name, dictionary}};
+                return details::make_free_time_series_bundle(fields);
+            };
+            const auto filtered_bundle = [&] {
+                const auto fields = std::array{WiringArgument{field_name, valid_items(dictionary)}};
+                return details::make_free_time_series_bundle(fields);
+            };
+
+            auto &wiring = WiringContext::current().wiring();
+            auto materialized = std::array<WiringPoint, 2>{};
+
+            if (valid_items_first) {
+                materialized[0] = wiring.complete_pending_wiring(filtered_bundle());
+                materialized[1] = wiring.complete_pending_wiring(plain_bundle());
+            } else {
+                materialized[0] = wiring.complete_pending_wiring(plain_bundle());
+                materialized[1] = wiring.complete_pending_wiring(filtered_bundle());
+            }
+
+            const auto &plain = materialized[valid_items_first ? 1 : 0];
+            const auto &filtered = materialized[valid_items_first ? 0 : 1];
+            auto plain_argument = details::time_series_bundle_argument(plain, 0);
+            auto filtered_argument = details::time_series_bundle_argument(filtered, 0);
+            CHECK_FALSE(plain_argument.annotations().valid_items);
+            CHECK(filtered_argument.annotations().valid_items);
+
+            const auto plain_node = wiring.outputs()[wiring.output_index(plain)].node_index;
+            const auto filtered_node = wiring.outputs()[wiring.output_index(filtered)].node_index;
+            CHECK_FALSE(wiring.nodes()[plain_node].signature().parameters[0].valid_items);
+            CHECK(wiring.nodes()[filtered_node].signature().parameters[0].valid_items);
+
+            plain_argument.clear_name();
+            filtered_argument.clear_name();
+
+            const auto ordinary_input = node([](In<TSD<i64, TS<i64>>>) {});
+
+            const auto valid_input = node([](In<TSD<i64, TS<i64>>, valid_items>) {});
+            ordinary_input(plain_argument);
+            valid_input(plain_argument);
+            valid_input(filtered_argument);
+            CHECK_THROWS_AS(ordinary_input(filtered_argument), TypeResolutionError);
+        });
+    }
 }
 
 TEST_CASE("nested bundle field selection uses the parent's selected runtime type",

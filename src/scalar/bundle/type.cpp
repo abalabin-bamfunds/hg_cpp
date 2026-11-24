@@ -32,6 +32,12 @@ void HierarchicalScalarType::format_name(std::string &result) const {
     result += '>';
 }
 
+void HierarchicalScalarType::format_qualified_name(std::string &result) const {
+    result += "Bundle<";
+    schema_type().format_qualified_name(result);
+    result += '>';
+}
+
 GenericHierarchicalScalarType::GenericHierarchicalScalarType(const SchemaType &schema)
     : schema_{&schema} {}
 

@@ -34,6 +34,12 @@ void ListScalarType::format_name(std::string &result) const {
     result += '>';
 }
 
+void ListScalarType::format_qualified_name(std::string &result) const {
+    result += "List<";
+    item_type().format_qualified_name(result);
+    result += '>';
+}
+
 bool ListScalarType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *list = type_cast<ListScalarType>(&supplied);
 

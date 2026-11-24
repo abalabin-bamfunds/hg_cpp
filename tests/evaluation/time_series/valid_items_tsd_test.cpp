@@ -6,12 +6,14 @@
 #include <hg/nested.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
+#include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 using namespace hg;
@@ -158,6 +160,34 @@ TEST_CASE("a nested graph preserves valid_items and scalar fields in a captured 
         outer, {{{1, 10}, {2, literal::INVALID}}, {{2, 20}}}, {true, true});
 
     CHECK(actual.equals<i64>({41, 42}));
+}
+
+TEST_CASE("materialized free TSB fields use their own valid_items views",
+          "[evaluation][feature:validity][feature:variadic-wiring][feature:wiring][series:tsd][series:tsb]"
+          "[input-guarantee:valid-items][representation:free][transition:invalidation][transition:revalidation]") {
+    using namespace hg::literals;
+
+    const auto inspect = node([](In<TSD<i64, TS<i64>>, "filtered"_n, valid_items> filtered,
+                                 In<TSD<i64, TS<i64>>, "ordinary"_n> ordinary) {
+        CHECK(ordinary.size() == 2);
+        return static_cast<i64>(filtered.size());
+    });
+
+    const auto graph = [&](wp<TSD<i64, TS<i64>>> dictionary) {
+        const auto fields = std::array{WiringArgument{util::symbol{"filtered"}, valid_items(dictionary)},
+                                       WiringArgument{util::symbol{"ordinary"}, dictionary}};
+        const auto free_bundle = bundle(std::span<const WiringArgument>{fields});
+        auto &wiring = WiringContext::current().wiring();
+        const auto materialized = wiring.complete_pending_wiring(free_bundle);
+        const auto filtered = details::time_series_bundle_argument(materialized, 0);
+        const auto ordinary = details::time_series_bundle_argument(materialized, 1);
+        return inspect(filtered, ordinary);
+    };
+
+    const auto actual = hg::run_graph(
+        graph, {{{1, 10}, {2, literal::INVALID}}, {{1, 11}, {2, 20}}, {{1, literal::INVALID}, {2, 21}}});
+
+    CHECK(actual.equals<i64>({1, 2, 1}));
 }
 
 TEST_CASE("a lexical context preserves valid_items on a TSD input",

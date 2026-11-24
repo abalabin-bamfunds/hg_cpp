@@ -17,6 +17,7 @@ class ListScalarType : public ScalarType {
 
     RuntimeTypeFactory default_runtime_type_factory() const noexcept override;
     void format_name(std::string &result) const override;
+    void format_qualified_name(std::string &result) const override;
     virtual const ScalarType &item_type() const noexcept = 0;
 
     bool supports_equality() const noexcept final { return item_type().supports_equality(); }

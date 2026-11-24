@@ -272,6 +272,9 @@ add_executable(
     library/timed_lifecycle_patterns_test.cpp
     library/mapped_timed_sources_test.cpp
     library/nested_sampling_patterns_test.cpp
+    library/duration_selection_patterns_test.cpp
+    library/predicate_filter_patterns_test.cpp
+    library/named_set_composition_patterns_test.cpp
     library/tsd_transform_test.cpp
     library/service_patterns_test.cpp
     library/service_collection_patterns_test.cpp

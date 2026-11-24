@@ -328,6 +328,9 @@ graph compilation or evaluation.
 - hierarchical scalar inheritance and directional compatibility through scalar containers
 - shared schema identity across translation units and libraries, C++ and runtime declarations,
   ordered fields, inheritance, optional presence, field-variable resolution, and recursive descriptor completion
+- unique schema names: qualified declarations, scalar template-name normalisation, aliases, explicit overrides,
+  resolved generic bindings, binding preservation through guarantee and reference transformations,
+  shared projection names, recursive declarations, canonical name binding, and Python/native name preservation
 - schema variables shared across reflection adapters, repeated-variable matching, and owning type field validation
 - hierarchical scalar schema capture through scalar arguments, time series values, and scalar collections;
   canonical type identity shared by C++ declarations and programmatic schema construction
@@ -397,6 +400,8 @@ graph compilation or evaluation.
   and incompatible, ambiguous, or borrowed sources
 - free TSL and TSB construction from vectors and spans, inferred types and
   guarantees, explicit empty TSL item types, named fields, and argument-storage lifetime
+- static member selection after free TSL and TSB materialization without added
+  nodes; retained member identity, adaptations, scalar lifting, and wiring annotations
 - variadic capture by TSB and homogeneous TSL, forwarding, materialization, exact-name direct collection binding,
   nested boundaries, and operator selection
 - `as` conversion of captured packs to collection arguments without implicit forwarding;
@@ -600,6 +605,8 @@ graph compilation or evaluation.
 - dictionary item selection with scalar and time series keys
 - fixed-list item selection with scalar and time series indices
 - bundle field selection through value and reference fields, including nested graph boundaries
+- free collection selection through nested references, target replacement,
+  invalidation, sampling, stop, and restart
 - keyed subscriptions for present, missing, removed, and restored items
 - keyed membership subscriptions shared across consumers, suppression of unrelated-key
   notifications, collection invalidation and retargeting, and nested-graph cleanup

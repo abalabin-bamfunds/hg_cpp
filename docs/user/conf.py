@@ -22,7 +22,8 @@ def setup(app):
 project = "HG"
 release = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 
-extensions = ["myst_parser", "sphinxcontrib.mermaid", "sphinx_design"]
+extensions = ["myst_parser", "sphinxcontrib.mermaid", "sphinx_design", "sphinx_copybutton"]
+copybutton_selector = "div:not(.highlight-text) > div.highlight > pre"
 source_suffix = {".md": "markdown"}
 root_doc = "index"
 

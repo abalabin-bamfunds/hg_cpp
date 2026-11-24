@@ -96,6 +96,9 @@ def test_optional_recursive_schema_field_round_trips():
         child: Optional["Node"]
 
     node = Node(1, child=Node(2))
+    qualified_name = f"{Node.__module__}.{Node.__qualname__}"
+    assert Node._native_schema.qualified_name == qualified_name
+    assert Node._native_time_series_schema.qualified_name == qualified_name
 
     @hg.source_node
     def source() -> hg.TS[hg.Bundle[Node]]:
@@ -337,7 +340,11 @@ def test_native_schema_export_is_idempotent_and_can_add_scalar_projection():
 
     export_native_tsb_schema(NativePair)
     export_native_tsb_schema(NativePair)
+    qualified_name = NativePair._native_time_series_schema.qualified_name
+    assert qualified_name
     export_native_pair_schema(NativePair)
+    assert NativePair._native_time_series_schema.qualified_name == qualified_name
+    assert NativePair._native_schema.qualified_name == qualified_name
     export_native_pair_schema(NativePair)
     export_native_tsb_schema(NativePair)
 
@@ -354,6 +361,20 @@ def test_native_schema_export_is_idempotent_and_can_add_scalar_projection():
         return read(source())
 
     assert hg.run_graph(graph) == [12]
+
+
+def test_schema_qualified_names_support_defaults_and_override():
+    @hg.schema
+    class DefaultName:
+        value: int
+
+    @hg.schema(name="tests.ExplicitName")
+    class ExplicitName:
+        value: int
+
+    assert DefaultName._native_schema.qualified_name == f"{DefaultName.__module__}.{DefaultName.__qualname__}"
+    assert ExplicitName._native_schema.qualified_name == "tests.ExplicitName"
+    assert DefaultName._native_time_series_schema.qualified_name == DefaultName._native_schema.qualified_name
 
 
 def test_native_scalar_export_installs_constructor_with_scalar_optional_fields():

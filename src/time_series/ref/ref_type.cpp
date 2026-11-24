@@ -49,6 +49,13 @@ void TimeSeriesReferenceType::format_name(std::string &result) const {
     result += '>';
 }
 
+void TimeSeriesReferenceType::format_qualified_name(std::string &result) const {
+    result += "REF<";
+    target_type().format_qualified_name(result);
+    append_guarantee(result);
+    result += '>';
+}
+
 const TimeSeriesReferenceType &time_series_reference_type(const TimeSeriesType &target_type,
                                                           TimeSeriesGuarantee guarantee) {
     if (type_cast<TimeSeriesReferenceType>(&target_type) != nullptr) {

@@ -8,6 +8,7 @@ namespace hg {
 class TypeScalarType : public ScalarType {
   public:
     void format_name(std::string &result) const override;
+    void format_qualified_name(std::string &result) const override;
     const Type &type() const noexcept { return *type_; }
 
   protected:

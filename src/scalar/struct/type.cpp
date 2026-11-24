@@ -1,4 +1,5 @@
 #include <hg/scalar/struct/scalar_type.hpp>
+#include <hg/schema/name.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
 
@@ -23,6 +24,15 @@ class ResolvedStructScalarType final : public StructScalarType {
 };
 
 } // namespace
+
+void StructScalarType::format_qualified_name(std::string &result) const {
+    const auto name = details::normalize_schema_qualified_name(full_name().text());
+    if (name.empty()) {
+        format_name(result);
+        return;
+    }
+    result += name;
+}
 
 namespace details {
 

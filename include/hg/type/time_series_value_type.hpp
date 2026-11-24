@@ -11,6 +11,7 @@ class TimeSeriesValueType : public TimeSeriesType {
     VISITOR_SUPPORT()
 
     void format_name(std::string &result) const override;
+    void format_qualified_name(std::string &result) const override;
     const ScalarType &value_type() const noexcept { return *value_type_; }
     [[nodiscard]] const TimeSeriesType &with_guarantee(TimeSeriesGuarantee guarantee) const override;
 

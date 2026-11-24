@@ -16,6 +16,7 @@ class TimeSeriesBundleType : public FixedItemTimeSeriesType {
     VISITOR_SUPPORT()
 
     void format_name(std::string &result) const override;
+    void format_qualified_name(std::string &result) const override;
     static const TimeSeriesBundleType &from_fields(
         std::span<const SchemaField> fields,
         TimeSeriesGuarantee guarantee = TimeSeriesGuarantee::ordinary);

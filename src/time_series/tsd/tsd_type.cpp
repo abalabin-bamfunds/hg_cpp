@@ -48,6 +48,15 @@ void TimeSeriesDictionaryType::format_name(std::string &result) const {
     result += '>';
 }
 
+void TimeSeriesDictionaryType::format_qualified_name(std::string &result) const {
+    result += "TSD<";
+    key_type().format_qualified_name(result);
+    result += ", ";
+    value_type().format_qualified_name(result);
+    append_guarantee(result);
+    result += '>';
+}
+
 const TimeSeriesType &TimeSeriesDictionaryType::reference_free_type() const {
     if (!is_resolved()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSD"},

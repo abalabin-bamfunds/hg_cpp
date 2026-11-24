@@ -57,6 +57,37 @@ and inheritance determine compatibility, not matching text names alone. Schemas 
 single inheritance. Python optional direct self-fields support recursive scalar bundles;
 mutually recursive declarations and recursive collections are unsupported.
 
+Schema declarations also have qualified names. C++ derives
+the name from the qualified schema declaration and normalises known scalar
+template arguments. Python uses the class's module and qualified name. A native
+schema exported to Python keeps its native name. Aliases keep the name of the
+underlying declaration.
+
+Use an explicit name to preserve a declaration's name across a code move or to
+match a declaration written in another language in a separate process:
+
+```python
+@schema(name="market/Quote")
+class Quote:
+    bid: float
+    ask: float
+```
+
+```cpp
+template <template <typename, auto...> typename Field> struct Quote {
+    static constexpr auto schema_name = "market/Quote";
+    Field<double> bid;
+    Field<double> ask;
+};
+```
+
+The override applies to that declaration. Derived declarations use their own
+code-derived name unless they supply another override.
+
+For a resolved generic schema, `schema.qualified_name()` includes its resolved
+bindings, for example `market/Quote[VALUE=i64]`. The resolved descriptor retains
+these bindings through guarantee and reference transformations.
+
 ## Python object scalars
 
 To pass an application object through a graph, use its Python class as a scalar

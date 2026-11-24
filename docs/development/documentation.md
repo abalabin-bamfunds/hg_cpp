@@ -1,6 +1,7 @@
 # Documentation maintenance
 
-The published documentation uses Sphinx, MyST Markdown, Sphinx Design, and Furo.
+The published documentation uses Sphinx, MyST Markdown, Sphinx Design, Sphinx
+copybutton, and Furo.
 The [documentation map](../README.md) provides build and preview commands.
 The build needs Python 3.13 or later. It does not import HG or compile the engine.
 `.readthedocs.yaml` uses `docs/user/conf.py` and `docs/requirements.txt`.
@@ -67,6 +68,7 @@ Place `Output:` and a fenced `text` block immediately after each runnable source
 block. Signature fragments omit an output block and are not executed. Use
 `Output (ellipsis):` only for variable fields such as timing or generated paths.
 Plain output labels require exact matches.
+Copy buttons appear on source and command blocks; `text` output blocks omit them.
 
 Live network examples use `Response:` for the received response. Verify them separately
 with a local listener; the deterministic example checker does not collect them.

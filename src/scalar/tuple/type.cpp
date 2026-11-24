@@ -39,6 +39,17 @@ void TupleScalarType::format_name(std::string &result) const {
     result += '>';
 }
 
+void TupleScalarType::format_qualified_name(std::string &result) const {
+    result += "Tuple<";
+    for (auto index = std::size_t{}; index < size(); ++index) {
+        if (index != 0) {
+            result += ", ";
+        }
+        item_type(index).format_qualified_name(result);
+    }
+    result += '>';
+}
+
 bool TupleScalarType::supports_equality() const noexcept {
     return std::ranges::all_of(item_types(), [](const auto *item) { return item->supports_equality(); });
 }

@@ -1,12 +1,15 @@
 #pragma once
 
 #include <hg/time_series/tsb/tsb_type.hpp>
+#include <hg/type/details/declaration_variables.hpp>
 #include <hg/type/details/time_series_type_traits.hpp>
 #include <hg/type/schema_variable_instance.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
+#include <hg/schema/name.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
 
+#include <algorithm>
 #include <type_traits>
 #include <vector>
 
@@ -37,8 +40,16 @@ const hg::Schema &cpp_bundle_schema(GuaranteeParameter guarantee) {
     const auto fields = direct_bundle_fields<Scope, Role, Schema>(
         guarantee, std::make_index_sequence<direct_bundle_field_count<Schema>>{});
     auto metadata = declared_schema_metadata<Schema, bundle_schema_field>();
+    const auto qualified_name = util::symbol{cpp_schema_qualified_name<Schema, bundle_schema_field>()};
+    auto declared_variables = std::vector<const Variable *>{};
+    for_each_declaration_variable<TSB<Schema>>([&]<typename>(const Variable &variable) {
+        if (!std::ranges::contains(declared_variables, &variable)) {
+            declared_variables.push_back(&variable);
+        }
+    });
     return hg::schema(util::symbol{util::unqualified_type_name<Schema<bundle_schema_field>>()},
-                      std::type_index{typeid(Schema<schema_identity_field>)}, base, fields, std::move(metadata));
+                      std::type_index{typeid(Schema<schema_identity_field>)}, base, fields, std::move(metadata),
+                      qualified_name, std::move(declared_variables));
 }
 
 template <template <template <typename, auto...> typename> typename Schema, bool HasBase>

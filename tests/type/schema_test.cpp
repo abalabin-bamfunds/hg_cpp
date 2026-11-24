@@ -8,9 +8,18 @@
 #include <hg/type/scalar_variable.hpp>
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/type/schema.hpp>
+#include <hg/schema/name.hpp>
 #include <hg/type/schema_metadata_values.hpp>
 #include <hg/type/scalar_type.hpp>
+#include <hg/type/guarantee_variable.hpp>
+#include <hg/type/size_variable.hpp>
+#include <hg/type/signature.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
+#include <hg/type/time_series_list_type.hpp>
+#include <hg/type/time_series_reference_type.hpp>
+#include <hg/type/time_series_value_type.hpp>
+#include <hg/type/type_resolution_error.hpp>
+#include <hg/time_series/tsb/schema_field.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/type_registry.hpp>
 
@@ -29,6 +38,54 @@
 #include <vector>
 
 using namespace hg;
+
+namespace schema_name_test {
+
+template <template <typename, auto...> typename Field> struct Base {
+    static constexpr auto schema_name = "tests.Base";
+    Field<i64> value;
+};
+
+template <template <typename, auto...> typename Field>
+struct Derived : schema_extends<Base, Field> {
+    Field<double> extra;
+};
+
+template <template <typename, auto...> typename Field>
+struct ExplicitDerived : schema_extends<Base, Field> {
+    static constexpr auto schema_name = "tests.ExplicitDerived";
+    Field<double> extra;
+};
+
+template <typename T> struct Message {
+    template <template <typename, auto...> typename Field> struct schema {
+        Field<T> payload;
+    };
+};
+
+template <template <typename, auto...> typename Field>
+using IntegerMessage = Message<i64>::template schema<Field>;
+
+template <template <typename, auto...> typename Field>
+using DoubleMessage = Message<double>::template schema<Field>;
+
+template <template <typename, auto...> typename Field>
+using BaseAlias = Base<Field>;
+
+template <typename T> struct NativeRecord {
+    T value;
+};
+
+template <template <typename, auto...> typename> struct EmptySchema {};
+
+template <template <typename, auto...> typename Field> struct ResolverSchema {
+    static constexpr auto schema_name = "tests.ResolverSchema";
+    Field<TS<ScalarVariable<"RESOLVER_VALUE">>> value;
+};
+
+struct InputGuaranteeScope {};
+
+} // namespace schema_name_test
 
 namespace {
 
@@ -122,6 +179,55 @@ TEST_CASE("runtime schema identities and field metadata key canonical descriptor
     CHECK(&hg::schema(util::symbol{"Quote"}, identity, nullptr, different_type_fields) != &canonical);
 }
 
+TEST_CASE("schema canonicalization binds one qualified declaration name",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    const auto identity = new_runtime_schema_id();
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &int64_type()}};
+    const auto &unqualified = hg::schema(util::symbol{"CanonicalName"}, identity, nullptr, fields);
+    const auto qualified_name = util::symbol{"tests.CanonicalName"};
+    const auto &qualified = hg::schema(util::symbol{"CanonicalName"}, identity, nullptr, fields, {}, qualified_name);
+
+    CHECK(&qualified == &unqualified);
+    CHECK(unqualified.qualified_name() == qualified_name);
+    CHECK_THROWS_WITH(hg::schema(util::symbol{"CanonicalName"}, identity, nullptr, fields, {},
+                                 util::symbol{"other.CanonicalName"}),
+                      "a canonical schema has conflicting qualified names");
+
+    const auto &anonymous = anonymous_schema(fields);
+    CHECK_THROWS_WITH(anonymous.bind_qualified_name(qualified_name),
+                      "an anonymous schema cannot have a qualified name");
+}
+
+TEST_CASE("schema canonicalization includes typed generic bindings",
+          "[feature:type-system][schema:generic][declaration:runtime]") {
+    const auto identity = new_runtime_schema_id();
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &int64_type()}};
+    const auto name = util::symbol{"tests.Parameterized"};
+    using VALUE = ScalarVariable<"VALUE">;
+    static const auto size_variable = util::static_storage<SizeVariable>{util::symbol{"SIZE"}};
+    const auto declared_variables = std::vector<const Variable *>{&details::scalar_variable_instance<VALUE>(),
+                                                                  &size_variable.get()};
+    const auto reverse_declared_variables = std::vector<const Variable *>{&size_variable.get(),
+                                                                          &details::scalar_variable_instance<VALUE>()};
+    const auto forward_bindings = std::array{SchemaBinding{util::symbol{"VALUE"}, &int64_type()},
+                                            SchemaBinding{util::symbol{"SIZE"}, Size{4}}};
+    const auto reverse_bindings = std::array{forward_bindings[1], forward_bindings[0]};
+    const auto different_bindings = std::array{SchemaBinding{util::symbol{"VALUE"}, &double_type()},
+                                               SchemaBinding{util::symbol{"SIZE"}, Size{4}}};
+
+    const auto &canonical = hg::schema(util::symbol{"Parameterized"}, identity, nullptr, fields, {}, name,
+                                       declared_variables, forward_bindings);
+    const auto &same = hg::schema(util::symbol{"Parameterized"}, identity, nullptr, fields, {}, name,
+                                  reverse_declared_variables, reverse_bindings);
+    const auto &different = hg::schema(util::symbol{"Parameterized"}, identity, nullptr, fields, {}, name,
+                                       declared_variables, different_bindings);
+
+    CHECK(&same == &canonical);
+    CHECK(&different != &canonical);
+    CHECK(canonical.qualified_name() == util::symbol{"tests.Parameterized[SIZE=4, VALUE=i64]"});
+    CHECK(different.qualified_name() == util::symbol{"tests.Parameterized[SIZE=4, VALUE=double]"});
+}
+
 TEST_CASE("schema metadata owns scalar values and ignores entry order in canonical identity",
           "[feature:type-system][schema:named][declaration:runtime]") {
     const auto identity = new_runtime_schema_id();
@@ -150,6 +256,214 @@ TEST_CASE("schema metadata owns scalar values and ignores entry order in canonic
         schema_metadata_entry("extension.enabled", ScalarValue<bool>{true}),
     });
     CHECK(&hg::schema(util::symbol{"MetadataSchema"}, identity, nullptr, fields, different) != &first);
+}
+
+TEST_CASE("C++ schemas derive stable qualified names from declarations",
+          "[feature:type-system][schema:named][declaration:concrete]") {
+    using namespace schema_name_test;
+    using hg::details::bundle_schema_field;
+
+    CHECK(hg::details::cpp_schema_qualified_name<Base, bundle_schema_field>() == "tests.Base");
+    CHECK(hg::details::cpp_schema_qualified_name<BaseAlias, bundle_schema_field>() == "tests.Base");
+    CHECK(hg::details::cpp_schema_qualified_name<Derived, bundle_schema_field>() ==
+          "schema_name_test::Derived");
+    CHECK(hg::details::cpp_schema_qualified_name<ExplicitDerived, bundle_schema_field>() ==
+          "tests.ExplicitDerived");
+    CHECK(hg::details::cpp_schema_qualified_name<IntegerMessage, bundle_schema_field>() !=
+          hg::details::cpp_schema_qualified_name<DoubleMessage, bundle_schema_field>());
+    CHECK(details::hierarchical_scalar_type<Derived>().schema().qualified_name() ==
+          util::symbol{"schema_name_test::Derived"});
+}
+
+TEST_CASE("C++ bundle names exclude inherited input guarantees",
+          "[feature:type-system][schema:named][declaration:concrete]") {
+    static const auto guarantee = util::static_storage<GuaranteeVariable>{util::symbol{"INPUT_GUARANTEE"}};
+    const auto &input = details::time_series_type_for<schema_name_test::InputGuaranteeScope, 0,
+                                                     TimeSeriesTypeRole::input,
+                                                     TSB<schema_name_test::Base>>(guarantee.get());
+    const auto &generic = static_cast<const GenericTimeSeriesBundleType &>(input);
+    const auto &declared = static_cast<const Schema &>(generic.schema_type());
+
+    CHECK(declared.qualified_name() == util::symbol{"tests.Base"});
+
+    auto type_map = TypeMap{};
+    type_map.set(guarantee.get(), TimeSeriesGuarantee::final);
+    const auto &resolved = static_cast<const TimeSeriesBundleType &>(generic.resolve(type_map));
+    CHECK(resolved.schema().qualified_name() == util::symbol{"tests.Base"});
+    CHECK(resolved.schema().bindings().empty());
+}
+
+TEST_CASE("C++ schema name normalization matches complete scalar types",
+          "[feature:type-system][schema:named][declaration:concrete]") {
+    auto integer_name = std::string{};
+    cpp_scalar_type<int>().format_name(integer_name);
+    CHECK(details::normalize_schema_qualified_name(util::type_name<int>()) == integer_name);
+
+    auto int64_name = std::string{};
+    cpp_scalar_type<i64>().format_name(int64_name);
+    CHECK(details::normalize_schema_qualified_name(util::type_name<i64>()) == int64_name);
+
+    auto string_name = std::string{};
+    cpp_scalar_type<string>().format_name(string_name);
+    CHECK(details::normalize_schema_qualified_name(util::type_name<std::string>()) == string_name);
+    const auto string_spelling = std::string{util::type_name<std::string>()};
+    CHECK(details::normalize_schema_qualified_name("class std::vector< class " + string_spelling + " >") ==
+          "std::vector<" + string_name + ">");
+
+    const auto int_spelling = std::string{util::type_name<int>()};
+    const auto integer_spelling = std::string{util::type_name<i64>()};
+    CHECK(details::normalize_schema_qualified_name("unsigned " + int_spelling) == "unsigned " + int_spelling);
+    CHECK(details::normalize_schema_qualified_name("unsigned " + integer_spelling) ==
+          "unsigned " + integer_spelling);
+
+    auto nested_expected = std::string{"Holder<"};
+    nested_expected += int64_name;
+    nested_expected += '>';
+    CHECK(details::normalize_schema_qualified_name("Holder< " + integer_spelling + " >") == nested_expected);
+}
+
+TEST_CASE("schema names include generic bindings and qualified native struct names",
+          "[feature:type-system][schema:named][declaration:concrete]") {
+    using VALUE = ScalarVariable<"VALUE">;
+    using Record = schema_name_test::NativeRecord<i64>;
+    const auto &variable = VALUE::type();
+    const auto fields = std::array{SchemaField{util::symbol{"record"}, &variable}};
+    const auto &schema = hg::schema(util::symbol{"StructFieldSchema"}, new_runtime_schema_id(), nullptr, fields, {},
+                                    util::symbol{"tests.StructFieldSchema"});
+    auto type_map = TypeMap{};
+    type_map.set(variable, &cpp_scalar_type<List<Record>>());
+    using UNUSED = ScalarVariable<"UNUSED">;
+    type_map.set(UNUSED::type(), &float_type());
+
+    CHECK(schema.qualified_name() == util::symbol{"tests.StructFieldSchema"});
+    const auto &resolved = schema.resolve(type_map);
+    CHECK(resolved.qualified_name() ==
+          util::symbol{"tests.StructFieldSchema[VALUE=List<schema_name_test::NativeRecord<i64>>]"});
+    REQUIRE(resolved.bindings().size() == 1);
+    CHECK(resolved.bindings().front().name == util::symbol{"VALUE"});
+    auto error_code = std::optional<TypeResolutionErrorCode>{};
+    try {
+        static_cast<void>(schema.resolve(TypeMap{}));
+    } catch (const TypeResolutionError &error) {
+        error_code = error.code();
+    }
+    REQUIRE(error_code.has_value());
+    CHECK(*error_code == TypeResolutionErrorCode::unmapped_variable);
+}
+
+TEST_CASE("schema names include schema-valued generic bindings",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    const auto &schema_variable = dynamic_cast<const Variable &>(schema_type<SCHEMA>::type());
+    const auto &target = details::hierarchical_scalar_type<schema_name_test::EmptySchema>().schema();
+    const auto &bundle_type = TSB<SCHEMA>::type();
+    const auto fields = std::array{SchemaField{util::symbol{"child"}, &bundle_type}};
+    const auto &schema = hg::schema(util::symbol{"SchemaHolder"}, new_runtime_schema_id(), nullptr, fields, {},
+                                    util::symbol{"tests.SchemaHolder"});
+    auto type_map = TypeMap{};
+    type_map.set(schema_variable, &target);
+
+    const auto &resolved = schema.resolve(type_map);
+    CHECK(resolved.qualified_name() ==
+          util::symbol{"tests.SchemaHolder[SCHEMA=schema_name_test::EmptySchema]"});
+}
+
+TEST_CASE("schema names include guarantee and size bindings",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    static const auto guarantee = util::static_storage<GuaranteeVariable>{util::symbol{"GUARANTEE"}};
+    static const auto size = util::static_storage<SizeVariable>{util::symbol{"SIZE"}};
+    const auto &generic_value = TypeRegistry::instance().register_owned(
+        std::make_unique<GenericTimeSeriesValueType>(int64_type(), guarantee.get()));
+    const auto &generic_list = TypeRegistry::instance().register_owned(std::make_unique<GenericTimeSeriesListType>(
+        TS<i64>::type(), SizeParameter{size.get()}, TimeSeriesGuarantee::ordinary));
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &generic_value},
+                                  SchemaField{util::symbol{"items"}, &generic_list}};
+    const auto &schema = hg::schema(util::symbol{"ParameterizedSchema"}, new_runtime_schema_id(), nullptr, fields, {},
+                                    util::symbol{"tests.ParameterizedSchema"});
+    auto type_map = TypeMap{};
+    type_map.set(guarantee.get(), TimeSeriesGuarantee::final);
+    type_map.set(size.get(), Size{4});
+
+    const auto &reference = TypeRegistry::instance().register_owned(
+        std::make_unique<GenericTimeSeriesReferenceType>(TS<i64>::type(), TimeSeriesGuarantee::ordinary));
+    const auto reference_field = SchemaField{util::symbol{"reference"}, &reference};
+    const auto fields_with_reference = std::array{fields[0], fields[1], reference_field};
+    const auto &schema_with_reference = hg::schema(util::symbol{"ParameterizedSchemaWithReference"},
+                                                   new_runtime_schema_id(), nullptr, fields_with_reference, {},
+                                                   util::symbol{"tests.ParameterizedSchema"});
+
+    const auto &resolved = schema_with_reference.resolve(type_map);
+    CHECK(resolved.qualified_name() ==
+          util::symbol{"tests.ParameterizedSchema[GUARANTEE=final, SIZE=4]"});
+    const auto &bundle = time_series_bundle_type(resolved, TimeSeriesGuarantee::ordinary);
+    const auto &reference_free = static_cast<const TimeSeriesBundleType &>(bundle.reference_free_type()).schema();
+    CHECK(reference_free.qualified_name() == resolved.qualified_name());
+    CHECK(std::ranges::equal(reference_free.bindings(), resolved.bindings()));
+}
+
+TEST_CASE("schema bindings distinguish generic schemas after guarantee limiting",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    static const auto guarantee = util::static_storage<GuaranteeVariable>{util::symbol{"LIMITED_GUARANTEE"}};
+    const auto &generic_value = TypeRegistry::instance().register_owned(
+        std::make_unique<GenericTimeSeriesValueType>(int64_type(), guarantee.get()));
+    const auto fields = std::array{SchemaField{util::symbol{"value"}, &generic_value}};
+    const auto &schema = hg::schema(util::symbol{"GuaranteeLimitSchema"}, new_runtime_schema_id(), nullptr, fields, {},
+                                    util::symbol{"tests.GuaranteeLimitSchema"});
+    auto final_type_map = TypeMap{};
+    final_type_map.set(guarantee.get(), TimeSeriesGuarantee::final);
+    auto ordinary_type_map = TypeMap{};
+    ordinary_type_map.set(guarantee.get(), TimeSeriesGuarantee::ordinary);
+
+    const auto &final_schema = schema.resolve(final_type_map);
+    const auto &bundle = time_series_bundle_type(final_schema, TimeSeriesGuarantee::ordinary);
+    const auto &limited_bundle = static_cast<const TimeSeriesBundleType &>(bundle).with_guarantee_limit(
+        TimeSeriesGuarantee::ordinary);
+    const auto &limited_schema = static_cast<const TimeSeriesBundleType &>(limited_bundle).schema();
+    const auto &ordinary_schema = schema.resolve(ordinary_type_map);
+
+    CHECK(&limited_schema != &ordinary_schema);
+    CHECK(limited_schema.field(0).type == ordinary_schema.field(0).type);
+    CHECK(limited_schema.qualified_name() == util::symbol{"tests.GuaranteeLimitSchema[LIMITED_GUARANTEE=final]"});
+    CHECK(ordinary_schema.qualified_name() ==
+          util::symbol{"tests.GuaranteeLimitSchema[LIMITED_GUARANTEE=ordinary]"});
+    const auto &limited_schema_bundle = time_series_bundle_type(limited_schema, TimeSeriesGuarantee::ordinary);
+    const auto &ordinary_schema_bundle = time_series_bundle_type(ordinary_schema, TimeSeriesGuarantee::ordinary);
+    CHECK(limited_schema_bundle.common_type(ordinary_schema_bundle) == nullptr);
+}
+
+TEST_CASE("schema names use declared variables and exclude resolver dependencies",
+          "[feature:type-system][schema:named][declaration:runtime]") {
+    using VALUE = ScalarVariable<"RESOLVER_VALUE">;
+    using DEPENDENCY = ScalarVariable<"RESOLVER_DEPENDENCY">;
+    const auto &value = VALUE::type();
+    const auto &dependency = DEPENDENCY::type();
+    auto dependency_was_read = false;
+    auto resolver = VariableResolver{&value, [&](const TypeMap &type_map) -> TypeMapValue {
+                                         dependency_was_read = type_map.find(dependency) != nullptr;
+                                         return static_cast<const Type *>(&int64_type());
+                                     }};
+    auto signature = Signature{util::symbol{"resolve_schema"},
+                               {{util::symbol{"value"}, &TSB<schema_name_test::ResolverSchema>::type()}},
+                               {std::move(resolver)}};
+    auto type_map = TypeMap{};
+    type_map.set(dependency, &float_type());
+
+    const auto resolved = signature.complete_resolution(type_map);
+    REQUIRE(dependency_was_read);
+    const auto &declared_schema = static_cast<const Schema &>(schema_type<schema_name_test::ResolverSchema>::type());
+    const auto &resolved_schema = static_cast<const TimeSeriesBundleType &>(*resolved.parameters.front().type).schema();
+    CHECK(declared_schema.qualified_name() == util::symbol{"tests.ResolverSchema"});
+    CHECK(resolved_schema.qualified_name() == util::symbol{"tests.ResolverSchema[RESOLVER_VALUE=i64]"});
+}
+
+TEST_CASE("empty scalar and time-series projections share the schema descriptor",
+          "[feature:type-system][schema:named][declaration:concrete]") {
+    const auto &scalar_schema = details::hierarchical_scalar_type<schema_name_test::EmptySchema>().schema();
+    const auto &time_series_schema = static_cast<const TimeSeriesBundleType &>(
+                                         TSB<schema_name_test::EmptySchema>::type())
+                                         .schema();
+
+    CHECK(&scalar_schema == &time_series_schema);
+    CHECK(scalar_schema.qualified_name() == time_series_schema.qualified_name());
 }
 
 TEST_CASE("schema metadata copy_with removes entries and applies overrides",
@@ -252,7 +566,7 @@ TEST_CASE("schema metadata rejects duplicate names and empty values",
 
 TEST_CASE("schema resolution preserves identity and resolves inherited field types",
           "[feature:type-system][schema:named][declaration:runtime]") {
-    using VALUE = ScalarVariable<"schema_test_value">;
+    using VALUE = ScalarVariable<"VALUE">;
     const auto &variable = VALUE::type();
     const auto base_identity = new_runtime_schema_id();
     const auto derived_identity = new_runtime_schema_id();
@@ -260,14 +574,18 @@ TEST_CASE("schema resolution preserves identity and resolves inherited field typ
     const auto derived_metadata =
         make_schema_metadata({schema_metadata_entry("extension.derived", ScalarValue<i64>{2})});
     const auto base_fields = std::array{SchemaField{util::symbol{"value"}, &variable}};
-    const auto &base = hg::schema(util::symbol{"Base"}, base_identity, nullptr, base_fields, base_metadata);
+    const auto &base = hg::schema(util::symbol{"Base"}, base_identity, nullptr, base_fields, base_metadata,
+                                  util::symbol{"tests.GenericBase"});
     const auto derived_fields = std::array{SchemaField{util::symbol{"extra"}, &float_type()}};
     const auto &derived =
-        hg::schema(util::symbol{"Derived"}, derived_identity, &base, derived_fields, derived_metadata);
-    auto type_map = TypeMap{};
-    type_map.set(variable, &int64_type());
+        hg::schema(util::symbol{"Derived"}, derived_identity, &base, derived_fields, derived_metadata,
+                   util::symbol{"tests.GenericDerived"});
+    auto int_type_map = TypeMap{};
+    int_type_map.set(variable, &int64_type());
+    using UNUSED = ScalarVariable<"UNUSED">;
+    int_type_map.set(UNUSED::type(), &float_type());
 
-    const auto &resolved = derived.resolve(type_map);
+    const auto &resolved = derived.resolve(int_type_map.overlay());
     REQUIRE(resolved.is_resolved());
     REQUIRE(resolved.base() != nullptr);
     CHECK(resolved.identity() == derived.identity());
@@ -276,7 +594,15 @@ TEST_CASE("schema resolution preserves identity and resolves inherited field typ
     CHECK(resolved.direct_metadata() == derived_metadata);
     CHECK(resolved.metadata() == derived.metadata());
     CHECK(Scalar<>::from(*resolved.metadata().find("extension.base")).equals(ScalarValue<i64>{1}));
-    CHECK(&resolved == &derived.resolve(type_map));
+    CHECK(derived.qualified_name() == util::symbol{"tests.GenericDerived"});
+    CHECK(resolved.qualified_name() == util::symbol{"tests.GenericDerived[VALUE=i64]"});
+    CHECK(resolved.base()->qualified_name() == util::symbol{"tests.GenericBase[VALUE=i64]"});
+    CHECK(&resolved == &derived.resolve(int_type_map));
+
+    auto double_type_map = TypeMap{};
+    double_type_map.set(variable, &double_type());
+    const auto &resolved_double = derived.resolve(double_type_map);
+    CHECK(resolved_double.qualified_name() == util::symbol{"tests.GenericDerived[VALUE=double]"});
 }
 
 TEST_CASE("schema registration publishes completed runtime schemas",

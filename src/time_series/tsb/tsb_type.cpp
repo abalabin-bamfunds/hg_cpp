@@ -64,7 +64,8 @@ const Schema &schema_with_minimum_guarantee(const Schema &schema, TimeSeriesGuar
     }
 
     const auto *base = schema.base() == nullptr ? nullptr : &schema_with_minimum_guarantee(*schema.base(), guarantee);
-    return hg::schema(schema.name(), schema.identity(), base, fields, schema.direct_metadata());
+    return hg::schema(schema.name(), schema.identity(), base, fields, schema.direct_metadata(),
+                      schema.declaration_qualified_name(), std::vector<const Variable *>{}, schema.bindings());
 }
 
 } // namespace
@@ -72,6 +73,13 @@ const Schema &schema_with_minimum_guarantee(const Schema &schema, TimeSeriesGuar
 void TimeSeriesBundleType::format_name(std::string &result) const {
     result += "TSB<";
     schema_type().format_name(result);
+    append_guarantee(result);
+    result += '>';
+}
+
+void TimeSeriesBundleType::format_qualified_name(std::string &result) const {
+    result += "TSB<";
+    schema_type().format_qualified_name(result);
     append_guarantee(result);
     result += '>';
 }
@@ -155,7 +163,8 @@ const TimeSeriesType &TimeSeriesBundleType::reference_free_type() const {
             return source;
         }
 
-        return hg::schema(source.name(), source.identity(), base, fields, source.direct_metadata());
+        return hg::schema(source.name(), source.identity(), base, fields, source.direct_metadata(),
+                          source.declaration_qualified_name(), std::vector<const Variable *>{}, source.bindings());
     };
 
     const auto &schema = rewrite_schema(rewrite_schema, this->schema());
@@ -224,13 +233,16 @@ const Schema *TimeSeriesBundleType::common_schema(const Schema &left, const Sche
             }
 
             return &hg::schema(declaration.name(), declaration.identity(), common_base, fields,
-                               declaration.direct_metadata());
+                               declaration.direct_metadata(), declaration.declaration_qualified_name(),
+                               std::vector<const Variable *>{},
+                               declaration.bindings());
         };
 
         return common_named_schema(common_named_schema, named);
     }
 
     if (left.name() != right.name() || left.identity() != right.identity() ||
+        !std::ranges::equal(left.bindings(), right.bindings()) ||
         left.direct_metadata() != right.direct_metadata() ||
         left.direct_fields().size() != right.direct_fields().size() ||
         (left.base() == nullptr) != (right.base() == nullptr)) {
@@ -260,7 +272,8 @@ const Schema *TimeSeriesBundleType::common_schema(const Schema &left, const Sche
         fields.push_back({left_field.name, common_field_type, false});
     }
 
-    return &hg::schema(left.name(), left.identity(), common_base, fields, left.direct_metadata());
+    return &hg::schema(left.name(), left.identity(), common_base, fields, left.direct_metadata(),
+                       left.declaration_qualified_name(), std::vector<const Variable *>{}, left.bindings());
 }
 
 const Schema &TimeSeriesBundleType::limit_schema_guarantees(const Schema &descriptor,
@@ -273,7 +286,8 @@ const Schema &TimeSeriesBundleType::limit_schema_guarantees(const Schema &descri
     }
 
     const auto *base = descriptor.base() == nullptr ? nullptr : &limit_schema_guarantees(*descriptor.base(), limit);
-    return hg::schema(descriptor.name(), descriptor.identity(), base, fields, descriptor.direct_metadata());
+    return hg::schema(descriptor.name(), descriptor.identity(), base, fields, descriptor.direct_metadata(),
+                      descriptor.declaration_qualified_name(), std::vector<const Variable *>{}, descriptor.bindings());
 }
 
 bool TimeSeriesBundleType::do_match(const Type &supplied, TypeMap &type_map) const {

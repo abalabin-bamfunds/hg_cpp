@@ -4,6 +4,7 @@
 #include <hg/operators.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/type/time_series_dict_type.hpp>
+#include <hg/type/time_series_reference_type.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -264,6 +265,67 @@ TEST_CASE("getitem selects an item from a free fixed time series list without ma
     CHECK(&selected.type() == &TS<float>::type());
     CHECK(wiring.nodes().size() == 1);
     CHECK(wiring.outputs().size() == 1);
+}
+
+TEST_CASE("getitem reuses a member from a materialized free fixed TSL",
+          "[feature:wiring][series:fixed-tsl][representation:free][feature:getitem][shape:fan-out]") {
+    const auto first_source = node([](Out<TS<float>>) {});
+    const auto second_source = node([](Out<TS<float>>) {});
+    auto wiring = GraphWiring{};
+
+    const auto context = WiringContext{wiring};
+    const auto first = first_source();
+    const auto second = second_source();
+    const auto materialized = wiring.complete_pending_wiring(tsl(first, second));
+    const auto node_count = wiring.nodes().size();
+    const auto output_count = wiring.outputs().size();
+
+    const auto selected = details::time_series_list_item(materialized, 1);
+    const auto selected_again = details::time_series_list_item(materialized, 1);
+    CHECK(wiring.output_index(selected) == wiring.output_index(second));
+    CHECK(selected_again.record() == selected.record());
+    CHECK(wiring.nodes().size() == node_count);
+    CHECK(wiring.outputs().size() == output_count);
+}
+
+TEST_CASE("getitem finds a member after deferred TSL materialization",
+          "[feature:wiring][feature:wiring-materialisation][series:fixed-tsl][representation:free]") {
+    const auto source = node([](Out<TS<float>>) {});
+    auto wiring = GraphWiring{};
+
+    const auto context = WiringContext{wiring};
+    const auto input = source();
+    auto deferred = wiring.create_wp<TSL<TS<float>, 1>>(input);
+    deferred.materialisation_option<TSL<TS<float>, 1>>(
+        [](wp<TS<float>> value) { return static_cast<WiringPoint>(tsl(value)); }, 0.0);
+
+    const auto selected = details::time_series_list_item(deferred, 0);
+    const auto result = wiring.complete_pending_wiring(selected);
+    CHECK(wiring.output_index(result) == wiring.output_index(input));
+    CHECK(wiring.outputs().size() == 2);
+}
+
+TEST_CASE("getitem returns the materialized reference member of a free fixed TSL",
+          "[feature:wiring][feature:getitem][series:fixed-tsl][series:reference][binding:value-to-reference]") {
+    const auto source = node([](Out<TS<float>>) {});
+    auto wiring = GraphWiring{};
+
+    const auto context = WiringContext{wiring};
+    const auto input = source();
+    const auto list = tsl(input);
+    const auto &reference_list_type = TSL<REF<TS<float>>, 1>::type();
+    wiring.require_materialisation(list, reference_list_type);
+    (void)wiring.complete_pending_wiring();
+    const auto materialized = wiring.materialize(list, reference_list_type);
+    const auto expected = wiring.materialize(input, REF<TS<float>>::type());
+    (void)wiring.complete_pending_wiring(materialized);
+
+    const auto selected = details::time_series_list_item(materialized, 0);
+    const auto *reference_type = type_cast<TimeSeriesReferenceType>(&selected.type());
+    REQUIRE(reference_type);
+    CHECK(reference_type->guarantee().value() == TimeSeriesGuarantee::const_);
+    CHECK(selected.record() == expected.record());
+    CHECK(wiring.outputs().size() == 3);
 }
 
 TEST_CASE("getitem creates a contained wired output when a stored list item is consumed",

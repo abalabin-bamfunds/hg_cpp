@@ -207,6 +207,46 @@ runtime declaration uses a unique `RuntimeSchemaId` allocated by
 Separate declarations remain distinct when their fields match.
 See the [schema alias identity decision](../decisions/0091-schema-alias-identity.md).
 
+### Unique schema names
+
+Use a schema's qualified declaration name and resolved generic bindings to name
+its concrete form across processes. Display names and process-local declaration
+identities retain their existing roles in diagnostics and compatibility.
+
+C++ declarations derive their qualified name from the underlying schema
+instantiation. Aliases retain the original declaration's name. Reflected template
+arguments use semantic names for recognised scalar types;
+the internal field-template argument is removed. Python declarations use
+`__module__.__qualname__`. Exporting a native schema to Python retains its native
+name. A declaration can supply an explicit name when its code-derived name is
+unsuitable.
+
+A concrete schema uses its qualified declaration name. Resolving a generic
+schema retains its declared parameters and their resolved bindings, ordered by
+parameter name. `Schema::qualified_name()` returns the concrete name, for example
+`market/Quote[VALUE=i64]`, directly from the resolved descriptor.
+Fields and recursive references are not part of the name. Guarantee and reference
+transformations preserve the bindings.
+Type bindings call `Type::format_qualified_name`. Containers delegate to their
+contained types; schemas and native structs provide qualified names. The default
+implementation calls `Type::format_name`, preserving existing extension names.
+Extensions override qualified formatting when their diagnostic name differs.
+Schema factories accept an explicit declared-variable list. When omitted, they
+infer it from the supplied fields and base. C++ declaration adapters supply the
+list so node-injected guarantee variables do not become schema parameters.
+
+Python schema descriptors expose the concrete name as `qualified_name`.
+Names do not change compatibility, scalar storage, graph state, or serialisation
+behavior.
+Runtime factories accept an optional `qualified_name` after schema metadata;
+resolution and schema transformations preserve it.
+Resolved generic bindings participate in the canonical descriptor key. This is
+required to distinguish instantiations whose fields become equal after a
+guarantee or reference transformation. The qualified declaration name does not
+participate in the key. A factory call that omits the name preserves an existing
+name; the first supplied name binds the descriptor, and a conflicting name
+raises an error. Anonymous schemas have no qualified declaration name.
+
 Projections retain that declaration identity and record their actual field types:
 
 | Use | Descriptor fields |
