@@ -7,105 +7,86 @@ namespace hg::details {
 
 struct DereferencedItem {
     TimeSeriesRuntimeType::ConstItem input(const TimeSeriesRuntimeType &expected_type) const {
-        if (sample_) {
-            return sample_.input();
-        }
         if (!output_last_updated_.valid() || !reference_) {
             return {expected_type, output_last_updated_, nullptr};
         }
-        const auto target = ResolvedTimeSeries::resolve(reference_);
-        if (target.runtime_type == nullptr) {
+        const auto current = ResolvedTimeSeries::resolve(reference_);
+        if (current.runtime_type == nullptr) {
             return {expected_type, output_last_updated_, nullptr};
         }
-        return {*target.runtime_type, output_last_updated_, target.storage};
+        return {*current.runtime_type, output_last_updated_, current.storage};
     }
 
-    ResolvedTimeSeries snapshot() const noexcept { return {last_updated_, storage_, runtime_type_}; }
     void bind(ReferenceProvider &provider, void *receiver, item_id_t id, const TimeSeriesRuntimeType &requested_type,
               const ResolvedTimeSeries &base, EvaluationTime evaluation_time,
               ItemChangeNotificationFunction notify_item_change,
               ItemChangePublicationFunction publish_item_changes) {
         auto selected = select_reference(base, id, requested_type);
         replace_reference(provider, receiver, id, selected, notify_item_change, publish_item_changes);
-        refresh_snapshot();
+        const auto current = target();
         if (evaluation_time == MIN_DT) {
-            output_last_updated_ = runtime_type_ == nullptr ? initial_time_series_state : last_updated_;
+            output_last_updated_ = current.runtime_type == nullptr ? initial_time_series_state : current.last_updated;
             return;
         }
-        update_output_state(last_updated_.valid(), evaluation_time);
+        update_output_state(current.last_updated.valid(), evaluation_time);
     }
 
-    bool rebind(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void rebind(ReferenceProvider &provider, void *receiver, item_id_t id,
                 const TimeSeriesRuntimeType &requested_type, const ResolvedTimeSeries &base,
                 EvaluationTime evaluation_time, ItemChangeNotificationFunction notify_item_change,
-                ItemChangePublicationFunction publish_item_changes) {
+                ItemChangePublicationFunction publish_item_changes, SampledReferenceChange &sample) {
         const auto previous_reference = reference_;
-        const auto previous = snapshot();
+        const auto previous = target();
         const auto selected = select_reference(base, id, requested_type);
         if (selected == previous_reference) {
-            refresh_snapshot();
-            update_output_state(last_updated_.valid(), evaluation_time);
-            return false;
+            update_output_state(previous.last_updated.valid(), evaluation_time);
+            return;
         }
 
         replace_reference(provider, receiver, id, selected, notify_item_change, publish_item_changes);
         const auto current = target();
-        const auto has_sample = replace_sample(requested_type, previous, current, evaluation_time,
-                                               provider.allocation());
-        refresh_snapshot();
+        replace_sample(requested_type, previous, current, evaluation_time, provider.allocation(), sample);
         update_output_state(current.valid(), evaluation_time);
-        return has_sample;
     }
 
-    bool revalidate(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void revalidate(ReferenceProvider &provider, void *receiver, item_id_t id,
                     const TimeSeriesRuntimeType &requested_type, const ResolvedTimeSeries &base,
                     EvaluationTime evaluation_time, ItemChangeNotificationFunction notify_item_change,
-                    ItemChangePublicationFunction publish_item_changes) {
-        const auto previous = snapshot();
+                    ItemChangePublicationFunction publish_item_changes, SampledReferenceChange &sample) {
+        const auto previous = target();
         bind(provider, receiver, id, requested_type, base, evaluation_time, notify_item_change,
              publish_item_changes);
         const auto current = target();
-        return replace_sample(requested_type, previous, current, evaluation_time, provider.allocation());
+        replace_sample(requested_type, previous, current, evaluation_time, provider.allocation(), sample);
     }
 
-    bool target_changed(const TimeSeriesRuntimeType &requested_type, OutputChange change,
-                        EvaluationTime evaluation_time, allocator &memory) {
-        const auto previous = snapshot();
+    void target_changed(const TimeSeriesRuntimeType &requested_type, OutputChange change,
+                        EvaluationTime evaluation_time, allocator &memory, SampledReferenceChange &sample) {
         const auto current = target();
-        auto has_sample = false;
         if (change == OutputChange::invalidation) {
-            has_sample = replace_sample(requested_type, previous, {}, evaluation_time, memory);
+            replace_sample(requested_type, current, {}, evaluation_time, memory, sample);
         } else if (change == OutputChange::revalidation) {
-            has_sample = replace_sample(requested_type, {}, current, evaluation_time, memory);
+            replace_sample(requested_type, {}, current, evaluation_time, memory, sample);
         }
-        refresh_snapshot();
         update_output_state(current.valid(), evaluation_time);
-        return has_sample;
     }
 
-    bool invalidate(ReferenceProvider &provider, void *receiver, item_id_t id,
+    void invalidate(ReferenceProvider &provider, void *receiver, item_id_t id,
                     const TimeSeriesRuntimeType &requested_type, EvaluationTime evaluation_time,
                     ItemChangeNotificationFunction notify_item_change,
-                    ItemChangePublicationFunction publish_item_changes) {
-        const auto previous = snapshot();
-        const auto has_sample = replace_sample(requested_type, previous, {}, evaluation_time, provider.allocation());
+                    ItemChangePublicationFunction publish_item_changes, SampledReferenceChange &sample) {
+        const auto previous = target();
+        replace_sample(requested_type, previous, {}, evaluation_time, provider.allocation(), sample);
         if (output_last_updated_.valid()) {
             output_last_updated_.invalidate(evaluation_time);
         }
         replace_reference(provider, receiver, id, {}, notify_item_change, publish_item_changes);
-        refresh_snapshot();
-        return has_sample;
     }
 
     void detach(ReferenceProvider &provider, void *receiver, item_id_t id,
                 ItemChangeNotificationFunction notify_item_change) noexcept {
         unsubscribe(provider, receiver, id, notify_item_change);
         reference_ = {};
-    }
-
-    void clear_sample() noexcept {
-        sample_.release();
-        sample_ = {};
     }
 
   private:
@@ -121,41 +102,36 @@ struct DereferencedItem {
         return selected ? ReferenceProvider::representation(selected, requested_type) : Reference{};
     }
 
-    void refresh_snapshot() noexcept {
-        if (!reference_) {
-            last_updated_ = initial_time_series_state;
-            storage_ = nullptr;
-            runtime_type_ = nullptr;
-            return;
+    static ResolvedTimeSeries pre_cycle_target(ResolvedTimeSeries previous, EvaluationTime evaluation_time) {
+        if (previous.runtime_type == nullptr || previous.last_updated.time() != evaluation_time ||
+            (!previous.last_updated.became_valid() && !previous.last_updated.became_invalid())) {
+            return previous;
         }
-        const auto current = ResolvedTimeSeries::resolve(reference_);
-        if (current.runtime_type != nullptr) {
-            last_updated_ = current.last_updated;
-            storage_ = current.storage;
-            runtime_type_ = current.runtime_type;
-            return;
-        }
-        last_updated_ = initial_time_series_state;
-        storage_ = nullptr;
-        runtime_type_ = nullptr;
+        const auto was_valid = previous.last_updated.valid_before(evaluation_time);
+        previous.last_updated = TimeSeriesState::from_validity_transition(evaluation_time, was_valid, was_valid);
+        return previous;
     }
 
-    bool replace_sample(const TimeSeriesRuntimeType &requested_type, ResolvedTimeSeries previous,
-                        ResolvedTimeSeries current, EvaluationTime evaluation_time, allocator &memory) {
-        if (sample_) {
-            previous = sample_.previous();
+    void replace_sample(const TimeSeriesRuntimeType &requested_type, ResolvedTimeSeries previous,
+                        ResolvedTimeSeries current, EvaluationTime evaluation_time, allocator &memory,
+                        SampledReferenceChange &sample) {
+        if (sample) {
+            previous = sample.previous();
+        } else {
+            previous = pre_cycle_target(previous, evaluation_time);
         }
         if (!previous.valid() && !current.valid()) {
-            clear_sample();
-            return false;
+            sample.release();
+            sample = {};
+            return;
         }
         auto replacement = SampledReferenceChange::create(requested_type, previous, current, evaluation_time, memory);
-        clear_sample();
+        sample.release();
+        sample = {};
         if (!replacement) {
-            return false;
+            return;
         }
-        sample_ = replacement;
-        return true;
+        sample = replacement;
     }
 
     void update_output_state(bool valid, EvaluationTime evaluation_time) noexcept {
@@ -186,12 +162,10 @@ struct DereferencedItem {
     }
 
     Reference reference_;
-    TimeSeriesState last_updated_;
     TimeSeriesState output_last_updated_;
-    const void *storage_{};
-    const TimeSeriesRuntimeType *runtime_type_{};
-    SampledReferenceChange sample_;
 };
+
+static_assert(sizeof(DereferencedItem) == 2 * sizeof(void *));
 
 struct AdaptedItem {
     void set_source(ItemReference source) noexcept { source_ = source; }

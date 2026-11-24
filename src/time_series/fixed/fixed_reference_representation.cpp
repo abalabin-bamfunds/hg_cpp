@@ -11,7 +11,9 @@
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/util/index.hpp>
+#include <hg/util/occupancy_index.hpp>
 #include <hg/util/scope_exit.hpp>
+#include <hg/util/sparse_bunch.hpp>
 #include <hg/util/static_storage.hpp>
 
 #include <algorithm>
@@ -130,7 +132,6 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 if (field.mode == FieldMode::dereferenced && field.state_index < dereferenced_items_.size()) {
                     auto &item = dereferenced_items_[field.state_index];
                     item.detach(*provider_, this, id, &notify_target_callback);
-                    item.clear_sample();
                 } else if (field.mode == FieldMode::adapted && field.state_index < adapted_items_.size()) {
                     auto &item = adapted_items_[field.state_index];
                     item.detach(provider, this, id, &notify_target_callback);
@@ -139,6 +140,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                     }
                 }
             }
+            clear_samples();
         }};
         initialize_slots(base);
         const auto evaluation_time = provider.owner().evaluation_time();
@@ -202,9 +204,11 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                     continue;
                 }
                 auto &target = dereferenced_items_[field.state_index];
-                track_sample(target.rebind(*provider_, this, id, *field.runtime_type, base,
-                                           context.evaluation_time(), &notify_target_callback,
-                                           &publish_item_changes_callback));
+                track_sample(id, [&](SampledReferenceChange &sample) {
+                    target.rebind(*provider_, this, id, *field.runtime_type, base,
+                                  context.evaluation_time(), &notify_target_callback,
+                                  &publish_item_changes_callback, sample);
+                });
                 modified_.set(id, provider_->allocation());
                 changed = true;
             }
@@ -237,9 +241,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
     }
 
     void destroy(allocator &memory) noexcept override {
-        for (auto &item : dereferenced_items_) {
-            item.clear_sample();
-        }
+        clear_samples();
         for (auto &item : adapted_items_) {
             if (!item.release(*provider_)) {
                 std::terminate();
@@ -274,6 +276,9 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             return {*target.runtime_type, target.last_updated, target.storage};
         }
 
+        if (const auto *sample = samples_.get(id, sample_positions_)) {
+            return sample->input();
+        }
         return dereferenced_items_[field.state_index].input(*field.runtime_type);
     }
 
@@ -374,12 +379,40 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
         }
     }
 
-    void track_sample(bool has_sample) {
-        if (!has_sample || sample_cleanup_registered_) {
-            return;
+    template <typename Operation> void track_sample(item_id_t id, Operation operation) {
+        auto &memory = provider_->allocation();
+        auto *stored = samples_.get(id, sample_positions_);
+        auto sample = SampledReferenceChange{};
+        auto &current_sample = stored == nullptr ? sample : *stored;
+        auto release_sample = util::scope_exit{[&]() noexcept { sample.release(); }};
+        operation(current_sample);
+        const auto has_sample = static_cast<bool>(current_sample);
+
+        if (has_sample && !sample_cleanup_registered_) {
+            provider_->add_cycle_callback(this, &clear_samples_callback);
+            sample_cleanup_registered_ = true;
         }
-        provider_->add_cycle_callback(this, &clear_samples_callback);
-        sample_cleanup_registered_ = true;
+
+        if (has_sample && stored == nullptr) {
+            sample_positions_.set(id, memory.memory_resource());
+            auto reset_position = util::scope_exit{[&]() noexcept { sample_positions_.reset(id); }};
+            samples_.emplace_at(id, memory.memory_resource(), sample);
+            reset_position.release();
+            sample = {};
+        } else if (!has_sample && stored != nullptr) {
+            samples_.erase_at(id, memory.memory_resource());
+            sample_positions_.reset(id);
+        }
+    }
+
+    void clear_samples() noexcept {
+        auto &memory = provider_->allocation();
+        for (const auto id : sample_positions_) {
+            samples_[id].release();
+        }
+        samples_.release(sample_positions_, memory.memory_resource());
+        sample_positions_.release(memory.memory_resource());
+        sample_cleanup_registered_ = false;
     }
 
     void notify_target(OutputChangeContext &context, item_id_t id, OutputChange change) {
@@ -393,8 +426,10 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             return;
         }
         auto &target = dereferenced_items_[field.state_index];
-        track_sample(target.target_changed(*field.runtime_type, change, context.evaluation_time(),
-                                           provider_->allocation()));
+        track_sample(id, [&](SampledReferenceChange &sample) {
+            target.target_changed(*field.runtime_type, change, context.evaluation_time(),
+                                  provider_->allocation(), sample);
+        });
         modified_.set(id, provider_->allocation());
     }
 
@@ -445,9 +480,11 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 changed = true;
                 if (field.mode == FieldMode::dereferenced) {
                     auto &target = dereferenced_items_[field.state_index];
-                    track_sample(target.invalidate(*provider_, this, id, *field.runtime_type,
-                                                   context.evaluation_time(), &notify_target_callback,
-                                                   &publish_item_changes_callback));
+                    track_sample(id, [&](SampledReferenceChange &sample) {
+                        target.invalidate(*provider_, this, id, *field.runtime_type,
+                                          context.evaluation_time(), &notify_target_callback,
+                                          &publish_item_changes_callback, sample);
+                    });
                     modified_.set(id, provider_->allocation());
                 } else {
                     auto &target = adapted_items_[field.state_index];
@@ -483,9 +520,11 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 changed = true;
             } else if (field.mode == FieldMode::dereferenced) {
                 auto &target = dereferenced_items_[field.state_index];
-                track_sample(target.revalidate(*provider_, this, id, *field.runtime_type, base,
-                                               context.evaluation_time(), &notify_target_callback,
-                                               &publish_item_changes_callback));
+                track_sample(id, [&](SampledReferenceChange &sample) {
+                    target.revalidate(*provider_, this, id, *field.runtime_type, base,
+                                      context.evaluation_time(), &notify_target_callback,
+                                      &publish_item_changes_callback, sample);
+                });
                 modified_.set(id, provider_->allocation());
                 changed = true;
             } else {
@@ -525,10 +564,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
 
     static void clear_samples_callback(void *representation, EvaluationContext &) noexcept {
         auto &self = *static_cast<FixedCollectionRepresentation *>(representation);
-        for (auto &item : self.dereferenced_items_) {
-            item.clear_sample();
-        }
-        self.sample_cleanup_registered_ = false;
+        self.clear_samples();
     }
 
     ReferenceProvider *provider_;
@@ -538,6 +574,8 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
     std::pmr::vector<ItemReference> routed_items_;
     std::pmr::vector<AdaptedItem> adapted_items_;
     std::pmr::vector<DereferencedItem> dereferenced_items_;
+    util::occupancy_index sample_positions_;
+    util::sparse_bunch<SampledReferenceChange> samples_;
     util::index<> modified_;
     EvaluationTime change_time_{MIN_DT};
     bool sample_cleanup_registered_{};

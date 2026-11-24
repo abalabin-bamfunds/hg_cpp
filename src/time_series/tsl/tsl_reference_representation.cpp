@@ -152,6 +152,10 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
     }
 
     void detach() noexcept override {
+        if (sample_cleanup_registered_) {
+            provider_->remove_cycle_callback(this);
+            sample_cleanup_registered_ = false;
+        }
         for (const auto id : adapted_ids_) {
             adapted_items_[id].stop_notifications(*provider_, this, id, &notify_target_callback);
         }
@@ -192,6 +196,9 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
                                                               snapshot.last_updated, snapshot.storage}
                            : TimeSeriesRuntimeType::ConstItem{*snapshot.runtime_type, snapshot.last_updated,
                                                               snapshot.storage};
+            }
+            if (const auto *sample = samples_.get(id, sample_positions_)) {
+                return sample->input();
             }
             return dereferenced_items_[id].input(runtime_type_->item_runtime_type(id));
         }
@@ -313,8 +320,8 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
         for (const auto id : dereferenced_ids_) {
             auto &item = dereferenced_items_[id];
             item.detach(*provider_, this, id, &notify_target_callback);
-            item.clear_sample();
         }
+        clear_samples();
     }
 
     void release_storage(std::pmr::memory_resource &memory) noexcept {
@@ -400,7 +407,7 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
             auto rollback = util::scope_exit{[&]() noexcept {
                 auto &item = dereferenced_items_[id];
                 item.detach(*provider_, this, id, &notify_target_callback);
-                item.clear_sample();
+                erase_sample(id);
                 dereferenced_ids_.reset(id);
                 dereferenced_items_.erase_at(id, memory.memory_resource());
             }};
@@ -443,9 +450,11 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
         }
         const auto base = ResolvedTimeSeries::resolve(base_reference());
         auto &target = dereferenced_items_[id];
-        track_sample(target.rebind(*provider_, this, id, runtime_type_->item_runtime_type(id), base,
-                                   context.evaluation_time(), &notify_target_callback,
-                                   &publish_item_changes_callback));
+        track_sample(id, [&](SampledReferenceChange &sample) {
+            target.rebind(*provider_, this, id, runtime_type_->item_runtime_type(id), base,
+                          context.evaluation_time(), &notify_target_callback,
+                          &publish_item_changes_callback, sample);
+        });
         mark_updated(id);
     }
 
@@ -456,7 +465,7 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
         if (runtime_type_->mode() == ItemMode::adapted && adapted_ids_.contains(id)) {
             adapted_items_[id].stop_notifications(*provider_, this, id, &notify_target_callback);
         } else if (runtime_type_->mode() == ItemMode::dereferenced && dereferenced_ids_.contains(id)) {
-            const auto current = dereferenced_items_[id].input(runtime_type_->item_runtime_type(id));
+            const auto current = item(id);
             if (!retired_item_ids_.contains(id)) {
                 retired_items_.emplace_at(id, provider_->allocation().memory_resource(),
                                           ResolvedTimeSeries{current.last_updated, current.value,
@@ -490,9 +499,12 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
                                                           : OutputChange::invalidation);
             } else if (runtime_type_->mode() == ItemMode::dereferenced) {
                 if (!restored) {
-                    track_sample(dereferenced_items_[id].revalidate(
-                        *provider_, this, id, runtime_type_->item_runtime_type(id), base,
-                        context.evaluation_time(), &notify_target_callback, &publish_item_changes_callback));
+                    track_sample(id, [&](SampledReferenceChange &sample) {
+                        dereferenced_items_[id].revalidate(
+                            *provider_, this, id, runtime_type_->item_runtime_type(id), base,
+                            context.evaluation_time(), &notify_target_callback, &publish_item_changes_callback,
+                            sample);
+                    });
                 }
             } else if (runtime_type_->mode() == ItemMode::routed_reference) {
                 provider_->notify_subscriptions(routed_items_[id].subscriptions(), context,
@@ -583,10 +595,12 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
                                     &notify_target_callback, &publish_item_changes_callback);
         } else if (runtime_type_->mode() == ItemMode::dereferenced) {
             const auto base = ResolvedTimeSeries::resolve(base_reference());
-            track_sample(dereferenced_items_[id].rebind(*provider_, this, id,
-                                                        runtime_type_->item_runtime_type(id), base,
-                                                        evaluation_time, &notify_target_callback,
-                                                        &publish_item_changes_callback));
+            track_sample(id, [&](SampledReferenceChange &sample) {
+                dereferenced_items_[id].rebind(*provider_, this, id,
+                                                runtime_type_->item_runtime_type(id), base,
+                                                evaluation_time, &notify_target_callback,
+                                                &publish_item_changes_callback, sample);
+            });
         }
         return true;
     }
@@ -612,11 +626,6 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
             item.stop_notifications(*provider_, this, id, &notify_target_callback);
             return item.release(*provider_);
         }
-        if (runtime_type_->mode() == ItemMode::dereferenced) {
-            if (dereferenced_ids_.contains(id)) {
-                dereferenced_items_[id].clear_sample();
-            }
-        }
         return true;
     }
 
@@ -629,6 +638,7 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
             adapted_items_.erase_at(id, memory);
             adapted_ids_.reset(id);
         } else if (runtime_type_->mode() == ItemMode::dereferenced && dereferenced_ids_.contains(id)) {
+            erase_sample(id);
             dereferenced_items_.erase_at(id, memory);
             dereferenced_ids_.reset(id);
             if (retired_item_ids_.contains(id)) {
@@ -638,20 +648,60 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
         }
     }
 
-    void track_sample(bool has_sample) {
-        if (!has_sample || sample_cleanup_registered_) {
+    template <typename Operation> void track_sample(item_id_t id, Operation operation) {
+        auto &memory = provider_->allocation();
+        auto *stored = samples_.get(id, sample_positions_);
+        auto sample = SampledReferenceChange{};
+        auto &current_sample = stored == nullptr ? sample : *stored;
+        auto release_sample = util::scope_exit{[&]() noexcept { sample.release(); }};
+        operation(current_sample);
+        const auto has_sample = static_cast<bool>(current_sample);
+
+        if (has_sample && !sample_cleanup_registered_) {
+            provider_->add_cycle_callback(this, &clear_samples_callback);
+            sample_cleanup_registered_ = true;
+        }
+
+        if (has_sample && stored == nullptr) {
+            sample_positions_.set(id, memory.memory_resource());
+            auto reset_position = util::scope_exit{[&]() noexcept { sample_positions_.reset(id); }};
+            samples_.emplace_at(id, memory.memory_resource(), sample);
+            reset_position.release();
+            sample = {};
+        } else if (!has_sample && stored != nullptr) {
+            samples_.erase_at(id, memory.memory_resource());
+            sample_positions_.reset(id);
+        }
+    }
+
+    void erase_sample(item_id_t id) noexcept {
+        if (!sample_positions_.contains(id)) {
             return;
         }
-        provider_->add_cycle_callback(this, &clear_samples_callback);
-        sample_cleanup_registered_ = true;
+        auto &memory = provider_->allocation();
+        samples_[id].release();
+        samples_.erase_at(id, memory.memory_resource());
+        sample_positions_.reset(id);
+    }
+
+    void clear_samples() noexcept {
+        auto &memory = provider_->allocation();
+        for (const auto id : sample_positions_) {
+            samples_[id].release();
+        }
+        samples_.release(sample_positions_, memory.memory_resource());
+        sample_positions_.release(memory.memory_resource());
+        sample_cleanup_registered_ = false;
     }
 
     void notify_target(OutputChangeContext &context, item_id_t id, OutputChange change) {
         reset_changes(context.evaluation_time());
         if (runtime_type_->mode() == ItemMode::dereferenced) {
             auto &target = dereferenced_items_[id];
-            track_sample(target.target_changed(runtime_type_->item_runtime_type(id), change,
-                                               context.evaluation_time(), provider_->allocation()));
+            track_sample(id, [&](SampledReferenceChange &sample) {
+                target.target_changed(runtime_type_->item_runtime_type(id), change,
+                                      context.evaluation_time(), provider_->allocation(), sample);
+            });
         }
         mark_updated(id);
         if (runtime_type_->mode() != ItemMode::adapted) {
@@ -672,10 +722,7 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
 
     static void clear_samples_callback(void *representation, EvaluationContext &) noexcept {
         auto &self = *static_cast<SparseTslRepresentation *>(representation);
-        for (const auto id : self.dereferenced_ids_) {
-            self.dereferenced_items_[id].clear_sample();
-        }
-        self.sample_cleanup_registered_ = false;
+        self.clear_samples();
     }
 
     ReferenceProvider *provider_;
@@ -690,6 +737,8 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
     util::occupancy_index adapted_ids_;
     util::occupancy_index dereferenced_ids_;
     util::occupancy_index retired_item_ids_;
+    util::occupancy_index sample_positions_;
+    util::sparse_bunch<SampledReferenceChange> samples_;
     util::index<> modified_;
     util::index<> added_;
     util::index<> removed_;

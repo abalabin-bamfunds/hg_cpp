@@ -11,6 +11,7 @@
 #include <hg/scalar/bytes.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/bundle/value.hpp>
+#include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/details/string_storage.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
@@ -896,9 +897,12 @@ ScalarValue<> from_python_hierarchical(const ScalarType &expected, nanobind::han
         fields[index] = Scalar<>::from(field_values.back());
     }
 
+    if (details::current_scalar_allocation_pool() != nullptr) {
+        return ScalarValue<>{bundle(actual_schema, fields)};
+    }
+
     auto shared_memory = details::scalar_value_allocator(nullptr);
-    auto bundle_value = bundle(shared_memory, actual_schema, fields);
-    return ScalarValue<>{bundle_value};
+    return ScalarValue<>{bundle(shared_memory, actual_schema, fields)};
 }
 
 nanobind::object to_python_byte(Scalar<> value, const PythonScalarConversions &) {

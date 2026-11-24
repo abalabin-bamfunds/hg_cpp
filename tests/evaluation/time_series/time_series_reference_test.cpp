@@ -775,6 +775,84 @@ TEST_CASE("a dereferenced sparse list publishes insertion, removal, and reinsert
               .equals<i64>({1010, 120, 1030}));
 }
 
+TEST_CASE("a sparse-list sample keeps the earliest target across same-cycle retargets",
+          "[evaluation][reference][tsl][series:sparse-tsl][series:tss][feature:sampling]"
+          "[binding:reference-to-value][transition:invalidation][transition:addition][transition:removal]") {
+    const auto retarget = node([](In<TSS<i64>, optional> previous,
+                                  In<REF<TSS<i64>>, optional> previous_reference,
+                                  In<REF<TSS<i64>>> replacement,
+                                  Out<TSL<REF<TSS<i64>>>> output) {
+        if (previous.valid()) {
+            output[100].copy(previous_reference);
+            return;
+        }
+        output[100].copy(replacement);
+    });
+    const auto observe = node([](In<TSL<TSS<i64>>> input) {
+        auto changes = i64{};
+        input[100].for_each_added([&](const auto &item) { changes += *item * 100; });
+        input[100].for_each_removed([&](const auto &item) { changes += *item; });
+        return changes;
+    });
+    const auto graph = [&](wp<TSS<i64>> previous, wp<TSS<i64>> replacement) {
+        return observe(retarget(previous, previous.as<REF<TSS<i64>>>(), replacement.as<REF<TSS<i64>>>()));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSS<i64>>({{1}, literal::INVALID}),
+                        input<TSS<i64>>({{3}, literal::SKIP}))
+              .equals<i64>({100, 301}));
+}
+
+TEST_CASE("a sparse-list sample survives same-cycle removal and reuse of its item ID",
+          "[evaluation][reference][tsl][series:sparse-tsl][series:tss][feature:sampling]"
+          "[binding:reference-to-value][transition:invalidation][transition:addition]"
+          "[transition:removal][transition:resurrection]") {
+    const auto retarget = node([](In<TSS<i64>, optional> previous,
+                                  In<REF<TSS<i64>>, optional> previous_reference,
+                                  In<REF<TSS<i64>>> replacement,
+                                  Out<TSL<REF<TSS<i64>>>> output) {
+        if (previous.valid()) {
+            output[100].copy(previous_reference);
+            return;
+        }
+        (void)output.erase(100);
+        output[100].copy(replacement);
+    });
+    const auto observe = node([](In<TSL<TSS<i64>>> input) {
+        auto changes = i64{};
+        input[100].for_each_added([&](const auto &item) { changes += *item * 100; });
+        input[100].for_each_removed([&](const auto &item) { changes += *item; });
+        return changes;
+    });
+    const auto graph = [&](wp<TSS<i64>> previous, wp<TSS<i64>> replacement) {
+        return observe(retarget(previous, previous.as<REF<TSS<i64>>>(), replacement.as<REF<TSS<i64>>>()));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSS<i64>>({{1}, literal::INVALID}),
+                        input<TSS<i64>>({{3}, literal::SKIP}))
+              .equals<i64>({100, 301}));
+}
+
+TEST_CASE("a sparse-list dereference samples child-set invalidation and revalidation",
+          "[evaluation][reference][tsl][series:sparse-tsl][series:tss][feature:sampling]"
+          "[transition:addition][transition:invalidation][transition:revalidation]"
+          "[binding:reference-to-value]") {
+    const auto make_list = node([](In<REF<TSS<i64>>> target, Out<TSL<REF<TSS<i64>>>> output) {
+        output[100].copy(target);
+    });
+    const auto observe = node([](In<TSL<TSS<i64>>> input) {
+        auto changes = i64{};
+        input[100].for_each_added([&](const auto &key) { changes += *key * 100; });
+        input[100].for_each_removed([&](const auto &key) { changes += *key; });
+        return changes;
+    });
+    const auto graph = [&](wp<TSS<i64>> target) {
+        return observe(make_list(target.as<REF<TSS<i64>>>()));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSS<i64>>({{1}, literal::INVALID, {2}})).equals<i64>({100, 1, 200}));
+}
+
 TEST_CASE("a sparse-list item reference follows removal and reinsertion",
           "[evaluation][reference][tsl][series:sparse-tsl][feature:reference]"
           "[transition:addition][transition:removal][transition:resurrection]"
