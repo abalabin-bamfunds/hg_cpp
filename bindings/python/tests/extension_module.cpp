@@ -38,7 +38,7 @@
 #include <hg/util/scope_exit.hpp>
 #include <hg/util/static_storage.hpp>
 
-#include "../src/type_descriptor.hpp"
+#include <hg/python/type_descriptor.hpp>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>

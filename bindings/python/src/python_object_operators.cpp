@@ -1,5 +1,5 @@
 #include "operator_binding.hpp"
-#include "type_descriptor.hpp"
+#include <hg/python/type_descriptor.hpp>
 
 #include <hg/graph.hpp>
 #include <hg/graph/graph_wiring.hpp>

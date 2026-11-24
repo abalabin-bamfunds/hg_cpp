@@ -334,6 +334,18 @@ field replaces the inherited field at its logical index. `field<Index>` and
 complete aggregate directly, including hidden base fields. The factory's
 `make<ReflectedField>(logical_index)` returns each field initializer.
 
+`schema_concat<Field, Parts...>` combines the complete fields of several schemas
+in argument order. Field names must be distinct across parts. Each part retains
+its field order and visible field types, including inherited fields and
+redefinitions. The resulting descriptor contains the combined fields directly;
+it declares no base schema. C++ field access uses the part subobjects.
+
+A schema that derives from `schema_concat` declares no additional data members.
+Use `schema_extends` to add or redefine fields after composition. Construction
+initializes every part subobject, including hidden inherited fields and empty
+bases. Offset capture and field access use the same reflection interface as
+ordinary schemas.
+
 `fields(schema)` returns a tuple of references to the logical fields and
 preserves constness. The reflected field descriptor supplies
 `rebind<Field>`. Actual field wrappers support access by adding an implicit

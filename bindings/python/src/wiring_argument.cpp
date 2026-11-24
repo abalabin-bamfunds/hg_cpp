@@ -12,7 +12,7 @@
 #include <hg/type/type_of.hpp>
 #include <hg/type/type.hpp>
 
-#include "type_descriptor.hpp"
+#include <hg/python/type_descriptor.hpp>
 
 #include <array>
 #include <stdexcept>

@@ -1,11 +1,12 @@
 # Extensions
 
-If your graph needs to serve network requests or process changing tables, extensions
-add those capabilities alongside the core library. Each extension has its own build
-requirements and provides types and operations for its use case.
+If your graph needs status-bearing data, network requests, or changing tables,
+extensions add those capabilities alongside the core library. Each extension has
+its own build requirements and provides types and operations for its use case.
 
 | Extension | Use | Python | C++ |
 | --- | --- | --- | --- |
+| [Adaptors](stream.md) | Stream payloads, statuses, messages, and origins | Supported | Supported |
 | [Web](web.md) | HTTP services, requests, authentication, and WebSocket connections | [HTTP](web.md) and [WebSocket](websocket.md) | HTTP and WebSocket |
 | [Frame](frame.md) | Nullable columns, keyed tables, row updates, expressions, and grouped totals | — | Supported |
 
@@ -18,9 +19,15 @@ The frame extension adds scalar and time series types. Its examples use
 
 ## Build requirements
 
-The `hg-cpp` wheel supplies the web extension alongside the core SDK. The frame
-library requires its source directory; source builds of either extension use the
-setup below.
+The `hg-cpp` wheel supplies the adaptors and web extensions alongside the core
+SDK. The frame library requires its source directory. Source builds use the setup
+below.
+
+### Adaptors
+
+Import `hg_adaptors.stream` in Python or link `hg::adaptors` in C++. A source
+build enables `HG_BUILD_ADAPTORS=ON` and, for Python bindings,
+`HG_BUILD_PYTHON=ON`. The extension requires only the HG SDK.
 
 ### Web
 

@@ -1053,6 +1053,8 @@ defines scalar compatibility, including multiple inheritance; a derived value
 retains its actual Python object when stored through a base annotation. Existing
 built-in mappings and explicit extension registrations take precedence during
 type inference.
+Qualified type names use the class's module and qualified name recorded at
+registration. Parameterized types append their arguments' qualified names.
 
 Parameterized Python classes retain their origin class and declared arguments
 in the native scalar descriptor. Matching and inference use the native type
@@ -1118,6 +1120,13 @@ Use [realtime execution](#graph-authoring) to wait for messages from producers.
 
 ## C++ extensions
 
+Extension bindings use `hg::python::TypeDescriptor` from
+`<hg/python/type_descriptor.hpp>` to accept or return normalized Python type
+descriptors through nanobind. It carries a native type, annotation modifiers,
+and any unresolved type mappings. It borrows native types and schemas, which
+must outlive its use, and retains shared type mappings. The extension holds the
+GIL when converting Python handles.
+
 An extension can expose a process-lifetime operator without adding it to a
 central registry:
 
@@ -1168,6 +1177,12 @@ to the exported class; that decorator declares a separate schema.
 An exported class can be the base of a Python `@schema` subclass. With a scalar
 descriptor, export supplies a field constructor unless the class declares
 `__init__`. Conflicting schema registration raises an error.
+
+For an unresolved time-series-only declaration, `__parameters__` identifies the
+native template arguments. A class returned by a schema factory already
+represents a specialization. Set its `_schema_origin` to the factory class before
+exporting it. Its native fields can remain generic until graph wiring resolves
+them.
 
 Use `<hg/python/service.hpp>` to bind a Python service declaration to an existing
 C++ service:

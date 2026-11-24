@@ -47,6 +47,12 @@ target_link_libraries(hg_scalar_runtime_registry_tests PRIVATE hg::hg Catch2::Ca
 catch_discover_tests(hg_scalar_runtime_registry_tests DISCOVERY_MODE PRE_TEST
                      TEST_PREFIX "scalar_runtime_registry::")
 
+add_executable(hg_scalar_type_dispatch_tests
+    value/scalar/scalar_dispatch_before_type_of.cpp
+    value/scalar/scalar_type_dispatch_test.cpp)
+target_link_libraries(hg_scalar_type_dispatch_tests PRIVATE hg::hg)
+add_test(NAME hg_scalar_type_dispatch_tests COMMAND hg_scalar_type_dispatch_tests)
+
 # Exercise scalar, collection, and bundle updates through Out::apply.
 add_executable(
     hg_time_series_literal_tests

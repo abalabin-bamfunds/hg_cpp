@@ -12,6 +12,8 @@
 
 namespace hg::python {
 
+// Extension authors use TypeDescriptor to exchange normalized native types with HG's Python bindings.
+// The descriptor owns mapping state; its referenced native Type and Schema objects must outlive the descriptor.
 class TypeDescriptor {
   public:
     explicit TypeDescriptor(const Type &type, bool accepts_absent_scalar = false,

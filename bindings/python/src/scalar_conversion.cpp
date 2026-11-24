@@ -1,7 +1,7 @@
 #include <hg/python/scalar_conversion.hpp>
 
 #include "dict_view.hpp"
-#include "type_descriptor.hpp"
+#include <hg/python/type_descriptor.hpp>
 
 #include <hg/python/object.hpp>
 
@@ -90,11 +90,12 @@ class PythonObjectScalarType final : public ScalarType {
   public:
     VISITOR_SUPPORT()
 
-    PythonObjectScalarType(std::vector<const ScalarType *> bases, bool hashable,
+    PythonObjectScalarType(std::vector<const ScalarType *> bases, bool hashable, util::symbol qualified_name,
                            const PythonObjectScalarType *generic_origin = nullptr,
                            std::vector<const Type *> template_arguments = {},
                            std::vector<std::vector<const Type *>> template_argument_constraints = {})
-        : bases_{std::move(bases)}, hashable_{hashable}, generic_origin_{generic_origin},
+        : bases_{std::move(bases)}, hashable_{hashable}, qualified_name_{qualified_name},
+          generic_origin_{generic_origin},
           template_arguments_{std::move(template_arguments)},
           template_argument_constraints_{std::move(template_argument_constraints)} {}
 
@@ -156,6 +157,22 @@ class PythonObjectScalarType final : public ScalarType {
         dataclass_schema_ = &schema;
     }
 
+    void append_qualified_name(std::string &result) const override {
+        result += qualified_name_.text();
+        if (generic_origin_ == nullptr) {
+            return;
+        }
+
+        result += '<';
+        for (auto index = std::size_t{}; index < template_arguments_.size(); ++index) {
+            if (index != 0) {
+                result += ',';
+            }
+            result += template_arguments_[index]->format_qualified_name();
+        }
+        result += '>';
+    }
+
   protected:
     bool do_match(const Type &supplied, TypeMap &type_map) const override {
         const auto *scalar = type_cast<ScalarType>(&supplied);
@@ -200,6 +217,7 @@ class PythonObjectScalarType final : public ScalarType {
   private:
     std::vector<const ScalarType *> bases_;
     bool hashable_;
+    util::symbol qualified_name_;
     const PythonObjectScalarType *generic_origin_;
     std::vector<const Type *> template_arguments_;
     std::vector<std::vector<const Type *>> template_argument_constraints_;
@@ -2443,7 +2461,13 @@ const ScalarType &PythonScalarConversions::add_python_type(nanobind::handle pyth
     }
 
     const auto hash = nanobind::getattr(python_type, "__hash__");
-    auto scalar_type = std::make_unique<PythonObjectScalarType>(std::move(bases), !hash.is_none());
+    auto qualified_name = nanobind::cast<std::string>(nanobind::getattr(python_type, "__module__"));
+    if (!qualified_name.empty()) {
+        qualified_name.push_back('.');
+    }
+    qualified_name += nanobind::cast<std::string>(nanobind::getattr(python_type, "__qualname__"));
+    auto scalar_type = std::make_unique<PythonObjectScalarType>(
+        std::move(bases), !hash.is_none(), util::symbol{qualified_name});
     scalar_type->set_default_runtime_type_factory(&python_object_runtime_type_for_type);
     const auto &registered_type = TypeRegistry::instance().register_owned(std::move(scalar_type));
     const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(
@@ -2497,7 +2521,8 @@ const ScalarType &PythonScalarConversions::add_python_generic_type(nanobind::han
     }
 
     auto scalar_type = std::make_unique<PythonObjectScalarType>(
-        std::move(bases), origin->supports_hash(), origin, key.arguments, std::move(argument_constraints));
+        std::move(bases), origin->supports_hash(), util::symbol{origin->format_qualified_name()}, origin,
+        key.arguments, std::move(argument_constraints));
     scalar_type->set_default_runtime_type_factory(&python_object_runtime_type_for_type);
     const auto &registered_type = TypeRegistry::instance().register_owned(std::move(scalar_type));
     const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(

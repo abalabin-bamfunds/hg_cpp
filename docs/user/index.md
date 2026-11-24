@@ -239,6 +239,7 @@ how-to/per-sensor-totals
 :hidden:
 
 extensions/index
+extensions/stream
 extensions/web
 extensions/web-auth
 extensions/websocket

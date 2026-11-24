@@ -629,6 +629,9 @@ def _schema_class_getitem(cls: type, arguments: Any) -> type:
 
 
 def _register_native_schema_template(cls: type, argument_count: int) -> None:
+    if "_schema_origin" in cls.__dict__:
+        return
+
     parameters = tuple(getattr(cls, "__parameters__", ()))
     if len(parameters) != argument_count:
         raise TypeError(

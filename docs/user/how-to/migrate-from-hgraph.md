@@ -71,6 +71,11 @@ Python object; `TSB[Model]` derives a time-series schema from its readable field
 Use `@schema` when the application requires HG's native Bundle storage.
 See the [scalar reference](../reference/scalars.md) for the storage contract.
 
+Import Stream APIs from `hg_adaptors.stream` instead of `hgraph.stream` or
+`hgraph.stream.stream`. `TSB[Stream[Model]]` adds status and message fields to
+the lifted payload. The payload dataclass remains Python-owned. See
+[Stream status and payloads](../extensions/stream.md).
+
 Replace collection `.from_ts` calls with `combine` and an explicit output type:
 
 | Existing construction | HG replacement |

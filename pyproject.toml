@@ -15,10 +15,15 @@ test = ["pytest>=8"]
 [tool.scikit-build]
 cmake.define.HG_BUILD_PYTHON = "ON"
 cmake.define.HG_BUILD_WEB = "ON"
+cmake.define.HG_BUILD_ADAPTORS = "ON"
 cmake.define.HG_BUNDLE_FMT = "ON"
 cmake.define.BUILD_TESTING = "OFF"
 cmake.define.CMAKE_INSTALL_LIBDIR = "lib"
-wheel.packages = ["bindings/python/python/hgraph", "extensions/web/python/hg_web"]
+wheel.packages = [
+  "bindings/python/python/hgraph",
+  "extensions/web/python/hg_web",
+  "extensions/adaptors/python/hg_adaptors",
+]
 wheel.py-api = "cp312"
 sdist.include = [
   "CMakeLists.txt",
@@ -33,6 +38,14 @@ sdist.include = [
   "extensions/web/include/**",
   "extensions/web/python/hg_web/*.py",
   "extensions/web/src/**",
+  "extensions/adaptors/CMakeLists.txt",
+  "extensions/adaptors/README.md",
+  "extensions/adaptors/include/**",
+  "extensions/adaptors/python/hg_adaptors/*.py",
+  "extensions/adaptors/python/src/**",
+  "extensions/adaptors/src/**",
+  "extensions/adaptors/tests/*.cpp",
+  "extensions/adaptors/tests_python/*.py",
   "include/**",
   "packaging/**",
   "pyproject.toml",

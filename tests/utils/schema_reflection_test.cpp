@@ -64,6 +64,12 @@ static_assert(std::is_move_constructible_v<copyable_probe_field<int>>);
 
 } // namespace
 
+namespace hg::details {
+
+template <> inline constexpr bool is_schema_reflection_field<::reflected_field> = true;
+
+} // namespace hg::details
+
 TEST_CASE("schema reflection discovers base, replacement, and new fields", "[reflection][coverage-exempt]") {
     STATIC_CHECK(reflection::has_base);
     STATIC_CHECK(reflection::direct_field_count == 2);
@@ -356,4 +362,79 @@ TEST_CASE("schema field offsets capture once during concurrent first use", "[ref
 
     CHECK(cache_probe_constructions.load(std::memory_order_relaxed) == 2);
     CHECK(std::ranges::all_of(addresses, [&](const auto *address) { return address == addresses.front(); }));
+}
+
+namespace {
+
+template <template <typename, auto...> typename Field> struct extra_component_schema {
+    Field<char> extra;
+};
+
+template <template <typename, auto...> typename Field> struct duplicate_component_schema {
+    Field<bool> first;
+};
+
+template <template <typename, auto...> typename Field> struct nested_component_schema {
+    Field<long> nested;
+};
+
+template <template <typename, auto...> typename Field>
+using composed_schema = schema_concat<Field, derived_schema, empty_schema, extra_component_schema>;
+
+template <template <typename, auto...> typename Field>
+using nested_composed_schema = schema_concat<Field, composed_schema, nested_component_schema>;
+
+using composed_reflection = details::schema_reflection<composed_schema, reflected_field>;
+using nested_composed_reflection = details::schema_reflection<nested_composed_schema, reflected_field>;
+using duplicate_component_names = details::schema_component_reflection<
+    details::schema_component_list<base_schema, duplicate_component_schema>, reflected_field>;
+
+} // namespace
+
+TEST_CASE("schema concatenation reflects and constructs component fields in order", "[reflection][coverage-exempt]") {
+    STATIC_CHECK(composed_reflection::is_composition);
+    STATIC_CHECK(!composed_reflection::has_base);
+    STATIC_CHECK(composed_reflection::direct_field_count == 4);
+    STATIC_CHECK(composed_reflection::field_name<0>() == "first");
+    STATIC_CHECK(composed_reflection::field_name<1>() == "replaced");
+    STATIC_CHECK(composed_reflection::field_name<2>() == "last");
+    STATIC_CHECK(composed_reflection::field_name<3>() == "extra");
+    STATIC_CHECK(composed_reflection::field_index("last") == 2);
+    STATIC_CHECK(std::same_as<typename composed_reflection::field<0>::value_type, int>);
+    STATIC_CHECK(std::same_as<typename composed_reflection::field<1>::value_type, float>);
+    STATIC_CHECK(std::same_as<typename composed_reflection::field<3>::value_type, char>);
+    STATIC_CHECK(!duplicate_component_names::unique_names);
+
+    auto values = factory{};
+    auto result = composed_reflection::make<constructed_field>(values);
+    auto [first, replaced, last, extra] = composed_reflection::fields(result);
+    const auto &base = static_cast<const base_schema<constructed_field> &>(result);
+
+    CHECK(std::addressof(first) == std::addressof(base.first));
+    CHECK(std::addressof(replaced) == std::addressof(result.replaced));
+    CHECK(std::addressof(last) == std::addressof(result.last));
+    CHECK(std::addressof(extra) == std::addressof(result.extra));
+    CHECK(result.first.index == 0);
+    CHECK(result.replaced.index == 1);
+    CHECK(result.last.index == 2);
+    CHECK(result.extra.index == 3);
+    CHECK(values.count == 5);
+}
+
+TEST_CASE("nested schema concatenation shifts component probe offsets", "[reflection][coverage-exempt]") {
+    STATIC_CHECK(nested_composed_reflection::field_count == 5);
+    STATIC_CHECK(nested_composed_reflection::field_index("nested") == 4);
+    STATIC_CHECK(std::same_as<typename nested_composed_reflection::field<4>::value_type, long>);
+
+    auto values = factory{};
+    auto result = nested_composed_reflection::make<constructed_field>(values);
+    auto [first, replaced, last, extra, nested] = nested_composed_reflection::fields(result);
+
+    CHECK(std::addressof(first) == std::addressof(result.first));
+    CHECK(std::addressof(replaced) == std::addressof(result.replaced));
+    CHECK(std::addressof(last) == std::addressof(result.last));
+    CHECK(std::addressof(extra) == std::addressof(result.extra));
+    CHECK(std::addressof(nested) == std::addressof(result.nested));
+    CHECK(result.nested.index == 4);
+    CHECK(values.count == 6);
 }

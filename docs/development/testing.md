@@ -1001,6 +1001,13 @@ For each reusable node and graph, test:
 - generic request/reply round trips, declared request guarantees, repeated client IDs on separate connections,
   and connection withdrawal
 
+### Adaptors extension
+
+- Stream field order, reserved names, nested payloads, generic resolution, and shared native/Python schema identity
+- status severity, invalid inputs, duplicate messages, registered message patterns, and origin combination
+- TSD and TSL reductions over current valid items, empty collections, invalidation, removal, and reinsertion
+- Python object payload identity, interpreter shutdown, and installed C++ and Python use
+
 ### HTTP extension
 
 - client service registration, concurrent clients, repeated requests, and completion delivery

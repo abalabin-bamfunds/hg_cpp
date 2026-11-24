@@ -65,7 +65,7 @@
 #include "python_wiring_error.hpp"
 #include "python_context.hpp"
 #include "python_requirement.hpp"
-#include "type_descriptor.hpp"
+#include <hg/python/type_descriptor.hpp>
 #include "wiring_argument.hpp"
 
 #include <nanobind/stl/optional.h>

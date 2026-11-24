@@ -8,6 +8,7 @@
 #include <hg/scalar/details/value_access.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/scalar/type.hpp>
+#include <hg/type/type_of.hpp>
 
 #include <typeinfo>
 #include <ddv/serial_visitor.h>
