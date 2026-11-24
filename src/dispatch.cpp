@@ -138,7 +138,7 @@ class DispatchBranchTemplate final : public WiringTemplate {
 
         const auto &implementation_signature = branch_.implementation->signature();
         auto committed = normalize_wiring_arguments(implementation_signature, adapted, wiring.allocation(),
-                                                     dispatch_signature_);
+                                                     dispatch_signature_, &branch_.resolution.type_map);
         bind_materialisation_forms(wiring, *branch_.implementation, committed.arguments, branch_.argument_forms);
         require_concrete_materialisation_forms(wiring, *branch_.implementation, committed.arguments,
                                                branch_.argument_forms);
@@ -326,7 +326,7 @@ std::vector<DispatchImplementationConstraint> dispatch_implementation_constraint
         auto normalized = details::NormalizedWiringArguments{};
         try {
             normalized = details::probe_wiring_arguments(implementation->signature(), supplied, records,
-                                                         &prototype);
+                                                         &prototype, &seed_type_map);
         } catch (const std::exception &error) {
             auto parameters = std::vector<WiringParameterDiagnostic>{};
             const auto &signature = implementation->signature();

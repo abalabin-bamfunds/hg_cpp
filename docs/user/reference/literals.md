@@ -28,6 +28,44 @@ remains one scalar; a dictionary delta applies only to `TSD`.
 items. Invalidating a TSS or TSD reports its previous members as removed. Removing
 a TSD key removes its item, whereas invalidating an item retains the key.
 
+## Initial values in wiring
+
+To supply one initial collection value to a C++ node, graph, or operator, include
+`<hg/literal/value.hpp>` and pass `hg::Literal{...}`. Named arguments also accept
+braces directly:
+
+```cpp
+const auto read = hg::graph(
+    [](hg::wp<hg::TSD<hg::i64, hg::TS<hg::i64>>, "values"_n> values) {
+        return values;
+    });
+
+auto positional = read(hg::Literal{{1, 10}, {2, 20}});
+auto named = read("values"_n = {{1, 10}, {2, 20}});
+```
+
+The receiving declaration determines the literal's type. The literal uses the
+update forms above, applied once to an initially empty collection. Omitted
+contained time series remain invalid. Removal markers follow the usual delta
+rules. A wiring literal describes one initial value; use the
+[runner input forms](testing.md) to supply a sequence of ticks.
+Root `SKIP` and `INVALID` literals infer an ordinary guarantee because they do
+not supply a constant value. A declaration with a stronger guarantee rejects
+them.
+
+When an operator overload accepts either `List<i64>` or `TS<List<i64>>`, a
+collection literal selects the scalar-list form. An explicit `TS<List<i64>>`
+parameter requires the time-series form.
+
+`hg::Literal` owns its contents, including nested collections and strings. A
+graph parameter fixes the literal's type before forwarding it and constructs
+its time series only when consumed. For example, a literal accepted as
+`TSD<i64, TS<i64>>` stays a TSD when forwarded; another parameter cannot
+reinterpret it as `TS<Dict<i64, i64>>`.
+
+The call fails during wiring when the declaration cannot determine a unique
+type. An empty literal requires declared item, key, and value types.
+
 ## Recorded results
 
 To check partial changes as well as final values, compare the recorded scalar values

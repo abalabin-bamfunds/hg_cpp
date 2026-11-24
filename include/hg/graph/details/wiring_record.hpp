@@ -81,6 +81,9 @@ class WiringRecord {
     std::size_t wired_output_index() const noexcept { return output_; }
     // A record can bind an input directly to storage that has no wired output, such as an inherited slot.
     virtual std::optional<WiredInput> input_binding(const TimeSeriesType &) const noexcept { return std::nullopt; }
+    // Returns the scalar retained by a lazy scalar-to-time-series wiring point. The pointer is borrowed from this
+    // graph-owned record and remains valid while the record lives.
+    virtual const WiringArgument *scalar_argument_source() const noexcept { return nullptr; }
     // Returns a selected collection argument when the record retains or can select one.
     virtual std::optional<WiringArgument> collection_argument(std::size_t) const { return std::nullopt; }
     // Returned spans borrow from graph-owned records. Nullopt means the record has no original arguments.

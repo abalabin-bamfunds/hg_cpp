@@ -78,6 +78,7 @@ concept opaque_source_argument = [] {
                          requires { typename scalar_value_argument<Source>::scalar_type; } ||
                          graph_scalar_view_argument<T> || wiring_point_argument<T> || graph_argument_facade<T> ||
                          is_named_argument_v<T> || is_opaque_v<Source> || std::same_as<Source, GraphArgument> ||
+                         std::same_as<Source, Literal> ||
                          std::convertible_to<Source, std::span<const WiringArgument>> ||
                          std::convertible_to<Source, std::span<const WiringPoint>>) {
         return false;
@@ -93,6 +94,7 @@ concept opaque_source_argument = [] {
 namespace hg {
 
 class Signature;
+class Literal;
 
 class WiringArgument {
     struct TimeSeriesArgument {
@@ -100,7 +102,6 @@ class WiringArgument {
 
         WiringPoint point;
         const TimeSeriesType *resolution_type;
-        details::WiringAnnotations annotations{};
     };
 
     struct ScalarArgument {
@@ -110,14 +111,15 @@ class WiringArgument {
         explicit ScalarArgument(ScalarValue<> source) : owned{std::move(source)} {}
 
         ScalarArgument(const ScalarType &scalar_type, const ScalarRuntimeType &scalar_runtime_type,
-                       const void *scalar_data = nullptr, const details::ScalarData *scalar_view = nullptr)
-            : type{&scalar_type}, runtime_type{&scalar_runtime_type}, data{scalar_data}, view{scalar_view} {}
+                       const void *scalar_data = nullptr)
+            : type{&scalar_type}, source{scalar_runtime_type, scalar_data} {}
+
+        ScalarArgument(const ScalarType &scalar_type, const details::ScalarData &scalar_source)
+            : type{&scalar_type}, source{scalar_source} {}
 
         std::optional<ScalarValue<>> owned;
         const ScalarType *type{};
-        const ScalarRuntimeType *runtime_type{};
-        const void *data{};
-        const details::ScalarData *view{};
+        details::ScalarData source;
     };
 
     struct OpaqueScalarCandidate {
@@ -131,12 +133,11 @@ class WiringArgument {
   public:
     WiringArgument(const WiringArgument &other)
         : value_{copy_value(other)}, name_{other.name_}, variadic_capture_mode_{other.variadic_capture_mode_},
-          match_fixed_parameter_by_name_{other.match_fixed_parameter_by_name_} {
+          match_fixed_parameter_by_name_{other.match_fixed_parameter_by_name_}, annotations_{other.annotations_} {
         if (is_scalar() && other.scalar_has_value()) {
             auto &scalar = scalar_argument();
             scalar.owned.emplace(other.scalar());
-            scalar.data = nullptr;
-            scalar.view = nullptr;
+            scalar.source = {};
         }
     }
 
@@ -144,7 +145,15 @@ class WiringArgument {
     WiringArgument &operator=(const WiringArgument &) = delete;
     WiringArgument &operator=(WiringArgument &&) noexcept = default;
 
-    WiringArgument(WiringPoint point) : value_(TimeSeriesArgument{point}) {}
+    HG_EXPORT WiringArgument(WiringPoint point);
+
+    // Construct a time-series argument when the engine has just created a scalar-backed point for a selected
+    // time-series binding. Normal WiringPoint construction recovers the scalar source for forwarding.
+    static WiringArgument from_time_series(WiringPoint point, details::WiringAnnotations annotations = {}) {
+        auto result = WiringArgument{point, time_series_argument_tag{}};
+        result.annotations_ = annotations;
+        return result;
+    }
 
     WiringArgument(ScalarValue<> value) : value_{ScalarArgument{std::move(value)}} {}
 
@@ -153,6 +162,8 @@ class WiringArgument {
     }
 
     WiringArgument(GraphArgument graph) : value_(std::move(graph)) {}
+
+    HG_EXPORT WiringArgument(Literal value);
 
     template <typename T>
         requires requires(T &&value) { WiringArgument{std::forward<T>(value)}; }
@@ -167,7 +178,8 @@ class WiringArgument {
     template <typename T>
         requires details::is_typed_wiring_point<T>
     WiringArgument(T point) : WiringArgument{static_cast<WiringPoint>(point)} {
-        std::get<TimeSeriesArgument>(value_).annotations = std::remove_cvref_t<T>::annotations;
+        annotations_.optional |= std::remove_cvref_t<T>::annotations.optional;
+        annotations_.valid_items |= std::remove_cvref_t<T>::annotations.valid_items;
     }
 
     template <typename T>
@@ -196,7 +208,7 @@ class WiringArgument {
         : value_([&] {
               using Scalar = typename details::scalar_value_argument<std::remove_cvref_t<T>>::scalar_type;
               const auto &type = scalar_declaration_traits<Scalar>::generic ? value.type() : cpp_scalar_type<Scalar>();
-              return ScalarArgument{type, value.runtime_type(), nullptr, &details::scalar_data(value)};
+              return ScalarArgument{type, details::scalar_data(value)};
           }()) {}
 
     template <typename T>
@@ -230,20 +242,15 @@ class WiringArgument {
     }
     bool is_opaque_candidate() const noexcept { return std::holds_alternative<OpaqueScalarCandidate>(value_); }
     bool is_graph() const noexcept { return std::holds_alternative<GraphArgument>(value_); }
-    bool requires_optional() const noexcept {
-        const auto *time_series = std::get_if<TimeSeriesArgument>(&value_);
-        return time_series != nullptr && time_series->annotations.optional;
-    }
-    details::WiringAnnotations annotations() const noexcept {
-        const auto *time_series = std::get_if<TimeSeriesArgument>(&value_);
-        return time_series == nullptr ? details::WiringAnnotations{} : time_series->annotations;
-    }
+    HG_EXPORT bool is_literal() const noexcept;
+    HG_EXPORT bool is_scalar_lifted() const noexcept;
+    bool requires_optional() const noexcept { return annotations_.optional; }
+    details::WiringAnnotations annotations() const noexcept { return annotations_; }
     bool present() const noexcept {
         if (!is_scalar()) {
             return true;
         }
-        const auto &scalar = scalar_argument();
-        return scalar.owned.has_value() || scalar.data != nullptr || scalar.view != nullptr;
+        return scalar_has_value();
     }
     std::optional<util::symbol> name() const noexcept { return name_; }
     const Type &type() const noexcept {
@@ -268,10 +275,7 @@ class WiringArgument {
             throw std::logic_error{"a wiring argument does not contain a scalar value"};
         }
 
-        if (const auto *value = scalar_view()) {
-            return Scalar<>::from(value->runtime_type(), value->data());
-        }
-        return Scalar<>::from(scalar_runtime_type(), scalar_data());
+        return Scalar<>::from(scalar_view());
     }
 
     const GraphArgument &graph() const {
@@ -281,27 +285,30 @@ class WiringArgument {
         return std::get<GraphArgument>(value_);
     }
 
+    HG_EXPORT const Literal &literal() const;
+
     static WiringArgument borrow(const WiringArgument &other) {
         auto result = WiringArgument{copy_value(other)};
         result.name_ = other.name_;
         result.variadic_capture_mode_ = other.variadic_capture_mode_;
         result.match_fixed_parameter_by_name_ = other.match_fixed_parameter_by_name_;
+        result.annotations_ = other.annotations_;
         return result;
     }
 
     void clear_name() noexcept { name_.reset(); }
     void set_name(util::symbol name) noexcept { name_ = name; }
     void require_optional() {
-        if (!is_time_series()) {
-            throw WiringError{"only a time-series wiring argument can require an optional input"};
+        if (!is_time_series() && !is_scalar()) {
+            throw WiringError{"only a scalar or time-series wiring argument can require an optional input"};
         }
-        std::get<TimeSeriesArgument>(value_).annotations.optional = true;
+        annotations_.optional = true;
     }
     void require_valid_items() {
-        if (!is_time_series()) {
-            throw WiringError{"only a time-series wiring argument can require valid_items"};
+        if (!is_time_series() && !is_scalar()) {
+            throw WiringError{"only a scalar or time-series wiring argument can require valid_items"};
         }
-        std::get<TimeSeriesArgument>(value_).annotations.valid_items = true;
+        annotations_.valid_items = true;
     }
     void replace_time_series(WiringPoint point) { std::get<TimeSeriesArgument>(value_).point = point; }
     void set_resolution_type(const TimeSeriesType &type) {
@@ -322,7 +329,7 @@ class WiringArgument {
 
     const ScalarRuntimeType &scalar_runtime_type() const noexcept {
         const auto &scalar = scalar_argument();
-        return scalar.owned ? scalar.owned->runtime_type() : *scalar.runtime_type;
+        return scalar.owned ? scalar.owned->runtime_type() : scalar.source.runtime_type();
     }
 
     void bind_opaque_candidate(const Type &expected_type) {
@@ -345,10 +352,15 @@ class WiringArgument {
         result.name_ = name_;
         result.variadic_capture_mode_ = variadic_capture_mode_;
         result.match_fixed_parameter_by_name_ = match_fixed_parameter_by_name_;
+        result.annotations_ = annotations_;
         return result;
     }
 
   private:
+    struct time_series_argument_tag {};
+
+    WiringArgument(WiringPoint point, time_series_argument_tag) : value_(TimeSeriesArgument{point}) {}
+
     explicit WiringArgument(OpaqueScalarCandidate candidate) : value_(std::move(candidate)) {}
 
     ScalarArgument &scalar_argument() noexcept {
@@ -367,12 +379,14 @@ class WiringArgument {
         const auto &scalar = scalar_argument();
         return scalar.type != nullptr ? *scalar.type : scalar.owned->type();
     }
-    const void *scalar_data() const noexcept { return scalar_argument().data; }
-    const details::ScalarData *scalar_view() const noexcept {
+    const details::ScalarData &scalar_view() const noexcept {
         const auto &scalar = scalar_argument();
-        return scalar.owned ? &details::scalar_data(*scalar.owned) : scalar.view;
+        if (scalar.owned) {
+            return details::scalar_data(*scalar.owned);
+        }
+        return scalar.source;
     }
-    bool scalar_has_value() const noexcept { return scalar_data() != nullptr || scalar_view() != nullptr; }
+    bool scalar_has_value() const noexcept { return scalar_view().data() != nullptr; }
 
     static std::variant<TimeSeriesArgument, ScalarArgument, OpaqueScalarCandidate, GraphArgument>
     copy_value(const WiringArgument &other) {
@@ -382,8 +396,7 @@ class WiringArgument {
         if (other.is_graph()) {
             return std::get<GraphArgument>(other.value_);
         }
-        auto scalar = ScalarArgument{other.scalar_type(), other.scalar_runtime_type(), other.scalar_data(),
-                                     other.scalar_view()};
+        auto scalar = ScalarArgument{other.scalar_type(), other.scalar_view()};
         if (other.is_opaque_candidate()) {
             return OpaqueScalarCandidate{std::move(scalar)};
         }
@@ -400,8 +413,11 @@ class WiringArgument {
 
         if constexpr (scalar_source<Source>) {
             return ScalarArgument{std::forward<T>(value)};
+        } else if constexpr (std::same_as<
+                                 Source, std::remove_cvref_t<typename scalar_storage_traits<Scalar>::value_type>>) {
+            return ScalarArgument{cpp_scalar_type<Scalar>(), details::make_scalar_source<Scalar>(value)};
         } else {
-            return ScalarArgument{cpp_scalar_type<Scalar>(), cpp_scalar_runtime_type<Scalar>(), std::addressof(value)};
+            return ScalarArgument{ScalarValue<>{ScalarValue<Scalar>{std::forward<T>(value)}}};
         }
     }
 
@@ -419,6 +435,7 @@ class WiringArgument {
     std::optional<util::symbol> name_;
     details::VariadicMode variadic_capture_mode_{details::VariadicMode::none};
     bool match_fixed_parameter_by_name_{};
+    details::WiringAnnotations annotations_{};
 };
 
 } // namespace hg
@@ -432,7 +449,8 @@ concept graph_code_argument_value =
     supported_scalar_value_argument<T> || graph_scalar_view_argument<T> ||
     std::same_as<std::remove_cvref_t<T>, GraphArgument> ||
     std::same_as<std::remove_cvref_t<T>, WiringArgument> ||
-    std::same_as<std::remove_cvref_t<T>, WiringArgumentExpansion> || graph_argument_facade<T>;
+    std::same_as<std::remove_cvref_t<T>, WiringArgumentExpansion> ||
+    std::same_as<std::remove_cvref_t<T>, Literal> || graph_argument_facade<T>;
 
 template <typename T>
 concept graph_code_argument = graph_code_argument_value<T> ||

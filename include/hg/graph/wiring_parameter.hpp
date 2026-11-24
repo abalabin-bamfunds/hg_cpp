@@ -20,7 +20,8 @@ namespace details {
 template <typename T>
 inline constexpr bool wiring_parameter_default =
     supported_scalar_argument<T> || supported_optional_scalar_argument<T> ||
-    supported_scalar_value_argument<T> || graph_scalar_view_argument<T>;
+    supported_scalar_value_argument<T> || graph_scalar_view_argument<T> ||
+    std::same_as<std::remove_cvref_t<T>, Literal>;
 
 } // namespace details
 

@@ -5,6 +5,7 @@
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_error.hpp>
+#include <hg/literal/value.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
@@ -68,6 +69,39 @@ WiringPoint add_item_wiring_record(WiringPoint parent, item_id_t item,
 } // namespace hg::details
 
 namespace hg {
+
+WiringArgument::WiringArgument(Literal value)
+    : value_{ScalarArgument{ScalarValue<>{ScalarValue<Opaque<Literal>>{std::move(value)}}}} {}
+
+bool WiringArgument::is_literal() const noexcept {
+    return is_scalar() && &scalar_type() == &cpp_scalar_type<Opaque<Literal>>();
+}
+
+const Literal &WiringArgument::literal() const {
+    if (!is_literal()) {
+        throw std::logic_error{"a wiring argument does not contain a literal"};
+    }
+    const auto value = scalar();
+    return Scalar<Opaque<Literal>>::from(value).value();
+}
+
+WiringArgument::WiringArgument(WiringPoint point) : value_{TimeSeriesArgument{point}} {
+    if (point.record() == nullptr) {
+        return;
+    }
+    if (const auto *source = point.record()->scalar_argument_source()) {
+        annotations_ = source->annotations();
+        value_ = copy_value(*source);
+    }
+}
+
+bool WiringArgument::is_scalar_lifted() const noexcept {
+    if (!is_time_series()) {
+        return false;
+    }
+    const auto record = time_series().record();
+    return record != nullptr && record->scalar_argument_source() != nullptr;
+}
 
 bool WiringPoint::has_default_materialisation() const noexcept {
     return record_ != nullptr && record_->has_default_materialisation();

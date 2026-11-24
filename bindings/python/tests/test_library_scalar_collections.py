@@ -1,4 +1,114 @@
+import pytest
+
 import hgraph as hg
+
+
+def test_scalar_list_getitem_supports_scalar_and_time_series_indices():
+    @hg.graph
+    def scalar_index(values: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
+        return values[1]
+
+    @hg.graph
+    def time_series_index(values: hg.TS[tuple[int, ...]], key: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.getitem(collection=values, key=key)
+
+    assert hg.run_graph(scalar_index, [hg.INVALID, (10, 20), (30,), (40, 50)]) == [None, 20, None, 50]
+    assert hg.run_graph(
+        time_series_index,
+        [(10, 20, 30)] * 7,
+        [-1, hg.INVALID, -2, 1, 2**63 - 1, -(2**63), -3],
+    ) == [30, None, 20, 20, None, None, 10]
+
+
+def test_scalar_list_getitem_invalidates_after_shrink_and_recovers_after_growth():
+    @hg.graph
+    def get_second(values: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
+        return values[1]
+
+    assert hg.run_graph(get_second, [(10, 20), (30,), (40, 50), (60, 70), (80,)]) == [20, None, 50, 70, None]
+
+
+def test_scalar_tuple_getitem_resolves_fixed_and_nested_items_at_wiring():
+    @hg.graph
+    def last_item(values: hg.TS[tuple[int, str]]) -> hg.TS[str]:
+        return values[-1]
+
+    @hg.graph
+    def nested_item(values: hg.TS[tuple[int, tuple[int, ...]]]) -> hg.TS[int]:
+        return values[1][1]
+
+    assert hg.run_graph(last_item, [(1, "first"), (2, "second")]) == ["first", "second"]
+    assert hg.run_graph(nested_item, [(1, (2, 3)), (4, (5, 6))]) == [3, 6]
+
+    @hg.graph
+    def invalid_index(values: hg.TS[tuple[int, str]]) -> hg.TS[int]:
+        return values[2]
+
+    with pytest.raises(ValueError, match="scalar Tuple index is out of range"):
+        hg.run_graph(invalid_index, [(1, "first")])
+
+
+def test_scalar_dict_getitem_handles_absent_keys_and_reuses_the_latest_root():
+    @hg.graph
+    def scalar_key(values: hg.TS[dict[int, int]]) -> hg.TS[int]:
+        return values[7]
+
+    @hg.graph
+    def string_key(values: hg.TS[dict[str, int]]) -> hg.TS[int]:
+        return values["a"]
+
+    @hg.graph
+    def time_series_key(values: hg.TS[dict[int, tuple[int, ...]]], key: hg.TS[int]) -> hg.TS[int]:
+        return hg.operators.getitem(values, key)[1]
+
+    assert hg.run_graph(scalar_key, [{}, {7: 10}, {}, {7: 20}, hg.INVALID, {7: 30}]) == [None, 10, None, 20, None, 30]
+    assert hg.run_graph(string_key, [{"a": 10}]) == [10]
+    assert hg.run_graph(
+        time_series_key,
+        [
+            {1: (2, 3), 2: (4, 5)},
+            {1: (6, 7), 2: (8, 9)},
+            {1: (10, 11)},
+            {1: (12, 13), 2: (14, 15)},
+        ],
+        [1, 2, 2, 2],
+    ) == [3, 9, None, 15]
+
+
+def test_scalar_list_getitem_works_in_references_maps_and_switches():
+    @hg.graph
+    def first_item(values: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
+        return values[0]
+
+    @hg.graph
+    def last_item(values: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
+        return values[-1]
+
+    @hg.compute_node
+    def make_values(trigger: hg.TS[int]) -> hg.TSD[int, hg.TS[tuple[int, ...]]]:
+        return {1: (trigger.value, trigger.value + 1), 2: (trigger.value * 10, trigger.value * 10 + 1)}
+
+    @hg.graph
+    def mapped(trigger: hg.TS[int]) -> hg.TS[int]:
+        return hg.map(first_item, make_values(trigger))[2]
+
+    @hg.graph
+    def switched(selector: hg.TS[int], values: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
+        return hg.switch_(selector, {0: first_item, 1: last_item}, values)
+
+    @hg.graph
+    def retargeted(selector: hg.TS[bool], first: hg.TS[tuple[int, ...]], second: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
+        selected = hg.operators.if_then_else(selector, first, second)
+        return selected[-1]
+
+    assert hg.run_graph(mapped, [1, 3]) == [10, 30]
+    assert hg.run_graph(switched, [0, 1, 0], [(1,), (2, 3), (4, 5)]) == [1, 3, 4]
+    assert hg.run_graph(
+        retargeted,
+        [False, True, False],
+        [(1, 2), (3, 4), (5, 6)],
+        [(7, 8), (9, 10), (11, 12)],
+    ) == [8, 4, 12]
 
 
 def test_scalar_list_operators_concatenate_append_repeat_and_remove():

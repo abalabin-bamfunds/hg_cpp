@@ -40,6 +40,13 @@ struct CmpResult {
     static constexpr i64 GT = 1;
 };
 
+struct RangeClosed {
+    inline static const symbol BOTH{"both"};
+    inline static const symbol LEFT{"left"};
+    inline static const symbol RIGHT{"right"};
+    inline static const symbol NEITHER{"neither"};
+};
+
 using SIGNAL = TimeSeriesVariable<"SIGNAL">;
 using TRUE_TS = TimeSeriesVariable<"TRUE_TS">;
 using FALSE_TS = TimeSeriesVariable<"FALSE_TS">;
@@ -113,6 +120,7 @@ extern HG_LIBRARY_EXPORT operator_<ORDERED_SCALAR, auto(ORDERED_SCALAR, ORDERED_
 extern HG_LIBRARY_EXPORT operator_<ORDERED_SCALAR, auto(ORDERED_SCALAR, ORDERED_SCALAR) -> bool> gt;
 extern HG_LIBRARY_EXPORT operator_<ORDERED_SCALAR, auto(ORDERED_SCALAR, ORDERED_SCALAR) -> bool> ge;
 extern HG_LIBRARY_EXPORT operator_<ORDERED_SCALAR, auto(ORDERED_SCALAR, ORDERED_SCALAR) -> i64> cmp_;
+extern HG_LIBRARY_EXPORT operator_<auto(SCALAR, SCALAR, SCALAR, symbol) -> TS<bool>> in_range;
 
 // Boolean operators.
 extern HG_LIBRARY_EXPORT operator_<BOOL, auto(BOOL, BOOL) -> bool> and_;
@@ -123,6 +131,9 @@ extern HG_LIBRARY_EXPORT operator_<BOOL, auto(BOOL) -> bool> not_;
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> bool> valid;
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> bool> all_valid;
 extern HG_LIBRARY_EXPORT operator_<auto(TS<SCALAR>) -> const Type *> type_;
+extern HG_LIBRARY_EXPORT operator_<auto(TS<bool>, Union<"error_msg", string, TS<string>>) -> void> assert_;
+extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> void> null_sink;
+extern HG_LIBRARY_EXPORT operator_<auto(SIGNAL, string) -> void> stop_engine;
 
 // Tick selection.
 extern HG_LIBRARY_EXPORT operator_<auto(SIGNAL, TS_T) -> TS_T> sample;
@@ -161,6 +172,8 @@ extern HG_LIBRARY_EXPORT operator_<auto(TS<double>, double, i64) -> OUT> ewma;
 
 // Time observations.
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> date_time_t> last_modified_time;
+extern HG_LIBRARY_EXPORT operator_<auto(SIGNAL) -> bool> modified;
+extern HG_LIBRARY_EXPORT operator_<auto(SIGNAL) -> date_time_t> last_modified_wall_clock_time;
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> timedelta_t> elapsed;
 
 // Timed operators.

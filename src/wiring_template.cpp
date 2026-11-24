@@ -43,7 +43,7 @@ std::optional<WiringPoint> WiringTemplate::invoke_impl(GraphWiring &wiring,
                                                        std::span<const WiringArgument> arguments,
                                                        const TypeMap *seed_type_map) const {
     auto temporary_records = details::WiringRecordOverlay{wiring};
-    auto probe = details::probe_wiring_arguments(signature(), arguments, temporary_records);
+    auto probe = details::probe_wiring_arguments(signature(), arguments, temporary_records, nullptr, seed_type_map);
     const auto &declared_signature = signature();
     auto preparation = details::WiringCallPreparation{declared_signature, probe.arguments, seed_type_map};
     if (preparation.empty()) {
@@ -160,7 +160,8 @@ std::optional<WiringPoint> WiringTemplate::invoke_impl(GraphWiring &wiring,
 
     auto selected = std::move(unique_applicable.front().call);
     const auto path_name = selected.resolution.signature.name;
-    auto committed = details::normalize_wiring_arguments(declared_signature, arguments, wiring.allocation());
+    auto committed = details::normalize_wiring_arguments(declared_signature, arguments, wiring.allocation(), nullptr,
+                                                          &selected.resolution.type_map);
     auto selected_forms = std::vector<const TimeSeriesType *>{};
     selected_forms.reserve(selected.argument_forms.size());
     for (auto index = std::size_t{}; index < selected.argument_forms.size(); ++index) {

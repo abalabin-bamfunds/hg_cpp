@@ -119,6 +119,13 @@ subject to completion of the current outer cycle. Ctrl+C raises `KeyboardInterru
 after cleanup. Background graph threads use explicit stop requests.
 Construction and evaluation exceptions propagate after cleanup.
 
+## stop_engine
+
+Use `stop_engine(signal, msg="Stopping")` to request graph shutdown on any update or invalidation
+of `signal`. The engine completes the current outer cycle, including remaining nodes and nested
+graphs, then runs normal cleanup. Pending timers do not run after the request. The optional message
+is logged at INFO level.
+
 ## Results and profiling
 
 To inspect publications after a run, keep output capture enabled, which is the

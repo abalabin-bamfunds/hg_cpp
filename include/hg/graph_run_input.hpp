@@ -1,7 +1,7 @@
 #pragma once
 
 #include <hg/allocator.hpp>
-#include <hg/literal/sentinel.hpp>
+#include <hg/literal/owned_storage.hpp>
 #include <hg/literal/time_series_literal.hpp>
 #include <hg/scalar/runtime_type.hpp>
 #include <hg/scalar/value.hpp>
@@ -10,7 +10,6 @@
 #include <hg/util/lifetimebound.hpp>
 
 #include <concepts>
-#include <deque>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -18,7 +17,6 @@
 #include <span>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace hg {
 
@@ -28,52 +26,6 @@ struct GraphRunInput {
 };
 
 class GraphRunLiteralInput {
-  private:
-    struct OwnedStorage {
-        std::span<const literal::TimeSeriesLiteral> copy_ticks(
-            std::span<const literal::TimeSeriesLiteral> source) {
-            auto values = std::vector<literal::TimeSeriesLiteral>{};
-            values.reserve(source.size());
-            for (const auto &value : source) {
-                values.emplace_back(copy_literal(value));
-            }
-            const auto &stored = sequences.emplace_back(std::move(values));
-            return std::span<const literal::TimeSeriesLiteral>{stored};
-        }
-
-        literal::TimeSeriesLiteral copy_literal(const literal::TimeSeriesLiteral &source) {
-            return source.visit(
-                             [&](const literal::ScalarLiteralItem &item) { return copy_scalar(item); },
-                             [&](std::span<const literal::TimeSeriesLiteral> children) {
-                                 return literal::TimeSeriesLiteral(copy_ticks(children));
-                             })
-                .value();
-        }
-
-        literal::TimeSeriesLiteral copy_scalar(const literal::ScalarLiteralItem &source) {
-            if (const auto *sentinel = literal::Sentinel::from(source); sentinel != nullptr) {
-                return literal::TimeSeriesLiteral(*sentinel);
-            }
-
-            if (const auto tagged = literal::TaggedLiteral::from(source)) {
-                auto &argument = tagged_arguments.emplace_back(copy_literal(tagged->argument));
-                auto &value = tagged_literals.emplace_back(literal::TaggedLiteral{tagged->sentinel, argument});
-                return literal::TimeSeriesLiteral(value);
-            }
-
-            return source.visit_scalar([&](const auto *scalar) {
-                auto memory = allocator{};
-                auto &value = scalar_values.emplace_back(*scalar, memory);
-                return literal::TimeSeriesLiteral(value);
-            }).value();
-        }
-
-        std::deque<std::vector<literal::TimeSeriesLiteral>> sequences;
-        std::deque<ScalarValue<>> scalar_values;
-        std::deque<literal::ScalarLiteral> tagged_arguments;
-        std::deque<literal::TaggedLiteral> tagged_literals;
-    };
-
   public:
     // Tick storage and borrowed scalar sources must survive the enclosing evaluation.
     GraphRunLiteralInput(std::initializer_list<literal::TimeSeriesLiteral> ticks HG_LIFETIMEBOUND) noexcept
@@ -89,8 +41,8 @@ class GraphRunLiteralInput {
             return;
         }
 
-        auto owner = std::make_shared<OwnedStorage>();
-        ticks_ = owner->copy_ticks(source.ticks_);
+        auto owner = std::make_shared<details::OwnedLiteralStorage>();
+        ticks_ = owner->copy_sequence(source.ticks_);
         owner_ = std::move(owner);
     }
 
@@ -125,7 +77,7 @@ class GraphRunLiteralInput {
 
   private:
     std::span<const literal::TimeSeriesLiteral> ticks_;
-    std::shared_ptr<const OwnedStorage> owner_;
+    std::shared_ptr<const details::OwnedLiteralStorage> owner_;
 };
 
 template <std::ranges::view Range> struct GraphRunTicks {

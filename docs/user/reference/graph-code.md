@@ -19,10 +19,13 @@ function with the appropriate parameter and result types:
 | No output | `-> None` | `void` |
 
 Python plain graph annotations accept fixed scalars or matching `TS` connections.
-Explicit time series annotations accept time series only. An explicit `TS` return
+Explicit time series parameters also accept compatible scalar arguments. Graph
+parameters preserve scalars through forwarding; node time series inputs lift
+them through `const_`. Passing `const_(value)` explicitly preserves a time-series
+argument. An explicit `TS` return
 requires a connection; a plain scalar return can also lift a returned scalar through
-`const_`. C++ plain functions receive exactly the arguments from their callers. Use
-`wp<>` parameters when their inputs must be connections.
+`const_`. C++ plain functions receive exactly the arguments from their callers.
+Checked C++ graphs declare time series parameters with `wp<>`.
 
 A graph call expands its body into the current graph. Equal output-producing node calls
 normally reuse one wired node when their definition, resolved types, inputs, state
@@ -41,6 +44,10 @@ for `_n`. Checked C++ declarations can label parameters with
 A scalar argument is fixed during construction. A time series argument supplies a
 connection whose current value can change. A scalar can be lifted to a constant time
 series where the receiving signature permits it.
+
+For C++ initial collection values, pass `hg::Literal{...}` or use braces in a
+named argument. See [initial values in wiring](literals.md#initial-values-in-wiring)
+for type selection, ownership, and forwarding.
 
 ## Optional arguments
 

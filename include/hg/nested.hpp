@@ -30,7 +30,8 @@ auto wire(const Graph &graph, const TypeMap *seed_type_map, Run &&run,
     auto &outer_wiring = WiringContext::current().wiring();
     auto temporary_records = details::WiringRecordOverlay{outer_wiring};
     auto normalized_result = details::normalize_wiring_arguments(
-        graph.signature(), std::span<const WiringArgument>{supplied}, outer_wiring.allocation(), temporary_records);
+        graph.signature(), std::span<const WiringArgument>{supplied}, outer_wiring.allocation(), temporary_records,
+        nullptr, seed_type_map);
     auto &normalized = normalized_result.arguments;
     const auto &signature = graph.signature();
     auto parameters = std::vector<ResolvedParameter>{};

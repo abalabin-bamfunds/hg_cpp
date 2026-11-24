@@ -81,6 +81,10 @@ Each time series or scalar module registers the overloads it implements.
 
 `const_(scalar)` lifts a scalar to `TS<scalar, const>`. Graph compilation stores
 the scalar once and binds its consumers directly to that storage.
+Compatible node time series inputs also accept scalars through this conversion.
+A direct scalar match is preferred over a match that requires constant lifting.
+Graph parameters retain scalar arguments when forwarding them; see
+[graph templates](graph-wiring.md#graph-templates).
 
 `nothing[TS]()` creates an always-invalid series with the final guarantee. The
 operator has no inputs and no evaluation function. Compilation removes its node

@@ -95,6 +95,14 @@ and evaluate once in the first cycle. Required calculations infer a `const`
 output. Compilation retains the calculation node. Scalar-only string
 concatenation currently calculates during wiring and returns `const_`.
 
+## Range membership
+
+`in_range(value, lower, upper, closed)` tests an ordered value against two bounds.
+The [range contract](../../user/reference/library-numeric.md#in_range) defines supported
+types, endpoint choices, and invalidity. Built-in implementations select their
+comparisons during wiring and perform one node evaluation per input change.
+Extension libraries can register overloads for their scalar types.
+
 ## Optional arithmetic
 
 `opt()` selects optional overloads. Addition substitutes zero, or the empty
@@ -455,8 +463,8 @@ rules still apply, so an unchanged collection need not publish another root tick
 
 Durations are scalar arguments: use `hg::timedelta_t` in C++ and
 `datetime.timedelta` in Python. Timed work uses evaluation time and stops with
-the owning graph, including inner graphs. Scheduling outside the supported
-[evaluation-time range](evaluation.md#evaluation-time) fails.
+the owning graph, including inner graphs. Choose durations that keep scheduled
+times within the supported [evaluation-time range](evaluation.md#evaluation-time).
 
 ## Running calculations
 
@@ -808,6 +816,14 @@ operands.
 Required overloads propagate the weakest observed guarantee. Optional overloads
 produce ordinary outputs and use the empty-list behavior documented in the
 reference.
+
+## Scalar collection indexing
+
+The [collection indexing reference](../../user/reference/library-collections.md#getitem-and-getattr)
+defines indexing for scalar Lists, Tuples, and Dicts. Tuple positions resolve
+during wiring because the selected item determines the output type. List
+indices and Dict keys can change at runtime; each evaluation reads the current
+collection view and invalidates the output when the selected item is absent.
 
 ## Scalar set operations
 

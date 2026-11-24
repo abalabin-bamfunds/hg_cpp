@@ -151,6 +151,18 @@ _register_symbol_type(Symbol)
 symbol = Symbol
 
 
+class RangeClosed:
+    """Symbol values selecting which interval endpoints ``in_range`` includes."""
+
+    BOTH = Symbol("both")
+    LEFT = Symbol("left")
+    RIGHT = Symbol("right")
+    NEITHER = Symbol("neither")
+
+
+operators.RangeClosed = RangeClosed
+
+
 class KeyValue:
     """Native key/value time-series schema used by dictionary ``emit``."""
 
@@ -1921,6 +1933,7 @@ __all__ = [
     "Feedback",
     "Queue",
     "QueueMode",
+    "RangeClosed",
     "StopSource",
     "StopToken",
     "Bundle",

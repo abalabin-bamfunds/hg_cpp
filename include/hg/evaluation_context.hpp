@@ -31,6 +31,7 @@ struct GlobalEvaluationContext {
     GlobalState &global_state;
     details::EvaluationScratch &evaluation_scratch;
     EvaluationProfile *evaluation_profile;
+    bool stop_requested{};
 };
 
 class EvaluationContext {
@@ -49,6 +50,9 @@ class EvaluationContext {
           node_index_{}, scratch_{&global_context.evaluation_scratch}, runtime_graph_inputs_{runtime_graph_inputs} {}
 
     const EvaluationTime &evaluation_time() const noexcept { return evaluation_time_; }
+
+    // Stop the outer engine after it completes the current outer cycle.
+    void request_stop() const noexcept { global_context_->stop_requested = true; }
 
     const WallClock &wall_clock() const noexcept { return global_context_->wall_clock; }
 

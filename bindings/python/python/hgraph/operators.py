@@ -56,6 +56,9 @@ or_ = _native.or_
 not_ = _native.not_
 valid = _native.valid
 all_valid = _native.all_valid
+assert_ = _native.assert_
+null_sink = _native.null_sink
+stop_engine = _native.stop_engine
 count = _native.count
 sample = _native.sample
 dedup = _native.dedup
@@ -82,6 +85,9 @@ if_cmp = _native.if_cmp
 lag = _native.lag
 cmp_ = _native.cmp_
 last_modified_time = _native.last_modified_time
+modified = _native.modified
+last_modified_wall_clock_time = _native.last_modified_wall_clock_time
+in_range = _native.in_range
 elapsed = _native.elapsed
 diff = _native.diff
 clip = _native.clip
@@ -129,7 +135,9 @@ getattr = _native.getattr
 __all__ = [
     "abs",
     "CmpResult",
+    "RangeClosed",
     "all_valid",
+    "assert_",
     "add",
     "and_",
     "clip",
@@ -166,6 +174,7 @@ __all__ = [
     "diff",
     "drop",
     "elapsed",
+    "in_range",
     "div",
     "divmod",
     "eq",
@@ -193,6 +202,7 @@ __all__ = [
     "lower",
     "lag",
     "last_modified_time",
+    "last_modified_wall_clock_time",
     "len_",
     "log_",
     "ln",
@@ -203,6 +213,7 @@ __all__ = [
     "race",
     "match_",
     "matches",
+    "modified",
     "max_",
     "mesh",
     "maxs",
@@ -217,6 +228,7 @@ __all__ = [
     "ne",
     "neg",
     "not_",
+    "null_sink",
     "nothing",
     "or_",
     "pow",
@@ -237,6 +249,7 @@ __all__ = [
     "str_",
     "sum_",
     "step",
+    "stop_engine",
     "slice_",
     "take",
     "switch_",

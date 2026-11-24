@@ -570,15 +570,27 @@ Key collapse and expansion support exactly two key levels. Python represents
 
 ## getitem and getattr
 
-To follow one item from a larger collection, use `collection[key]` to select a
-TSL or TSD item. C++ also supports this syntax for a TSB
-field; Python graph code uses `getattr(bundle, symbol("field"))`. A scalar key fixes the
-selection during construction; supported time series keys can retarget it.
-`getattr(bundle, field)` selects a named field; the field argument is a symbol. A
-missing dynamic dictionary key has no current item value. Selection follows the selected
-item's updates and validity. Python object scalar overloads use their annotated result
-types; see [scalar values](scalars.md#python-object-scalars).
-For date components or duration units, use the
+Use `collection[key]` or `getitem(collection, key)` to select a collection item.
+For `TS<List<T>>`, `key` can be an `i64` scalar or `TS<i64>`. Negative indices
+count from the end. An out-of-range runtime index invalidates the result.
+For `TS<Tuple<T...>>`, `key` is an `i64` scalar known during wiring. Negative
+indices count from the end; an out-of-range index is a wiring error. The selected
+tuple item determines the result type.
+
+For `TS<Dict<K, V>>`, `key` can be a `K` scalar or `TS<K>`. A missing key
+invalidates the result. Collection roots and time-series keys are required.
+When a list index or dictionary key can miss, the result guarantee is the
+weakest input guarantee capped at `final`. Tuple selection retains the tuple's
+guarantee because its item is fixed during wiring.
+
+For TSL and TSD values, selection follows the selected item's updates and
+validity. A scalar key fixes the selection during construction; supported time
+series keys can retarget it. For a TSB, `getattr(bundle, field)` selects a named
+field, and `field` is a symbol. C++ also supports `bundle["field"_sym]`; Python
+graph code uses `getattr(bundle, symbol("field"))`. A missing dynamic dictionary
+key has no current item value. Python object scalar overloads use their annotated
+result types; see [scalar values](scalars.md#python-object-scalars). For date
+components or duration units, use the
 [temporal field overloads](library-temporal.md#calendar-and-duration-fields).
 
 ## Construction and conversion

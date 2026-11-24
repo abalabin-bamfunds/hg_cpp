@@ -3,6 +3,7 @@
 namespace hg::operators::details {
 
 void register_numeric_operators();
+void register_range_operators();
 void register_temporal_operators();
 void register_conversion_operators();
 void register_tick_serialization_operators();
@@ -15,6 +16,7 @@ void register_string_format_operators();
 void register_log_operators();
 void register_logical_operators();
 void register_stream_operators();
+void register_graph_utility_operators();
 void register_buffering_operators();
 void register_merge_operators();
 void register_analytical_operators();

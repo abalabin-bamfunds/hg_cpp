@@ -369,6 +369,12 @@ graph compilation or evaluation.
 - C++ wiring-point method extensions, operator forwarding, optional receivers,
   and pointer-sized, trivially copyable generic, TSB, and variadic representations
 - scalar and time series argument resolution
+- scalar lifting for every compatible node time series input, retained scalar
+  origin through graph, optional, and variadic forwarding, explicit const
+  arguments, direct-match preference, and ambiguous crossed preferences
+- contextual wiring literals, named braces, owned nested values and strings,
+  partial and empty collections, removal markers, ambiguous or unresolved
+  types, lazy construction, and fixed-type graph forwarding
 - optional scalar arguments and scalar ownership
 - omitted wiring arguments with owned defaults, explicit overrides and absence,
   named omission, generic type resolution, constant promotion, declaration forms,
@@ -656,6 +662,9 @@ For each reusable node and graph, test:
 
 ### Standard library
 
+- scalar List and Dict indexing with scalar and time-series keys, fixed Tuple
+  indexing at wiring, negative and out-of-range indices, missing keys,
+  invalidation/revalidation, reference retargeting, and output guarantees
 - dictionary key and value queries, duplicate values, simultaneous replacements,
   reference retargeting, invalidation and revalidation, valid empty collections,
   owning scalar values, and incremental distinct-value membership

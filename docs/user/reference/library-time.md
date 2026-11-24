@@ -11,6 +11,18 @@ To use a source's latest update time in another calculation, call `last_modified
 publishes that time on each valid input event. The output invalidates with the input and retains its
 guarantee. C++ returns `date_time_t`; Python returns a timezone-naive `datetime`.
 
+## last_modified_wall_clock_time
+
+Use `last_modified_wall_clock_time(value)` to read the wall clock when `value` changes, including
+invalidation. Simulation uses evaluation time as its wall clock. Realtime execution uses system
+wall-clock time.
+
+## modified
+
+Use `modified(value)` when a Boolean pulse should cover each update or invalidation. The output
+starts false, becomes true on an input change, and resets to false one microsecond later. A new
+change at the reset time keeps the output true for another microsecond.
+
 ## elapsed
 
 To measure the spacing between input events, use `elapsed(value)` to publish the duration between
@@ -155,7 +167,8 @@ initial tick. After its first expiry, the output remains valid and true; each la
 another true tick. Period must be positive.
 
 Timed work uses evaluation time and stops with the owning graph, including inner
-graphs. Scheduling outside the supported [evaluation-time range](execution.md) fails.
+graphs. Choose durations that keep scheduled times within the supported
+[evaluation-time range](execution.md).
 
 ## batch
 

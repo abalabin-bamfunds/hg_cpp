@@ -239,6 +239,8 @@ add_library(
     src/library/collect.cpp
     src/library/emit.cpp
     src/library/operators.cpp
+    src/library/graph_utilities.cpp
+    src/library/range.cpp
     src/library/filter_by.cpp
     src/library/collection.cpp
     src/library/tss.cpp

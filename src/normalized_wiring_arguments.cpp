@@ -5,11 +5,19 @@
 #include <hg/graph/details/wiring_record.hpp>
 #include <hg/graph/details/wiring_record_overlay.hpp>
 #include <hg/graph/wiring_error.hpp>
+#include <hg/literal/matching.hpp>
+#include <hg/literal/value.hpp>
+#include <hg/node/runtime_signature_node_template.hpp>
 #include <hg/operators.hpp>
 #include <hg/scalar/runtime_type.hpp>
+#include <hg/scalar/literal.hpp>
 #include <hg/time_series/tsb/details/wiring.hpp>
+#include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
+#include <hg/type/time_series_reference_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/type_map.hpp>
+#include <hg/type/type_resolution_error.hpp>
 #include <hg/type/type_variable.hpp>
 
 #include <algorithm>
@@ -133,18 +141,183 @@ struct PreparedWiringArguments {
     std::vector<std::optional<std::size_t>> supplied_argument_indices;
 };
 
-class ScalarDefaultWiringRecord final : public WiringRecord {
+class ScalarTimeSeriesWiringRecord final : public WiringRecord {
   public:
-    explicit ScalarDefaultWiringRecord(WiringArgument value)
+    explicit ScalarTimeSeriesWiringRecord(WiringArgument value)
         : WiringRecord{time_series_value_type(static_cast<const ScalarType &>(value.type()),
                                               TimeSeriesGuarantee::const_)},
           value_{std::move(value)} {}
 
-    WiringPoint materialize(const TimeSeriesType &) const override { return operators::const_(value_); }
+    const WiringArgument *scalar_argument_source() const noexcept override { return &value_; }
+
+    WiringPoint materialize(const TimeSeriesType &) const override { return operators::const_(value_.scalar()); }
 
   private:
     WiringArgument value_;
 };
+
+class LiteralStartSource {
+  public:
+    struct CompiledData {
+        Literal value;
+    };
+
+    using compiled_data_type = CompiledData;
+    using Invocation = NodeInvocation<CompiledData>;
+
+    LiteralStartSource(Literal value, const TimeSeriesType &type)
+        : value_{std::move(value)}, runtime_type_{&resolve_default_time_series_runtime_type(type)},
+          signature_{util::symbol{"literal_source"}, {}, type} {}
+
+    const Signature &signature() const noexcept { return signature_; }
+    CompiledData compile(const ResolvedSignature &, allocator &) const noexcept { return {value_}; }
+    const TimeSeriesRuntimeType &output_runtime_type(const WiringArguments &) const noexcept { return *runtime_type_; }
+    bool deduplicate_wiring() const noexcept { return false; }
+
+    static void start(Invocation invocation) { invocation.output().apply(invocation.compiled_data().value.value()); }
+
+  private:
+    Literal value_;
+    const TimeSeriesRuntimeType *runtime_type_;
+    Signature signature_;
+};
+
+class LiteralTimeSeriesWiringRecord final : public WiringRecord {
+  public:
+    LiteralTimeSeriesWiringRecord(const TimeSeriesType &type, const TimeSeriesType &source_type, Literal value)
+        : WiringRecord{type}, source_type_{&source_type}, value_{std::move(value)} {}
+
+    WiringPoint materialize(const TimeSeriesType &requested_type) const override {
+        auto definition = LiteralStartSource{value_, *source_type_};
+        auto &wiring = this->wiring();
+        const auto &node_template = wiring.own_node_template(
+            std::make_unique<RuntimeSignatureNodeTemplate<LiteralStartSource>>(std::move(definition)));
+        const auto source = *node_template();
+        return wiring.materialize(source, requested_type);
+    }
+
+  private:
+    const TimeSeriesType *source_type_;
+    Literal value_;
+};
+
+class LiteralConstantTimeSeriesWiringRecord final : public WiringRecord {
+  public:
+    LiteralConstantTimeSeriesWiringRecord(const ScalarType &value_type, Literal value)
+        : WiringRecord{time_series_value_type(value_type, TimeSeriesGuarantee::const_)}, value_type_{&value_type},
+          value_{std::move(value)} {}
+
+    WiringPoint materialize(const TimeSeriesType &requested_type) const override {
+        const auto &runtime_type = resolve_scalar_runtime_type(*value_type_, {});
+        auto value = ScalarValue<>::from_literal(runtime_type, value_.value(),
+                                                 wiring().variable_allocator(runtime_type));
+        const auto source = operators::const_(Scalar<>::from(value));
+        return wiring().materialize(source, requested_type);
+    }
+
+  private:
+    const ScalarType *value_type_;
+    Literal value_;
+};
+
+void append_literal_targets(const Type &type, std::vector<const Type *> &targets, const TypeMap *seed_type_map,
+                           bool root_sentinel) {
+    if (type.is_resolved()) {
+        if (std::ranges::find(targets, &type) == targets.end()) {
+            targets.push_back(&type);
+        }
+        return;
+    }
+
+    auto type_map = seed_type_map == nullptr ? TypeMap{} : seed_type_map->copy();
+    if (const auto *time_series_type = type_cast<TimeSeriesType>(&type)) {
+        if (const auto *variable = time_series_type->guarantee().variable()) {
+            if (type_map.find(*variable) == nullptr) {
+                const auto guarantee = !root_sentinel && type_cast<TimeSeriesValueType>(time_series_type) != nullptr
+                                           ? TimeSeriesGuarantee::const_
+                                           : TimeSeriesGuarantee::ordinary;
+                if (!variable->match(guarantee, type_map)) {
+                    return;
+                }
+            }
+        }
+    }
+    try {
+        append_literal_targets(type.resolve(type_map), targets, nullptr, root_sentinel);
+        return;
+    } catch (const TypeResolutionError &) {
+    }
+
+    const auto append_alternatives = [&](auto *variable) {
+        if (variable == nullptr) {
+            return false;
+        }
+        for (const auto *alternative : variable->alternatives()) {
+            append_literal_targets(*alternative, targets, seed_type_map, root_sentinel);
+        }
+        return true;
+    };
+
+    if (append_alternatives(dynamic_cast<const TypeVariableType<Type> *>(&type)) ||
+        append_alternatives(dynamic_cast<const TypeVariableType<ScalarType> *>(&type)) ||
+        append_alternatives(dynamic_cast<const TypeVariableType<TimeSeriesType> *>(&type))) {
+        return;
+    }
+
+    throw WiringError{"a literal requires a concrete scalar or time-series parameter type"};
+}
+
+bool literal_matches_target(const literal::ScalarLiteral &value, const Type &target) {
+    if (const auto *scalar = type_cast<ScalarType>(&target)) {
+        return literal_matches_scalar(value, *scalar);
+    }
+    if (const auto *time_series = type_cast<TimeSeriesType>(&target)) {
+        return literal_matches_time_series(value, *time_series);
+    }
+    return false;
+}
+
+const Type &select_literal_target(const Literal &value, const Type &parameter_type, const TypeMap *seed_type_map) {
+    const auto root_sentinel = literal::Sentinel::from(value.value()) != nullptr;
+    auto targets = std::vector<const Type *>{};
+    append_literal_targets(parameter_type, targets, seed_type_map, root_sentinel);
+
+    auto matches = std::vector<const Type *>{};
+    for (const auto *target : targets) {
+        if (root_sentinel) {
+            const auto *time_series_type = type_cast<TimeSeriesType>(target);
+            if (time_series_type != nullptr &&
+                !target->accepts(time_series_type->with_guarantee(TimeSeriesGuarantee::ordinary))) {
+                continue;
+            }
+        }
+        if (literal_matches_target(value.value(), *target)) {
+            matches.push_back(target);
+        }
+    }
+    if (matches.empty()) {
+        auto declared_types = std::string{};
+        for (const auto *target : targets) {
+            if (!declared_types.empty()) {
+                declared_types += ", ";
+            }
+            target->format_name(declared_types);
+        }
+        throw WiringError{"a literal does not match the parameter's declared type: " + declared_types};
+    }
+
+    std::erase_if(matches, [&](const auto *target) {
+        const auto *time_series = type_cast<TimeSeriesValueType>(target);
+        if (time_series == nullptr) {
+            return false;
+        }
+        return std::ranges::contains(matches, &time_series->value_type());
+    });
+    if (matches.size() != 1) {
+        throw WiringError{"a literal matches more than one structural parameter type"};
+    }
+    return *matches.front();
+}
 
 const ScalarType *optional_scalar_type(const Type &type) {
     if (type.is_scalar() && type.is_resolved()) {
@@ -303,7 +476,8 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
 }
 
 NormalizedWiringArguments normalize_prepared(const Signature &signature, PreparedWiringArguments prepared_arguments,
-                                             allocator *memory, WiringRecordOverlay *temporary_records) {
+                                             allocator *memory, WiringRecordOverlay *temporary_records,
+                                             const TypeMap *seed_type_map) {
     const auto add_record = [&](std::unique_ptr<WiringRecord> record) {
         return temporary_records != nullptr ? temporary_records->add(std::move(record))
                                             : add_wiring_record(std::move(record));
@@ -314,15 +488,96 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
     auto *capture_memory = temporary_records == nullptr ? memory : nullptr;
 
     const auto fixed_count = signature.first_variadic_parameter().value_or(signature.parameter_count());
+    auto literal_type_map = seed_type_map == nullptr ? TypeMap{} : seed_type_map->copy();
+    if (std::ranges::any_of(prepared_arguments.arguments, &WiringArgument::is_literal)) {
+        for (auto index = std::size_t{}; index < fixed_count; ++index) {
+            const auto &argument = prepared_arguments.arguments[index];
+            if (argument.is_literal() || !argument.present()) {
+                continue;
+            }
+
+            auto candidate_type_map = literal_type_map.copy();
+            auto matched = false;
+            try {
+                matched = signature.parameter(index).type->match(argument.type(), candidate_type_map);
+            } catch (const TypeResolutionError &) {
+            }
+
+            if (!matched && argument.is_scalar()) {
+                const auto &scalar_type = static_cast<const ScalarType &>(argument.type());
+                candidate_type_map = literal_type_map.copy();
+                try {
+                    matched = signature.parameter(index).type->match(
+                        time_series_value_type(scalar_type, TimeSeriesGuarantee::const_), candidate_type_map);
+                } catch (const TypeResolutionError &) {
+                }
+            }
+
+            if (matched) {
+                literal_type_map = std::move(candidate_type_map);
+            }
+        }
+    }
+
     for (auto index = std::size_t{}; index < fixed_count; ++index) {
         auto &argument = prepared_arguments.arguments[index];
-        if (!argument.is_scalar() || !argument.present() || prepared_arguments.supplied_argument_indices[index] ||
-            !signature.parameter(index).type->is_time_series()) {
+        if (argument.is_literal()) {
+            const auto literal = argument.literal();
+            const auto &target = select_literal_target(literal, *signature.parameter(index).type, &literal_type_map);
+            if (const auto *scalar_type = type_cast<ScalarType>(&target)) {
+                const auto &runtime_type = resolve_scalar_runtime_type(*scalar_type, {});
+                auto value = [&] {
+                    if (memory != nullptr) {
+                        return ScalarValue<>::from_literal(runtime_type, literal.value(), *memory);
+                    }
+                    auto temporary_memory = allocator{};
+                    return ScalarValue<>::from_literal(runtime_type, literal.value(), temporary_memory);
+                }();
+                argument = WiringArgument{std::move(value)};
+                continue;
+            }
+
+            const auto &time_series_type = static_cast<const TimeSeriesType &>(target);
+            const auto *reference_type = type_cast<TimeSeriesReferenceType>(&time_series_type);
+            const auto &source_type = reference_type != nullptr ? reference_type->target_type() : time_series_type;
+            const auto *value_type = type_cast<TimeSeriesValueType>(&source_type);
+            auto record = std::unique_ptr<WiringRecord>{};
+            if (value_type != nullptr && literal::Sentinel::from(literal.value()) == nullptr) {
+                record = std::make_unique<LiteralConstantTimeSeriesWiringRecord>(value_type->value_type(), literal);
+            } else {
+                record = std::make_unique<LiteralTimeSeriesWiringRecord>(time_series_type, source_type, literal);
+            }
+            argument = WiringArgument::from_time_series(add_record(std::move(record)), argument.annotations());
             continue;
         }
 
-        argument =
-            WiringArgument{add_default_record(std::make_unique<ScalarDefaultWiringRecord>(WiringArgument{argument}))};
+        if (!argument.is_scalar() || !argument.present()) {
+            continue;
+        }
+
+        const auto &parameter_type = *signature.parameter(index).type;
+        const auto matches = [&](const Type &source_type) {
+            auto type_map = seed_type_map == nullptr ? TypeMap{} : seed_type_map->copy();
+            try {
+                return parameter_type.match(source_type, type_map);
+            } catch (const TypeResolutionError &) {
+                return false;
+            }
+        };
+        if (matches(argument.type())) {
+            continue;
+        }
+
+        const auto &scalar_type = static_cast<const ScalarType &>(argument.type());
+        const auto &constant_type = time_series_value_type(scalar_type, TimeSeriesGuarantee::const_);
+        if (!matches(constant_type)) {
+            continue;
+        }
+
+        const auto annotations = argument.annotations();
+        const auto point = add_default_record(
+            std::make_unique<ScalarTimeSeriesWiringRecord>(WiringArgument{argument}));
+        argument = WiringArgument::from_time_series(point, annotations);
     }
 
     const auto arguments = std::span<const WiringArgument>{prepared_arguments.arguments};
@@ -337,12 +592,12 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
         descriptors.reserve(arguments.size());
         normalized_supplied_indices.reserve(arguments.size());
         for (auto index = std::size_t{}; index < arguments.size(); ++index) {
-            const auto &argument = arguments[index];
+            auto &argument = prepared_arguments.arguments[index];
             if (argument.name().has_value() &&
                 argument.variadic_capture_mode() == VariadicMode::none) {
                 throw WiringError{"a non-variadic parameter does not accept named arguments"};
             }
-            auto value = WiringArgument::borrow(argument);
+            auto value = std::move(argument);
             value.clear_name();
             normalized.push_back(std::move(value));
             descriptors.emplace_back(normalized.back());
@@ -363,8 +618,7 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
     normalized_supplied_indices.reserve(signature.parameter_count());
 
     for (auto index = std::size_t{}; index < *first_variadic; ++index) {
-        const auto &argument = arguments[index];
-        normalized.push_back(WiringArgument::borrow(argument));
+        normalized.push_back(std::move(prepared_arguments.arguments[index]));
         descriptors.emplace_back(normalized.back());
         normalized_supplied_indices.push_back(supplied_argument_indices[index]);
     }
@@ -545,30 +799,33 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
 
 NormalizedWiringArguments normalize(const Signature &signature, std::span<const WiringArgument> arguments,
                                     bool import_contexts, allocator *memory, WiringRecordOverlay *temporary_records,
-                                    const Signature *parameter_aliases) {
+                                    const Signature *parameter_aliases, const TypeMap *seed_type_map) {
     return normalize_prepared(signature, prepare_arguments(signature, arguments, import_contexts, parameter_aliases),
-                              memory, temporary_records);
+                              memory, temporary_records, seed_type_map);
 }
 
 } // namespace
 
 NormalizedWiringArguments normalize_wiring_arguments(const Signature &signature,
                                                      std::span<const WiringArgument> arguments, allocator &memory,
-                                                     const Signature *parameter_aliases) {
-    return normalize(signature, arguments, true, &memory, nullptr, parameter_aliases);
+                                                     const Signature *parameter_aliases,
+                                                     const TypeMap *seed_type_map) {
+    return normalize(signature, arguments, true, &memory, nullptr, parameter_aliases, seed_type_map);
 }
 
 NormalizedWiringArguments normalize_wiring_arguments(const Signature &signature,
                                                      std::span<const WiringArgument> arguments, allocator &memory,
                                                      WiringRecordOverlay &temporary_captures,
-                                                     const Signature *parameter_aliases) {
-    return normalize(signature, arguments, true, &memory, &temporary_captures, parameter_aliases);
+                                                     const Signature *parameter_aliases,
+                                                     const TypeMap *seed_type_map) {
+    return normalize(signature, arguments, true, &memory, &temporary_captures, parameter_aliases, seed_type_map);
 }
 
 NormalizedWiringArguments probe_wiring_arguments(const Signature &signature, std::span<const WiringArgument> arguments,
                                                  WiringRecordOverlay &records,
-                                                 const Signature *parameter_aliases) {
-    return normalize(signature, arguments, false, nullptr, &records, parameter_aliases);
+                                                 const Signature *parameter_aliases,
+                                                 const TypeMap *seed_type_map) {
+    return normalize(signature, arguments, false, nullptr, &records, parameter_aliases, seed_type_map);
 }
 
 } // namespace hg::details

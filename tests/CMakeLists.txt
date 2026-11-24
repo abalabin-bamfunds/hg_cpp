@@ -193,6 +193,7 @@ add_executable(
     wiring/late_bound_wiring_test.cpp
     wiring/compilation_order_test.cpp
     wiring/graph_argument_test.cpp
+    wiring/graph_literal_forwarding_test.cpp
     wiring/graph_wiring_test.cpp
     wiring/wiring_defaults_test.cpp
     wiring/graph_wiring_structure_test.cpp
@@ -265,7 +266,6 @@ add_executable(
     library/string_regex_test.cpp
     library/string_collection_test.cpp
     library/string_format_test.cpp
-    library/log_test.cpp
     library/map_dict_test.cpp
     library/map_dict_composition_patterns_test.cpp
     library/map_projection_patterns_test.cpp
@@ -286,14 +286,21 @@ add_executable(
     library/service_collection_patterns_test.cpp
     library/service_composition_test.cpp
     library/service_specialization_patterns_test.cpp
-    library/service_structured_patterns_test.cpp)
+    library/service_structured_patterns_test.cpp
+    library/graph_utilities_test.cpp
+    library/range_test.cpp
+    library/operator_parity_test.cpp)
 target_link_libraries(hg_library_tests PRIVATE hg::library Catch2::Catch2WithMain)
 target_compile_options(hg_library_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj> $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 catch_discover_tests(hg_library_tests DISCOVERY_MODE PRE_TEST)
 
 # Each test case runs in a separate process because HG logging initialization is process-wide.
-add_executable(hg_logging_initialization_tests library/logging_initialization_test.cpp library/logging_api_test.cpp)
-target_link_libraries(hg_logging_initialization_tests PRIVATE hg::hg Catch2::Catch2WithMain)
+add_executable(hg_logging_initialization_tests
+    library/logging_initialization_test.cpp
+    library/logging_api_test.cpp
+    library/log_test.cpp
+    value/scalar/test_scalar_provider.cpp)
+target_link_libraries(hg_logging_initialization_tests PRIVATE hg::library Catch2::Catch2WithMain)
 catch_discover_tests(hg_logging_initialization_tests DISCOVERY_MODE PRE_TEST)
 
 foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_logging_initialization_tests)

@@ -14,6 +14,7 @@ specify imports and headers.
 | `all_valid` | [Reference](library-selection.md#all_valid) |
 | `and_` | [Reference](library-numeric.md#arithmetic) |
 | `any_` | [Reference](library-collections.md#boolean-reductions) |
+| `assert_` | [Reference](library-selection.md#assert_) |
 | `args` (C++) | [Reference](graph-code.md#variadic-parameters) |
 | `batch` | [Reference](library-time.md#batch) |
 | `bit_and` | [Reference](library-numeric.md#integer-bitwise-operators) |
@@ -61,6 +62,7 @@ specify imports and headers.
 | `if_cmp` | [Reference](library-numeric.md#arithmetic) |
 | `if_then_else` | [Reference](library-selection.md#if_then_else) |
 | `if_true` | [Reference](library-selection.md#if_true) |
+| `in_range` | [Reference](library-numeric.md#in_range) |
 | `index_of` | [Reference](library-collections.md#collection-queries) |
 | `invert` | [Reference](library-numeric.md#integer-bitwise-operators) |
 | `intersection` | [Reference](library-collections.md#time-series-set-operations) |
@@ -71,6 +73,7 @@ specify imports and headers.
 | `kwargs` (C++) | [Reference](graph-code.md#variadic-parameters) |
 | `lag` | [Reference](library-stateful.md#lag) |
 | `last_modified_time` | [Reference](library-time.md#last_modified_time) |
+| `last_modified_wall_clock_time` | [Reference](library-time.md#last_modified_wall_clock_time) |
 | `le` | [Reference](library-numeric.md#arithmetic) |
 | `len_` | [Reference](library-collections.md#collection-queries) |
 | `ln` | [Reference](library-numeric.md#logarithms-and-signs) |
@@ -90,11 +93,13 @@ specify imports and headers.
 | `min_` | [Reference](library-collections.md#collection-reductions) |
 | `mins` | [Reference](library-stateful.md#sums-mins-maxs-means) |
 | `mod` | [Reference](library-numeric.md#arithmetic) |
+| `modified` | [Reference](library-time.md#modified) |
 | `mul` | [Reference](library-numeric.md#arithmetic) |
 | `ne` | [Reference](library-numeric.md#arithmetic) |
 | `neg` | [Reference](library-numeric.md#arithmetic) |
 | `not_` | [Reference](library-numeric.md#arithmetic) |
 | `nothing` | [Reference](sources.md#nothing) |
+| `null_sink` | [Reference](library-selection.md#null_sink) |
 | `opt` | [Reference](graph-code.md#optional-arguments) |
 | `or_` | [Reference](library-numeric.md#arithmetic) |
 | `partition` | [Reference](library-collections.md#dictionary-transforms) |
@@ -119,6 +124,7 @@ specify imports and headers.
 | `str_` | [Reference](library-text.md#construction-and-queries) |
 | `sub` | [Reference](library-numeric.md#arithmetic) |
 | `substr` | [Reference](library-text.md#construction-and-queries) |
+| `stop_engine` | [Reference](execution.md#stop_engine) |
 | `sum_` | [Collections](library-collections.md#collection-reductions), [frames](../extensions/frame-grouping.md#numeric-sum-rules) |
 | `sums` | [Reference](library-stateful.md#sums-mins-maxs-means) |
 | `switch_` | [Reference](higher-order.md#switch_) |

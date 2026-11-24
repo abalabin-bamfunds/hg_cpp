@@ -27,6 +27,7 @@
 #include <hg/graph/wiring_error.hpp>
 #include <hg/graph/wiring_point.hpp>
 #include <hg/graph/wiring_template.hpp>
+#include <hg/literal/value.hpp>
 #include <hg/dispatch.hpp>
 #include <hg/map.hpp>
 #include <hg/mesh.hpp>

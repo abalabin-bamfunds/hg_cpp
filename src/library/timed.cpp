@@ -10,12 +10,10 @@
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
-#include <hg/time_series/time_series_state.hpp>
 #include <hg/type/time_series_type.hpp>
 #include <hg/util/buffer.hpp>
 
 #include <cstddef>
-#include <cstdint>
 #include <deque>
 #include <limits>
 #include <memory_resource>
@@ -29,26 +27,55 @@ namespace {
 inline constexpr auto TIME_INPUT_G = guarantee_variable<"TIME_INPUT_G">;
 inline constexpr auto ELAPSED_G = guarantee_variable<"ELAPSED_G">;
 
-EvaluationTime due_time(EvaluationTime now, timedelta_t duration) {
-    const auto now_count = now.time_since_epoch().count();
-    const auto duration_count = duration.count();
-    if (now_count > std::numeric_limits<std::int64_t>::max() - duration_count) {
-        throw std::overflow_error{"timed operator evaluation time is outside the supported range"};
-    }
-
-    const auto result = EvaluationTime{EvaluationTime::duration{now_count + duration_count}};
-    if (!TimeSeriesState::can_represent(result)) {
-        throw std::overflow_error{"timed operator evaluation time is outside the supported range"};
-    }
-    return result;
-}
-
 struct timed_overloads {
     // Expose the evaluation time of the latest input change.
     overload<last_modified_time> last_modified_time_impl{
         eval = [](In<TS_T::with<TIME_INPUT_G>> value, Out<TS<date_time_t, TIME_INPUT_G>> output) {
             output.set(value.last_updated());
         }};
+
+    // Report wall-clock time on each source change. Simulation uses evaluation time as its wall clock.
+    struct last_modified_wall_clock_time_impl {
+        In<SIGNAL, optional> value;
+        Out<TS<date_time_t>> output;
+
+        void evaluate(EvaluationContext *context) const {
+            output.set(context->wall_clock().now());
+        }
+    };
+
+    overload<last_modified_wall_clock_time, last_modified_wall_clock_time_impl> last_modified_wall_clock_time_impl;
+
+    // Publish a live pulse for updates and invalidations, then reset it at the next evaluation time.
+    struct modified_impl {
+        static constexpr bool uses_timed_scheduling = true;
+
+        In<SIGNAL, optional> value;
+        State<ScheduleHandle> reset_timer;
+        Out<TS<bool>> output;
+
+        void start() const { output.set(false); }
+
+        void evaluate(EvaluationContext *context) const {
+            if (value.modified()) {
+                if (*reset_timer) {
+                    context->cancel(*reset_timer);
+                }
+                *reset_timer = context->schedule_at(context->evaluation_time() + timedelta_t{1});
+                output.set(true);
+                return;
+            }
+
+            if (!*reset_timer || !context->timer_fired(*reset_timer)) {
+                return;
+            }
+
+            *reset_timer = {};
+            output.set(false);
+        }
+    };
+
+    overload<modified, modified_impl> modified_impl;
 
     // Report the interval between consecutive valid input changes.
     struct elapsed_impl {
@@ -151,7 +178,7 @@ struct timed_overloads {
 
             const auto had_retained_ticks = !ticks.due_times.empty();
             if (has_current_tick) {
-                const auto due = due_time(now, duration.value());
+                const auto due = now + duration.value();
                 if (ticks.writer.write(value, now)) {
                     ticks.due_times.push_back(due);
                 }
@@ -234,7 +261,7 @@ struct timed_overloads {
             if (*emitted >= max_ticks.value()) {
                 return;
             }
-            context.schedule_at(due_time(context.evaluation_time(), period.value()));
+            context.schedule_at(context.evaluation_time() + period.value());
         }
     };
 
@@ -303,7 +330,7 @@ struct timed_overloads {
 
       private:
         void start_period(EvaluationContext &context, EvaluationTime now) const {
-            *deadline = due_time(now, period.value());
+            *deadline = now + period.value();
             context.schedule_at(*deadline);
         }
     };

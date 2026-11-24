@@ -2,16 +2,21 @@
 #include "utf8.hpp"
 
 #include <hg/graph.hpp>
+#include <hg/graph/wiring_error.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/node.hpp>
 #include <hg/overload.hpp>
+#include <hg/scalar/dict/scalar.hpp>
 #include <hg/scalar/list/scalar.hpp>
+#include <hg/scalar/tuple/scalar.hpp>
+#include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <ranges>
 #include <string_view>
 #include <type_traits>
@@ -599,11 +604,124 @@ struct scalar_list_overloads {
         })};
 };
 
+inline constexpr auto RESULT_G = guarantee_variable<"GETITEM_RESULT_G">;
+
+struct scalar_collection_getitem_overloads {
+    // Scalar List indexing.
+    struct getitem_list_time_series_index {
+        In<TS<List<SCALAR>, G>> collection;
+        In<TS<i64, G>> key;
+        Out<TS<SCALAR, RESULT_G>> output;
+
+        static TimeSeriesGuarantee resolve(decltype(RESULT_G), const WiringArguments &arguments) {
+            const auto &collection_type = type_cast<TimeSeriesType>(arguments.resolved_type("collection"));
+            return weakest(*collection_type.guarantee().value(), TimeSeriesGuarantee::final);
+        }
+
+        void evaluate() const {
+            const auto values = collection.value_view();
+            const auto index = key.value();
+            const auto size = values.size();
+
+            if (index < 0) {
+                const auto distance_from_end = static_cast<std::uint64_t>(-(index + 1)) + 1;
+                if (distance_from_end > size) {
+                    output.invalidate();
+                    return;
+                }
+
+                output.set_value(values[size - static_cast<std::size_t>(distance_from_end)]);
+                return;
+            }
+
+            const auto position = static_cast<std::uint64_t>(index);
+            if (position >= size) {
+                output.invalidate();
+                return;
+            }
+
+            output.set_value(values[static_cast<std::size_t>(position)]);
+        }
+    };
+
+    overload<getitem, getitem_list_time_series_index> getitem_list_time_series_index;
+    overload<getitem> getitem_list_scalar_index{graph([](wp<TS<List<SCALAR>, G>> collection, i64 key) {
+        return operators::getitem(collection, operators::const_(key));
+    })};
+
+    // Fixed scalar Tuple indexing.
+    struct getitem_tuple_impl {
+        In<TS<TUPLE, G>> collection;
+        Scalar<i64> key;
+        Out<TS<SCALAR, G>> output;
+
+        static const ScalarType *resolve(SCALAR, const WiringArguments &arguments) {
+            const auto &collection_type = type_cast<TimeSeriesType>(arguments.resolved_type("collection"));
+            const auto &collection_value_type = type_cast<TimeSeriesValueType>(collection_type);
+            const auto &tuple_type = type_cast<TupleScalarType>(collection_value_type.value_type());
+            const auto key = scalar_cast<i64>(*arguments.scalar("key")).value();
+            return &tuple_type.item_type(static_cast<std::size_t>(key));
+        }
+
+        void evaluate() const { output.set_value(collection.value_view()[static_cast<std::size_t>(key.value())]); }
+    };
+
+    overload<getitem> getitem_tuple_scalar_index{graph([](wp<TS<TUPLE, G>> collection, i64 key) {
+        const auto &collection_value_type =
+            type_cast<TimeSeriesValueType>(collection.type().dereferenced_type());
+        const auto &tuple_type = type_cast<TupleScalarType>(collection_value_type.value_type());
+        const auto size = tuple_type.size();
+
+        if (key < 0) {
+            const auto distance_from_end = static_cast<std::uint64_t>(-(key + 1)) + 1;
+            if (distance_from_end > size) {
+                throw WiringError{"scalar Tuple index is out of range"};
+            }
+
+            key = static_cast<i64>(size - static_cast<std::size_t>(distance_from_end));
+        } else if (static_cast<std::uint64_t>(key) >= size) {
+            throw WiringError{"scalar Tuple index is out of range"};
+        }
+
+        static const auto select = node<getitem_tuple_impl>();
+        return select(collection, key);
+    })};
+
+    // Scalar Dict key lookup.
+    struct getitem_dict_time_series_key {
+        In<TS<Dict<K, SCALAR>, G>> collection;
+        In<TS<K, G>> key;
+        Out<TS<SCALAR, RESULT_G>> output;
+
+        static TimeSeriesGuarantee resolve(decltype(RESULT_G), const WiringArguments &arguments) {
+            const auto &collection_type = type_cast<TimeSeriesType>(arguments.resolved_type("collection"));
+            return weakest(*collection_type.guarantee().value(), TimeSeriesGuarantee::final);
+        }
+
+        void evaluate() const {
+            const auto value = collection.value_view().find(key.value_view());
+            if (!value) {
+                output.invalidate();
+                return;
+            }
+
+            output.set_value(*value);
+        }
+    };
+
+    overload<getitem, getitem_dict_time_series_key> getitem_dict_time_series_key;
+    overload<getitem> getitem_dict_scalar_key{graph(
+        [](wp<TS<Dict<K, SCALAR>, G>> collection, Scalar<K> key) {
+            return operators::getitem(collection, operators::const_(key));
+        })};
+};
+
 } // namespace
 
 void register_collection_operators() {
     register_overloads<collection_overloads>();
     register_overloads<scalar_list_overloads>();
+    register_overloads<scalar_collection_getitem_overloads>();
 }
 
 } // namespace hg::operators::details

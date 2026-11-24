@@ -48,6 +48,39 @@ comparison implementation returns `GT`. Use `if_cmp(cmp, lt, eq, gt)` to select 
 result. Its three branch types must have a common time series type; the selected branch is observed
 by reference. Pass scalar branches as explicit constants, such as `const_(10)`.
 
+### in_range
+
+Use `in_range(value, lower, upper, closed=RangeClosed.BOTH)` to test whether a value lies
+between two bounds. Arguments can be scalars or time series of the same type: `i64`,
+`double`, `string`, `symbol`, `date_time_t`, or `timedelta_t`. The output is `TS<bool>`.
+All inputs must be valid. Changes to the value or either bound recompute the result;
+the output retains their weakest guarantee.
+
+`closed` is a scalar symbol selected during wiring. Python imports `RangeClosed` from
+`hgraph.operators`; C++ uses `hg::operators::RangeClosed`. Each constant is a symbol:
+
+| Constant | Symbol | Interval |
+| --- | --- | --- |
+| `BOTH` | `"both"` | `[lower, upper]` |
+| `LEFT` | `"left"` | `[lower, upper)` |
+| `RIGHT` | `"right"` | `(lower, upper]` |
+| `NEITHER` | `"neither"` | `(lower, upper)` |
+
+For example, C++ graph code can use either spelling:
+
+```cpp
+using namespace hg::literals;
+using namespace hg::util::literals;
+
+in_range(value, lower, upper, "closed"_n = "left"_sym);
+in_range(value, lower, upper, "closed"_n = RangeClosed::LEFT);
+```
+
+Python uses `in_range(value, lower, upper, closed=RangeClosed.LEFT)` or
+`closed=Symbol("left")`. Reversed bounds return false. Equal bounds contain one value
+only with `BOTH`. A floating-point NaN in any argument returns false. Text comparisons
+use UTF-8 byte order; symbols compare their text. Unknown `closed` symbols fail wiring.
+
 ### Division and powers
 
 To divide quantities while retaining a fractional result, use `/` or `div`.

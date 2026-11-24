@@ -13,8 +13,6 @@
 
 #include <array>
 #include <chrono>
-#include <limits>
-#include <stdexcept>
 
 using namespace hg;
 using namespace hg::literals;
@@ -31,6 +29,26 @@ TEST_CASE("last_modified_time reports root input update times",
     CHECK(hg::run_graph(last_modified, options, {1, literal::INVALID, literal::SKIP, 2})
               .equals<date_time_t>({start_time, std::nullopt, std::nullopt,
                                     start_time + timedelta_t{3}}));
+}
+
+TEST_CASE("last_modified_wall_clock_time uses the simulation wall clock",
+          "[feature:operator][series:value][scalar:evaluation-time][transition:update]") {
+    const auto last_modified = [](wp<TS<i64>> value) { return operators::last_modified_wall_clock_time(value); };
+    const auto start_time = MIN_DT + timedelta_t{100};
+
+    CHECK(hg::run_graph(last_modified, GraphRunOptions{.start_time = start_time},
+                        {1, literal::SKIP, 2})
+              .equals<date_time_t>({start_time, std::nullopt, start_time + timedelta_t{2}}));
+}
+
+TEST_CASE("modified publishes a one-microsecond pulse for updates and invalidations",
+          "[feature:operator][feature:timed-scheduling][transition:update][transition:invalidation]") {
+    const auto modified = [](wp<TS<i64>> value) { return operators::modified(value); };
+
+    CHECK(hg::run_graph(modified, {literal::SKIP, 1}).equals<bool>({false, true, false}));
+    CHECK(hg::run_graph(modified, {1, literal::SKIP, literal::INVALID, literal::SKIP, 2})
+              .equals<bool>({true, false, true, false, true, false}));
+    CHECK(hg::run_graph(modified, {1, 2}).equals<bool>({true, true, false}));
 }
 
 TEST_CASE("last_modified_time observes collection and reference changes",
@@ -618,13 +636,6 @@ TEST_CASE("delay limits const guarantees and rejects sparse TSL",
     });
 }
 
-TEST_CASE("delay reports evaluation-time overflow",
-          "[feature:operator][feature:timed-scheduling][scalar:evaluation-time]") {
-    const auto delayed = [](wp<TS<i64>> value) { return operators::delay(value, timedelta_t::max()); };
-
-    CHECK_THROWS_AS(hg::run_graph(delayed, {1}), std::overflow_error);
-}
-
 TEST_CASE("schedule supports delayed and immediate starts and finite tick limits",
           "[feature:operator][feature:timed-scheduling][transition:start]") {
     const auto delayed = [] { return operators::schedule(timedelta_t{1}, true, i64{2}); };
@@ -638,13 +649,11 @@ TEST_CASE("schedule supports delayed and immediate starts and finite tick limits
     CHECK(hg::run_graph(empty).equals<bool>({std::nullopt}));
 }
 
-TEST_CASE("schedule validates its period, limit, and due-time range",
+TEST_CASE("schedule validates its period and limit",
           "[feature:operator][feature:wiring][feature:timed-scheduling][scalar:evaluation-time]") {
     CHECK_THROWS_AS(hg::run_graph([] { return operators::schedule(timedelta_t{}, true, 1); }), WiringError);
     CHECK_THROWS_AS(hg::run_graph([] { return operators::schedule(timedelta_t{1}, true, i64{-1}); }),
                     WiringError);
-    CHECK_THROWS_AS(hg::run_graph([] { return operators::schedule(timedelta_t::max(), true, i64{1}); }),
-                    std::overflow_error);
 }
 
 TEST_CASE("throttle publishes the first event and coalesces later events",
@@ -687,9 +696,8 @@ TEST_CASE("throttle reconciles collection state at publication time",
               .equals<i64>({10, std::nullopt, 0}));
 }
 
-TEST_CASE("throttle validates its period, guarantee, and due-time range",
-          "[feature:operator][feature:wiring][feature:timed-scheduling][guarantee:final]"
-          "[scalar:evaluation-time]") {
+TEST_CASE("throttle validates its period and guarantee",
+          "[feature:operator][feature:wiring][feature:timed-scheduling][guarantee:final]") {
     testing::test_wiring([] {
         auto &wiring = WiringContext::current().wiring();
         const auto &constant = wiring.borrowed_input(TS<i64, TimeSeriesGuarantee::const_>::type());
@@ -697,11 +705,6 @@ TEST_CASE("throttle validates its period, guarantee, and due-time range",
               &TS<i64, TimeSeriesGuarantee::final>::type());
         CHECK_THROWS_AS(operators::throttle(constant, timedelta_t{}, false), WiringError);
     });
-
-    const auto overflowing = [](wp<TS<i64>> value) {
-        return operators::throttle(value, timedelta_t::max(), false);
-    };
-    CHECK_THROWS_AS(hg::run_graph(overflowing, {1}), std::overflow_error);
 }
 
 TEST_CASE("a nested timed source stops with its selected graph",

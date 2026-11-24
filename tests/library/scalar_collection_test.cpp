@@ -5,8 +5,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
+#include <tuple>
 #include <utility>
 
 using namespace hg;
@@ -230,6 +233,160 @@ TEST_CASE("scalar list operators work inside maps and switches",
     CHECK(hg::run_graph(switch_values, hg::input<TS<i64>>({0, 1, 0}),
                         hg::input<TS<List<i64>>>({{1}, {2, 3}, {4}}))
               .equals({{1, 10}, {2, 3, 2, 3}, {4, 10}}));
+}
+
+TEST_CASE("scalar List getitem supports scalar and changing indices",
+          "[feature:getitem][series:value][scalar:list][scalar:i64][transition:update]"
+          "[transition:invalidation][transition:revalidation]") {
+    const auto scalar_index = [](wp<TS<List<i64>>> collection) { return collection[1]; };
+    const auto time_series_index = [](wp<TS<List<i64>>> collection, wp<TS<i64>> key) {
+        return operators::getitem("collection"_n = collection, "key"_n = key);
+    };
+
+    CHECK(hg::run_graph(scalar_index,
+                        hg::input<TS<List<i64>>>({literal::INVALID, {10, 20}, {30}, {40, 50}, literal::INVALID,
+                                                  {60, 70}}))
+              .equals({literal::SKIP, 20, literal::INVALID, 50, literal::INVALID, 70}));
+
+    CHECK(hg::run_graph(time_series_index,
+                        hg::input<TS<List<i64>>>({{10, 20, 30}, {10, 20, 30}, {10, 20, 30}, {10, 20, 30},
+                                                  {10, 20, 30}, {10, 20, 30}, {10, 20, 30}}),
+                        hg::input<TS<i64>>({-1, literal::INVALID, -2, 1, std::numeric_limits<i64>::max(),
+                                            std::numeric_limits<i64>::min(), -3}))
+              .equals({30, literal::INVALID, 20, 20, literal::INVALID, literal::SKIP, 10}));
+}
+
+TEST_CASE("scalar List getitem invalidates when a fixed index leaves range and recovers when it returns",
+          "[feature:getitem][series:value][scalar:list][transition:update][transition:invalidation]"
+          "[transition:revalidation]") {
+    const auto graph = [](wp<TS<List<i64>>> values) { return values[1]; };
+
+    CHECK(hg::run_graph(graph, hg::input<TS<List<i64>>>({{10, 20}, {30}, {40, 50}, {60, 70}, {80}}))
+              .equals({20, literal::INVALID, 50, 70, literal::INVALID}));
+}
+
+TEST_CASE("scalar Tuple getitem resolves fixed positions and rejects invalid wiring indices",
+          "[feature:getitem][series:value][scalar:tuple][transition:update][binding:reference-to-value]") {
+    const auto last_item = [](wp<TS<Tuple<i64, string>>> value) { return value[-1]; };
+    const auto nested_item = [](wp<TS<Tuple<i64, List<i64>>>> value) { return value[1][1]; };
+    const auto last_selected_item = graph(last_item);
+    const auto selected_item = [&](wp<TS<bool>> select_first, wp<TS<Tuple<i64, string>>> first,
+                                   wp<TS<Tuple<i64, string>>> second) {
+        return last_selected_item(operators::if_then_else(select_first, first, second));
+    };
+
+    CHECK(hg::run_graph(last_item, hg::input<TS<Tuple<i64, string>>>({{1, "first"}, {2, "second"}}))
+              .equals<string>({"first", "second"}));
+    CHECK(hg::run_graph(nested_item, hg::input<TS<Tuple<i64, List<i64>>>>({{1, {2, 3}}, {4, {5, 6}}}))
+              .equals<i64>({3, 6}));
+    CHECK(hg::run_graph(selected_item, hg::input<TS<bool>>({false, true, false}),
+                        hg::input<TS<Tuple<i64, string>>>({{1, "first"}, {2, "second"}, {3, "third"}}),
+                        hg::input<TS<Tuple<i64, string>>>({{7, "seventh"}, {8, "eighth"}, {9, "ninth"}}))
+              .equals<string>({"seventh", "second", "ninth"}));
+
+    const auto invalid_positive_index = [](wp<TS<Tuple<i64, string>>> value) { return value[2]; };
+    const auto invalid_negative_index = [](wp<TS<Tuple<i64, string>>> value) {
+        return operators::getitem(value, std::numeric_limits<i64>::min());
+    };
+    CHECK_THROWS_AS(
+        hg::run_graph(invalid_positive_index, hg::input<TS<Tuple<i64, string>>>({{1, "first"}})), WiringError);
+    CHECK_THROWS_AS(
+        hg::run_graph(invalid_negative_index, hg::input<TS<Tuple<i64, string>>>({{1, "first"}})), WiringError);
+}
+
+TEST_CASE("scalar Dict getitem handles missing and changing keys without retaining stale values",
+          "[feature:getitem][series:value][scalar:dict][scalar:i64][scalar:string][scalar:symbol]"
+          "[transition:update][transition:invalidation][transition:revalidation]"
+          "[binding:reference-to-value]") {
+    const auto scalar_key = [](wp<TS<Dict<i64, i64>>> collection) { return collection[7]; };
+    const auto string_key = [](wp<TS<Dict<string, i64>>> collection) { return collection[std::string_view{"a"}]; };
+    const auto symbol_key = [](wp<TS<Dict<symbol, i64>>> collection) { return collection[symbol{"a"}]; };
+    const auto time_series_key = [](wp<TS<Dict<i64, List<i64>>>> collection, wp<TS<i64>> key) {
+        return operators::getitem(collection, key)[1];
+    };
+    const auto selected_key = graph([](wp<TS<Dict<i64, i64>>> collection, i64 key) { return collection[key]; });
+    const auto retargeted_key = [&](wp<TS<bool>> select_first, wp<TS<Dict<i64, i64>>> first,
+                                    wp<TS<Dict<i64, i64>>> second) {
+        return selected_key(operators::if_then_else(select_first, first, second), 7);
+    };
+
+    CHECK(hg::run_graph(scalar_key,
+                        hg::input<TS<Dict<i64, i64>>>({{}, {{7, 10}}, {}, {{7, 20}}, literal::INVALID,
+                                                       {{7, 30}}}))
+              .equals({literal::SKIP, 10, literal::INVALID, 20, literal::INVALID, 30}));
+    CHECK(hg::run_graph(string_key, hg::input<TS<Dict<string, i64>>>({{{"a", 10}}})).equals<i64>({10}));
+    CHECK(hg::run_graph(symbol_key, hg::input<TS<Dict<symbol, i64>>>({{{symbol{"a"}, 20}}})).equals<i64>({20}));
+
+    CHECK(hg::run_graph(retargeted_key, hg::input<TS<bool>>({false, false, true}),
+                        hg::input<TS<Dict<i64, i64>>>({{{7, 10}}, {{7, 11}}, {{7, 12}}}),
+                        hg::input<TS<Dict<i64, i64>>>({{{7, 20}}, {}, {}}))
+              .equals({20, literal::INVALID, 12}));
+
+    CHECK(hg::run_graph(time_series_key,
+                        hg::input<TS<Dict<i64, List<i64>>>>({{{1, {2, 3}}, {2, {4, 5}}},
+                                                             {{1, {6, 7}}, {2, {8, 9}}},
+                                                             {{1, {10, 11}}},
+                                                             {{1, {12, 13}}, {2, {14, 15}}}}),
+                        hg::input<TS<i64>>({1, 2, 2, 2}))
+              .equals({3, 9, literal::INVALID, 15}));
+}
+
+TEST_CASE("scalar collection getitem works inside maps and switches",
+          "[feature:getitem][feature:map][feature:switch][series:value][scalar:list]"
+          "[transition:update][binding:reference-to-value]") {
+    const auto first_item = graph([](wp<TS<List<i64>>> values) { return values[0]; });
+    const auto last_item = graph([](wp<TS<List<i64>>> values) { return values[-1]; });
+    const auto materialize = node([](In<TSD<i64, TS<i64>>> input, Out<TSD<i64, TS<i64>>> output) {
+        output.copy_tick(input);
+    });
+    const auto mapped_values = [&](wp<TSD<i64, TS<List<i64>>>> values) {
+        return materialize(map(first_item, values));
+    };
+    const auto switched_value = [&](wp<TS<i64>> selector, wp<TS<List<i64>>> values) {
+        return switch_(selector, cases{case_(i64{0}, first_item), case_(i64{1}, last_item)}, values);
+    };
+
+    CHECK(hg::run_graph(mapped_values,
+                        hg::input<TSD<i64, TS<List<i64>>>>({{{1, {10}}, {2, {20}}}, {{1, {11}}}}))
+              .equals({{{1, 10}, {2, 20}}, {{1, 11}}}));
+    CHECK(hg::run_graph(switched_value, hg::input<TS<i64>>({0, 1, 0}),
+                        hg::input<TS<List<i64>>>({{1}, {2, 3}, {4, 5}}))
+              .equals<i64>({1, 3, 4}));
+}
+
+TEST_CASE("scalar collection getitem resolves guarantees and retains ordinary equal ticks",
+          "[feature:getitem][series:value][scalar:list][scalar:dict][guarantee:const]"
+          "[guarantee:final][guarantee:deduplicated][transition:update]") {
+    const auto const_list = node([](Out<TS<List<i64>, TimeSeriesGuarantee::const_>> output) {
+        output.set(std::array<i64, 1>{10});
+    });
+    const auto const_dictionary = node([](Out<TS<Dict<i64, i64>, TimeSeriesGuarantee::const_>> output) {
+        output.set(std::array{std::pair<i64, i64>{1, 10}});
+    });
+    const auto const_tuple = node([](Out<TS<Tuple<i64, i64>, TimeSeriesGuarantee::const_>> output) {
+        output.set_value(ScalarValue<Tuple<i64, i64>>{std::tuple<i64, i64>{10, 20}});
+    });
+    const auto ordinary_key = node([](Out<TS<i64>> output) { output.set(0); });
+    const auto final_key = node([](Out<TS<i64, TimeSeriesGuarantee::final>> output) { output.set(0); });
+
+    testing::test_wiring([&] {
+        CHECK(&operators::getitem(const_list(), i64{0}).type() == &TS<i64, TimeSeriesGuarantee::final>::type());
+        CHECK(&operators::getitem(const_dictionary(), i64{1}).type() ==
+              &TS<i64, TimeSeriesGuarantee::final>::type());
+        CHECK(&operators::getitem(const_tuple(), i64{0}).type() == &TS<i64, TimeSeriesGuarantee::const_>::type());
+
+        CHECK(&operators::getitem(const_list(), ordinary_key()).type() == &TS<i64>::type());
+        CHECK(&operators::getitem(const_list(), final_key()).type() == &TS<i64, TimeSeriesGuarantee::final>::type());
+        CHECK(&operators::getitem(const_dictionary(), ordinary_key()).type() == &TS<i64>::type());
+        CHECK(&operators::getitem(const_dictionary(), final_key()).type() ==
+              &TS<i64, TimeSeriesGuarantee::final>::type());
+    });
+
+    const auto ordinary = [](wp<TS<List<i64>>> values) { return values[0]; };
+    CHECK(hg::run_graph(ordinary, hg::input<TS<List<i64>>>({{5}, {5}})).equals<i64>({5, 5}));
+
+    const auto deduplicated = [](wp<TS<List<i64>>> values) { return operators::getitem(operators::dedup(values), 0); };
+    CHECK(hg::run_graph(deduplicated, hg::input<TS<List<i64>>>({{5, 1}, {5, 2}})).equals({5, literal::SKIP}));
 }
 
 TEST_CASE("optional scalar set operations treat invalid operands as empty",

@@ -1,6 +1,6 @@
 # Compact reduce tree
 
-Status: superseded by [dense compact reduction](0110-dense-compact-reduction.md).
+Status: superseded by [dense compact reduction](0112-dense-compact-reduction.md).
 
 ## Context
 

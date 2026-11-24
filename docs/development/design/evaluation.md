@@ -24,7 +24,10 @@ An outer cycle is one quantum of evaluation and time. Its evaluation time is
 constant across the outer graph and all inner graphs. Two outer cycles cannot
 have the same evaluation time.
 
-The engine applies an external stop request between outer cycles.
+The engine applies an external stop request between outer cycles. An evaluation
+context can also request an engine stop. The engine completes the current outer
+cycle, runs graph stop functions, and returns without processing later timers or
+queue messages.
 
 ## Queue input
 
@@ -181,6 +184,7 @@ the runtime graph, and any borrowed inputs must outlive that context.
 The context provides:
 
 - the evaluation time
+- a request to stop the outer engine after the current outer cycle
 - a wall-clock observation through `WallClock::now()`
 - the active `EvaluationProfile`, or `nullptr` when profiling is disabled
 - the current runtime graph and node index

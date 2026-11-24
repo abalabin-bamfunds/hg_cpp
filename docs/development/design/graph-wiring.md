@@ -151,6 +151,28 @@ the selected time series is invalid when the source or field is invalid.
 Re-annotate an unnamed TSB with `as<TSB<Schema>>()` to use the schema's C++
 field members.
 
+## Contextual literals
+
+`hg::Literal` owns one initial value expressed using the
+[literal update forms](../../user/reference/literals.md). Node, graph, and
+operator calls accept it positionally; named arguments also accept braces.
+The receiving declaration determines its scalar or time series type. Wiring
+rejects ambiguous interpretations and literals whose required types remain
+unresolved. Empty literals do not infer item, key, or value types.
+When a declaration accepts both scalar `S` and `TS<S>`, binding prefers `S`.
+
+Binding a literal to a graph parameter fixes its type before invoking the
+graph body. A typed wiring record retains the owned literal or converted scalar
+and constructs the selected time series when consumed. Forwarding preserves
+that type. This is required to make the graph's declared input type determine
+the interpretation of its literal argument. Literal binding is distinct from
+ordinary scalar forwarding, which retains scalar origin.
+
+Construction applies the literal once to an initially empty value, using the
+same conversion and delta operations as runner inputs. Omitted contained time
+series remain invalid. Removal markers use the normal delta rules. Literal
+storage must survive both deferred wiring and compilation into a runtime source.
+
 ## Deferred wiring points
 
 Extensions can create a deferred wiring point with a resolved semantic type
@@ -541,6 +563,12 @@ parameter uses `wp<TS_T>`. Scalar parameters use their scalar types or
 `Scalar<T>` for borrowed access, including scalar type variables. Forwarding a
 scalar view copies its value into the receiving wiring argument. The return
 type is `wp<TS_T>` or `void`.
+
+A compatible `wp<TS_T>` parameter also accepts a scalar. Its wiring record
+retains the scalar until a node requires a time series input. Forwarding the
+parameter preserves the scalar for overload resolution, plain node parameters,
+and variadic capture. Passing `const_(value)` explicitly supplies a time series
+and preserves that category through forwarding.
 
 When a graph's output remains unmapped after resolving its parameters, wiring
 selects its input forms and invokes its body once. The returned wiring point

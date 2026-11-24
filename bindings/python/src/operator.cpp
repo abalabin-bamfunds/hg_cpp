@@ -323,6 +323,9 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "not_", operators::not_);
     export_operator(operators_module, "valid", operators::valid);
     export_operator(operators_module, "all_valid", operators::all_valid);
+    export_operator(operators_module, "assert_", operators::assert_);
+    export_operator(operators_module, "null_sink", operators::null_sink);
+    export_operator(operators_module, "stop_engine", operators::stop_engine);
     export_operator(operators_module, "count", operators::count);
     export_operator(operators_module, "sample", operators::sample);
     export_operator(operators_module, "dedup", operators::dedup);
@@ -349,6 +352,9 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "lag", operators::lag);
     export_operator(operators_module, "cmp_", operators::cmp_);
     export_operator(operators_module, "last_modified_time", operators::last_modified_time);
+    export_operator(operators_module, "modified", operators::modified);
+    export_operator(operators_module, "last_modified_wall_clock_time", operators::last_modified_wall_clock_time);
+    export_operator(operators_module, "in_range", operators::in_range);
     export_operator(operators_module, "elapsed", operators::elapsed);
     export_operator(operators_module, "diff", operators::diff);
     export_operator(operators_module, "clip", operators::clip);

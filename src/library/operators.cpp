@@ -58,6 +58,7 @@ decltype(le) le{"le", {"lhs", "rhs"}};
 decltype(gt) gt{"gt", {"lhs", "rhs"}};
 decltype(ge) ge{"ge", {"lhs", "rhs"}};
 decltype(cmp_) cmp_{"cmp_", {"lhs", "rhs"}};
+decltype(in_range) in_range{"in_range", {"value", "lower", "upper", "closed"_n = RangeClosed::BOTH}};
 
 decltype(and_) and_{"and_", {"lhs", "rhs"}};
 decltype(or_) or_{"or_", {"lhs", "rhs"}};
@@ -65,6 +66,9 @@ decltype(not_) not_{"not_", {"value"}};
 
 decltype(valid) valid{"valid", {"value"}};
 decltype(all_valid) all_valid{"all_valid", {"value"}};
+decltype(assert_) assert_{"assert_", {"condition", "error_msg"}};
+decltype(null_sink) null_sink{"null_sink", {"value"}};
+decltype(stop_engine) stop_engine{"stop_engine", {"signal", "msg"_n = "Stopping"}};
 decltype(type_) type_{"type_", {"value"}};
 decltype(count) count{"count", {"value"}};
 
@@ -93,6 +97,9 @@ decltype(if_then_else) if_then_else{"if_then_else", {"condition", "true_value", 
 decltype(if_cmp) if_cmp{"if_cmp", {"cmp", "lt", "eq", "gt"}};
 decltype(lag) lag{"lag", {"value", "n"_n = i64{1}}};
 decltype(last_modified_time) last_modified_time{"last_modified_time", {"value"}};
+decltype(modified) modified{"modified", {"value"}};
+decltype(last_modified_wall_clock_time)
+    last_modified_wall_clock_time{"last_modified_wall_clock_time", {"value"}};
 decltype(elapsed) elapsed{"elapsed", {"value"}};
 decltype(diff) diff{"diff", {"value"}};
 decltype(clip) clip{"clip", {"value", "min_", "max_"}};
@@ -137,6 +144,7 @@ namespace {
 // Register implementations only after every operator object above has been constructed.
 const auto registered = [] {
     details::register_numeric_operators();
+    details::register_range_operators();
     details::register_temporal_operators();
     details::register_conversion_operators();
     details::register_tick_serialization_operators();
@@ -149,6 +157,7 @@ const auto registered = [] {
     details::register_log_operators();
     details::register_logical_operators();
     details::register_stream_operators();
+    details::register_graph_utility_operators();
     details::register_buffering_operators();
     details::register_merge_operators();
     details::register_analytical_operators();

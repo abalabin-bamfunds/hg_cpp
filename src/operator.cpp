@@ -12,6 +12,7 @@
 #include <hg/scalar/value.hpp>
 #include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
+#include <hg/type/time_series_value_type.hpp>
 #include <hg/type/details/resolver_type_resolution_error.hpp>
 #include <hg/type/type_resolution_error.hpp>
 
@@ -37,6 +38,8 @@ struct OverloadCandidate {
     std::vector<std::optional<std::size_t>> supplied_argument_indices;
     std::vector<InputValidity> argument_validity;
     std::vector<unsigned char> argument_valid_items;
+    std::vector<std::size_t> scalar_lifted_inputs;
+    std::vector<std::size_t> literal_inputs;
     std::vector<WiringArgumentFormMatch> argument_forms;
     double materialisation_cost;
     double binding_cost;
@@ -121,7 +124,67 @@ std::partial_ordering compare_input_requirement_preference(const OverloadCandida
     return left_better ? std::partial_ordering::less : std::partial_ordering::greater;
 }
 
+std::partial_ordering compare_argument_form_preference(const OverloadCandidate &left,
+                                                       const OverloadCandidate &right) {
+    auto left_better = false;
+    auto right_better = false;
+
+    for (const auto index : left.scalar_lifted_inputs) {
+        if (!std::ranges::contains(right.scalar_lifted_inputs, index)) {
+            right_better = true;
+        }
+    }
+    for (const auto index : right.scalar_lifted_inputs) {
+        if (!std::ranges::contains(left.scalar_lifted_inputs, index)) {
+            left_better = true;
+        }
+    }
+
+    for (auto left_index = std::size_t{}; left_index < left.supplied_argument_indices.size(); ++left_index) {
+        const auto supplied_index = left.supplied_argument_indices[left_index];
+        if (!supplied_index || !std::ranges::contains(left.literal_inputs, *supplied_index)) {
+            continue;
+        }
+
+        auto right_index = std::size_t{};
+        while (right_index < right.supplied_argument_indices.size() &&
+               right.supplied_argument_indices[right_index] != supplied_index) {
+            ++right_index;
+        }
+        if (right_index == right.supplied_argument_indices.size()) {
+            continue;
+        }
+
+        const auto &left_type = *left.resolution.signature.parameters[left_index].type;
+        const auto &right_type = *right.resolution.signature.parameters[right_index].type;
+        const auto *left_scalar = type_cast<ScalarType>(&left_type);
+        const auto *right_scalar = type_cast<ScalarType>(&right_type);
+        const auto *left_series = type_cast<TimeSeriesValueType>(&left_type);
+        const auto *right_series = type_cast<TimeSeriesValueType>(&right_type);
+        left_better |= left_scalar != nullptr && right_series != nullptr &&
+                       left_scalar == &right_series->value_type();
+        right_better |= right_scalar != nullptr && left_series != nullptr &&
+                        right_scalar == &left_series->value_type();
+    }
+
+    if (left_better && right_better) {
+        return std::partial_ordering::unordered;
+    }
+    if (left_better) {
+        return std::partial_ordering::less;
+    }
+    if (right_better) {
+        return std::partial_ordering::greater;
+    }
+    return std::partial_ordering::equivalent;
+}
+
 bool preferred(const OverloadCandidate &candidate, const OverloadCandidate &other) {
+    const auto argument_form_preference = compare_argument_form_preference(candidate, other);
+    if (argument_form_preference != std::partial_ordering::equivalent) {
+        return argument_form_preference == std::partial_ordering::less;
+    }
+
     const auto &candidate_signature = candidate.implementation->signature();
     const auto &other_signature = other.implementation->signature();
     const auto candidate_variadic = candidate_signature.has_variadic_parameters();
@@ -371,6 +434,10 @@ bool append_argument_key(std::vector<ArgumentKey> &result,
 }
 
 std::optional<std::vector<ArgumentKey>> argument_key(std::span<const WiringArgument> arguments) {
+    if (std::ranges::any_of(arguments, &WiringArgument::is_literal)) {
+        return std::nullopt;
+    }
+
     auto result = std::vector<ArgumentKey>{};
     auto sources = std::vector<const details::WiringRecord *>{};
     result.reserve(arguments.size());
@@ -497,7 +564,8 @@ auto Operator::analyze_overloads(
             auto normalized = details::NormalizedWiringArguments{};
             try {
                 temporary_records.clear();
-                normalized = details::probe_wiring_arguments(signature, arguments, temporary_records, &prototype);
+                normalized = details::probe_wiring_arguments(signature, arguments, temporary_records, &prototype,
+                                                              seed_type_map);
             } catch (const std::exception &error) {
                 failures.push_back(failure(*implementation, WiringFailureStage::argument_count, error.what()));
                 continue;
@@ -636,10 +704,23 @@ auto Operator::analyze_overloads(
                 for (auto index = std::size_t{}; index < normalized.arguments.size(); ++index) {
                     candidate_types.push_back(prepared_call.argument_type(index, normalized.arguments[index]));
                 }
+                auto scalar_lifted_inputs = std::vector<std::size_t>{};
+                for (auto index = std::size_t{}; index < normalized.arguments.size(); ++index) {
+                    if (normalized.arguments[index].is_scalar_lifted() &&
+                        normalized.supplied_argument_indices[index]) {
+                        scalar_lifted_inputs.push_back(*normalized.supplied_argument_indices[index]);
+                    }
+                }
+                auto literal_inputs = std::vector<std::size_t>{};
+                for (const auto supplied_index : normalized.supplied_argument_indices) {
+                    if (supplied_index && arguments[*supplied_index].is_literal()) {
+                        literal_inputs.push_back(*supplied_index);
+                    }
+                }
                 applicable.push_back({implementation, std::move(prepared_call.resolution),
                                       std::move(candidate_types), normalized.supplied_argument_indices,
-                                      argument_validity, argument_valid_items,
-                                      std::move(prepared_call.argument_forms),
+                                      argument_validity, argument_valid_items, std::move(scalar_lifted_inputs),
+                                      std::move(literal_inputs), std::move(prepared_call.argument_forms),
                                       prepared_call.materialisation_cost, binding_cost});
             }
         }
@@ -842,7 +923,7 @@ std::optional<WiringPoint> Operator::invoke(GraphWiring &wiring, std::span<const
                         probe = {};
                         temporary_records.clear();
                         probe = details::probe_wiring_arguments(read.implementation->signature(), arguments,
-                                                                temporary_records, &prototype);
+                                                                temporary_records, &prototype, seed_type_map);
                     } catch (const std::exception &) {
                         scalar_values_match = false;
                         break;
@@ -866,7 +947,8 @@ std::optional<WiringPoint> Operator::invoke(GraphWiring &wiring, std::span<const
             auto committed = details::NormalizedWiringArguments{};
             try {
                 committed = details::normalize_wiring_arguments(entry.implementation->signature(), arguments,
-                                                                wiring.allocation(), &prototype);
+                                                                wiring.allocation(), &prototype,
+                                                                &entry.resolution.type_map);
             } catch (const std::exception &) {
                 continue;
             }
@@ -907,7 +989,8 @@ std::optional<WiringPoint> Operator::invoke(GraphWiring &wiring, std::span<const
     }
 
     auto committed = details::normalize_wiring_arguments(selected.implementation->signature(), arguments,
-                                                         wiring.allocation(), &prototype);
+                                                         wiring.allocation(), &prototype,
+                                                         &selected.resolution.type_map);
     details::bind_materialisation_forms(wiring, *selected.implementation, committed.arguments,
                                         selected.argument_forms);
     details::require_concrete_materialisation_forms(wiring, *selected.implementation, committed.arguments,

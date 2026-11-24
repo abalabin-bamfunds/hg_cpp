@@ -4,6 +4,18 @@ These operators decide which values or updates reach downstream calculations. Py
 imports them from `hgraph.operators`; C++ uses `hg::operators` from `<hg/library.hpp>`.
 Inputs can include compatible reference connections.
 
+## assert_
+
+Use `assert_(condition, error_msg)` when a false condition should fail graph evaluation. The error
+message can be a fixed string or a time series of strings. A time-series message is sampled when the
+condition changes while the message is valid. Message updates and validity restoration alone do not
+repeat an earlier assertion.
+
+## null_sink
+
+Use `null_sink(value)` to consume a time series without producing output. It accepts updates and
+invalidation, including when `value` is invalid.
+
 ## valid
 
 To make input availability part of a calculation, use `valid(value)` to report

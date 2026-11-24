@@ -107,7 +107,7 @@ void RealtimeEvaluationEngine::run(RuntimeGraph &runtime_graph, EvaluationTime s
     callback_runner.poll_after_cycle();
 
     auto &root_evaluator = *global_context.root_runtime_graph_evaluator;
-    while (true) {
+    while (!global_context.stop_requested) {
         if (stop_token.stop_requested()) {
             break;
         }

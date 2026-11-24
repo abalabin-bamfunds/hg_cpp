@@ -15,13 +15,9 @@
 #include <hg/time_series/tsd/tsd_input.hpp>
 #include <hg/time_series/tsl/tsl_input.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
-#include <hg/time_series/time_series_state.hpp>
 
-#include <chrono>
 #include <cstddef>
 #include <deque>
-#include <limits>
-#include <stdexcept>
 #include <utility>
 
 namespace hg::operators::details {
@@ -51,23 +47,10 @@ template <typename Item> struct emission_queue {
             return;
         }
 
-        context.schedule_at(due_time(now));
+        context.schedule_at(now + EvaluationTime::duration{1});
     }
 
   private:
-    static EvaluationTime due_time(EvaluationTime now) {
-        const auto ticks = now.time_since_epoch().count();
-        if (ticks == std::numeric_limits<std::int64_t>::max()) {
-            throw std::overflow_error{"emit evaluation time is outside the supported range"};
-        }
-
-        const auto due = now + EvaluationTime::duration{1};
-        if (!TimeSeriesState::can_represent(due)) {
-            throw std::overflow_error{"emit evaluation time is outside the supported range"};
-        }
-        return due;
-    }
-
     std::pmr::deque<Item> values;
 };
 

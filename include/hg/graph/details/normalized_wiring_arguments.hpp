@@ -4,6 +4,7 @@
 #include <hg/graph/details/wiring_argument_descriptor.hpp>
 #include <hg/graph/wiring_argument.hpp>
 #include <hg/type/signature.hpp>
+#include <hg/type/type_map.hpp>
 
 #include <span>
 #include <optional>
@@ -22,7 +23,8 @@ struct NormalizedWiringArguments {
 [[nodiscard]] NormalizedWiringArguments normalize_wiring_arguments(const Signature &signature,
                                                                    std::span<const WiringArgument> arguments,
                                                                    allocator &memory,
-                                                                   const Signature *parameter_aliases = nullptr);
+                                                                   const Signature *parameter_aliases = nullptr,
+                                                                   const TypeMap *seed_type_map = nullptr);
 // The overlay and supplied arguments must outlive returned captures. This
 // overload commits defaults to the graph and stores capture records in the
 // overlay; those records borrow supplied argument values.
@@ -30,11 +32,13 @@ struct NormalizedWiringArguments {
                                                                    std::span<const WiringArgument> arguments,
                                                                    allocator &memory,
                                                                    WiringRecordOverlay &temporary_captures,
-                                                                   const Signature *parameter_aliases = nullptr);
+                                                                   const Signature *parameter_aliases = nullptr,
+                                                                   const TypeMap *seed_type_map = nullptr);
 // Records must outlive the returned arguments.
 [[nodiscard]] NormalizedWiringArguments probe_wiring_arguments(const Signature &signature,
                                                                std::span<const WiringArgument> arguments,
                                                                WiringRecordOverlay &records,
-                                                               const Signature *parameter_aliases = nullptr);
+                                                               const Signature *parameter_aliases = nullptr,
+                                                               const TypeMap *seed_type_map = nullptr);
 
 } // namespace hg::details

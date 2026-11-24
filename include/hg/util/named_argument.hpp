@@ -3,12 +3,25 @@
 #include <hg/util/compile_time_string.hpp>
 
 #include <cstddef>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
+namespace hg {
+class Literal;
+}
+
+namespace literal {
+class ScalarLiteralItem;
+template <typename Leaf> class Literal;
+using ScalarLiteral = Literal<ScalarLiteralItem>;
+} // namespace literal
+
 namespace hg::details {
+
+template <util::compile_time_string Name, typename Value> struct named_argument;
 
 template <util::compile_time_string Name, typename Value> struct named_argument {
     static constexpr auto name = Name;
@@ -33,6 +46,11 @@ template <util::compile_time_string Name> struct compile_time_name {
 
     // MSVC requires an initialized member when this value is a template argument.
     char marker{};
+
+    [[nodiscard]] auto operator=(std::initializer_list<literal::ScalarLiteral> values)
+        -> named_argument<Name, hg::Literal>;
+    [[nodiscard]] auto operator=(std::initializer_list<literal::ScalarLiteral> values) const
+        -> named_argument<Name, hg::Literal>;
 
     template <typename Value> [[nodiscard]] constexpr auto operator=(Value &&value) const {
         if constexpr (std::is_array_v<std::remove_reference_t<Value>> &&

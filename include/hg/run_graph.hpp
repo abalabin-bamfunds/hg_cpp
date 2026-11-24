@@ -6,6 +6,7 @@
 #include <hg/details/graph_run.hpp>
 #include <hg/graph.hpp>
 #include <hg/literal/sentinel.hpp>
+#include <hg/literal/matching.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/literal_operations.hpp>
@@ -479,208 +480,6 @@ inline const ScalarRuntimeType &graph_run_value_runtime_type(const TimeSeriesTyp
     return resolve_default_scalar_runtime_type(*value_type);
 }
 
-inline bool graph_run_literal_matches_scalar(const literal::TimeSeriesLiteral &value, const ScalarType &type);
-
-inline std::optional<std::span<const literal::TimeSeriesLiteral>>
-graph_run_literal_sequence(const literal::TimeSeriesLiteral &value) {
-    return value.visit(
-        [](const literal::ScalarLiteralItem &) -> std::optional<std::span<const literal::TimeSeriesLiteral>> {
-            return std::nullopt;
-        },
-        [](std::span<const literal::TimeSeriesLiteral> elements)
-            -> std::optional<std::span<const literal::TimeSeriesLiteral>> { return elements; });
-}
-
-inline std::optional<std::string_view> graph_run_literal_name(const literal::TimeSeriesLiteral &value) {
-    return value.visit(
-        [](const literal::ScalarLiteralItem &item) -> std::optional<std::string_view> {
-            return item.visit_scalar(
-                [](const auto *source) -> std::optional<std::string_view> {
-                    using Scalar = std::remove_cvref_t<decltype(*source)>;
-                    if constexpr (std::same_as<typename Scalar::scalar_type, string>) {
-                        return source->value();
-                    } else if constexpr (std::same_as<typename Scalar::scalar_type, symbol>) {
-                        return source->value().text();
-                    } else {
-                        return std::nullopt;
-                    }
-                });
-        },
-        [](std::span<const literal::TimeSeriesLiteral>) -> std::optional<std::string_view> { return std::nullopt; });
-}
-
-inline std::optional<std::span<const literal::TimeSeriesLiteral>>
-graph_run_literal_pair(const literal::TimeSeriesLiteral &value) {
-    const auto elements = graph_run_literal_sequence(value);
-    return elements && elements->size() == 2 ? elements : std::nullopt;
-}
-
-inline bool graph_run_named_scalar_fields_match(std::span<const literal::TimeSeriesLiteral> entries,
-                                                const auto &field_count, const auto &field_name,
-                                                const auto &field_type, const auto &field_optional) {
-    auto supplied = std::vector<bool>(field_count(), false);
-    for (const auto &entry : entries) {
-        const auto pair = graph_run_literal_pair(entry);
-        if (!pair) {
-            return false;
-        }
-        const auto name = graph_run_literal_name((*pair)[0]);
-        if (!name) {
-            return false;
-        }
-        auto found = false;
-        for (auto index = std::size_t{}; index < field_count(); ++index) {
-            if (*name != field_name(index)) {
-                continue;
-            }
-            if (supplied[index] || !graph_run_literal_matches_scalar((*pair)[1], field_type(index))) {
-                return false;
-            }
-            supplied[index] = true;
-            found = true;
-            break;
-        }
-        if (!found) {
-            return false;
-        }
-    }
-    for (auto index = std::size_t{}; index < field_count(); ++index) {
-        if (!supplied[index] && !field_optional(index)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-inline bool graph_run_literal_matches_scalar(const literal::TimeSeriesLiteral &value, const ScalarType &type) {
-    const auto elements = graph_run_literal_sequence(value);
-    if (!elements) {
-        const auto *source_type = value.visit(
-            [](const literal::ScalarLiteralItem &item) -> const ScalarRuntimeType * {
-                return item.visit_scalar([](const auto *source) -> const ScalarRuntimeType * {
-                    return &source->runtime_type();
-                }).value_or(nullptr);
-            },
-            [](std::span<const literal::TimeSeriesLiteral>) -> const ScalarRuntimeType * { return nullptr; })
-                                .value_or(nullptr);
-        return source_type != nullptr && resolve_default_scalar_runtime_type(type).accepts_input(*source_type);
-    }
-
-    if (const auto *list = type_cast<ListScalarType>(&type)) {
-        return std::ranges::all_of(*elements, [&](const auto &item) {
-            return graph_run_literal_matches_scalar(item, list->item_type());
-        });
-    }
-    if (const auto *set = type_cast<SetScalarType>(&type)) {
-        return std::ranges::all_of(*elements, [&](const auto &item) {
-            return graph_run_literal_matches_scalar(item, set->item_type());
-        });
-    }
-    if (const auto *dict = type_cast<DictScalarType>(&type)) {
-        return std::ranges::all_of(*elements, [&](const auto &entry) {
-            const auto pair = graph_run_literal_pair(entry);
-            return pair && graph_run_literal_matches_scalar((*pair)[0], dict->key_type()) &&
-                   graph_run_literal_matches_scalar((*pair)[1], dict->mapped_type());
-        });
-    }
-    if (const auto *tuple = type_cast<TupleScalarType>(&type)) {
-        return tuple->size() == elements->size() && [&] {
-            for (auto index = std::size_t{}; index < tuple->size(); ++index) {
-                if (!graph_run_literal_matches_scalar((*elements)[index], tuple->item_type(index))) {
-                    return false;
-                }
-            }
-            return true;
-        }();
-    }
-    if (const auto *structure = type_cast<StructScalarType>(&type)) {
-        return graph_run_named_scalar_fields_match(
-            *elements,
-            [&] { return structure->field_count(); },
-            [&](std::size_t index) { return structure->field(index).name.text(); },
-            [&](std::size_t index) -> const ScalarType & { return *structure->field(index).type; },
-            [](std::size_t) { return false; });
-    }
-    const auto *hierarchical = type_cast<HierarchicalScalarType>(&type);
-    if (const auto *bundle = dynamic_cast<const ResolvedHierarchicalScalarType *>(hierarchical)) {
-        return graph_run_named_scalar_fields_match(
-            *elements,
-            [&] { return bundle->field_count(); },
-            [&](std::size_t index) { return bundle->field(index).name.text(); },
-            [&](std::size_t index) -> const ScalarType & {
-                return static_cast<const ScalarType &>(*bundle->field(index).type);
-            },
-            [&](std::size_t index) { return bundle->field(index).optional; });
-    }
-    if (type_cast<BuiltinScalarType>(&type) != nullptr) {
-        return false;
-    }
-    const auto &runtime_type = resolve_default_scalar_runtime_type(type);
-    return ScalarDispatch<ScalarLiteralOperations>::instance().find(runtime_type) != nullptr;
-}
-
-inline bool graph_run_literal_matches_event(const literal::TimeSeriesLiteral &value, const TimeSeriesType &type) {
-    if (const auto sentinel = literal::Sentinel::from(value);
-        sentinel && (*sentinel == literal::SKIP || *sentinel == literal::INVALID)) {
-        return true;
-    }
-    if (const auto *reference = type_cast<TimeSeriesReferenceType>(&type)) {
-        return graph_run_literal_matches_event(value, reference->target_type());
-    }
-    if (const auto *scalar = type_cast<TimeSeriesValueType>(&type)) {
-        return graph_run_literal_matches_scalar(value, scalar->value_type());
-    }
-    const auto elements = graph_run_literal_sequence(value);
-    if (!elements) {
-        return false;
-    }
-    if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&type)) {
-        return std::ranges::all_of(*elements, [&](const auto &entry) {
-            const auto pair = graph_run_literal_pair(entry);
-            if (!pair || !graph_run_literal_matches_scalar((*pair)[0], dictionary->key_type())) {
-                return false;
-            }
-            const auto value_sentinel = literal::Sentinel::from((*pair)[1]);
-            return (value_sentinel && (*value_sentinel == literal::SKIP || *value_sentinel == literal::REMOVE)) ||
-                   graph_run_literal_matches_event((*pair)[1], dictionary->value_type());
-        });
-    }
-    if (const auto *list = type_cast<TimeSeriesListType>(&type)) {
-        return std::ranges::all_of(*elements, [&](const auto &entry) {
-            const auto pair = graph_run_literal_pair(entry);
-            return pair && graph_run_literal_matches_event((*pair)[1], list->item_type());
-        });
-    }
-    if (const auto *set = type_cast<TimeSeriesSetType>(&type)) {
-        return std::ranges::all_of(*elements, [&](const auto &item) {
-            if (const auto tagged = literal::TaggedLiteral::from(item);
-                tagged && tagged->sentinel == literal::REMOVED) {
-                return graph_run_literal_matches_scalar(tagged->argument, set->item_type());
-            }
-            return graph_run_literal_matches_scalar(item, set->item_type());
-        });
-    }
-    if (const auto *bundle = type_cast<TimeSeriesBundleType>(&type)) {
-        return std::ranges::all_of(*elements, [&](const auto &entry) {
-            const auto pair = graph_run_literal_pair(entry);
-            if (!pair) {
-                return false;
-            }
-            const auto name = graph_run_literal_name((*pair)[0]);
-            if (!name) {
-                return false;
-            }
-            for (auto index = std::size_t{}; index < bundle->item_count(); ++index) {
-                if (*name == bundle->item_name(index).text()) {
-                    return graph_run_literal_matches_event((*pair)[1], bundle->item_type(index));
-                }
-            }
-            return false;
-        });
-    }
-    return TimeSeriesDispatch<TimeSeriesLiteralOperations>::instance().find(type) != nullptr;
-}
-
 inline bool graph_run_raw_literals_are_initial_event(std::span<const literal::TimeSeriesLiteral> values,
                                                       const TimeSeriesType &target) {
     if (const auto *scalar = type_cast<TimeSeriesValueType>(&target)) {
@@ -697,9 +496,9 @@ inline bool graph_run_raw_literals_are_initial_event(std::span<const literal::Ti
             has_provider_literal = ScalarDispatch<ScalarLiteralOperations>::instance().find(runtime_type) != nullptr;
         }
         return (is_composite || has_provider_literal) &&
-               graph_run_literal_matches_event(literal::TimeSeriesLiteral(values), target);
+               literal_matches_time_series(literal::TimeSeriesLiteral(values), target);
     }
-    return graph_run_literal_matches_event(literal::TimeSeriesLiteral(values), target);
+    return literal_matches_time_series(literal::TimeSeriesLiteral(values), target);
 }
 
 struct GraphRunInputShape {
