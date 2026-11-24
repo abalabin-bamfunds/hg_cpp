@@ -5,9 +5,7 @@
 #include <hg/reduce/details/reduce_graph_argument.hpp>
 #include <hg/type/signature.hpp>
 
-#include <cstdint>
 #include <optional>
-#include <vector>
 
 namespace hg {
 
@@ -17,15 +15,10 @@ namespace details {
 
 struct DefaultReduceWiring {
     ReduceGraphWiring graph;
-    ResolvedSignature outer_signature;
-    ResolvedSignature nested_signature;
-    std::vector<WiringArgument> outer_arguments;
-    std::uint32_t dictionary_parameter{};
-    std::optional<std::uint32_t> items_parameter;
-    std::optional<std::uint32_t> default_parameter;
+    const TimeSeriesType *output_type{};
 
     static const DefaultReduceWiring &from(const GraphArgument &argument);
-    std::optional<WiringPoint> wire() const;
+    std::optional<WiringPoint> wire(const WiringArgument &dictionary, const WiringArgument *default_value) const;
 };
 
 GraphArgument build_reduce_graph_argument(const WiringTemplate &function, const WiringArgument &dictionary,

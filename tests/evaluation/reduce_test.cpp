@@ -3,6 +3,7 @@
 #include <hg/node.hpp>
 #include <hg/operators.hpp>
 #include <hg/reduce.hpp>
+#include <hg/reduce/details/default_reduce_wiring.hpp>
 #include <hg/reduce/details/reduce_graph_argument.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/switch.hpp>
@@ -86,7 +87,7 @@ TEST_CASE("compact reduce updates carried leaves at every odd level",
 
     testing::test_wiring([&] {
         const auto candidate = details::build_reduce_graph_argument_wiring(add_graph, TS<i64>::type(), TypeMap{});
-        REQUIRE(candidate.graph.compact_graph.has_value());
+        REQUIRE(std::holds_alternative<details::ReduceCompactGraphWiring>(candidate.graph));
     });
 
     for (const auto count : {i64{0}, i64{1}, i64{2}, i64{3}, i64{5}, i64{8}, i64{9}, i64{16}}) {
@@ -353,7 +354,7 @@ TEST_CASE("compact reduce timestamps a replacement input in its cycle and leaves
     testing::test_wiring([&] {
         const auto candidate = details::build_reduce_graph_argument_wiring(
             timestamp_reducer, TS<i64>::type(), TypeMap{});
-        CHECK(candidate.graph.compact_graph.has_value());
+        CHECK(std::holds_alternative<details::ReduceCompactGraphWiring>(candidate.graph));
     });
 
     const auto actual = hg::run_graph(
@@ -921,6 +922,28 @@ TEST_CASE("reduce accepts a non-scalar default whose type is also TSD",
     const auto actual = hg::run_graph(tested, {{}}, {{{1, 42}}});
 
     CHECK(actual.equals({{{1, 42}}}));
+}
+
+TEST_CASE("prepared reduce wiring uses each dictionary and default argument",
+          "[feature:reduce][series:tsd][default][shape:single-node]") {
+    auto selected_compact_wiring = false;
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> first, wp<TSD<i64, TS<i64>>> second) {
+        const auto first_default = WiringArgument{i64{10}};
+        const auto second_default = WiringArgument{i64{20}};
+        const auto prepared = details::build_reduce_graph_argument(
+            add_graph, WiringArgument{first}, first_default, TypeMap{});
+        const auto &wiring = details::DefaultReduceWiring::from(prepared);
+        selected_compact_wiring = std::holds_alternative<details::ReduceCompactGraphWiring>(wiring.graph);
+
+        const auto first_result = wiring.wire(WiringArgument{first}, &first_default);
+        const auto second_result = wiring.wire(WiringArgument{second}, &second_default);
+        return add_values(*first_result, *second_result);
+    };
+
+    const auto actual = hg::run_graph(tested, {{{1, 3}}}, {});
+
+    CHECK(selected_compact_wiring);
+    CHECK(actual.equals<i64>({23}));
 }
 
 TEST_CASE("reduce forwards updates from a non-scalar default while empty",

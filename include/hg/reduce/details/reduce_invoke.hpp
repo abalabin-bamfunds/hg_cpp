@@ -82,7 +82,44 @@ template <typename... Arguments> auto group_reduce_arguments(Arguments &&...argu
 template <typename Tuple, std::size_t... Index>
 void append_reduce_arguments(std::vector<WiringArgument> &result, Tuple &arguments,
                              std::index_sequence<Index...>) {
-    (result.emplace_back(std::get<Index>(arguments)), ...);
+    (append_wiring_arguments(result, std::get<Index>(arguments)), ...);
+}
+
+struct ReduceCallArguments {
+    const WiringArgument *dictionary{};
+    const WiringArgument *default_value{};
+};
+
+inline ReduceCallArguments parse_reduce_call_arguments(std::span<const WiringArgument> arguments) {
+    auto result = ReduceCallArguments{};
+    auto positional_index = std::size_t{};
+    for (const auto &argument : arguments) {
+        const auto name = argument.name();
+        const auto is_dictionary = name == std::optional{util::symbol{"values"}} ||
+                                   (!name && positional_index == 0);
+        const auto is_default = name == std::optional{util::symbol{"default"}} ||
+                                (!name && positional_index == 1);
+        if (is_dictionary) {
+            if (result.dictionary != nullptr) {
+                throw WiringError{"reduce accepts one TSD argument"};
+            }
+            result.dictionary = &argument;
+        } else if (is_default) {
+            if (result.default_value != nullptr) {
+                throw WiringError{"reduce accepts one default value"};
+            }
+            result.default_value = &argument;
+        } else {
+            throw WiringError{"reduce accepts a TSD argument and an optional default"};
+        }
+        if (!name) {
+            ++positional_index;
+        }
+    }
+    if (result.dictionary == nullptr) {
+        throw WiringError{"reduce requires a TSD argument"};
+    }
+    return result;
 }
 
 template <typename SelectOverload, typename GraphArgumentValue, typename Positional, typename Named,
@@ -111,6 +148,8 @@ auto invoke_reduce(const TypeMap &type_map, SelectOverload &&select_overload, co
         const auto named = [&] {
             if constexpr (is_named_argument_v<decltype(argument)>) {
                 return true;
+            } else if constexpr (std::same_as<std::remove_cvref_t<decltype(argument)>, WiringArgumentExpansion>) {
+                return argument.mode == VariadicMode::named;
             } else if constexpr (std::same_as<std::remove_cvref_t<decltype(argument)>, WiringArgument>) {
                 return argument.name().has_value();
             } else {
@@ -130,37 +169,12 @@ auto invoke_reduce(const TypeMap &type_map, SelectOverload &&select_overload, co
     append_reduce_arguments(supplied, call.first, std::make_index_sequence<std::tuple_size_v<decltype(call.first)>>{});
     append_reduce_arguments(supplied, call.second,
                            std::make_index_sequence<std::tuple_size_v<decltype(call.second)>>{});
+    const auto parsed = parse_reduce_call_arguments(supplied);
 
-    auto dictionary = std::optional<WiringArgument>{};
-    auto default_value = std::optional<WiringArgument>{};
-    auto positional_index = std::size_t{};
-    for (const auto &argument : supplied) {
-        const auto is_dictionary = argument.name() == std::optional{util::symbol{"values"}} ||
-                                   (!argument.name() && positional_index == 0);
-        const auto is_default = argument.name() == std::optional{util::symbol{"default"}} ||
-                                (!argument.name() && positional_index == 1);
-        if (is_dictionary) {
-            if (dictionary) {
-                throw WiringError{"reduce accepts one TSD argument"};
-            }
-            dictionary = argument;
-        } else if (is_default) {
-            if (default_value) {
-                throw WiringError{"reduce accepts one default value"};
-            }
-            default_value = argument;
-        } else {
-            throw WiringError{"reduce accepts a TSD argument and an optional default"};
-        }
-        if (!argument.name()) {
-            ++positional_index;
-        }
-    }
-    if (!dictionary) {
-        throw WiringError{"reduce requires a TSD argument"};
-    }
-
-    auto graph_argument = build_reduce_graph_argument(function, *dictionary, default_value, type_map);
+    const auto default_value = parsed.default_value == nullptr
+                                   ? std::optional<WiringArgument>{}
+                                   : std::optional<WiringArgument>{*parsed.default_value};
+    auto graph_argument = build_reduce_graph_argument(function, *parsed.dictionary, default_value, type_map);
     return select_reduce_overload(std::forward<SelectOverload>(select_overload), graph_argument, call.first,
                                   call.second);
 }

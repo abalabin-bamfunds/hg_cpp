@@ -232,6 +232,13 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
         }
     }
 
+    if (compact_graph) {
+        return {
+            .structure = std::move(structure),
+            .graph = std::move(*compact_graph),
+        };
+    }
+
     const auto output = wire_nested_output(concrete_result, concrete_result.type());
     wiring->finalize();
     auto input_nodes = std::array{wiring->output_node_index(boundaries[0]),
@@ -239,14 +246,11 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
     const auto output_node = wiring->output_node_index(output);
 
     return {
-        .structure = structure,
-        .graph = {
-            .nested = {
-                .wiring = std::move(wiring),
-                .input_nodes = input_nodes,
-                .output_node = output_node,
-            },
-            .compact_graph = std::move(compact_graph),
+        .structure = std::move(structure),
+        .graph = ReduceNestedGraphWiring{
+            .wiring = std::move(wiring),
+            .input_nodes = input_nodes,
+            .output_node = output_node,
         },
     };
 }

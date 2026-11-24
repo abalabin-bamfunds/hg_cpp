@@ -38,8 +38,8 @@ const auto float_source = node([](Out<TS<float>>) {});
 
 const auto reference_source = node([](Out<REF<TS<i64>>>) {});
 
-TEST_CASE("reduce wiring records a binary graph over TSD item values",
-          "[feature:reduce][feature:wiring][feature:graph-argument][series:tsd]") {
+TEST_CASE("reduce nested wiring records a binary graph over TSD item values",
+          "[feature:reduce][feature:wiring][feature:graph-argument][series:tsd][shape:nested]") {
     const auto reducer = graph("name"_n = "add_values", [](wp<TS<i64>> left,
                                                               wp<TS<i64>> right) {
         return add_values(left, right);
@@ -49,12 +49,13 @@ TEST_CASE("reduce wiring records a binary graph over TSD item values",
         const auto dictionary = dictionary_source();
         const auto &dictionary_type = type_cast<TimeSeriesDictionaryType>(dictionary.type());
         const auto built = details::build_reduce_graph_argument_wiring(
-            reducer, dictionary_type.value_type(), TypeMap{});
+            reducer, dictionary_type.value_type(), TypeMap{}, false);
+        const auto &nested = std::get<details::ReduceNestedGraphWiring>(built.graph);
 
         CHECK(built.structure.boundary_count() == 2);
-        CHECK(built.graph.nested.input_nodes[0] != built.graph.nested.input_nodes[1]);
-        CHECK(built.graph.nested.output_node != built.graph.nested.input_nodes[0]);
-        CHECK(built.graph.nested.output_node != built.graph.nested.input_nodes[1]);
+        CHECK(nested.input_nodes[0] != nested.input_nodes[1]);
+        CHECK(nested.output_node != nested.input_nodes[0]);
+        CHECK(nested.output_node != nested.input_nodes[1]);
 
         const auto *left_reference = type_cast<TimeSeriesReferenceType>(&built.structure.boundary_type(0));
         const auto *right_reference = type_cast<TimeSeriesReferenceType>(&built.structure.boundary_type(1));
@@ -83,8 +84,7 @@ TEST_CASE("reduce selects nested wiring for a reference-wrapped TSD",
             reducer, WiringArgument{dictionary}, std::nullopt, TypeMap{});
         const auto &built = details::DefaultReduceWiring::from(argument);
 
-        CHECK(built.graph.nested.wiring != nullptr);
-        CHECK_FALSE(built.graph.compact_graph.has_value());
+        CHECK(std::get<details::ReduceNestedGraphWiring>(built.graph).wiring != nullptr);
     });
 }
 
@@ -99,12 +99,13 @@ TEST_CASE("reduce wiring records a graph whose result forwards one of its inputs
         const auto built = details::build_reduce_graph_argument_wiring(
             first_value, dictionary_type.value_type(), TypeMap{});
 
-        REQUIRE(built.graph.compact_graph.has_value());
-        CHECK_FALSE(built.graph.compact_graph->output_node.has_value());
-        CHECK(built.graph.compact_graph->output_input.has_value());
-        CHECK(built.graph.compact_graph->output_input == std::optional<std::size_t>{0});
-        CHECK(built.graph.compact_graph->graph->borrowed_input_bindings().size() == 2);
-        CHECK(built.graph.nested.output_node != built.graph.nested.input_nodes[0]);
+        const auto *compact = std::get_if<details::ReduceCompactGraphWiring>(&built.graph);
+        REQUIRE(compact != nullptr);
+        CHECK_FALSE(compact->output_node.has_value());
+        CHECK(compact->output_input.has_value());
+        CHECK(compact->output_input == std::optional<std::size_t>{0});
+        CHECK(compact->graph->borrowed_input_bindings().size() == 2);
+        CHECK(built.structure.result_type() != nullptr);
     });
 }
 
@@ -182,7 +183,7 @@ TEST_CASE("reduce wiring preserves inherited context requirements",
         const auto built = details::build_reduce_graph_argument_wiring(
             reducer, dictionary_type.value_type(), TypeMap{});
 
-        CHECK(built.graph.nested.wiring->inherited_requirements().size() == 1);
+        CHECK(std::get<details::ReduceNestedGraphWiring>(built.graph).wiring->inherited_requirements().size() == 1);
         CHECK(built.structure.cacheable());
     });
 }
@@ -209,8 +210,8 @@ TEST_CASE("an isolated compact reducer rejects context requirements without chan
         const auto built = details::build_reduce_graph_argument_wiring(
             representation_sensitive, dictionary_type.value_type(), TypeMap{});
 
-        CHECK_FALSE(built.graph.compact_graph.has_value());
-        CHECK(built.graph.nested.wiring->inherited_requirements().empty());
+        CHECK(std::holds_alternative<details::ReduceNestedGraphWiring>(built.graph));
+        CHECK(std::get<details::ReduceNestedGraphWiring>(built.graph).wiring->inherited_requirements().empty());
         CHECK(outer.inherited_requirements().empty());
     });
 }
@@ -236,8 +237,8 @@ TEST_CASE("an isolated compact reducer rejects service requirements without chan
         const auto built = details::build_reduce_graph_argument_wiring(
             representation_sensitive, dictionary_type.value_type(), TypeMap{});
 
-        CHECK_FALSE(built.graph.compact_graph.has_value());
-        CHECK(built.graph.nested.wiring->inherited_requirements().empty());
+        CHECK(std::holds_alternative<details::ReduceNestedGraphWiring>(built.graph));
+        CHECK(std::get<details::ReduceNestedGraphWiring>(built.graph).wiring->inherited_requirements().empty());
         CHECK(outer.service_instances() == nullptr);
     });
 }
@@ -272,10 +273,10 @@ TEST_CASE("reduce accepts final TSD items and keeps an ordinary output guarantee
 
     testing::test_wiring([&] {
         const auto dictionary = final_item_dictionary_source();
-        const auto &dictionary_type = type_cast<TimeSeriesDictionaryType>(dictionary.type());
-        const auto built = details::build_reduce_graph_argument_wiring(
-            reducer, dictionary_type.value_type().target_type(), TypeMap{});
-        CHECK_FALSE(built.graph.compact_graph.has_value());
+        const auto argument = details::build_reduce_graph_argument(
+            reducer, WiringArgument{dictionary}, std::nullopt, TypeMap{});
+        const auto &built = details::DefaultReduceWiring::from(argument);
+        CHECK(std::holds_alternative<details::ReduceNestedGraphWiring>(built.graph));
 
         const auto result = reduce(reducer, dictionary);
         const auto *result_type = type_cast<TimeSeriesValueType>(&result.type());

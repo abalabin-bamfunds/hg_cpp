@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <variant>
 
 namespace hg {
 
@@ -33,10 +34,7 @@ struct ReduceNestedGraphWiring {
     std::size_t output_node;
 };
 
-struct ReduceGraphWiring {
-    ReduceNestedGraphWiring nested;
-    std::optional<ReduceCompactGraphWiring> compact_graph;
-};
+using ReduceGraphWiring = std::variant<ReduceNestedGraphWiring, ReduceCompactGraphWiring>;
 
 struct ReduceGraphArgumentWiring {
     GraphWiringStructure structure;

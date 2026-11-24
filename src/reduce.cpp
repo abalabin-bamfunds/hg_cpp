@@ -1,6 +1,5 @@
 #include <hg/reduce.hpp>
 
-#include <hg/graph/details/variadic_wiring_operations.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_context.hpp>
 #include <hg/graph/wiring_template.hpp>
@@ -48,6 +47,32 @@ const TimeSeriesType &dictionary_type(const WiringArgument &argument) {
     return static_cast<const TimeSeriesType &>(argument.type()).target_type();
 }
 
+void validate_reduce_default(const TimeSeriesType &item_type, const WiringArgument *default_value) {
+    if (default_value == nullptr) {
+        return;
+    }
+
+    if (type_cast<TimeSeriesValueType>(&item_type) != nullptr) {
+        const auto &value_type = static_cast<const TimeSeriesValueType &>(item_type).value_type();
+        if (!default_value->is_scalar() || !value_type.accepts(default_value->type())) {
+            throw WiringError{"reduce default must be a scalar value matching the TSD item type"};
+        }
+        return;
+    }
+
+    if (!default_value->is_time_series()) {
+        throw WiringError{"reduce default must be a time series matching the TSD item type"};
+    }
+
+    const auto &reducer_item_type = item_type.with_guarantee_limit(TimeSeriesGuarantee::ordinary);
+    const auto &provided_type = static_cast<const TimeSeriesType &>(default_value->type()).target_type();
+    const auto &ordinary_default_type = provided_type.with_guarantee_limit(TimeSeriesGuarantee::ordinary);
+    if (!reducer_item_type.accepts(ordinary_default_type) ||
+        !ordinary_default_type.accepts(reducer_item_type)) {
+        throw WiringError{"reduce default must have the TSD item time-series type"};
+    }
+}
+
 } // namespace
 
 GraphArgument build_reduce_graph_argument(const WiringTemplate &function, const WiringArgument &dictionary,
@@ -63,99 +88,20 @@ GraphArgument build_reduce_graph_argument(const WiringTemplate &function, const 
     const auto item_runtime_type_is_fixed =
         type_cast<TimeSeriesReferenceType>(&dictionary.type()) == nullptr &&
         !dictionary_type_value->value_type().contains_reference();
-    auto built = build_reduce_graph_argument_wiring(
-        function, reducer_item_type, type_map, item_runtime_type_is_fixed);
+    auto built = build_reduce_graph_argument_wiring(function, item_type, type_map, item_runtime_type_is_fixed);
+    validate_reduce_default(item_type, default_value ? &*default_value : nullptr);
+
     const auto *output_value_type = type_cast<TimeSeriesValueType>(&item_type);
-
-    auto parameters = std::vector<ResolvedParameter>{};
-    auto outer_arguments = std::vector<WiringArgument>{};
-    const auto &value_dictionary_type = time_series_dictionary_type(
-        dictionary_type_value->key_type(), item_type, *dictionary_type_value->guarantee().value());
-    const auto dictionary_parameter = std::uint32_t{};
-    auto items_parameter = std::optional<std::uint32_t>{};
-    auto default_parameter = std::optional<std::uint32_t>{};
-
-    if (built.graph.compact_graph) {
-        parameters.push_back({util::symbol{"dictionary"}, &value_dictionary_type, active, optional});
-        outer_arguments.push_back(dictionary);
-        outer_arguments.back().clear_name();
-        if (default_value) {
-            if (output_value_type == nullptr || !default_value->is_scalar() ||
-                !output_value_type->value_type().accepts(default_value->type())) {
-                throw WiringError{"reduce default must be a scalar value matching the TSD item type"};
-            }
-            default_parameter = static_cast<std::uint32_t>(parameters.size());
-            parameters.push_back({util::symbol{"default"}, &output_value_type->value_type(), active, optional, true});
-            outer_arguments.push_back(*default_value);
-            outer_arguments.back().clear_name();
-        }
-    } else {
-        const auto &keys_type = time_series_set_type(dictionary_type_value->key_type(), TimeSeriesGuarantee::ordinary);
-        parameters.push_back({util::symbol{"keys"}, &keys_type, active, optional});
-        outer_arguments.push_back(dictionary);
-        outer_arguments.back().clear_name();
-
-        const auto &item_reference_type =
-            time_series_reference_type(reducer_item_type, TimeSeriesGuarantee::ordinary);
-        const auto &items_type = time_series_dictionary_type(
-            dictionary_type_value->key_type(), item_reference_type, *dictionary_type_value->guarantee().value());
-        items_parameter = static_cast<std::uint32_t>(parameters.size());
-        parameters.push_back({util::symbol{"items"}, &items_type, active, optional});
-        outer_arguments.push_back(dictionary);
-        outer_arguments.back().clear_name();
-
-        if (default_value) {
-            const auto &default_reference_type =
-                time_series_reference_type(reducer_item_type, TimeSeriesGuarantee::ordinary);
-            if (output_value_type != nullptr) {
-                if (!default_value->is_scalar() || !output_value_type->value_type().accepts(default_value->type())) {
-                    throw WiringError{"reduce default must be a scalar value matching the TSD item type"};
-                }
-                default_parameter = static_cast<std::uint32_t>(parameters.size());
-                parameters.push_back({util::symbol{"default"}, &default_reference_type, active, optional});
-                outer_arguments.emplace_back(*default_value);
-            } else {
-                if (!default_value->is_time_series()) {
-                    throw WiringError{"reduce default must be a time series matching the TSD item type"};
-                }
-                const auto &provided_type = static_cast<const TimeSeriesType &>(default_value->type()).target_type();
-                const auto &ordinary_default_type = provided_type.with_guarantee_limit(TimeSeriesGuarantee::ordinary);
-                if (!reducer_item_type.accepts(ordinary_default_type) ||
-                    !ordinary_default_type.accepts(reducer_item_type)) {
-                    throw WiringError{"reduce default must have the TSD item time-series type"};
-                }
-                default_parameter = static_cast<std::uint32_t>(parameters.size());
-                parameters.push_back({util::symbol{"default"}, &default_reference_type, active, optional});
-                outer_arguments.push_back(*default_value);
-                outer_arguments.back().clear_name();
-            }
-        }
-    }
-
-    for (const auto &requirement : built.graph.nested.wiring->inherited_requirements()) {
-        parameters.push_back({requirement.name, &requirement.boundary_input_type(), passive, optional});
-        outer_arguments.emplace_back(requirement.provider);
-    }
-
     const auto &output_type = output_value_type != nullptr
                                   ? static_cast<const TimeSeriesType &>(time_series_value_type(
                                         output_value_type->value_type(), TimeSeriesGuarantee::ordinary))
                                   : static_cast<const TimeSeriesType &>(time_series_reference_type(
                                         reducer_item_type, TimeSeriesGuarantee::ordinary));
-    const auto &nested_output_type = time_series_reference_type(reducer_item_type, TimeSeriesGuarantee::ordinary);
-    auto outer_signature = ResolvedSignature{util::symbol{"reduce"}, parameters, &output_type};
-    auto nested_signature = ResolvedSignature{util::symbol{"reduce"}, std::move(parameters), &nested_output_type};
-    auto structure = built.structure;
     auto payload = std::make_shared<DefaultReduceWiring>(DefaultReduceWiring{
         .graph = std::move(built.graph),
-        .outer_signature = std::move(outer_signature),
-        .nested_signature = std::move(nested_signature),
-        .outer_arguments = std::move(outer_arguments),
-        .dictionary_parameter = dictionary_parameter,
-        .items_parameter = items_parameter,
-        .default_parameter = default_parameter,
+        .output_type = &output_type,
     });
-    return GraphArgument{std::move(structure), std::move(payload)};
+    return GraphArgument{std::move(built.structure), std::move(payload)};
 }
 
 const DefaultReduceWiring &DefaultReduceWiring::from(const GraphArgument &argument) {
@@ -166,63 +112,77 @@ const DefaultReduceWiring &DefaultReduceWiring::from(const GraphArgument &argume
     return *wiring;
 }
 
-std::optional<WiringPoint> DefaultReduceWiring::wire() const {
-    auto node_template = graph.compact_graph
-                             ? make_compact_reduce_node(*graph.compact_graph, outer_signature, dictionary_parameter,
-                                                        default_parameter)
-                             : make_nested_reduce_node(graph.nested, nested_signature, dictionary_parameter,
-                                                       *items_parameter, default_parameter);
-    auto &outer = WiringContext::current().wiring();
+std::optional<WiringPoint> DefaultReduceWiring::wire(const WiringArgument &dictionary,
+                                                    const WiringArgument *default_value) const {
+    const auto &source_type = static_cast<const TimeSeriesDictionaryType &>(dictionary_type(dictionary));
+    const auto &item_type = source_type.value_type().target_type();
+    auto parameters = std::vector<ResolvedParameter>{};
     auto arguments = std::vector<WiringArgument>{};
-    arguments.reserve(outer_arguments.size());
-    if (graph.compact_graph) {
-        for (auto index = std::size_t{}; index < outer_arguments.size(); ++index) {
-            const auto &argument = outer_arguments[index];
-            if (index != dictionary_parameter) {
-                arguments.push_back(argument);
-                continue;
-            }
+    auto node_template = std::unique_ptr<NodeTemplate>{};
+    auto default_parameter = std::optional<std::uint32_t>{};
 
-            const auto &source_type = static_cast<const TimeSeriesDictionaryType &>(dictionary_type(argument));
-            const auto &reference_type = time_series_reference_type(source_type, TimeSeriesGuarantee::const_);
-            arguments.emplace_back(materialize_reference(argument.time_series(), reference_type));
-        }
-    } else {
-        const auto &source = outer_arguments[dictionary_parameter];
-        const auto &source_type = static_cast<const TimeSeriesDictionaryType &>(dictionary_type(source));
-        const auto &item_type = source_type.value_type().target_type();
+    if (const auto *compact = std::get_if<ReduceCompactGraphWiring>(&graph)) {
         const auto &value_dictionary_type = time_series_dictionary_type(
             source_type.key_type(), item_type, *source_type.guarantee().value());
-        const auto keys = project_reduce_keys(source.time_series(), value_dictionary_type);
-        for (auto index = std::size_t{}; index < outer_arguments.size(); ++index) {
-            const auto &argument = outer_arguments[index];
-            if (index == dictionary_parameter) {
-                arguments.emplace_back(keys);
-                continue;
-            }
-            if (index == items_parameter) {
-                arguments.push_back(source);
-                continue;
-            }
-            if (index == default_parameter) {
-                const auto &reference_type =
-                    static_cast<const TimeSeriesReferenceType &>(*nested_signature.parameters[index].type);
-                if (argument.is_scalar()) {
-                    arguments.emplace_back(materialize_reference(operators::const_(argument.scalar()), reference_type));
-                } else {
-                    arguments.emplace_back(materialize_reference(argument.time_series(), reference_type));
-                }
-                continue;
-            }
-            arguments.push_back(argument);
+        parameters.push_back({util::symbol{"dictionary"}, &value_dictionary_type, active, optional});
+        arguments.emplace_back(materialize_reference(
+            dictionary.time_series(), time_series_reference_type(source_type, TimeSeriesGuarantee::const_)));
+        if (default_value != nullptr) {
+            const auto &value_type = static_cast<const TimeSeriesValueType &>(item_type).value_type();
+            default_parameter = static_cast<std::uint32_t>(parameters.size());
+            parameters.push_back({util::symbol{"default"}, &value_type, active, optional, true});
+            arguments.push_back(*default_value);
+            arguments.back().clear_name();
         }
+        const auto signature = ResolvedSignature{util::symbol{"reduce"}, std::move(parameters), output_type};
+        node_template = make_compact_reduce_node(*compact, signature, 0, default_parameter);
+    } else {
+        const auto &nested = std::get<ReduceNestedGraphWiring>(graph);
+        const auto &value_dictionary_type = time_series_dictionary_type(
+            source_type.key_type(), item_type, *source_type.guarantee().value());
+        const auto &keys_type = time_series_set_type(source_type.key_type(), TimeSeriesGuarantee::ordinary);
+        parameters.push_back({util::symbol{"keys"}, &keys_type, active, optional});
+        arguments.emplace_back(project_reduce_keys(dictionary.time_series(), value_dictionary_type));
+
+        const auto &reducer_item_type = item_type.with_guarantee_limit(TimeSeriesGuarantee::ordinary);
+        const auto &item_reference_type =
+            time_series_reference_type(reducer_item_type, TimeSeriesGuarantee::ordinary);
+        const auto &items_type = time_series_dictionary_type(
+            source_type.key_type(), item_reference_type, *source_type.guarantee().value());
+        const auto items_parameter = static_cast<std::uint32_t>(parameters.size());
+        parameters.push_back({util::symbol{"items"}, &items_type, active, optional});
+        arguments.push_back(dictionary);
+        arguments.back().clear_name();
+
+        if (default_value != nullptr) {
+            default_parameter = static_cast<std::uint32_t>(parameters.size());
+            parameters.push_back({util::symbol{"default"}, &item_reference_type, active, optional});
+            if (default_value->is_scalar()) {
+                arguments.emplace_back(
+                    materialize_reference(operators::const_(default_value->scalar()), item_reference_type));
+            } else {
+                arguments.emplace_back(materialize_reference(default_value->time_series(), item_reference_type));
+            }
+        }
+        for (const auto &requirement : nested.wiring->inherited_requirements()) {
+            parameters.push_back({requirement.name, &requirement.boundary_input_type(), passive, optional});
+            arguments.emplace_back(requirement.provider);
+        }
+        const auto &nested_output_type =
+            time_series_reference_type(reducer_item_type, TimeSeriesGuarantee::ordinary);
+        const auto signature = ResolvedSignature{util::symbol{"reduce"}, std::move(parameters), &nested_output_type};
+        node_template = make_nested_reduce_node(nested, signature, 0, items_parameter, default_parameter);
     }
 
+    auto &outer = WiringContext::current().wiring();
     const auto &owned = outer.own_node_template(std::move(node_template));
     const auto invocation = outer.invoke_node(owned, std::span<const WiringArgument>{arguments});
-    outer.register_nested_service_consumers(*graph.nested.wiring, invocation.identity);
-    if (!invocation.output || graph.compact_graph ||
-        type_cast<TimeSeriesValueType>(&outer_signature.output->target_type()) == nullptr) {
+    const auto *nested = std::get_if<ReduceNestedGraphWiring>(&graph);
+    if (nested != nullptr) {
+        outer.register_nested_service_consumers(*nested->wiring, invocation.identity);
+    }
+    if (!invocation.output || nested == nullptr ||
+        type_cast<TimeSeriesValueType>(&output_type->target_type()) == nullptr) {
         return invocation.output;
     }
     return forward_reduce_reference(*invocation.output);
@@ -332,7 +292,7 @@ Signature default_reduce_signature() {
             if (function == nullptr) {
                 return static_cast<const Type *>(nullptr);
             }
-            return static_cast<const Type *>(details::DefaultReduceWiring::from(*function).outer_signature.output);
+            return static_cast<const Type *>(details::DefaultReduceWiring::from(*function).output_type);
         }}};
     return {util::symbol{"default_reduce"}, std::move(parameters), result, std::move(resolvers)};
 }
@@ -356,7 +316,18 @@ class DefaultReduceTemplate final : public WiringTemplate {
   private:
     std::optional<WiringPoint> wire(GraphWiring &, ResolvedSignature, const WiringArguments &,
                                     std::span<const WiringArgument> arguments) const final {
-        return details::DefaultReduceWiring::from(arguments.front().graph()).wire();
+        auto supplied = std::vector<WiringArgument>{};
+        details::append_wiring_arguments(supplied, details::WiringArgumentExpansion{
+                                                        arguments[1].time_series(),
+                                                        details::VariadicMode::positional,
+                                                        {}});
+        details::append_wiring_arguments(supplied, details::WiringArgumentExpansion{
+                                                        arguments[2].time_series(),
+                                                        details::VariadicMode::named,
+                                                        {}});
+        const auto parsed = details::parse_reduce_call_arguments(supplied);
+        return details::DefaultReduceWiring::from(arguments.front().graph())
+            .wire(*parsed.dictionary, parsed.default_value);
     }
 
     Signature signature_;
