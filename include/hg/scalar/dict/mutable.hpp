@@ -150,7 +150,7 @@ template <typename K, typename V> class MutableDict : public Dict<K, V> {
 
     const ScalarDictRuntimeType &runtime_type() const noexcept {
         if constexpr (has_alternative_layouts) {
-            return *Base::runtime_type_.value;
+            return Base::runtime_type();
         } else {
             return default_runtime_type();
         }

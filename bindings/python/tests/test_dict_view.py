@@ -175,3 +175,25 @@ def test_scalar_dictionary_arguments_use_callback_scoped_views():
     assert hg.run_graph(graph) == [42]
     with pytest.raises(RuntimeError, match="outside its callback"):
         len(saved[0])
+
+
+def test_dictionary_and_frozenset_values_survive_graph_fanout_and_updates():
+    @hg.compute_node
+    def source(action: hg.TS[int]) -> hg.TS[dict[frozenset[int], frozenset[int]]]:
+        value = action.value
+        return {frozenset({value}): frozenset({value + 10})}
+
+    @hg.node
+    def sum_keys(values: dict[frozenset[int], frozenset[int]]) -> int:
+        return sum(sum(key) for key in values)
+
+    @hg.node
+    def sum_values(values: dict[frozenset[int], frozenset[int]]) -> int:
+        return sum(sum(item) for item in values.values())
+
+    @hg.graph
+    def graph(action: hg.TS[int]) -> hg.TS[int]:
+        values = source(action)
+        return sum_keys(values) + sum_values(values)
+
+    assert hg.run_graph(graph, [1, 2]) == [12, 14]

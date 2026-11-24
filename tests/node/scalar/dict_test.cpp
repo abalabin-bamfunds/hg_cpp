@@ -13,10 +13,58 @@
 #include <stdexcept>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
 using namespace hg;
+
+struct dict_fanout_snapshot_node {
+    In<TS<i64>> action;
+    State<Dict<i64, i64>> values;
+    Out<TS<Dict<i64, i64>>> output;
+
+    void start() const {
+        values->insert_or_assign(1, 10);
+    }
+
+    void evaluate() const {
+        values->insert_or_assign(1, *action);
+        output.set(static_cast<Dict<i64, i64>>(*values));
+    }
+};
+
+TEST_CASE("a dictionary output fans out and retains snapshots across updates",
+          "[node][time_series][scalar][dict][scalar:dict][feature:scalar-storage][storage:variable]") {
+    auto first_branch = std::vector<ScalarValue<Dict<i64, i64>>>{};
+    auto second_branch = std::vector<ScalarValue<Dict<i64, i64>>>{};
+    const auto source = node<dict_fanout_snapshot_node>();
+    const auto observe_first = node([&](In<TS<Dict<i64, i64>>> input) {
+        const auto value = input.value_view();
+        auto memory = allocator{};
+        first_branch.emplace_back(value, memory);
+        return value.at(1).value();
+    });
+    const auto observe_second = node([&](In<TS<Dict<i64, i64>>> input) {
+        const auto value = input.value_view();
+        auto memory = allocator{};
+        second_branch.emplace_back(value, memory);
+        return value.at(1).value();
+    });
+    const auto combine = node([](In<TS<i64>> first, In<TS<i64>> second) { return *first + *second; });
+    const auto graph = [&](wp<TS<i64>> action) {
+        const auto values = source(action);
+        return combine(observe_first(values), observe_second(values));
+    };
+
+    CHECK(hg::run_graph(graph, {20, 30}).equals<i64>({40, 60}));
+    REQUIRE(first_branch.size() == 2);
+    REQUIRE(second_branch.size() == 2);
+    CHECK(first_branch[0].view().at(1).value() == 20);
+    CHECK(first_branch[1].view().at(1).value() == 30);
+    CHECK(second_branch[0].view().at(1).value() == 20);
+    CHECK(second_branch[1].view().at(1).value() == 30);
+}
 
 TEST_CASE("a scalar dictionary propagates through a value time series",
           "[node][time_series][scalar][dict][scalar:dict][feature:state]") {

@@ -79,44 +79,37 @@ using Storage = test_scalar_provider::storage;
 
 } // namespace
 
-TEST_CASE("scalar set copies a reference-valued item only into owned storage",
+TEST_CASE("copying a scalar set shares its reference-valued item",
           "[value][scalar][set][scalar:set][storage][feature:scalar-storage]") {
     using Item = scalar_collection_copy_test::Scalar;
     using Value = scalar_collection_copy_test::Value;
-    using Traits = scalar_storage_traits<Set<Item>>;
-
-    const auto source = ScalarValue<Set<Item>>{std::array{Value{7}}};
-    const auto &source_storage =
-        *static_cast<const typename Traits::stored_type *>(details::scalar_data(source.view()).data());
-    alignas(typename Traits::stored_type) std::byte destination_bytes[sizeof(typename Traits::stored_type)];
-    auto *destination = reinterpret_cast<typename Traits::stored_type *>(destination_bytes);
-    auto memory = allocator{};
 
     Value::copies = 0;
-    Traits::copy_construct(destination, source_storage, memory);
-
+    const auto source = ScalarValue<Set<Item>>{std::array{Value{7}}};
     CHECK(Value::copies == 1);
-    Traits::destroy(destination, memory);
+
+    Value::copies = 0;
+    const auto copy = ScalarValue<Set<Item>>{source.view()};
+
+    CHECK(Value::copies == 0);
+    CHECK(copy.view().value().contains(Value{7}));
 }
 
-TEST_CASE("scalar dictionary copies a reference-valued key only into owned storage",
+TEST_CASE("copying a scalar dictionary shares its reference-valued key",
           "[value][scalar][dict][scalar:dict][storage][feature:scalar-storage]") {
     using Key = scalar_collection_copy_test::Scalar;
     using Value = scalar_collection_copy_test::Value;
-    using Traits = scalar_storage_traits<Dict<Key, i64>>;
-
-    const auto source = ScalarValue<Dict<Key, i64>>{std::array{std::pair{Value{7}, i64{13}}}};
-    const auto &source_storage =
-        *static_cast<const typename Traits::stored_type *>(details::scalar_data(source.view()).data());
-    alignas(typename Traits::stored_type) std::byte destination_bytes[sizeof(typename Traits::stored_type)];
-    auto *destination = reinterpret_cast<typename Traits::stored_type *>(destination_bytes);
-    auto memory = allocator{};
+    const auto entries = std::array{std::pair{Value{7}, i64{13}}};
 
     Value::copies = 0;
-    Traits::copy_construct(destination, source_storage, memory);
-
+    const auto source = ScalarValue<Dict<Key, i64>>{entries};
     CHECK(Value::copies == 1);
-    Traits::destroy(destination, memory);
+
+    Value::copies = 0;
+    const auto copy = ScalarValue<Dict<Key, i64>>{source.view()};
+
+    CHECK(Value::copies == 0);
+    CHECK(copy.view().value().at(Value{7}) == 13);
 }
 
 TEST_CASE("a scalar provider read type controls typed, erased, and time series reads",
@@ -208,22 +201,26 @@ TEST_CASE("a scalar set reads and forwards provider items with an aligned runtim
     auto second = Snapshot{.number = 47};
     auto items = Items{Scalar<Value>::from(item_runtime, std::addressof(first)),
                        Scalar<Value>::from(item_runtime, std::addressof(second))};
-    const auto owner = ScalarValue<>::from_construction(
-        set_runtime, {std::addressof(items), [](void *context, const ScalarRuntimeType &type, void *destination,
-                                                allocator &memory) {
-            const auto &runtime = static_cast<const ScalarSetRuntimeType &>(type);
-            runtime.construct_initial_value(destination);
-            auto rollback = util::scope_exit{[&]() noexcept { runtime.destroy(destination, memory); }};
-            const auto &values = *static_cast<const Items *>(context);
-            for (const auto &value : values) {
-                runtime.insert(destination, details::scalar_data(value), memory);
-            }
-            rollback.release();
-        }});
+    const auto retained = [&] {
+        auto owner = ScalarValue<>::from_construction(
+            set_runtime,
+            {std::addressof(items), [](void *context, const ScalarRuntimeType &type, void *destination,
+                                      allocator &memory) {
+                 const auto &runtime = static_cast<const ScalarSetRuntimeType &>(type);
+                 runtime.construct_initial_value(destination);
+                 auto rollback = util::scope_exit{[&]() noexcept { runtime.destroy(destination, memory); }};
+                 const auto &values = *static_cast<const Items *>(context);
+                 for (const auto &value : values) {
+                     runtime.insert(destination, details::scalar_data(value), memory);
+                 }
+                 rollback.release();
+             }});
+        return ScalarValue<>{owner.view()};
+    }();
 
     REQUIRE(set_runtime.item_runtime_type().size() == sizeof(Snapshot));
     REQUIRE(set_runtime.item_runtime_type().alignment() == alignof(Snapshot));
-    const auto set = unchecked_scalar_cast<Set<Value>>(owner.view()).value();
+    const auto set = unchecked_scalar_cast<Set<Value>>(retained.view()).value();
     CHECK(set.contains(Value{31}));
     CHECK(set.contains(Value{47}));
     auto sum = 0;
@@ -240,7 +237,7 @@ TEST_CASE("a scalar set reads and forwards provider items with an aligned runtim
         }
         return result;
     });
-    const auto graph = [&] { return inspect(forward(owner.view())); };
+    const auto graph = [&] { return inspect(forward(retained.view())); };
     CHECK(hg::run_graph(graph).equals<i64>({78}));
 }
 
@@ -266,20 +263,24 @@ TEST_CASE("a scalar dictionary reads and forwards provider keys with an aligned 
     auto entries = Entries{
         std::pair{Scalar<Value>::from(key_runtime, std::addressof(first)), first_value.view()},
         std::pair{Scalar<Value>::from(key_runtime, std::addressof(second)), second_value.view()}};
-    const auto owner = ScalarValue<>::from_construction(
-        runtime, {std::addressof(entries), [](void *context, const ScalarRuntimeType &type, void *destination,
-                                              allocator &memory) {
-            const auto &runtime = static_cast<const ScalarDictRuntimeType &>(type);
-            runtime.construct_initial_value(destination);
-            auto rollback = util::scope_exit{[&]() noexcept { runtime.destroy(destination, memory); }};
-            const auto &values = *static_cast<const Entries *>(context);
-            for (const auto &[key, value] : values) {
-                runtime.insert_or_assign(destination, key, value, memory);
-            }
-            rollback.release();
-        }});
+    const auto retained = [&] {
+        auto owner = ScalarValue<>::from_construction(
+            runtime,
+            {std::addressof(entries), [](void *context, const ScalarRuntimeType &type, void *destination,
+                                        allocator &memory) {
+                 const auto &runtime = static_cast<const ScalarDictRuntimeType &>(type);
+                 runtime.construct_initial_value(destination);
+                 auto rollback = util::scope_exit{[&]() noexcept { runtime.destroy(destination, memory); }};
+                 const auto &values = *static_cast<const Entries *>(context);
+                 for (const auto &[key, value] : values) {
+                     runtime.insert_or_assign(destination, key, value, memory);
+                 }
+                 rollback.release();
+             }});
+        return ScalarValue<>{owner.view()};
+    }();
 
-    const auto dictionary = unchecked_scalar_cast<Dict<Value, i64>>(owner.view()).value();
+    const auto dictionary = unchecked_scalar_cast<Dict<Value, i64>>(retained.view()).value();
     CHECK(dictionary.at(Value{11}) == 101);
     CHECK(dictionary.at(Value{22}) == 202);
     auto sum = i64{};
@@ -292,7 +293,7 @@ TEST_CASE("a scalar dictionary reads and forwards provider keys with an aligned 
     const auto inspect = node([](Dict<Value, i64> values) {
         return values.at(Value{11}) + values.at(Value{22});
     });
-    const auto graph = [&] { return inspect(forward(owner.view())); };
+    const auto graph = [&] { return inspect(forward(retained.view())); };
     CHECK(hg::run_graph(graph).equals<i64>({303}));
 }
 
@@ -318,20 +319,24 @@ TEST_CASE("a scalar dictionary reads and forwards provider values with an aligne
     const auto first_key = ScalarValue{i64{1}};
     const auto second_key = ScalarValue{i64{2}};
     auto entries = Entries{std::pair{first_key.view(), first_value}, std::pair{second_key.view(), second_value}};
-    const auto owner = ScalarValue<>::from_construction(
-        runtime, {std::addressof(entries), [](void *context, const ScalarRuntimeType &type, void *destination,
-                                              allocator &memory) {
-            const auto &runtime = static_cast<const ScalarDictRuntimeType &>(type);
-            runtime.construct_initial_value(destination);
-            auto rollback = util::scope_exit{[&]() noexcept { runtime.destroy(destination, memory); }};
-            const auto &values = *static_cast<const Entries *>(context);
-            for (const auto &[key, value] : values) {
-                runtime.insert_or_assign(destination, key, value, memory);
-            }
-            rollback.release();
-        }});
+    const auto retained = [&] {
+        auto owner = ScalarValue<>::from_construction(
+            runtime,
+            {std::addressof(entries), [](void *context, const ScalarRuntimeType &type, void *destination,
+                                        allocator &memory) {
+                 const auto &runtime = static_cast<const ScalarDictRuntimeType &>(type);
+                 runtime.construct_initial_value(destination);
+                 auto rollback = util::scope_exit{[&]() noexcept { runtime.destroy(destination, memory); }};
+                 const auto &values = *static_cast<const Entries *>(context);
+                 for (const auto &[key, value] : values) {
+                     runtime.insert_or_assign(destination, key, value, memory);
+                 }
+                 rollback.release();
+             }});
+        return ScalarValue<>{owner.view()};
+    }();
 
-    const auto dictionary = unchecked_scalar_cast<Dict<i64, Value>>(owner.view()).value();
+    const auto dictionary = unchecked_scalar_cast<Dict<i64, Value>>(retained.view()).value();
     CHECK(dictionary.at(1).get() == 59);
     CHECK(dictionary.at(2).get() == 71);
     auto sum = 0;
@@ -344,7 +349,7 @@ TEST_CASE("a scalar dictionary reads and forwards provider values with an aligne
     const auto inspect = node([](Dict<i64, Value> values) {
         return values.at(1).get() + values.at(2).get();
     });
-    const auto graph = [&] { return inspect(forward(owner.view())); };
+    const auto graph = [&] { return inspect(forward(retained.view())); };
     CHECK(hg::run_graph(graph).equals<i64>({130}));
 }
 

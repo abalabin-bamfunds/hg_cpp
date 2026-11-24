@@ -579,7 +579,7 @@ ScalarValue<> from_python_symbol(nanobind::handle value, allocator &memory,
     return make_scalar<symbol>(symbol{std::string_view{text, static_cast<std::size_t>(length)}}, memory);
 }
 
-ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle value, allocator &memory,
+ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle value, allocator &,
                                const PythonScalarConversions &conversions) {
     if (PyMapping_Check(value.ptr()) == 0) {
         PyErr_SetString(PyExc_TypeError, "expected a mapping for a scalar dictionary");
@@ -592,22 +592,27 @@ ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle valu
     }
 
     const auto &runtime_type = static_cast<const ScalarDictRuntimeType &>(resolve_default_scalar_runtime_type(type));
-    auto *storage = memory.allocate_bytes(runtime_type.size(), runtime_type.alignment());
-    auto release_storage = util::scope_exit{[&]() noexcept {
-        memory.deallocate_bytes(storage, runtime_type.size(), runtime_type.alignment());
-    }};
-    runtime_type.construct_runtime_value(storage, memory);
-    auto release_value = util::scope_exit{[&]() noexcept { runtime_type.destroy(storage, memory); }};
+    struct Construction {
+        nanobind::handle items;
+        const DictScalarType *type;
+        const PythonScalarConversions *conversions;
+    } construction{items, &type, &conversions};
+    const auto construct = [](void *context, const ScalarRuntimeType &runtime_type, void *destination,
+                              allocator &memory) {
+        const auto &input = *static_cast<const Construction *>(context);
+        const auto &dict_runtime = static_cast<const ScalarDictRuntimeType &>(runtime_type);
+        dict_runtime.construct_runtime_value(destination, memory);
+        auto rollback = util::scope_exit{[&]() noexcept { dict_runtime.destroy(destination, memory); }};
 
-    for (const auto item : nanobind::borrow<nanobind::iterable>(items)) {
-        const auto pair = nanobind::cast<nanobind::tuple>(item);
-        auto key = conversions.from_python(type.key_type(), pair[0], memory);
-        auto mapped = conversions.from_python(type.mapped_type(), pair[1], memory);
-        runtime_type.insert_or_assign(storage, details::scalar_data(key), details::scalar_data(mapped), memory);
-    }
-
-    auto value_view = Scalar<Dict<SCALAR, SCALAR>>::from(runtime_type, storage);
-    return ScalarValue<>{value_view, memory};
+        for (const auto item : nanobind::borrow<nanobind::iterable>(input.items)) {
+            const auto pair = nanobind::cast<nanobind::tuple>(item);
+            auto key = input.conversions->from_python(input.type->key_type(), pair[0], memory);
+            auto mapped = input.conversions->from_python(input.type->mapped_type(), pair[1], memory);
+            dict_runtime.insert_or_assign(destination, details::scalar_data(key), details::scalar_data(mapped), memory);
+        }
+        rollback.release();
+    };
+    return ScalarValue<>::from_construction(runtime_type, {&construction, construct});
 }
 
 ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle value, allocator &,
@@ -650,7 +655,7 @@ ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle valu
     return ScalarValue<>::from_construction(runtime_type, {&construction, construct});
 }
 
-ScalarValue<> from_python_set(const SetScalarType &type, nanobind::handle value, allocator &memory,
+ScalarValue<> from_python_set(const SetScalarType &type, nanobind::handle value, allocator &,
                               const PythonScalarConversions &conversions) {
     if (PySet_Check(value.ptr()) == 0 && PyFrozenSet_Check(value.ptr()) == 0) {
         PyErr_SetString(PyExc_TypeError, "expected a set or frozenset for a scalar set");
@@ -682,7 +687,7 @@ ScalarValue<> from_python_set(const SetScalarType &type, nanobind::handle value,
         }
         rollback.release();
     };
-    return ScalarValue<>::from_construction(runtime_type, {&construction, construct}, memory);
+    return ScalarValue<>::from_construction(runtime_type, {&construction, construct});
 }
 
 ScalarValue<> from_python_tuple(const TupleScalarType &type, nanobind::handle value, allocator &,

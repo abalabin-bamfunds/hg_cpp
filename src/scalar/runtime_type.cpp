@@ -2,12 +2,14 @@
 #include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/details/allocation_pool.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
+#include <hg/scalar/dict/details/shared_runtime_type.hpp>
 #include <hg/scalar/dict/details/storage.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/list/details/shared_runtime_type.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/set/runtime_type.hpp>
+#include <hg/scalar/set/details/shared_runtime_type.hpp>
 #include <hg/scalar/set/details/storage.hpp>
 #include <hg/scalar/set/scalar_type.hpp>
 #include <hg/scalar/struct/runtime_type.hpp>
@@ -62,6 +64,22 @@ const void *ScalarListRuntimeType::view_storage(const details::ScalarData &value
 }
 
 details::ScalarData ScalarListRuntimeType::borrow_view(const void *value) const noexcept {
+    return details::ScalarData{*this, value};
+}
+
+const void *ScalarSetRuntimeType::view_storage(const details::ScalarData &value) const noexcept {
+    return value.data();
+}
+
+details::ScalarData ScalarSetRuntimeType::borrow_view(const void *value) const noexcept {
+    return details::ScalarData{*this, value};
+}
+
+const void *ScalarDictRuntimeType::view_storage(const details::ScalarData &value) const noexcept {
+    return value.data();
+}
+
+details::ScalarData ScalarDictRuntimeType::borrow_view(const void *value) const noexcept {
     return details::ScalarData{*this, value};
 }
 
@@ -849,8 +867,13 @@ using RuntimeSetStorage = details::scalar_set_storage;
 
 class ComposedSetRuntimeType final : public ScalarSetRuntimeType {
   public:
-    explicit ComposedSetRuntimeType(const SetScalarType &type) noexcept
-        : ScalarSetRuntimeType{type, sizeof(RuntimeSetStorage), alignof(RuntimeSetStorage), true, false, true} {}
+    explicit ComposedSetRuntimeType(const SetScalarType &type, const ScalarRuntimeType *owner = nullptr) noexcept
+        : ScalarSetRuntimeType{type, sizeof(RuntimeSetStorage), alignof(RuntimeSetStorage), true, false, true},
+          owner_{owner} {}
+
+    const ScalarRuntimeType &runtime_type_for_copy(const ScalarData &) const override {
+        return owner_ == nullptr ? *this : *owner_;
+    }
 
     void initialize_item_runtime_type(const ScalarRuntimeType &item) noexcept {
         ScalarSetRuntimeType::initialize_item_runtime_type(item);
@@ -994,8 +1017,16 @@ class ComposedSetRuntimeType final : public ScalarSetRuntimeType {
     }
 
     void clear(void *value, allocator &memory) const noexcept override {
-        storage(value).clear(item_layout(), memory.memory_resource(),
-                             [&](void *item) noexcept { item_runtime_type().destroy(item, memory); });
+        auto &items = storage(value);
+        if (item_runtime_type().requires_destruction()) {
+            items.clear(item_layout(), memory.memory_resource(),
+                        [&](void *item) noexcept { item_runtime_type().destroy(item, memory); });
+            return;
+        }
+
+        items.lookup.release(memory.memory_resource());
+        items.items.release_without_destruction(item_layout(), memory.memory_resource());
+        items.positions.release(memory.memory_resource());
     }
 
   private:
@@ -1037,6 +1068,7 @@ class ComposedSetRuntimeType final : public ScalarSetRuntimeType {
     }
 
     std::optional<util::runtime_item_layout> item_layout_;
+    const ScalarRuntimeType *owner_;
 };
 
 using RuntimeDictStorage = details::scalar_dict_storage;
@@ -1255,9 +1287,21 @@ class ComposedDictRuntimeType final : public ScalarDictRuntimeType {
     }
 
     void clear(void *value, allocator &memory) const noexcept override {
-        storage(value).clear(key_layout(), mapped_layout(), memory.memory_resource(),
-                             [&](void *item) noexcept { key_runtime_type().destroy(item, memory); },
-                             [&](void *item) noexcept { mapped_runtime_type().destroy(item, memory); });
+        auto &items = storage(value);
+        items.lookup.release(memory.memory_resource());
+        if (key_runtime_type().requires_destruction()) {
+            items.keys.release_with(items.positions, key_layout(), memory.memory_resource(),
+                                    [&](void *item) noexcept { key_runtime_type().destroy(item, memory); });
+        } else {
+            items.keys.release_without_destruction(key_layout(), memory.memory_resource());
+        }
+        if (mapped_runtime_type().requires_destruction()) {
+            items.values.release_with(items.positions, mapped_layout(), memory.memory_resource(),
+                                      [&](void *item) noexcept { mapped_runtime_type().destroy(item, memory); });
+        } else {
+            items.values.release_without_destruction(mapped_layout(), memory.memory_resource());
+        }
+        items.positions.release(memory.memory_resource());
     }
 
   private:
@@ -1369,8 +1413,16 @@ struct ScalarRuntimeTypes {
         std::unique_ptr<ComposedDictRuntimeType> runtime_type;
     };
 
+    struct MutableSetRuntimeType {
+        const ScalarType *type;
+        const ScalarRuntimeType *owner;
+        const ScalarRuntimeType *item;
+        std::unique_ptr<ComposedSetRuntimeType> runtime_type;
+    };
+
     std::vector<const ScalarRuntimeType *> native;
     std::vector<ComposedRuntimeType> composed;
+    std::vector<MutableSetRuntimeType> mutable_sets;
     std::vector<MutableDictRuntimeType> mutable_dictionaries;
     std::unordered_map<CppKey, const ScalarRuntimeType *, CppKeyHash> cpp;
 };
@@ -1516,8 +1568,8 @@ class ScalarRuntimeTypeResolver {
             return static_cast<const ScalarSetRuntimeType &>(*existing);
         }
 
-        auto runtime_type = std::make_unique<ComposedSetRuntimeType>(type);
-        auto &published = static_cast<ComposedSetRuntimeType &>(publish(std::move(runtime_type)));
+        auto runtime_type = std::make_unique<details::SharedSetRuntimeType>(type);
+        auto &published = static_cast<details::SharedSetRuntimeType &>(publish(std::move(runtime_type)));
         const auto &item_runtime_type = resolve(type.item_type());
         published.initialize_item_runtime_type(item_runtime_type);
         return published;
@@ -1531,8 +1583,8 @@ class ScalarRuntimeTypeResolver {
             return static_cast<const ScalarDictRuntimeType &>(*existing);
         }
 
-        auto runtime_type = std::make_unique<ComposedDictRuntimeType>(type);
-        auto &published = static_cast<ComposedDictRuntimeType &>(publish(std::move(runtime_type)));
+        auto runtime_type = std::make_unique<details::SharedDictRuntimeType>(type);
+        auto &published = static_cast<details::SharedDictRuntimeType &>(publish(std::move(runtime_type)));
         const auto &key_runtime_type = resolve(type.key_type());
         const auto &mapped_runtime_type = resolve(type.mapped_type());
         published.initialize_runtime_types(key_runtime_type, mapped_runtime_type);
@@ -1765,6 +1817,25 @@ const ScalarDictRuntimeType &resolve_mutable_dict_runtime_type(const ScalarType 
     auto &result = *runtime_type;
     runtime_types.mutable_dictionaries.push_back(
         {&scalar_type, &owner, &key, &mapped, std::move(runtime_type)});
+    return result;
+}
+
+const ScalarSetRuntimeType &resolve_mutable_set_runtime_type(const ScalarType &scalar_type,
+                                                             const ScalarRuntimeType &owner,
+                                                             const ScalarRuntimeType &item) {
+    auto &runtime_types = scalar_runtime_types();
+    const auto found = std::ranges::find_if(runtime_types.mutable_sets, [&](const auto &entry) {
+        return entry.type == &scalar_type && entry.owner == &owner && entry.item == &item;
+    });
+    if (found != runtime_types.mutable_sets.end()) {
+        return *found->runtime_type;
+    }
+
+    auto runtime_type = std::make_unique<ComposedSetRuntimeType>(static_cast<const SetScalarType &>(scalar_type),
+                                                                 &owner);
+    runtime_type->initialize_item_runtime_type(item);
+    auto &result = *runtime_type;
+    runtime_types.mutable_sets.push_back({&scalar_type, &owner, &item, std::move(runtime_type)});
     return result;
 }
 

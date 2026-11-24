@@ -17,12 +17,6 @@ template <typename T> class MutableSet;
 
 namespace details {
 
-template <bool HasAlternativeItemLayouts> struct set_runtime_type {};
-
-template <> struct set_runtime_type<true> {
-    const ScalarSetRuntimeType *value{};
-};
-
 template <typename T>
 inline constexpr util::runtime_item_layout scalar_set_item_layout{
     sizeof(typename scalar_storage_traits<T>::stored_type), alignof(typename scalar_storage_traits<T>::stored_type)};
@@ -49,6 +43,8 @@ template <typename T> class Set {
     std::size_t size() const noexcept { return storage_->size(); }
     bool empty() const noexcept { return storage_->empty(); }
     bool contains(value_type value) const;
+    const ScalarSetRuntimeType &runtime_type() const noexcept { return *runtime_type_; }
+    details::ScalarData data() const noexcept { return runtime_type().borrow_view(storage_); }
 
     class const_iterator {
       public:
@@ -100,21 +96,18 @@ template <typename T> class Set {
     }
 
   private:
-    explicit Set(const Storage &storage) noexcept requires(!has_alternative_item_layouts) : storage_(&storage) {}
     Set(const Storage &storage, const ScalarSetRuntimeType &runtime_type) noexcept
-        requires(has_alternative_item_layouts)
-        : storage_(&storage), runtime_type_{&runtime_type} {}
+        : storage_(&storage), runtime_type_(&runtime_type) {}
+    explicit Set(details::ScalarData value) noexcept
+        : storage_(static_cast<const Storage *>(
+              static_cast<const ScalarSetRuntimeType &>(value.runtime_type()).view_storage(value))),
+          runtime_type_(&static_cast<const ScalarSetRuntimeType &>(value.runtime_type())) {}
 
     const Storage &storage() const noexcept { return *storage_; }
     value_type read_item(std::uint32_t position) const;
 
     const Storage *storage_{};
-#if defined(_MSC_VER)
-    [[msvc::no_unique_address]]
-#else
-    [[no_unique_address]]
-#endif
-    details::set_runtime_type<has_alternative_item_layouts> runtime_type_{};
+    const ScalarSetRuntimeType *runtime_type_{};
 };
 
 template <details::scalar_variable Variable> class Set<Variable> {
@@ -130,7 +123,8 @@ template <typename T> inline constexpr bool is_set_v = is_set<T>::value;
 
 template <typename T> auto Set<T>::contains(value_type value) const -> bool {
     if constexpr (has_alternative_item_layouts) {
-        return runtime_type_.value->contains(storage_, details::make_scalar_source<T>(value));
+        const auto view = data();
+        return runtime_type_->contains(view.data(), details::make_scalar_source<T>(value));
     } else {
         return storage_->find(ItemTraits::hash(value), details::scalar_set_item_layout<T>, [&](const void *stored) {
             return ItemTraits::equals(
@@ -141,7 +135,7 @@ template <typename T> auto Set<T>::contains(value_type value) const -> bool {
 
 template <typename T> auto Set<T>::read_item(std::uint32_t position) const -> value_type {
     if constexpr (has_alternative_item_layouts) {
-        const auto &item_runtime_type = runtime_type_.value->item_runtime_type();
+        const auto &item_runtime_type = runtime_type_->item_runtime_type();
         const auto layout = util::runtime_item_layout{item_runtime_type.size(), item_runtime_type.alignment()};
         const auto *stored = storage_->item(position, layout);
         return details::scalar_data_value<T>(item_runtime_type.borrow(stored));

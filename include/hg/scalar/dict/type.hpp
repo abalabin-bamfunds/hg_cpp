@@ -18,12 +18,6 @@ template <typename K, typename V> class MutableDict;
 
 namespace details {
 
-template <bool HasAlternativeLayouts> struct dict_runtime_type {};
-
-template <> struct dict_runtime_type<true> {
-    const ScalarDictRuntimeType *value{};
-};
-
 template <typename T>
 inline constexpr util::runtime_item_layout scalar_dict_item_layout{
     sizeof(typename scalar_storage_traits<T>::stored_type), alignof(typename scalar_storage_traits<T>::stored_type)};
@@ -54,6 +48,8 @@ template <typename K, typename V> class Dict {
     std::size_t size() const noexcept { return storage_->size(); }
     bool empty() const noexcept { return storage_->empty(); }
     bool contains(key_value_type key) const;
+    const ScalarDictRuntimeType &runtime_type() const noexcept { return *runtime_type_; }
+    details::ScalarData data() const noexcept { return runtime_type().borrow_view(storage_); }
 
     mapped_value_type at(key_value_type key) const;
 
@@ -110,28 +106,19 @@ template <typename K, typename V> class Dict {
     }
 
   private:
-    explicit Dict(const Storage &storage) noexcept
-        requires(!has_alternative_key_layout && !has_alternative_mapped_layout)
-        : storage_(&storage) {}
-    Dict(const Storage &storage, const ScalarDictRuntimeType &runtime_type) noexcept : storage_(&storage) {
-        if constexpr (has_alternative_key_layout || has_alternative_mapped_layout) {
-            runtime_type_.value = &runtime_type;
-        } else {
-            (void)runtime_type;
-        }
-    }
+    Dict(const Storage &storage, const ScalarDictRuntimeType &runtime_type) noexcept
+        : storage_(&storage), runtime_type_(&runtime_type) {}
+    explicit Dict(details::ScalarData value) noexcept
+        : storage_(static_cast<const Storage *>(
+              static_cast<const ScalarDictRuntimeType &>(value.runtime_type()).view_storage(value))),
+          runtime_type_(&static_cast<const ScalarDictRuntimeType &>(value.runtime_type())) {}
 
     const Storage &storage() const noexcept { return *storage_; }
     key_value_type read_key(std::uint32_t position) const;
     mapped_value_type read_mapped(std::uint32_t position) const;
 
     const Storage *storage_{};
-#if defined(_MSC_VER)
-    [[msvc::no_unique_address]]
-#else
-    [[no_unique_address]]
-#endif
-    details::dict_runtime_type<has_alternative_key_layout || has_alternative_mapped_layout> runtime_type_{};
+    const ScalarDictRuntimeType *runtime_type_{};
 };
 
 template <details::scalar_variable K, details::scalar_variable V> class Dict<K, V> {
@@ -164,7 +151,8 @@ template <typename T> inline constexpr bool is_dict_v = is_dict<T>::value;
 
 template <typename K, typename V> auto Dict<K, V>::contains(key_value_type key) const -> bool {
     if constexpr (has_alternative_key_layout) {
-        return runtime_type_.value->contains(storage_, details::make_scalar_source<K>(key));
+        const auto view = data();
+        return runtime_type_->contains(view.data(), details::make_scalar_source<K>(key));
     } else {
         return storage_->find(KeyTraits::hash(key), details::scalar_dict_item_layout<K>, [&](const void *stored) {
             return KeyTraits::equals(
@@ -175,7 +163,8 @@ template <typename K, typename V> auto Dict<K, V>::contains(key_value_type key) 
 
 template <typename K, typename V> auto Dict<K, V>::at(key_value_type key) const -> mapped_value_type {
     if constexpr (has_alternative_key_layout) {
-        const auto item = runtime_type_.value->at(storage_, details::make_scalar_source<K>(key));
+        const auto view = data();
+        const auto item = runtime_type_->at(view.data(), details::make_scalar_source<K>(key));
         if constexpr (has_alternative_mapped_layout) {
             return details::scalar_data_value<V>(item.runtime_type.borrow(item.data));
         } else {
@@ -199,7 +188,7 @@ template <typename K, typename V> auto Dict<K, V>::at(key_value_type key) const 
 
 template <typename K, typename V> auto Dict<K, V>::read_key(std::uint32_t position) const -> key_value_type {
     if constexpr (has_alternative_key_layout) {
-        const auto &key_runtime_type = runtime_type_.value->key_runtime_type();
+        const auto &key_runtime_type = runtime_type_->key_runtime_type();
         const auto layout = util::runtime_item_layout{key_runtime_type.size(), key_runtime_type.alignment()};
         const auto *stored = storage_->key(position, layout);
         return details::scalar_data_value<K>(key_runtime_type.borrow(stored));
@@ -211,7 +200,7 @@ template <typename K, typename V> auto Dict<K, V>::read_key(std::uint32_t positi
 
 template <typename K, typename V> auto Dict<K, V>::read_mapped(std::uint32_t position) const -> mapped_value_type {
     if constexpr (has_alternative_mapped_layout) {
-        const auto &mapped_runtime_type = runtime_type_.value->mapped_runtime_type();
+        const auto &mapped_runtime_type = runtime_type_->mapped_runtime_type();
         const auto layout = util::runtime_item_layout{mapped_runtime_type.size(), mapped_runtime_type.alignment()};
         const auto *stored = storage_->mapped(position, layout);
         return details::scalar_data_value<V>(mapped_runtime_type.borrow(stored));

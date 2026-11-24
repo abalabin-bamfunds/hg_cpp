@@ -614,6 +614,54 @@ struct generic_nested_snapshot_state_node {
     }
 };
 
+struct generic_key_list_child_snapshot_state_node {
+    Scalar<K> key;
+    Scalar<List<i64>> initial;
+    In<TS<i64>> action;
+    State<Dict<K, List<i64>>> state;
+    Out<TS<Dict<K, List<i64>>>> output;
+
+    void start() const { state->insert_or_assign(key, initial); }
+
+    void evaluate() const {
+        const auto snapshot = ScalarValue<>{state->value()};
+        state->at(key).append(*action);
+        output.set_value(snapshot.view());
+    }
+};
+
+struct generic_key_set_child_snapshot_state_node {
+    Scalar<K> key;
+    Scalar<Set<i64>> initial;
+    In<TS<i64>> action;
+    State<Dict<K, Set<i64>>> state;
+    Out<TS<Dict<K, Set<i64>>>> output;
+
+    void start() const { state->insert_or_assign(key, initial); }
+
+    void evaluate() const {
+        const auto snapshot = ScalarValue<>{state->value()};
+        (void)state->at(key).insert(*action);
+        output.set_value(snapshot.view());
+    }
+};
+
+struct generic_key_dict_child_snapshot_state_node {
+    Scalar<K> key;
+    Scalar<Dict<i64, i64>> initial;
+    In<TS<i64>> action;
+    State<Dict<K, Dict<i64, i64>>> state;
+    Out<TS<Dict<K, Dict<i64, i64>>>> output;
+
+    void start() const { state->insert_or_assign(key, initial); }
+
+    void evaluate() const {
+        const auto snapshot = ScalarValue<>{state->value()};
+        state->at(key).insert_or_assign(*action, *action + 100);
+        output.set_value(snapshot.view());
+    }
+};
+
 } // namespace
 
 TEST_CASE("generic nested collection state returns mutable resolved items",
@@ -649,6 +697,66 @@ TEST_CASE("generic nested collection snapshots retain their child values",
     CHECK(first.at(2)[0].value() == "one");
     REQUIRE(second.at(2).size() == 3);
     CHECK(second.at(2)[2].value() == "three");
+}
+
+TEST_CASE("generic-key dictionary snapshots retain a concrete List child",
+          "[node][state][scalar][generic][declaration:generic][collection][feature:state]"
+          "[scalar:generic][storage:variable]") {
+    const auto generic_key_list_child = node<generic_key_list_child_snapshot_state_node>();
+    const auto key = ScalarValue{i64{2}};
+    const auto initial = ScalarValue<List<i64>>{std::array<i64, 1>{10}};
+    const auto graph = [&](wp<TS<i64>> action) {
+        return generic_key_list_child(key.view(), initial.view(), action);
+    };
+
+    const auto values = hg::run_graph(graph, {20, 30});
+    REQUIRE(values.size() == 2);
+    const auto first = scalar_cast<Dict<i64, List<i64>>>(values[0]->view());
+    const auto second = scalar_cast<Dict<i64, List<i64>>>(values[1]->view());
+    REQUIRE(first.at(2).size() == 1);
+    CHECK(first.at(2)[0].value() == 10);
+    REQUIRE(second.at(2).size() == 2);
+    CHECK(second.at(2)[1].value() == 20);
+}
+
+TEST_CASE("generic-key dictionary snapshots retain a concrete Set child",
+          "[node][state][scalar][generic][declaration:generic][collection][feature:state]"
+          "[scalar:generic][storage:variable]") {
+    const auto generic_key_set_child = node<generic_key_set_child_snapshot_state_node>();
+    const auto key = ScalarValue{i64{2}};
+    const auto initial = ScalarValue<Set<i64>>{std::array<i64, 1>{10}};
+    const auto graph = [&](wp<TS<i64>> action) {
+        return generic_key_set_child(key.view(), initial.view(), action);
+    };
+
+    const auto values = hg::run_graph(graph, {20, 30});
+    REQUIRE(values.size() == 2);
+    const auto first = scalar_cast<Dict<i64, Set<i64>>>(values[0]->view());
+    const auto second = scalar_cast<Dict<i64, Set<i64>>>(values[1]->view());
+    CHECK(first.at(2).contains(10));
+    CHECK_FALSE(first.at(2).contains(20));
+    CHECK(second.at(2).contains(20));
+    CHECK_FALSE(second.at(2).contains(30));
+}
+
+TEST_CASE("generic-key dictionary snapshots retain a concrete Dict child",
+          "[node][state][scalar][generic][declaration:generic][collection][feature:state]"
+          "[scalar:generic][storage:variable]") {
+    const auto generic_key_dict_child = node<generic_key_dict_child_snapshot_state_node>();
+    const auto key = ScalarValue{i64{2}};
+    const auto initial = ScalarValue<Dict<i64, i64>>{std::array{std::pair{i64{10}, i64{100}}}};
+    const auto graph = [&](wp<TS<i64>> action) {
+        return generic_key_dict_child(key.view(), initial.view(), action);
+    };
+
+    const auto values = hg::run_graph(graph, {20, 30});
+    REQUIRE(values.size() == 2);
+    const auto first = scalar_cast<Dict<i64, Dict<i64, i64>>>(values[0]->view());
+    const auto second = scalar_cast<Dict<i64, Dict<i64, i64>>>(values[1]->view());
+    CHECK(first.at(2).at(10).value() == 100);
+    CHECK_FALSE(first.at(2).contains(20));
+    CHECK(second.at(2).at(20).value() == 120);
+    CHECK_FALSE(second.at(2).contains(30));
 }
 
 namespace {
@@ -795,6 +903,23 @@ struct retained_list_dict_child_state_snapshot_node {
     }
 };
 
+struct retained_nested_dict_child_state_snapshot_node {
+    Scalar<Dict<i64, Dict<i64, List<i64>>>> initial;
+    In<TS<i64>> action;
+    State<Dict<i64, Dict<i64, List<i64>>>> values;
+    Out<TS<Dict<i64, Dict<i64, List<i64>>>>> output;
+
+    void start() const { values->insert_or_assign(1, initial.at(1)); }
+
+    void evaluate() const {
+        const auto child = values->at(1).at(2);
+        const auto snapshot =
+            ScalarValue<Dict<i64, Dict<i64, List<i64>>>>{static_cast<Dict<i64, Dict<i64, List<i64>>>>(*values)};
+        child.append(*action);
+        output.set(snapshot.view().value());
+    }
+};
+
 } // namespace
 
 TEST_CASE("a mutable dictionary list publishes independent time-series values",
@@ -894,6 +1019,29 @@ TEST_CASE("a retained list and dictionary child view preserves nested runtime st
     CHECK(first[0].at(1)[1].value() == 2);
     REQUIRE(second[0].at(1).size() == 3);
     CHECK(second[0].at(1)[2].value() == 3);
+}
+
+TEST_CASE("a retained nested dictionary child view cannot mutate a later snapshot",
+          "[node][state][time_series][scalar][dict][list][feature:scalar-storage][storage:variable]") {
+    const auto source = node<retained_nested_dict_child_state_snapshot_node>();
+    const auto initial_items = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto inner_entries = std::array{std::pair{i64{2}, initial_items.view()}};
+    const auto inner = ScalarValue<Dict<i64, List<i64>>>{inner_entries};
+    const auto outer_entries = std::array{std::pair{i64{1}, inner.view()}};
+    const auto initial = ScalarValue<Dict<i64, Dict<i64, List<i64>>>>{outer_entries};
+    const auto graph = [&](wp<TS<i64>> action) { return source(initial.view(), action); };
+
+    const auto values = hg::run_graph(graph, {3, 4});
+    REQUIRE(values.size() == 2);
+    const auto first_value = values[0];
+    const auto second_value = values[1];
+    const auto first = scalar_cast<Dict<i64, Dict<i64, List<i64>>>>(first_value->view());
+    const auto second = scalar_cast<Dict<i64, Dict<i64, List<i64>>>>(second_value->view());
+    REQUIRE(first.at(1).at(2).size() == 2);
+    CHECK(first.at(1).at(2)[0].value() == 1);
+    CHECK(first.at(1).at(2)[1].value() == 2);
+    REQUIRE(second.at(1).at(2).size() == 3);
+    CHECK(second.at(1).at(2)[2].value() == 3);
 }
 
 TEST_CASE("runtime graphs have independent generic collection state",

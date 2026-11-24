@@ -5,6 +5,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -14,9 +15,11 @@ namespace hg {
 class ScalarDictRuntimeType : public ScalarRuntimeType {
   protected:
     ScalarDictRuntimeType(const ScalarType &type, std::size_t size, std::size_t alignment, bool uses_variable_memory,
-                          bool requires_finalization, bool supports_byte_copy_initialization) noexcept
+                          bool requires_finalization, bool supports_byte_copy_initialization,
+                          std::uint8_t additional_flags = 0) noexcept
         : ScalarRuntimeType{
-              type, size, alignment, uses_variable_memory, requires_finalization, supports_byte_copy_initialization} {}
+              type, size, alignment, uses_variable_memory, requires_finalization, supports_byte_copy_initialization,
+              additional_flags} {}
 
     ScalarDictRuntimeType(const ScalarType &type, std::size_t size, std::size_t alignment, bool uses_variable_memory,
                           bool requires_finalization, bool supports_byte_copy_initialization,
@@ -74,6 +77,8 @@ class ScalarDictRuntimeType : public ScalarRuntimeType {
         mapped_ = &mapped;
     }
     virtual std::size_t item_count(const void *storage) const noexcept = 0;
+    virtual const void *view_storage(const details::ScalarData &value) const noexcept;
+    virtual details::ScalarData borrow_view(const void *storage) const noexcept;
     virtual bool contains(const void *storage, const details::ScalarData &key) const = 0;
     template <typename Key>
         requires requires(const Key &key) { details::scalar_data(key); }

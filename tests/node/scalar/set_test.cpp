@@ -6,10 +6,62 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
 using namespace hg;
+
+struct set_fanout_snapshot_node {
+    In<TS<i64>> action;
+    State<Set<i64>> values;
+    Out<TS<Set<i64>>> output;
+
+    void start() const {
+        (void)values->insert(10);
+    }
+
+    void evaluate() const {
+        (void)values->insert(*action);
+        output.set(static_cast<Set<i64>>(*values));
+    }
+};
+
+TEST_CASE("a set output fans out and retains snapshots across updates",
+          "[node][time_series][scalar][set][scalar:set][feature:scalar-storage][storage:variable]") {
+    auto first_branch = std::vector<ScalarValue<Set<i64>>>{};
+    auto second_branch = std::vector<ScalarValue<Set<i64>>>{};
+    const auto source = node<set_fanout_snapshot_node>();
+    const auto observe_first = node([&](In<TS<Set<i64>>> input) {
+        const auto value = input.value_view();
+        auto memory = allocator{};
+        first_branch.emplace_back(value, memory);
+        return static_cast<i64>(value.size());
+    });
+    const auto observe_second = node([&](In<TS<Set<i64>>> input) {
+        const auto value = input.value_view();
+        auto memory = allocator{};
+        second_branch.emplace_back(value, memory);
+        return static_cast<i64>(value.size());
+    });
+    const auto combine = node([](In<TS<i64>> first, In<TS<i64>> second) { return *first + *second; });
+    const auto graph = [&](wp<TS<i64>> action) {
+        const auto values = source(action);
+        return combine(observe_first(values), observe_second(values));
+    };
+
+    CHECK(hg::run_graph(graph, {20, 30}).equals<i64>({4, 6}));
+    REQUIRE(first_branch.size() == 2);
+    REQUIRE(second_branch.size() == 2);
+    CHECK(first_branch[0].view().size() == 2);
+    CHECK(first_branch[0].view().contains(20));
+    CHECK_FALSE(first_branch[0].view().contains(30));
+    CHECK(first_branch[1].view().contains(30));
+    CHECK(second_branch[0].view().size() == 2);
+    CHECK(second_branch[0].view().contains(20));
+    CHECK_FALSE(second_branch[0].view().contains(30));
+    CHECK(second_branch[1].view().contains(30));
+}
 
 TEST_CASE("a scalar set propagates through a value time series",
           "[node][time_series][scalar][set][scalar:set][feature:state]") {

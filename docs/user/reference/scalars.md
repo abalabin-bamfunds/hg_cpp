@@ -43,6 +43,12 @@ Python dictionary node arguments use a read-only callback-scoped mapping view. `
 materializes it. C++ `Scalar<T>` borrows a value; `ScalarValue<T>` owns one. Retain
 owning values beyond a callback or allocation scope.
 
+Native owning List, Set, and Dict copies retain immutable storage when their
+runtime types match. Borrowed views do not retain storage. Copying mutable
+collection state creates an independent snapshot; later state changes preserve
+that snapshot. An explicitly supplied memory resource must outlive every owning
+copy that uses its storage.
+
 ## Schemas
 
 To give record fields names and checked types, declare them with Python `@schema`. `Bundle[Schema]`

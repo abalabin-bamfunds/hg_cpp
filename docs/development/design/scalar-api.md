@@ -376,8 +376,9 @@ read-only value. `Dict<K, V>` declares a scalar dictionary type and is also its
 borrowed read-only value. `Scalar<Set<T>>::value()` and
 `Scalar<Dict<K, V>>::value()` return these views for concrete declarations.
 The scalar or time-series value owns their items. A view must not outlive that
-owner. Their storage uses its owner's allocator without retaining its pointer.
-Dictionary keys and mapped values occupy separate columns.
+owner. Owning Set and Dict values follow the [shared List ownership and allocation
+rules](#lists). Borrowed views preserve their source runtime type and perform no
+retain or release. Dictionary keys and mapped values occupy separate columns.
 
 `MutableList<T>`, `MutableSet<T>`, and `MutableDict<K, V>` provide the matching
 mutation operations. `State` exposes these views during a node invocation. An
@@ -385,11 +386,14 @@ operation that can allocate or release memory uses the active `hg::allocator`.
 Looking up a nested collection through a mutable list or dictionary
 returns its mutable view.
 
-Mutable List state uses unique storage, including Lists nested through mutable
-List items or dictionary values. Copying that state into an owning scalar creates
-an independent snapshot. A mutable child view taken before the snapshot can still
-be modified without changing it. `GlobalState::set()` also constructs independent
-mutable storage before exposing it through `mutable_at()`.
+Mutable List, Set, and Dict state uses unique storage. Nested collections exposed
+through mutable List items or dictionary mapped values use unique storage
+recursively. Set items and dictionary keys remain immutable.
+
+Copying mutable state into an owning scalar creates an independent snapshot. A
+mutable child view taken before the snapshot can still be modified without
+changing it. `GlobalState::set()` also constructs independent mutable storage
+before exposing it through `mutable_at()`.
 
 `Scalar<Dict<K, V>>::find(key)` returns an optional borrowed `Scalar<V>` and
 performs one key lookup. A dictionary cursor returns key and mapped-value

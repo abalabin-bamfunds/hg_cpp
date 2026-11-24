@@ -16,6 +16,9 @@ target_link_libraries(hg_view_benchmark PRIVATE hg::hg)
 add_executable(hg_scalar_dict_benchmark scalar_dict_benchmark.cpp)
 target_link_libraries(hg_scalar_dict_benchmark PRIVATE hg::hg)
 
+add_executable(hg_scalar_associative_benchmark scalar_associative_benchmark.cpp)
+target_link_libraries(hg_scalar_associative_benchmark PRIVATE hg::hg)
+
 add_executable(hg_scalar_list_benchmark scalar_list_benchmark.cpp)
 target_link_libraries(hg_scalar_list_benchmark PRIVATE hg::hg)
 

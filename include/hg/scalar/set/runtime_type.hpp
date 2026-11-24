@@ -5,15 +5,18 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 
 namespace hg {
 
 class ScalarSetRuntimeType : public ScalarRuntimeType {
   protected:
     ScalarSetRuntimeType(const ScalarType &type, std::size_t size, std::size_t alignment, bool uses_variable_memory,
-                         bool requires_finalization, bool supports_byte_copy_initialization) noexcept
+                         bool requires_finalization, bool supports_byte_copy_initialization,
+                         std::uint8_t additional_flags = 0) noexcept
         : ScalarRuntimeType{
-              type, size, alignment, uses_variable_memory, requires_finalization, supports_byte_copy_initialization} {}
+              type, size, alignment, uses_variable_memory, requires_finalization, supports_byte_copy_initialization,
+              additional_flags} {}
 
     ScalarSetRuntimeType(const ScalarType &type, std::size_t size, std::size_t alignment, bool uses_variable_memory,
                          bool requires_finalization, bool supports_byte_copy_initialization,
@@ -40,6 +43,8 @@ class ScalarSetRuntimeType : public ScalarRuntimeType {
         item_ = &item;
     }
     virtual std::size_t item_count(const void *storage) const noexcept = 0;
+    virtual const void *view_storage(const details::ScalarData &value) const noexcept;
+    virtual details::ScalarData borrow_view(const void *storage) const noexcept;
     virtual bool contains(const void *storage, const details::ScalarData &value) const = 0;
     template <typename Value>
         requires requires(const Value &value) { details::scalar_data(value); }

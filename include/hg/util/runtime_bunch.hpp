@@ -381,6 +381,12 @@ class runtime_sparse_bunch {
         blocks_.release(layout, memory);
     }
 
+    // Call only when the live items do not require destruction.
+    void release_without_destruction(const runtime_item_layout &layout,
+                                     std::pmr::memory_resource &memory) noexcept {
+        blocks_.release_without_destruction(layout, memory);
+    }
+
     void *get(size_type position, const runtime_item_layout &layout) noexcept {
         return blocks_.get(position, layout);
     }

@@ -1,20 +1,51 @@
 #include <hg/scalar/cpp_runtime_type.hpp>
+#include <hg/scalar/details/allocation_context.hpp>
+#include <hg/scalar/details/allocation_pool.hpp>
 #include <hg/scalar/dict/runtime_type.hpp>
 #include <hg/scalar/dict/scalar_type.hpp>
 #include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
 #include <cstdint>
 #include <memory_resource>
+#include <optional>
+#include <span>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "../../../utils/counting_memory_resource.hpp"
+
 using namespace hg;
+
+namespace {
+
+struct ThrowingDictMapped {
+    static inline std::size_t instances{};
+    static inline std::size_t copies_before_throw{static_cast<std::size_t>(-1)};
+
+    explicit ThrowingDictMapped(i64 value) : value{value} { ++instances; }
+    ThrowingDictMapped(const ThrowingDictMapped &other) : value{other.value} {
+        if (copies_before_throw == 0) {
+            throw std::runtime_error{"dictionary mapped value copy failed"};
+        }
+        if (copies_before_throw != static_cast<std::size_t>(-1)) {
+            --copies_before_throw;
+        }
+        ++instances;
+    }
+    ~ThrowingDictMapped() { --instances; }
+
+    i64 value;
+};
+
+} // namespace
 
 TEST_CASE("resolved scalar dictionary storage supports mutation",
           "[value][scalar][dict][scalar:dict][storage][feature:scalar-storage]") {
@@ -45,6 +76,109 @@ TEST_CASE("resolved scalar dictionary storage supports mutation",
 
     dict.destroy(storage, allocator);
     allocator.deallocate_bytes(storage, dict.size(), dict.alignment());
+}
+
+TEST_CASE("shared scalar dictionary storage retains its allocation pool until release",
+          "[value][scalar][dict][scalar:dict][storage][feature:scalar-storage]") {
+    auto resource = counting_memory_resource{};
+    auto memory = allocator{resource};
+    auto *allocation_pool = details::ScalarAllocationPool::create(memory);
+    auto release_pool = util::scope_exit{[&]() noexcept { allocation_pool->release(); }};
+    auto value = std::optional<ScalarValue<Dict<i64, i64>>>{};
+
+    {
+        auto context = details::ScalarAllocationContext{memory, *allocation_pool, nullptr, 0};
+        const auto entries = std::array{std::pair{i64{1}, i64{10}}, std::pair{i64{2}, i64{20}}};
+        value.emplace(entries, memory);
+    }
+
+    REQUIRE(value->view().size() == 2);
+    allocation_pool->release();
+    release_pool.release();
+    CHECK(resource.allocations() != 0);
+
+    value.reset();
+    CHECK(resource.allocations() == 0);
+}
+
+TEST_CASE("copying a nonempty scalar dictionary shares its entry storage",
+          "[value][scalar][dict][scalar:dict][storage][feature:scalar-storage]") {
+    auto resource = counting_memory_resource{};
+    auto memory = allocator{resource};
+    const auto source = ScalarValue<Dict<i64, i64>>{
+        std::array{std::pair{i64{1}, i64{10}}, std::pair{i64{2}, i64{20}}}, memory};
+    const auto allocations_before_copy = resource.allocations();
+    const auto copy = ScalarValue<Dict<i64, i64>>{source.view(), memory};
+
+    CHECK(resource.allocations() == allocations_before_copy);
+
+    struct EntryAddresses {
+        const void *key{};
+        const void *mapped{};
+    };
+    const auto entry_addresses = [](const Scalar<Dict<i64, i64>> &value) {
+        auto result = EntryAddresses{};
+        value.runtime_type().for_each(value.data(), &result, [](void *context, ScalarDictRuntimeType::Entry entry) {
+            auto &addresses = *static_cast<EntryAddresses *>(context);
+            addresses.key = entry.key.data;
+            addresses.mapped = entry.value.data;
+        });
+        return result;
+    };
+    const auto source_addresses = entry_addresses(source.view());
+    const auto copy_addresses = entry_addresses(copy.view());
+    CHECK(source_addresses.key == copy_addresses.key);
+    CHECK(source_addresses.mapped == copy_addresses.mapped);
+}
+
+TEST_CASE("empty scalar dictionary values allocate no storage",
+          "[value][scalar][dict][scalar:dict][storage][feature:scalar-storage]") {
+    auto resource = counting_memory_resource{};
+    auto memory = allocator{resource};
+    const auto entries = std::span<const std::pair<i64, i64>>{};
+    const auto source = ScalarValue<Dict<i64, i64>>{entries, memory};
+    const auto copy = ScalarValue<Dict<i64, i64>>{source.view(), memory};
+
+    CHECK(source.view().empty());
+    CHECK(copy.view().empty());
+    CHECK(resource.allocations() == 0);
+}
+
+TEST_CASE("raw empty scalar dictionary equality checks the semantic type",
+          "[value][scalar][dict][scalar:dict][storage][feature:scalar-storage]") {
+    const auto &dict = cpp_scalar_runtime_type<Dict<i64, i64>>();
+    const auto &other_dict = cpp_scalar_runtime_type<Dict<i64, double>>();
+    auto memory = allocator{};
+
+    auto *storage = memory.allocate_bytes(dict.size(), dict.alignment());
+    dict.construct_initial_value(storage);
+    auto release_storage = util::scope_exit{[&]() noexcept {
+        dict.destroy(storage, memory);
+        memory.deallocate_bytes(storage, dict.size(), dict.alignment());
+    }};
+
+    auto *other_storage = memory.allocate_bytes(other_dict.size(), other_dict.alignment());
+    other_dict.construct_initial_value(other_storage);
+    auto release_other_storage = util::scope_exit{[&]() noexcept {
+        other_dict.destroy(other_storage, memory);
+        memory.deallocate_bytes(other_storage, other_dict.size(), other_dict.alignment());
+    }};
+
+    CHECK(dict.equals(storage, dict.borrow(storage)));
+    CHECK_FALSE(dict.equals(storage, other_dict.borrow(other_storage)));
+}
+
+TEST_CASE("failed shared dictionary construction releases completed mapped values",
+          "[value][scalar][dict][scalar:dict][storage][feature:scalar-storage]") {
+    using DictType = hg::Dict<i64, Opaque<ThrowingDictMapped>>;
+    const auto entries = std::array{std::pair{i64{1}, ThrowingDictMapped{10}},
+                                    std::pair{i64{2}, ThrowingDictMapped{20}}};
+    const auto instances_before_construction = ThrowingDictMapped::instances;
+    ThrowingDictMapped::copies_before_throw = 1;
+
+    CHECK_THROWS_AS((ScalarValue<DictType>{entries}), std::runtime_error);
+    CHECK(ThrowingDictMapped::instances == instances_before_construction);
+    ThrowingDictMapped::copies_before_throw = static_cast<std::size_t>(-1);
 }
 
 TEST_CASE("resolved dictionary storage owns nested collection values",

@@ -19,18 +19,4 @@ concept scalar_view_source_for = scalar_data_source<Source> && requires {
     requires std::same_as<typename std::remove_cvref_t<Source>::scalar_type, T>;
 };
 
-template <typename Collection>
-void replace_collection_storage(scalar_stored_t<Collection> &destination,
-                                typename scalar_storage_traits<Collection>::value_type value, allocator &memory) {
-    using Storage = scalar_stored_t<Collection>;
-    using Traits = scalar_storage_traits<Collection>;
-
-    alignas(Storage) std::byte replacement_storage[sizeof(Storage)];
-    auto *replacement = reinterpret_cast<Storage *>(replacement_storage);
-    Traits::construct(replacement, value, memory);
-
-    destination.swap(*replacement);
-    Traits::destroy(replacement, memory);
-}
-
 } // namespace hg::details

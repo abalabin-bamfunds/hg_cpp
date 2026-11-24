@@ -131,12 +131,14 @@ add_library(
     src/scalar/allocation_pool.cpp
     src/scalar/bundle/runtime_type.cpp
     src/scalar/dict/type.cpp
+    src/scalar/dict/shared_runtime_type.cpp
     src/scalar/string_storage.cpp
     src/scalar/bytes_storage.cpp
     src/scalar/cpp_runtime_type.cpp
     src/scalar/bundle/type.cpp
     src/scalar/list/type.cpp
     src/scalar/set/type.cpp
+    src/scalar/set/shared_runtime_type.cpp
     src/scalar/struct/type.cpp
     src/scalar/tuple/runtime_type.cpp
     src/scalar/tuple/type.cpp

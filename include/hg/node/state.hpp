@@ -165,8 +165,8 @@ class State<Dict<K, V>> {
             if constexpr (details::generic_scalar<V>) {
                 return State<V>{item.runtime_type, item.data};
             } else {
-                using Storage = details::scalar_stored_t<V>;
-                return details::mutable_scalar_view<V>(*static_cast<Storage *>(item.data));
+                using Storage = typename details::scalar_mutable_traits<V>::storage_type;
+                return details::mutable_scalar_view<V>(item.runtime_type, *static_cast<Storage *>(item.data));
             }
         } else {
             return Scalar<V>::from(item.runtime_type, item.data);

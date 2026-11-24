@@ -29,6 +29,17 @@ TEST_CASE("a scalar dictionary owns and exposes its entries",
     CHECK(sum == 3);
 }
 
+TEST_CASE("a scalar dictionary range keeps the first value for duplicate keys",
+          "[value][scalar][dict][scalar:dict][feature:scalar-collection]") {
+    const auto entries = std::array{std::pair{i64{1}, i64{10}}, std::pair{i64{1}, i64{20}},
+                                    std::pair{i64{2}, i64{30}}};
+    const auto value = ScalarValue<Dict<i64, i64>>{entries};
+
+    REQUIRE(value.view().size() == 2);
+    CHECK(value.view().at(1).value() == 10);
+    CHECK(value.view().at(2).value() == 30);
+}
+
 TEST_CASE("a scalar dictionary finds mapped values with one lookup",
           "[value][scalar][dict][scalar:dict][feature:scalar-collection]") {
     const auto value = ScalarValue<Dict<i64, i64>>{std::vector<std::pair<i64, i64>>{{1, 10}, {2, 20}}};

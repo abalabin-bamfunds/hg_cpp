@@ -284,6 +284,10 @@ graph compilation or evaluation.
 - fixed, variable, inline, and graph-accounted storage
 - construction, assignment, copy, and destruction
 - opaque values and scalar collections, including generic and nested types
+- shared immutable List, Set, and Dict ownership, same-runtime copies, empty values,
+  retained allocation pools, direct-resource lifetime, and construction-failure cleanup
+- unique mutable collection state, independent published snapshots, and nested
+  mutable views acquired before a snapshot
 - fixed-length scalar tuples: positional type identity and compatibility, generic
   resolution, typed and erased item access, conditional equality and hashing,
   literal construction, shared ownership, and partial-construction cleanup
