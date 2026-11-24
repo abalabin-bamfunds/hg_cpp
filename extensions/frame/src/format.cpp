@@ -250,9 +250,9 @@ void format_serialized_cell(util::buffer_reader &reader, const ScalarType &type,
     } else if (std::addressof(type) == std::addressof(cpp_scalar_type<double>())) {
         format_scalar_value(reader.read_raw<double>(), context);
     } else if (std::addressof(type) == std::addressof(cpp_scalar_type<string>())) {
-        const auto value = reader.peek<ScalarValue<string>>().view();
-        format_scalar(Scalar<>::from(value), context);
-        reader.consume<ScalarValue<string>>();
+        const auto value = reader.peek<ScalarValue<>>().view();
+        format_scalar(value, context);
+        reader.consume<ScalarValue<>>();
     } else if (std::addressof(type) == std::addressof(cpp_scalar_type<symbol>())) {
         format_scalar_value(reader.read_raw<symbol>(), context);
     } else {

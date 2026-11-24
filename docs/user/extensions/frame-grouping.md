@@ -1,6 +1,6 @@
 # Grouped frame aggregation
 
-If you need totals by venue, instrument, or another set of fields, use
+If you need summaries by venue, instrument, or another set of fields, use
 `group_by(frame, names...).agg(assignments...)`. It keeps one row per nonempty
 group and updates the affected totals as source rows change. Ordinary row updates
 process changed rows, so the graph can maintain summaries without repeatedly
@@ -204,5 +204,33 @@ contributions. These rules also apply to standalone column sums.
 
 `operators::agg(grouped, assignments...)` is equivalent to `grouped.agg(assignments...)`.
 
-For operations beyond sums, extension authors can register
+## Counts, means, and extrema
+
+To summarize group size, missing data, or the range of values, use these aggregate
+expressions in the same `.agg(...)` call:
+
+| Expression | Result |
+| --- | --- |
+| `operators::len_(col("size"))` | Row count, including null cells, as `i64` |
+| `frame::count_non_null(col("size"))` | Non-null cell count, as `i64` |
+| `operators::mean(col("size"))` | Mean of non-null cells, as `double` |
+| `operators::min_(col("size"))` | Minimum non-null cell, preserving the cell type |
+| `operators::max_(col("size"))` | Maximum non-null cell, preserving the cell type |
+
+Counts accept all supported cell types. Mean, minimum, and maximum accept `i64`
+and `double`. A group containing only null cells has zero non-null cells and null
+mean, minimum, and maximum fields. Its row count still includes every row.
+
+Mean converts integer contributions to `double` before accumulation and uses the
+[numeric sum rules](#numeric-sum-rules). Its denominator counts all non-null cells,
+including NaN and infinities. Minimum and maximum ignore NaN while any non-NaN
+value remains; they return NaN when every non-null value is NaN. Infinities
+participate in ordinary numeric ordering.
+
+The same operators accept standalone columns. Mean and extrema invalidate their
+scalar time series output when no non-null cells remain. Their cached row state
+remains current while the source is valid. `operators::count` retains its
+tick-count behavior; `frame::count_non_null` counts cells.
+
+For application-specific operations, extension authors can register
 [custom grouped aggregates](frame-nodes.md#custom-grouped-aggregates).

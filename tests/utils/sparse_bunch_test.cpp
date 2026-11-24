@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 
@@ -94,6 +95,79 @@ TEST_CASE("a sparse bunch handles growth and capped-block boundaries", "[sparse_
     CHECK(memory.allocations() == 0);
 }
 
+TEST_CASE("a sparse bunch uses its configured maximum block size", "[sparse_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto positions = util::occupancy_index{};
+    auto values = util::sparse_bunch<std::uint32_t, 8, 64>{};
+
+    for (auto position = std::uint32_t{}; position != 40; ++position) {
+        values.emplace_at(position, memory, position + 1);
+        REQUIRE(positions.set(position, memory));
+    }
+
+    CHECK(values.block_containing(0).end == 8);
+    CHECK(values.block_containing(8).end == 24);
+    CHECK(values.block_containing(24).end == 40);
+    const auto configured_bytes = memory.allocated_bytes();
+
+    auto accessor = values.accessor();
+    for (auto position = std::uint32_t{}; position != 40; ++position)
+        CHECK(accessor[position] == position + 1);
+
+    values.release(positions, memory);
+    positions.release(memory);
+    CHECK(memory.allocations() == 0);
+    CHECK(memory.allocated_bytes() == 0);
+
+    auto default_memory = counting_memory_resource{};
+    auto default_positions = util::occupancy_index{};
+    auto default_values = util::sparse_bunch<std::uint32_t>{};
+    for (auto position = std::uint32_t{}; position != 40; ++position) {
+        default_values.emplace_at(position, default_memory, position + 1);
+        REQUIRE(default_positions.set(position, default_memory));
+    }
+    CHECK(default_values.block_containing(24).end == 56);
+    CHECK(configured_bytes < default_memory.allocated_bytes());
+    default_values.release(default_positions, default_memory);
+    default_positions.release(default_memory);
+    CHECK(default_memory.allocations() == 0);
+
+    auto rounded = util::sparse_bunch<std::uint32_t, 8, 60>{};
+    CHECK(rounded.block_containing(8).end == 16);
+}
+
+TEST_CASE("a sparse bunch clamps the initial block and allows an element larger than its cap",
+          "[sparse_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto positions = util::occupancy_index{};
+    auto small_blocks = util::sparse_bunch<std::uint32_t, 8, 16>{};
+
+    small_blocks.emplace_at(0, memory, 10);
+    small_blocks.emplace_at(4, memory, 20);
+    REQUIRE(positions.set(0, memory));
+    REQUIRE(positions.set(4, memory));
+    CHECK(small_blocks.block_containing(0).end == 4);
+    CHECK(small_blocks.block_containing(4).end == 8);
+    small_blocks.release(positions, memory);
+    positions.release(memory);
+    CHECK(memory.allocations() == 0);
+
+    auto large_elements = util::sparse_bunch<std::uint64_t, 8, 4>{};
+    large_elements.emplace_at(0, memory, 30);
+    large_elements.emplace_at(1, memory, 40);
+    REQUIRE(positions.set(0, memory));
+    REQUIRE(positions.set(1, memory));
+    CHECK(large_elements.block_containing(0).end == 1);
+    CHECK(large_elements.block_containing(1).end == 2);
+    auto accessor = large_elements.accessor();
+    CHECK(accessor[0] == 30);
+    CHECK(accessor[1] == 40);
+    large_elements.release(positions, memory);
+    positions.release(memory);
+    CHECK(memory.allocations() == 0);
+    CHECK(memory.allocated_bytes() == 0);
+}
+
 namespace {
 
 struct counted_value {
@@ -110,6 +184,98 @@ struct counted_value {
 
 } // namespace
 
+TEST_CASE("a sparse bunch constructs a run and rolls back a throwing prefix",
+          "[sparse_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto values = util::sparse_bunch<counted_value>{};
+    auto constructed = std::size_t{};
+
+    CHECK_THROWS_AS(values.emplace_run_with(
+                        2, 5, memory,
+                        [&](counted_value *value) {
+                            if (constructed == 3)
+                                throw std::runtime_error{"construction failed"};
+                            std::construct_at(value, static_cast<std::uint32_t>(constructed++));
+                        },
+                        [](counted_value *value) noexcept { std::destroy_at(value); }),
+                    std::runtime_error);
+
+    CHECK(counted_value::live == 0);
+    CHECK(values.allocated_block_count() == 0);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("a sparse bunch run releases block storage after allocation failure",
+          "[sparse_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto values = util::sparse_bunch<std::uint32_t>{};
+    memory.fail_after(0);
+
+    CHECK_THROWS_AS(values.emplace_run_with(0, 4, memory, [](std::uint32_t *value) {
+                        std::construct_at(value, 1);
+                    },
+                    [](std::uint32_t *value) noexcept { std::destroy_at(value); }),
+                    std::bad_alloc);
+
+    CHECK(values.allocated_block_count() == 0);
+    memory.allow_allocations();
+    values.release_prefix(0, memory);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("a sparse bunch commits and erases a constructed run", "[sparse_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto values = util::sparse_bunch<counted_value>{};
+    values.emplace_at(0, memory, 100);
+    auto next = std::uint32_t{};
+    auto *run = values.emplace_run_with(
+        2, 3, memory, [&](counted_value *value) { std::construct_at(value, 200 + next++); },
+        [](counted_value *value) noexcept { std::destroy_at(value); });
+
+    REQUIRE(run != nullptr);
+    REQUIRE(values.allocated_block_count() == 1);
+    CHECK(run[0].value == 200);
+    CHECK(run[1].value == 201);
+    CHECK(run[2].value == 202);
+    CHECK(counted_value::live == 4);
+
+    values.erase_at(0, memory);
+    for (auto position = std::uint32_t{2}; position != 5; ++position)
+        values.erase_at(position, memory);
+    CHECK(counted_value::live == 0);
+    CHECK(values.allocated_block_count() == 0);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("a sparse bunch run rollback preserves other values in its block",
+          "[sparse_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto values = util::sparse_bunch<counted_value>{};
+    values.emplace_at(0, memory, 10);
+    values.emplace_at(7, memory, 17);
+    auto constructed = std::size_t{};
+
+    CHECK_THROWS_AS(values.emplace_run_with(
+                        2, 4, memory,
+                        [&](counted_value *value) {
+                            if (constructed == 2)
+                                throw std::runtime_error{"construction failed"};
+                            std::construct_at(value, static_cast<std::uint32_t>(20 + constructed++));
+                        },
+                        [](counted_value *value) noexcept { std::destroy_at(value); }),
+                    std::runtime_error);
+
+    CHECK(counted_value::live == 2);
+    CHECK(values.allocated_block_count() == 1);
+    CHECK(values[0].value == 10);
+    CHECK(values[7].value == 17);
+    values.erase_at(0, memory);
+    values.erase_at(7, memory);
+    CHECK(counted_value::live == 0);
+    CHECK(values.allocated_block_count() == 0);
+    CHECK(memory.allocations() == 0);
+}
+
 TEST_CASE("a sparse bunch destroys each occupied value once", "[sparse_bunch][coverage-exempt]") {
     auto memory = counting_memory_resource{};
     auto positions = util::occupancy_index{};
@@ -125,6 +291,29 @@ TEST_CASE("a sparse bunch destroys each occupied value once", "[sparse_bunch][co
     CHECK(positions.reset(8));
     CHECK(counted_value::live == 2);
 
+    values.release(positions, memory);
+    positions.release(memory);
+    CHECK(counted_value::live == 0);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("a capped sparse bunch destroys each occupied value once", "[sparse_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto positions = util::occupancy_index{};
+    auto values = util::sparse_bunch<counted_value, 8, 16>{};
+
+    for (auto position = std::uint32_t{}; position != 10; ++position) {
+        values.emplace_at(position, memory, position);
+        REQUIRE(positions.set(position, memory));
+    }
+    REQUIRE(counted_value::live == 10);
+    CHECK(values.block_containing(0).end == 4);
+    CHECK(values.block_containing(4).end == 8);
+    CHECK(values.block_containing(8).end == 12);
+
+    values.erase_at(4, memory);
+    CHECK(positions.reset(4));
+    CHECK(counted_value::live == 9);
     values.release(positions, memory);
     positions.release(memory);
     CHECK(counted_value::live == 0);

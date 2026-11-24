@@ -9,6 +9,70 @@
 
 namespace hg::frame::details {
 
+class CompensatedSum {
+  public:
+    double result() const noexcept { return sum_ + correction_; }
+
+    bool add(double value) noexcept {
+        const auto next_sum = sum_ + value;
+        if (!std::isfinite(next_sum)) {
+            set_overflow(next_sum);
+            return false;
+        }
+
+        const auto sum_is_larger = std::abs(sum_) >= std::abs(value);
+        const auto difference = sum_is_larger ? sum_ - next_sum : value - next_sum;
+        const auto adjustment = sum_is_larger ? difference + value : difference + sum_;
+        const auto next_correction = correction_ + adjustment;
+        if (!std::isfinite(next_correction)) {
+            set_overflow(next_correction);
+            return false;
+        }
+
+        sum_ = next_sum;
+        correction_ = next_correction;
+        return true;
+    }
+
+    void reset() noexcept {
+        sum_ = 0;
+        correction_ = 0;
+    }
+
+  private:
+    void set_overflow(double value) noexcept {
+        sum_ = std::copysign(std::numeric_limits<double>::infinity(), value);
+        correction_ = 0;
+    }
+
+    double sum_{};
+    double correction_{};
+};
+
+class IntegerMeanSum {
+  public:
+    double result() const noexcept { return sum_.result(); }
+    std::size_t contribution_count() const noexcept { return contribution_count_; }
+
+    void add(i64 value) noexcept {
+        ++contribution_count_;
+        sum_.add(static_cast<double>(value));
+    }
+
+    void remove(i64 value) noexcept {
+        --contribution_count_;
+        if (contribution_count_ == 0) {
+            sum_.reset();
+            return;
+        }
+        static_cast<void>(sum_.add(-static_cast<double>(value)));
+    }
+
+  private:
+    CompensatedSum sum_;
+    std::size_t contribution_count_{};
+};
+
 // Shared arithmetic for column and grouped sums. Owners cache the individual row contributions.
 template <numeric_cell_type T> class NumericSum;
 
@@ -35,6 +99,7 @@ template <> class NumericSum<i64> {
 
 template <> class NumericSum<double> {
   public:
+    std::size_t contribution_count() const noexcept { return contribution_count_; }
     double result() const noexcept {
         if (contribution_count_ == 0)
             return 0;
@@ -44,7 +109,7 @@ template <> class NumericSum<double> {
             return std::numeric_limits<double>::infinity();
         if (negative_infinity_count_ != 0)
             return -std::numeric_limits<double>::infinity();
-        return finite_sum_ + finite_correction_;
+        return finite_sum_.result();
     }
 
     void add(double value) noexcept {
@@ -85,8 +150,7 @@ template <> class NumericSum<double> {
 
     // Rebuild operations change the finite accumulator only. Contribution and non-finite counts remain unchanged.
     void reset_finite_accumulator() noexcept {
-        finite_sum_ = 0;
-        finite_correction_ = 0;
+        finite_sum_.reset();
         finite_overflow_ = false;
     }
 
@@ -95,41 +159,11 @@ template <> class NumericSum<double> {
             accumulate_finite(value);
     }
 
-    template <typename Scan> void recompute_finite_if_overflowed(Scan &&scan) noexcept {
-        if (!finite_overflow_)
-            return;
-        reset_finite_accumulator();
-        scan([&](double value) { add_finite_contribution(value); });
-    }
-
   private:
-    void set_finite_overflow(double value) noexcept {
-        finite_sum_ = std::copysign(std::numeric_limits<double>::infinity(), value);
-        finite_correction_ = 0;
-        finite_overflow_ = true;
-    }
-
     void accumulate_finite(double value) noexcept {
         if (finite_overflow_)
             return;
-
-        const auto next_sum = finite_sum_ + value;
-        if (!std::isfinite(next_sum)) {
-            set_finite_overflow(next_sum);
-            return;
-        }
-
-        const auto sum_is_larger = std::abs(finite_sum_) >= std::abs(value);
-        const auto difference = sum_is_larger ? finite_sum_ - next_sum : value - next_sum;
-        const auto adjustment = sum_is_larger ? difference + value : difference + finite_sum_;
-
-        const auto next_correction = finite_correction_ + adjustment;
-        if (!std::isfinite(next_correction)) {
-            set_finite_overflow(next_correction);
-            return;
-        }
-        finite_sum_ = next_sum;
-        finite_correction_ = next_correction;
+        finite_overflow_ = !finite_sum_.add(value);
     }
 
     std::size_t contribution_count_{};
@@ -137,8 +171,7 @@ template <> class NumericSum<double> {
     std::size_t positive_infinity_count_{};
     std::size_t negative_infinity_count_{};
     std::size_t nan_count_{};
-    double finite_sum_{};
-    double finite_correction_{};
+    CompensatedSum finite_sum_;
     bool finite_overflow_{};
 };
 

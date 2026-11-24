@@ -7,6 +7,8 @@
 #include <hg/scalar/details/allocation_pool.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/util/scope_exit.hpp>
+#include <hg/queue.hpp>
+#include <hg/queue_node.hpp>
 #include <hg/graph/runtime_graph_input.hpp>
 #include <hg/graph/compiled_graph.hpp>
 #include <hg/graph/graph_wiring.hpp>
@@ -47,6 +49,25 @@ template <template <typename, auto...> typename Field> struct Quotes {
 template <template <typename, auto...> typename Field> struct TextColumns {
     Field<string> text;
     Field<symbol> code;
+};
+
+template <template <typename, auto...> typename Field> struct PreparedCopyFailureRows {
+    Field<i64> id;
+    Field<double> number;
+    Field<string> text;
+
+    static hg::SchemaMetadata metadata() { return key_metadata<"id">(); }
+};
+
+template <template <typename, auto...> typename Field> struct BatchPayload {
+    Field<i64> key;
+    Field<i64> sequence;
+    Field<bool> enabled;
+    Field<double> value;
+    Field<string> text;
+    Field<symbol> code;
+
+    static hg::SchemaMetadata metadata() { return key_metadata<"key", "sequence">(); }
 };
 
 template <template <typename, auto...> typename Field> struct TextKeyedRows {
@@ -624,9 +645,11 @@ struct FrameReadBindings {
     bool override_visible_rows{};
     std::optional<std::size_t> overridden_index;
     FrameColumnReadBinding overridden_binding;
+    mutable std::size_t column_reads{};
 
     static FrameColumnReadBinding column(const void *context, std::size_t index) {
         const auto &bindings = *static_cast<const FrameReadBindings *>(context);
+        ++bindings.column_reads;
         if (bindings.overridden_index == index)
             return bindings.overridden_binding;
         auto result = bindings.source.column(index);
@@ -1111,6 +1134,336 @@ void test_native_frame_key_insert_rolls_back() {
                 "keyed frame allocation failure leaked storage");
     }
     require(failures != 0, "keyed frame insert allocation retry did not exercise rollback");
+}
+
+void test_native_frame_selected_batch_updates_and_erase() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto memory = allocator{};
+    const auto first_time = MIN_DT + EvaluationTime::duration{1};
+    const auto update_time = first_time + EvaluationTime::duration{1};
+    const auto no_op_time = update_time + EvaluationTime::duration{1};
+    with_native_storage(frame_schema_type<Quotes>(), memory, [&](NativeFrameStorage &storage) {
+        auto ids = std::array<row_id_t, 4>{};
+        for (auto position = std::size_t{}; position != ids.size(); ++position) {
+            const auto size = std::optional<i64>{static_cast<i64>(position)};
+            const auto bid = std::optional<double>{static_cast<double>(10 + position)};
+            const auto ask = std::optional<double>{static_cast<double>(20 + position)};
+            const auto values = std::array<const void *, 3>{std::addressof(size), std::addressof(bid),
+                                                            std::addressof(ask)};
+            ids[position] = storage.add(values, first_time, memory);
+        }
+
+        const auto destinations = std::array{ids[0], ids[1], ids[2], ids[0]};
+        const auto first_bid_values = std::array{100.0, 101.0, 102.0, 103.0};
+        const auto second_bid_values = std::array{200.0, 201.0, 202.0, 203.0};
+        const auto ask_values = std::array{30.0, 31.0, 32.0, 33.0};
+        const auto ask_validity = std::array<std::uint8_t, 1>{0b00000010};
+        const auto bid_positions_a = std::array<std::size_t, 2>{0, 2};
+        const auto bid_positions_b = std::array<std::size_t, 2>{2, 0};
+        const auto ask_positions = std::array<std::size_t, 2>{1, 3};
+        const auto batches = std::array{
+            FrameColumnBatch{1, ColumnBatch<double>{0, destinations.size(), first_bid_values.data(),
+                                                   ColumnBatchValidity::all_valid()},
+                             std::span<const std::size_t>{bid_positions_a}},
+            FrameColumnBatch{1, ColumnBatch<double>{0, destinations.size(), second_bid_values.data(),
+                                                   ColumnBatchValidity::all_valid()},
+                             std::span<const std::size_t>{bid_positions_b}},
+            FrameColumnBatch{2, ColumnBatch<double>{0, destinations.size(), ask_values.data(),
+                                                   ColumnBatchValidity::from_bitmap(ask_validity.data(), 0)},
+                             std::span<const std::size_t>{ask_positions}},
+        };
+        require(storage.set_batch(batches, destinations, update_time, memory),
+                "frame selected batch did not apply any selected cells");
+        const auto *bid = static_cast<const NativeColumnData<double> *>(storage.native_field(1));
+        const auto *ask = static_cast<const NativeColumnData<double> *>(storage.native_field(2));
+        require(bid->cell(storage.rows(), ids[0]) == 200.0 && bid->cell(storage.rows(), ids[1]) == 11.0 &&
+                    bid->cell(storage.rows(), ids[2]) == 202.0 && ask->cell(storage.rows(), ids[1]) == 31.0 &&
+                    !ask->cell(storage.rows(), ids[0]) && ask->cell(storage.rows(), ids[2]) == 22.0 &&
+                    storage.changed().count() == 3 && storage.changed_columns().contains(1) &&
+                    storage.changed_columns().contains(2),
+                "frame selected batches ignored selection, null validity, or descriptor order");
+
+        const auto empty_positions = std::array<std::size_t, 0>{};
+        const auto no_values = ColumnBatch<double>{0, destinations.size(), nullptr,
+                                                   ColumnBatchValidity::all_valid()};
+        const auto empty_batch = std::array{
+            FrameColumnBatch{1, no_values, std::span<const std::size_t>{empty_positions}}};
+        require(!storage.set_batch(empty_batch, destinations, no_op_time, memory) &&
+                    storage.change_time() == update_time && bid->cell(storage.rows(), ids[0]) == 200.0,
+                "empty frame selection wrote cells or advanced the delta time");
+
+        const auto invalid_positions = std::array<std::size_t, 1>{destinations.size()};
+        const auto invalid_batch = std::array{
+            FrameColumnBatch{1, ColumnBatch<double>{0, destinations.size(), first_bid_values.data(),
+                                                   ColumnBatchValidity::all_valid()},
+                             std::span<const std::size_t>{invalid_positions}},
+        };
+        auto rejected = false;
+        try {
+            static_cast<void>(storage.set_batch(invalid_batch, destinations, no_op_time, memory));
+        } catch (const std::out_of_range &) {
+            rejected = true;
+        }
+        require(rejected && storage.change_time() == update_time && bid->cell(storage.rows(), ids[0]) == 200.0,
+                "frame batch position validation mutated the output before rejecting the batch");
+
+        const auto removed = std::array{ids[1], ids[3], ids[3]};
+        require(storage.erase_batch(removed, no_op_time, memory) && storage.size() == 2 &&
+                    storage.removed().contains(ids[1]) && storage.removed().contains(ids[3]) &&
+                    !storage.contains(ids[1]) && !storage.contains(ids[3]),
+                "frame erase_batch failed to remove its live rows exactly once");
+    });
+
+    with_native_storage(frame_schema_type<Quotes>(), memory, [&](NativeFrameStorage &storage) {
+        auto ids = std::vector<row_id_t>{};
+        ids.reserve(300);
+        for (auto position = std::size_t{}; position != 300; ++position) {
+            const auto size = std::optional<i64>{static_cast<i64>(position)};
+            const auto bid = std::optional<double>{static_cast<double>(position)};
+            const auto ask = std::optional<double>{};
+            const auto values = std::array<const void *, 3>{std::addressof(size), std::addressof(bid),
+                                                            std::addressof(ask)};
+            ids.push_back(storage.add(values, first_time, memory));
+        }
+        auto destinations = ids;
+        destinations[129] = ids[1];
+        auto values = std::vector<double>(destinations.size());
+        for (auto position = std::size_t{}; position != values.size(); ++position)
+            values[position] = static_cast<double>(1000 + position);
+        const auto positions = std::array<std::size_t, 4>{129, 1, 256, 0};
+        const auto batches = std::array{FrameColumnBatch{
+            1, ColumnBatch<double>{0, destinations.size(), values.data(), ColumnBatchValidity::all_valid()},
+            std::span<const std::size_t>{positions}}};
+        require(storage.set_batch(batches, destinations, update_time, memory),
+                "frame selected batch did not apply selections across its row-slot map");
+        const auto *bid = static_cast<const NativeColumnData<double> *>(storage.native_field(1));
+        require(bid->cell(storage.rows(), ids[1]) == values[1] &&
+                    bid->cell(storage.rows(), ids[256]) == values[256] &&
+                    bid->cell(storage.rows(), ids[0]) == values[0] &&
+                    bid->cell(storage.rows(), ids[2]) == 2.0 && storage.changed().count() == 3,
+                "frame selected batch reordered disjoint positions across the slot-map capacity");
+    });
+}
+
+void test_native_frame_add_batch_string_ownership_rolls_back() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    const auto key_text = std::string(4096, 'k');
+    const auto venue = symbol{"NASDAQ"};
+    const auto other_venue = symbol{"NYSE"};
+    const auto description = std::string(8192, 'd');
+    const auto other_description = std::string(8192, 'e');
+    const auto key = std::array<KeyValue, 2>{KeyValue{ScalarValue<string>{std::string_view{key_text}}},
+                                             KeyValue{venue}};
+    const auto other_key = std::array<KeyValue, 2>{KeyValue{ScalarValue<string>{std::string_view{key_text}}},
+                                                   KeyValue{other_venue}};
+    auto failures = std::size_t{};
+    auto succeeded = false;
+    for (auto failure = std::size_t{1}; !succeeded; ++failure) {
+        auto resource = FailingResource{};
+        const auto memory = allocator{resource};
+        resource.fail_at = failure;
+        with_native_storage(frame_schema_type<TextKeyedRows>(), memory, [&](NativeFrameStorage &storage) {
+            auto ids = std::array<row_id_t, 2>{no_row, no_row};
+            {
+                const auto erase_batch = []<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+                    return ColumnBatch<>{batch.first_slot, batch.size, batch.values, batch.value_bit_offset,
+                                         packed_column_value<Cell> ? std::size_t{1}
+                                                                   : sizeof(cell_stored_t<Cell>) * 8,
+                                         batch.valid};
+                };
+                const auto names = Column<string>{
+                    std::vector<std::optional<std::string_view>>{std::string_view{key_text},
+                                                                 std::string_view{key_text}}};
+                const auto venues = Column<symbol>{std::vector<std::optional<symbol>>{venue, other_venue}};
+                const auto descriptions = Column<string>{
+                    std::vector<std::optional<std::string_view>>{std::string_view{description},
+                                                                 std::string_view{other_description}}};
+                auto name_batch = ColumnBatch<string>{};
+                auto venue_batch = ColumnBatch<symbol>{};
+                auto description_batch = ColumnBatch<string>{};
+                names.view().batches([&](const auto &batch) { name_batch = batch; });
+                venues.view().batches([&](const auto &batch) { venue_batch = batch; });
+                descriptions.view().batches([&](const auto &batch) { description_batch = batch; });
+                const auto batches = std::array{erase_batch(name_batch), erase_batch(venue_batch),
+                                                erase_batch(description_batch)};
+
+                try {
+                    storage.add_batch(batches, ids, MIN_DT + EvaluationTime::duration{1}, memory);
+                    succeeded = true;
+                } catch (const std::bad_alloc &) {
+                    ++failures;
+                    require(storage.size() == 0 && !storage.valid() && !storage.find_key(key) &&
+                                !storage.find_key(other_key) && storage.changed().empty() && storage.added().empty() &&
+                                storage.changed_columns().empty(),
+                            "failed string-keyed batch insert left row, key, or change state");
+                    resource.fail_at = 0;
+                    ids.fill(no_row);
+                    storage.add_batch(batches, ids, MIN_DT + EvaluationTime::duration{2}, memory);
+                    require(ids == std::array<row_id_t, 2>{0, 1},
+                            "string-keyed batch retry did not reuse its rolled-back row IDs");
+                }
+            }
+
+            const auto *name_column = static_cast<const ColumnStorage<string> *>(storage.column_storage(0));
+            const auto *venue_column = static_cast<const ColumnStorage<symbol> *>(storage.column_storage(1));
+            const auto *description_column = static_cast<const ColumnStorage<string> *>(storage.column_storage(2));
+            require(storage.size() == 2 && storage.contains(ids[0]) && storage.contains(ids[1]) &&
+                        storage.changed().contains(ids[0]) && storage.changed().contains(ids[1]) &&
+                        storage.find_key(key) == ids[0] && storage.find_key(other_key) == ids[1] &&
+                        name_column->native->cell(storage.rows(), ids[0]) == std::string_view{key_text} &&
+                        name_column->native->cell(storage.rows(), ids[1]) == std::string_view{key_text} &&
+                        venue_column->native->cell(storage.rows(), ids[0]) == venue &&
+                        venue_column->native->cell(storage.rows(), ids[1]) == other_venue &&
+                        description_column->native->cell(storage.rows(), ids[0]) == std::string_view{description} &&
+                        description_column->native->cell(storage.rows(), ids[1]) ==
+                            std::string_view{other_description},
+                    "string-keyed batch insert did not own long key and payload values");
+        });
+        require(resource.allocations == resource.deallocations,
+                "string-keyed batch allocation failure leaked storage");
+    }
+    require(failures != 0, "string-keyed batch allocation retry did not exercise rollback");
+}
+
+void test_native_frame_add_batch_duplicate_string_keys_rolls_back() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    const auto first_name = std::string(4096, 'a');
+    const auto second_name = std::string(4096, 'b');
+    const auto venue = symbol{"NYSE"};
+    const auto first_description = std::string(4096, 'x');
+    const auto second_description = std::string(4096, 'y');
+    const auto first_key = std::array<KeyValue, 2>{KeyValue{ScalarValue<string>{std::string_view{first_name}}},
+                                                   KeyValue{venue}};
+    const auto second_key = std::array<KeyValue, 2>{KeyValue{ScalarValue<string>{std::string_view{second_name}}},
+                                                    KeyValue{venue}};
+    auto resource = FailingResource{};
+    const auto memory = allocator{resource};
+    with_native_storage(frame_schema_type<TextKeyedRows>(), memory, [&](NativeFrameStorage &storage) {
+        const auto erase_batch = []<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+            return ColumnBatch<>{batch.first_slot, batch.size, batch.values, batch.value_bit_offset,
+                                 packed_column_value<Cell> ? std::size_t{1}
+                                                           : sizeof(cell_stored_t<Cell>) * 8,
+                                 batch.valid};
+        };
+        {
+            const auto duplicate_names = Column<string>{std::vector<std::optional<std::string_view>>{
+                std::string_view{first_name}, std::string_view{first_name}}};
+            const auto duplicate_venues = Column<symbol>{std::vector<std::optional<symbol>>{venue, venue}};
+            const auto descriptions = Column<string>{std::vector<std::optional<std::string_view>>{
+                std::string_view{first_description}, std::string_view{second_description}}};
+            auto name_batch = ColumnBatch<string>{};
+            auto venue_batch = ColumnBatch<symbol>{};
+            auto description_batch = ColumnBatch<string>{};
+            duplicate_names.view().batches([&](const auto &batch) { name_batch = batch; });
+            duplicate_venues.view().batches([&](const auto &batch) { venue_batch = batch; });
+            descriptions.view().batches([&](const auto &batch) { description_batch = batch; });
+            const auto batches = std::array{erase_batch(name_batch), erase_batch(venue_batch),
+                                            erase_batch(description_batch)};
+            auto ids = std::array<row_id_t, 2>{no_row, no_row};
+            auto duplicate_rejected = false;
+            try {
+                storage.add_batch(batches, ids, MIN_DT + EvaluationTime::duration{1}, memory);
+            } catch (const std::invalid_argument &) {
+                duplicate_rejected = true;
+            }
+            require(duplicate_rejected, "string-keyed batch insert accepted duplicate keys within one batch");
+            require(storage.size() == 0 && !storage.valid() && !storage.find_key(first_key) &&
+                        storage.changed().empty() && storage.added().empty() && storage.changed_columns().empty(),
+                    "duplicate string-keyed batch left rows, keys, or change state");
+        }
+        {
+            const auto names = Column<string>{std::vector<std::optional<std::string_view>>{
+                std::string_view{first_name}, std::string_view{second_name}}};
+            const auto venues = Column<symbol>{std::vector<std::optional<symbol>>{venue, venue}};
+            const auto descriptions = Column<string>{std::vector<std::optional<std::string_view>>{
+                std::string_view{first_description}, std::string_view{second_description}}};
+            auto name_batch = ColumnBatch<string>{};
+            auto venue_batch = ColumnBatch<symbol>{};
+            auto description_batch = ColumnBatch<string>{};
+            names.view().batches([&](const auto &batch) { name_batch = batch; });
+            venues.view().batches([&](const auto &batch) { venue_batch = batch; });
+            descriptions.view().batches([&](const auto &batch) { description_batch = batch; });
+            const auto batches = std::array{erase_batch(name_batch), erase_batch(venue_batch),
+                                            erase_batch(description_batch)};
+            auto ids = std::array<row_id_t, 2>{no_row, no_row};
+            storage.add_batch(batches, ids, MIN_DT + EvaluationTime::duration{2}, memory);
+            require(ids == std::array<row_id_t, 2>{0, 1},
+                    "valid string-keyed batch retry did not reuse rolled-back row IDs");
+        }
+        require(storage.size() == 2 && storage.find_key(first_key) == 0 && storage.find_key(second_key) == 1 &&
+                    storage.changed().contains(0) && storage.changed().contains(1),
+                "valid string-keyed batch retry did not index its rows");
+    });
+    require(resource.allocations == resource.deallocations,
+            "duplicate string-keyed batch rollback leaked storage");
+}
+
+void test_native_frame_add_batch_reuses_noncontiguous_slots() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto memory_resource = std::pmr::monotonic_buffer_resource{};
+    const auto memory = allocator{memory_resource};
+    with_native_storage(frame_schema_type<TextColumns>(), memory, [&](NativeFrameStorage &storage) {
+        const auto null_text = std::optional<std::string_view>{};
+        const auto null_code = std::optional<symbol>{};
+        const auto values = std::array<const void *, 2>{std::addressof(null_text), std::addressof(null_code)};
+        auto original_ids = std::array<row_id_t, 30>{};
+        for (auto &id : original_ids)
+            id = storage.add(values, MIN_DT + EvaluationTime::duration{1}, memory);
+
+        const auto time = MIN_DT + EvaluationTime::duration{2};
+        for (const auto position : std::array<std::size_t, 4>{6, 7, 8, 10})
+            require(storage.erase(original_ids[position], time, memory),
+                    "owned frame batch setup could not erase a row slot");
+
+        auto ids = std::array<row_id_t, 4>{no_row, no_row, no_row, no_row};
+        {
+            const auto text_values = std::array{
+                std::string(256, 'a'), std::string(256, 'b'), std::string(256, 'c'), std::string(256, 'd')};
+            const auto codes = std::array{symbol{"NASDAQ"}, symbol{"NYSE"}, symbol{"CME"}, symbol{"LSE"}};
+            const auto texts = Column<string>{std::vector<std::optional<std::string_view>>{
+                std::string_view{text_values[0]}, std::string_view{text_values[1]},
+                std::string_view{text_values[2]}, std::string_view{text_values[3]}}};
+            const auto symbols = Column<symbol>{std::vector<std::optional<symbol>>{
+                codes[0], std::nullopt, codes[2], codes[3]}};
+            auto text_batch = ColumnBatch<string>{};
+            auto symbol_batch = ColumnBatch<symbol>{};
+            texts.view().batches([&](const auto &batch) { text_batch = batch; });
+            symbols.view().batches([&](const auto &batch) { symbol_batch = batch; });
+            const auto erase_batch = []<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+                return ColumnBatch<>{batch.first_slot, batch.size, batch.values, batch.value_bit_offset,
+                                    packed_column_value<Cell> ? std::size_t{1}
+                                                              : sizeof(cell_stored_t<Cell>) * 8,
+                                    batch.valid};
+            };
+            const auto batches = std::array{erase_batch(text_batch), erase_batch(symbol_batch)};
+            require(storage.add_batch(batches, ids, time, memory), "owned frame batch did not add rows");
+        }
+
+        const auto *text_column = static_cast<const ColumnStorage<string> *>(storage.column_storage(0));
+        const auto *symbol_column = static_cast<const ColumnStorage<symbol> *>(storage.column_storage(1));
+        const auto expected_slots = std::array<row_id_t, 4>{6, 7, 8, 10};
+        auto values_match = storage.size() == 30;
+        for (auto position = std::size_t{}; position != ids.size(); ++position) {
+            const auto expected_text = std::string(256, static_cast<char>('a' + position));
+            values_match = values_match && storage.rows().contains(ids[position]) &&
+                           storage.rows().slot_of(ids[position]) == expected_slots[position] &&
+                           text_column->native->cell(storage.rows(), ids[position]) ==
+                               std::string_view{expected_text};
+        }
+        require(values_match && symbol_column->native->cell(storage.rows(), ids[0]) == symbol{"NASDAQ"} &&
+                    !symbol_column->native->cell(storage.rows(), ids[1]) &&
+                    symbol_column->native->cell(storage.rows(), ids[2]) == symbol{"CME"} &&
+                    symbol_column->native->cell(storage.rows(), ids[3]) == symbol{"LSE"},
+                "owned frame batch damaged strings, symbols, or reused slot mappings");
+    });
 }
 
 void test_native_frame_key_removal_retention_rolls_back() {
@@ -2367,6 +2720,58 @@ struct tsf_writer {
     }
 };
 
+void test_tsf_owned_batch_output() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    struct observation {
+        std::vector<row_id_t> rows;
+        std::vector<std::optional<double>> bids;
+    };
+    auto observations = std::vector<observation>{};
+    auto row = no_row;
+    const auto write = node([&](In<TS<i64>> command, Out<TSF<Quotes>> output) {
+        if (*command == 0) {
+            row = output.add(Quotes<Cell>{.size = Cell<i64>{5}, .bid = Cell<double>{10.5},
+                                          .ask = Cell<double>{11.5}});
+            return;
+        }
+        if (*command == 1) {
+            const auto ids = std::array{row, row};
+            const auto values = std::array{20.0, 30.0};
+            const auto positions = std::array<std::size_t, 2>{1, 0};
+            const auto batches = std::array{FrameColumnBatch{
+                1, ColumnBatch<double>{0, ids.size(), values.data(), ColumnBatchValidity::all_valid()},
+                std::span<const std::size_t>{positions}}};
+            output.set_batch(batches, ids);
+            return;
+        }
+        if (*command == 2) {
+            const auto ids = std::array{row, row};
+            require(output.erase_batch(ids), "owned TSF erase_batch did not remove its row");
+            return;
+        }
+        throw std::runtime_error{"unknown owned TSF batch command"};
+    });
+    const auto observe = node([&](In<TSF<Quotes>> input) {
+        auto result = observation{};
+        input.for_each_row([&](row_id_t id, std::size_t) {
+            result.rows.push_back(id);
+            result.bids.push_back(input.cell<1>(id));
+        });
+        observations.push_back(std::move(result));
+    });
+    const auto graph = [&](wp<TS<i64>> command) { return observe(write(command)); };
+    const auto commands = std::array<i64, 3>{0, 1, 2};
+    static_cast<void>(run_graph(graph, commands));
+    require(observations.size() == commands.size() && observations[0].rows.size() == 1 &&
+                observations[0].bids == std::vector<std::optional<double>>{10.5} &&
+                observations[1].rows == observations[0].rows &&
+                observations[1].bids == std::vector<std::optional<double>>{20.0} &&
+                observations[2].rows.empty(),
+            "owned TSF batch updates or erasure produced the wrong row values");
+}
+
 struct inherited_tsf_writer {
     In<TS<i64>> command;
     State<frame_writer_state> state;
@@ -2629,6 +3034,19 @@ struct runtime_schema_tsf_writer {
                 InheritedGenericQuoteBase<PatchCell>{PatchCell<i64>{}, PatchCell<double>{98.5}},
                 PatchCell<SCALAR>{generic_bid}, PatchCell<double>{}};
             output.set(state->inherited, patch);
+            return;
+        }
+        case 24: {
+            const auto sizes = std::array<i64, 1>{80};
+            const auto bids = std::array<double, 1>{81.5};
+            auto ids = std::array<row_id_t, 1>{no_row};
+            const auto batches = std::array{
+                ColumnBatch<>{0, 1, sizes.data(), 0, sizeof(i64) * 8, ColumnBatchValidity::all_valid()},
+                ColumnBatch<>{0, 1, bids.data(), 0, sizeof(double) * 8, ColumnBatchValidity::all_valid()},
+                ColumnBatch<>{0, 1, static_cast<const void *>(nullptr), 0, sizeof(double) * 8,
+                              ColumnBatchValidity::all_invalid()},
+            };
+            output.add_batch(batches, ids);
             return;
         }
         default:
@@ -5611,6 +6029,167 @@ void test_typed_patch_rows_insert_nullable_rows() {
             "typed RowPatch insertion did not initialize omitted fields to null");
 }
 
+void test_tsf_add_batch_mixed_nullable_values_and_rollback() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    struct observation {
+        std::vector<row_id_t> rows;
+        std::vector<std::optional<i64>> keys;
+        std::vector<std::optional<i64>> sequences;
+        std::vector<std::optional<bool>> enabled;
+        std::vector<std::optional<double>> values;
+        std::vector<std::optional<std::string>> texts;
+        std::vector<std::optional<symbol>> codes;
+    };
+    auto observed = std::vector<observation>{};
+
+    const auto write = node([](In<TS<i64>> command, Out<TSF<BatchPayload>> output) {
+        if (*command != 1)
+            return;
+        static_cast<void>(output.add(BatchPayload<Cell>{.key = std::nullopt,
+                                                         .sequence = 1,
+                                                         .enabled = true,
+                                                         .value = 10.5,
+                                                         .text = std::string_view{"alpha"},
+                                                         .code = symbol{"A"}}));
+        static_cast<void>(output.add(BatchPayload<Cell>{.key = std::nullopt,
+                                                         .sequence = 2,
+                                                         .enabled = std::nullopt,
+                                                         .value = std::nullopt,
+                                                         .text = std::nullopt,
+                                                         .code = symbol{"B"}}));
+        static_cast<void>(output.add(BatchPayload<Cell>{.key = 2,
+                                                         .sequence = 1,
+                                                         .enabled = false,
+                                                         .value = 30.5,
+                                                         .text = std::string_view{"gamma"},
+                                                         .code = std::nullopt}));
+    });
+
+    const auto add_batch = node([&](In<TSF<BatchPayload>> input, In<TS<i64>> command,
+                                    Out<TSF<BatchPayload>> output) {
+        if (*command != 1)
+            return;
+        const auto erase_batch = []<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+            return ColumnBatch<>{batch.first_slot, batch.size, batch.values, batch.value_bit_offset,
+                                 packed_column_value<Cell> ? std::size_t{1} : sizeof(cell_stored_t<Cell>) * 8,
+                                 batch.valid};
+        };
+        auto source = input.value_view().value();
+        auto batches = std::array<ColumnBatch<>, 6>{};
+        const auto collect = [&](const auto &column, std::size_t index) {
+            auto count = std::size_t{};
+            column.batches([&](const auto &batch) {
+                require(count == 0, "add_batch test source unexpectedly split a column into multiple batches");
+                batches[index] = erase_batch(batch);
+                ++count;
+            });
+            require(count == 1, "add_batch test source column has no batch");
+        };
+        collect(source.columns().key, 0);
+        collect(source.columns().sequence, 1);
+        collect(source.columns().enabled, 2);
+        collect(source.columns().value, 3);
+        collect(source.columns().text, 4);
+        collect(source.columns().code, 5);
+
+        auto empty_batches = batches;
+        for (auto &batch : empty_batches)
+            batch = batch.subspan(0, 0);
+        auto empty_ids = std::array<row_id_t, 0>{};
+        output.add_batch(empty_batches, empty_ids);
+        require(!output.valid(), "empty add_batch published an output frame");
+
+        const auto packed_enabled = std::array<std::uint8_t, 1>{0b00000100};
+        const auto enabled_validity = std::array<std::uint8_t, 1>{0b00101000};
+        batches[2] = ColumnBatch<>{0, 3, packed_enabled.data(), 2, 1,
+                                   ColumnBatchValidity::from_bitmap(enabled_validity.data(), 3)};
+        auto ids = std::array<row_id_t, 3>{no_row, no_row, no_row};
+        output.add_batch(batches, ids);
+
+        const auto candidate_keys = std::array<i64, 2>{99, 0};
+        const auto candidate_sequences = std::array<i64, 2>{1, 1};
+        const auto candidate_key_validity = std::array<std::uint8_t, 1>{0b00000001};
+        auto duplicate_batches = std::array{
+            ColumnBatch<>{0, 2, candidate_keys.data(), 0, sizeof(i64) * 8,
+                          ColumnBatchValidity::from_bitmap(candidate_key_validity.data(), 0)},
+            ColumnBatch<>{0, 2, candidate_sequences.data(), 0, sizeof(i64) * 8,
+                          ColumnBatchValidity::all_valid()},
+            ColumnBatch<>{0, 2, static_cast<const void *>(nullptr), 0, 1,
+                          ColumnBatchValidity::all_invalid()},
+            ColumnBatch<>{0, 2, static_cast<const void *>(nullptr), 0, sizeof(double) * 8,
+                          ColumnBatchValidity::all_invalid()},
+            ColumnBatch<>{0, 2, static_cast<const void *>(nullptr), 0, sizeof(cell_stored_t<string>) * 8,
+                          ColumnBatchValidity::all_invalid()},
+            ColumnBatch<>{0, 2, static_cast<const void *>(nullptr), 0, sizeof(cell_stored_t<symbol>) * 8,
+                          ColumnBatchValidity::all_invalid()},
+        };
+        auto duplicate_ids = std::array<row_id_t, 2>{no_row, no_row};
+        auto duplicate_rejected = false;
+        try {
+            output.add_batch(duplicate_batches, duplicate_ids);
+        } catch (const std::invalid_argument &) {
+            duplicate_rejected = true;
+        }
+        require(duplicate_rejected, "add_batch accepted a duplicate composite key with null key cells");
+
+        const auto next_key = std::array<i64, 1>{99};
+        const auto next_sequence = std::array<i64, 1>{1};
+        auto next_batches = std::array{
+            ColumnBatch<>{0, 1, next_key.data(), 0, sizeof(i64) * 8, ColumnBatchValidity::all_valid()},
+            ColumnBatch<>{0, 1, next_sequence.data(), 0, sizeof(i64) * 8,
+                          ColumnBatchValidity::all_valid()},
+            ColumnBatch<>{0, 1, static_cast<const void *>(nullptr), 0, 1,
+                          ColumnBatchValidity::all_invalid()},
+            ColumnBatch<>{0, 1, static_cast<const void *>(nullptr), 0, sizeof(double) * 8,
+                          ColumnBatchValidity::all_invalid()},
+            ColumnBatch<>{0, 1, static_cast<const void *>(nullptr), 0, sizeof(cell_stored_t<string>) * 8,
+                          ColumnBatchValidity::all_invalid()},
+            ColumnBatch<>{0, 1, static_cast<const void *>(nullptr), 0, sizeof(cell_stored_t<symbol>) * 8,
+                          ColumnBatchValidity::all_invalid()},
+        };
+        auto next_id = std::array<row_id_t, 1>{no_row};
+        output.add_batch(next_batches, next_id);
+        require(next_id[0] == 3, "add_batch rollback did not preserve row ID reuse");
+    });
+
+    const auto observe = node([&](In<TSF<BatchPayload>> input, In<TS<i64>> command, Out<TS<i64>> output) {
+        auto result = observation{};
+        if (input.valid()) {
+            input.for_each_row([&](row_id_t id, std::size_t) {
+                result.rows.push_back(id);
+                result.keys.push_back(input.cell<0>(id));
+                result.sequences.push_back(input.cell<1>(id));
+                result.enabled.push_back(input.cell<2>(id));
+                result.values.push_back(input.cell<3>(id));
+                const auto text = input.cell<4>(id);
+                result.texts.push_back(text ? std::optional<std::string>{std::string{*text}} : std::nullopt);
+                result.codes.push_back(input.cell<5>(id));
+            });
+        }
+        observed.push_back(std::move(result));
+        output.set(*command);
+    });
+
+    const auto graph = [&](wp<TS<i64>> command) {
+        return observe(add_batch(write(command), command), command);
+    };
+    const auto commands = std::array<i64, 1>{1};
+    static_cast<void>(run_graph(graph, commands));
+
+    require(observed.size() == 1 && observed[0].rows == std::vector<row_id_t>{0, 1, 2, 3} &&
+                observed[0].keys == std::vector<std::optional<i64>>{std::nullopt, std::nullopt, 2, 99} &&
+                observed[0].sequences == std::vector<std::optional<i64>>{1, 2, 1, 1} &&
+                observed[0].enabled == std::vector<std::optional<bool>>{true, std::nullopt, false, std::nullopt} &&
+                observed[0].values == std::vector<std::optional<double>>{10.5, std::nullopt, 30.5, std::nullopt} &&
+                observed[0].texts ==
+                    std::vector<std::optional<std::string>>{"alpha", std::nullopt, "gamma", std::nullopt} &&
+                observed[0].codes ==
+                    std::vector<std::optional<symbol>>{symbol{"A"}, symbol{"B"}, std::nullopt, std::nullopt},
+            "TSF add_batch changed mixed, nullable, offset, or rolled-back cell values");
+}
+
 void test_runtime_schema_tsf_writes_and_named_projection() {
     using namespace hg;
     using namespace hg::frame;
@@ -5646,8 +6225,8 @@ void test_runtime_schema_tsf_writes_and_named_projection() {
 
     auto seed_ticks = std::vector<std::optional<ScalarValue<>>>{};
     auto command_ticks = std::vector<std::optional<ScalarValue<>>>{};
-    const auto commands = std::array<i64, 24>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
-                                               12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23};
+    const auto commands = std::array<i64, 25>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+                                               12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
     for (const auto command : commands) {
         seed_ticks.emplace_back(erased_seed.view());
         command_ticks.emplace_back(ScalarValue<i64>{command});
@@ -5737,7 +6316,9 @@ void test_runtime_schema_tsf_writes_and_named_projection() {
                 source_observations[21].sizes[4] == 9 && source_observations[21].bids[4] == std::nullopt &&
                 source_observations[22].rows.size() == 8 && source_observations[22].sizes[7] == 70 &&
                 source_observations[22].bids[7] == 71.5 && source_observations[22].asks[7] == 72.5 &&
-                source_observations[23].bids[7] == 73.5,
+                source_observations[23].bids[7] == 73.5 && source_observations[24].rows.size() == 9 &&
+                source_observations[24].sizes[8] == 80 && source_observations[24].bids[8] == 81.5 &&
+                !source_observations[24].asks[8],
             "generic typed row/patch adaptation changed cells, accepted invalid mappings, or exposed a shadowed field");
 }
 
@@ -6436,6 +7017,183 @@ void test_view_updates_do_not_traverse_source_rows() {
             require(row_counter.traversals == 0,
                     "steady-state projection and payload updates traversed all source rows");
         });
+    });
+}
+
+void test_projection_skips_stale_changed_columns_for_an_unmodified_source() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto resource = std::pmr::monotonic_buffer_resource{};
+    const auto memory = allocator{resource};
+    auto source = NativeFrame<Quotes>{};
+    auto release = util::scope_exit{[&]() noexcept { source.release(memory); }};
+    const auto first_time = MIN_DT + EvaluationTime::duration{1};
+    static_cast<void>(source.add(Quotes<Cell>{.size = Cell<i64>{5}, .bid = Cell<double>{10.5},
+                                              .ask = Cell<double>{11.0}},
+                                 first_time, memory));
+    auto input = native_frame_input(source);
+    const auto all_fields = std::array<std::size_t, 3>{0, 1, 2};
+    auto bindings = FrameReadBindings{};
+    bindings.apply(input);
+    require(input.has_changed_column(0) && input.has_changed_column(1) && input.has_changed_column(2),
+            "test setup did not retain the source's prior changed-column bitmap");
+
+    with_runtime_view_storage<Quotes>(memory, [&](auto &projection, const auto &) {
+        static_cast<void>(projection.bind_projection(input, all_fields, first_time, memory));
+        input.modified = false;
+        bindings.column_reads = 0;
+        const auto second_time = first_time + EvaluationTime::duration{1};
+        require(!projection.bind_projection(input, all_fields, second_time, memory),
+                "unchanged source columns published a projection delta");
+        require(input.has_changed_column(0) && input.has_changed_column(1) && input.has_changed_column(2) &&
+                    bindings.column_reads == 0,
+                "an unmodified source's stale changed-column bitmap forced borrowed column reads");
+    });
+}
+
+void test_projection_uses_changed_column_metadata_and_fallback() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto resource = std::pmr::monotonic_buffer_resource{};
+    const auto memory = allocator{resource};
+    auto source = NativeFrame<Quotes>{};
+    auto source_release = util::scope_exit{[&]() noexcept { source.release(memory); }};
+
+    const auto first_time = MIN_DT + EvaluationTime::duration{1};
+    const auto id = source.add(Quotes<Cell>{.size = Cell<i64>{5}, .bid = Cell<double>{10.5},
+                                            .ask = Cell<double>{11.0}},
+                               first_time, memory);
+    const auto all_fields = std::array<std::size_t, 3>{0, 1, 2};
+
+    with_runtime_view_storage<Quotes>(memory, [&](auto &projection, const auto &runtime) {
+        auto input = native_frame_input(source);
+        require(projection.bind_projection(input, all_fields, first_time, memory),
+                "TSF projection did not bind its initial source rows");
+
+        const auto second_time = first_time + EvaluationTime::duration{1};
+        auto bid_patch = Quotes<PatchCell>{};
+        bid_patch.bid = 12.5;
+        require(source.set(id, bid_patch, second_time, memory), "native frame rejected a bid update");
+        input = native_frame_input(source);
+        require(input.has_changed_column(1) && !input.has_changed_column(0) && !input.has_changed_column(2),
+                "native frame did not report the changed source column");
+        require(projection.bind_projection(input, all_fields, second_time, memory),
+                "TSF projection did not publish the changed source column");
+
+        auto output = runtime.input_storage(std::addressof(projection));
+        require(output.has_changed_column(1) && !output.has_changed_column(0) && !output.has_changed_column(2) &&
+                    output.modified_at(1)->contains(id) && output.modified_at(0)->empty() &&
+                    output.modified_at(2)->empty(),
+                "TSF projection published updates for source columns that did not change");
+
+        auto ask_patch = Quotes<PatchCell>{};
+        ask_patch.ask = 13.5;
+        require(source.set(id, ask_patch, second_time, memory), "native frame rejected a same-cycle ask update");
+        input = native_frame_input(source);
+        require(projection.bind_projection(input, all_fields, second_time, memory),
+                "TSF projection did not accumulate a repeated bind in the same cycle");
+        output = runtime.input_storage(std::addressof(projection));
+        require(output.has_changed_column(1) && output.has_changed_column(2) &&
+                    output.modified_at(1)->contains(id) && output.modified_at(2)->contains(id),
+                "TSF projection lost an earlier update during a repeated bind in the same cycle");
+
+        const auto third_time = second_time + EvaluationTime::duration{1};
+        ask_patch.ask = 14.5;
+        require(source.set(id, ask_patch, third_time, memory), "native frame rejected the next-cycle ask update");
+        input = native_frame_input(source);
+        require(projection.bind_projection(input, all_fields, third_time, memory),
+                "TSF projection did not publish the next-cycle ask update");
+        output = runtime.input_storage(std::addressof(projection));
+        require(!output.has_changed_column(1) && output.has_changed_column(2) &&
+                    output.modified_at(1)->empty() && output.modified_at(2)->contains(id),
+                "TSF projection retained a prior-cycle bid modification after an ask-only update");
+
+        const auto fourth_time = third_time + EvaluationTime::duration{1};
+        bid_patch.bid = 15.5;
+        require(source.set(id, bid_patch, fourth_time, memory), "native frame rejected the later bid update");
+        input = native_frame_input(source);
+        require(projection.bind_projection(input, all_fields, fourth_time, memory),
+                "TSF projection did not publish the later bid update");
+        output = runtime.input_storage(std::addressof(projection));
+        require(output.has_changed_column(1) && !output.has_changed_column(2) &&
+                    output.modified_at(1)->contains(id) && output.modified_at(2)->empty(),
+                "TSF projection did not clear the prior ask modification before the later bid update");
+
+        const auto fifth_time = fourth_time + EvaluationTime::duration{1};
+        auto size_patch = Quotes<PatchCell>{};
+        size_patch.size = 6;
+        require(source.set(id, size_patch, fifth_time, memory), "native frame rejected the fallback size update");
+        input = native_frame_input(source);
+        input.changed_columns_context = nullptr;
+        input.column_changed = nullptr;
+        input.for_each_changed_column = nullptr;
+        require(!input.has_changed_column(0) &&
+                    projection.bind_projection(input, all_fields, fifth_time, memory),
+                "TSF projection did not fall back to source modified-row bitmaps");
+        output = runtime.input_storage(std::addressof(projection));
+        require(output.modified_at(0)->contains(id),
+                "TSF projection did not propagate a source update without changed-column metadata");
+
+        const auto sixth_time = fifth_time + EvaluationTime::duration{1};
+        ask_patch.ask = 16.5;
+        require(source.set(id, ask_patch, sixth_time, memory), "native frame rejected the partial-metadata update");
+        input = native_frame_input(source);
+        input.for_each_changed_column = nullptr;
+        require(input.has_changed_column(2) && !input.has_changed_column(1) &&
+                    projection.bind_projection(input, all_fields, sixth_time, memory),
+                "TSF projection did not use changed-column predicates without the visitor");
+        output = runtime.input_storage(std::addressof(projection));
+        require(output.has_changed_column(2) && !output.has_changed_column(0) &&
+                    !output.has_changed_column(1) && output.modified_at(2)->contains(id) &&
+                    output.modified_at(0)->empty() && output.modified_at(1)->empty(),
+                "TSF projection broadened cell deltas when changed-column enumeration was unavailable");
+    });
+}
+
+void test_filtered_view_refreshes_columns_for_membership_only_changes() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto resource = std::pmr::monotonic_buffer_resource{};
+    const auto memory = allocator{resource};
+    auto source = NativeFrame<Quotes>{};
+    auto release = util::scope_exit{[&]() noexcept { source.release(memory); }};
+
+    const auto first_time = MIN_DT + EvaluationTime::duration{1};
+    const auto id = source.add(Quotes<Cell>{.size = Cell<i64>{5}, .bid = Cell<double>{10.5},
+                                            .ask = Cell<double>{11.0}},
+                               first_time, memory);
+    const auto all_fields = std::array<std::size_t, 3>{0, 1, 2};
+    const auto predicate_index = std::size_t{0};
+    auto predicate = [&](row_id_t row) { return source.cell<0>(row).value_or(0) > 0; };
+
+    with_runtime_view_storage<Quotes>(memory, [&](auto &filter, const auto &runtime) {
+        auto input = native_frame_input(source);
+        static_cast<void>(bind_filter(filter, input, all_fields, predicate_index, predicate, first_time, memory));
+
+        const auto second_time = first_time + EvaluationTime::duration{1};
+        require(source.set(id, Quotes<PatchCell>{.size = i64{0}}, second_time, memory),
+                "membership-only filter test could not remove its selected row");
+        input = native_frame_input(source);
+        static_cast<void>(bind_filter(filter, input, all_fields, predicate_index, predicate, second_time, memory));
+        auto output = runtime.input_storage(std::addressof(filter));
+        require(output.removed != nullptr && output.removed->contains(id) &&
+                    output.has_changed_column(1) && output.has_changed_column(2) &&
+                    output.modified_at(1)->empty() && output.modified_at(2)->empty(),
+                "filtered borrowed columns did not publish removal metadata without payload modifications");
+
+        const auto third_time = second_time + EvaluationTime::duration{1};
+        require(source.set(id, Quotes<PatchCell>{.size = i64{5}}, third_time, memory),
+                "membership-only filter test could not restore its selected row");
+        input = native_frame_input(source);
+        static_cast<void>(bind_filter(filter, input, all_fields, predicate_index, predicate, third_time, memory));
+        output = runtime.input_storage(std::addressof(filter));
+        require(output.added != nullptr && output.added->contains(id) &&
+                    output.has_changed_column(1) && output.has_changed_column(2) &&
+                    output.modified_at(1)->empty() && output.modified_at(2)->empty(),
+                "filtered borrowed columns did not publish addition metadata without payload modifications");
     });
 }
 
@@ -7777,6 +8535,8 @@ void test_computed_tsf_outputs_and_downstream_views() {
     require(!observations[8].source_valid && !observations[8].aggregate_valid &&
                 observations[8].aggregate_row_domain == nullptr && observations[9].source_valid &&
                 observations[9].aggregate_valid && observations[9].mid_valid && observations[9].rows.empty() &&
+                observations[9].aggregate_mid != nullptr && observations[10].aggregate_mid ==
+                    observations[9].aggregate_mid &&
                 observations[10].mids == std::vector<std::optional<double>>{41.0} &&
                 observations[11].mids == std::vector<std::optional<double>>{41.0} &&
                 observations[11].mid_modified_rows.empty() && !observations[11].mid_modified &&
@@ -8044,15 +8804,39 @@ void test_computed_tsf_runtime_cache_and_source_rebinding() {
     require(output.bind_projection(second_input, {}, second_time, memory) &&
                 output.added_rows.contains(second_id) && output.removed_rows.contains(first_id),
             "computed TSF output did not report a source row-domain rebind");
-    const auto output_storage = static_cast<const FrameSeriesRuntimeType &>(runtime).input_storage(allocation);
+    auto output_storage = static_cast<const FrameSeriesRuntimeType &>(runtime).input_storage(allocation);
     require(output_storage.rows.count() == 1 && output_storage.rows.has(second_id) &&
                 !output_storage.generic_column(0).view<double>().cell(0),
             "computed TSF source-domain rebind retained a prior source cell");
-    auto second_mid = std::optional<double>{21.0};
-    require(output.set_computed(0, second_id, std::addressof(second_mid), second_time, memory) &&
-                output_storage.generic_column(0).view<double>().cell(0) == 21.0 &&
+    const auto second_ids = std::array{second_id};
+    const auto second_mid_values = std::array{21.0};
+    const auto first_mid_batch = ColumnBatch<double>{0, second_mid_values.size(), second_mid_values.data(),
+                                                       ColumnBatch<double>::Validity::all_valid()};
+    require(output.set_computed_batch(0, second_ids, first_mid_batch, second_time, memory),
+            "computed TSF output did not write a computed batch after source-domain rebind");
+    const auto replacement_mid = std::array{22.0};
+    const auto replacement_mid_batch = ColumnBatch<double>{0, replacement_mid.size(), replacement_mid.data(),
+                                                             ColumnBatch<double>::Validity::all_valid()};
+    require(output.set_computed_batch(0, second_ids, replacement_mid_batch, second_time, memory),
+            "computed TSF output did not overwrite a newly-added computed cell");
+    output_storage = static_cast<const FrameSeriesRuntimeType &>(runtime).input_storage(allocation);
+    require(output_storage.generic_column(0).view<double>().cell(0) == 22.0 &&
                 output_storage.column(0).physical_rows == output_storage.column(2).physical_rows,
-            "computed TSF output did not accept a computed cell after source-domain rebind");
+            "computed TSF output did not assign a repeated computed batch to an existing cell");
+
+    const auto third_time = second_time + EvaluationTime::duration{1};
+    static_cast<void>(output.bind_projection(second_input, {}, third_time, memory));
+    const auto third_mid = std::array{23.0};
+    const auto third_mid_batch = ColumnBatch<double>{0, third_mid.size(), third_mid.data(),
+                                                      ColumnBatch<double>::Validity::all_valid()};
+    require(output.set_computed_batch(0, second_ids, third_mid_batch, third_time, memory),
+            "computed TSF output did not write an existing computed cell");
+    require(output.bind_projection(second_input, {}, third_time, memory),
+            "computed TSF same-cycle rebind did not publish a computed cell update");
+    output_storage = static_cast<const FrameSeriesRuntimeType &>(runtime).input_storage(allocation);
+    require(output_storage.has_changed_column(0) && output_storage.modified_at(0)->contains(second_id) &&
+                output_storage.generic_column(0).view<double>().cell(0) == 23.0,
+            "computed TSF same-cycle rebind lost its computed row update");
 }
 
 void test_runtime_schema_computed_tsf_output() {
@@ -8102,15 +8886,17 @@ void test_runtime_schema_computed_tsf_output() {
             output.clear();
             return;
         }
-        const auto bid_value = 10.0;
-        const auto ask_value = 12.0;
-        const auto bid = Scalar<double>::from(bid_value);
-        const auto ask = Scalar<double>::from(ask_value);
-        const auto null_mid = std::optional<Scalar<>>{};
-        const auto null_label = std::optional<Scalar<>>{};
-        const auto row = std::array<std::optional<Scalar<>>, 4>{Scalar<>::from(bid), Scalar<>::from(ask), null_mid,
-                                                               null_label};
-        static_cast<void>(output.add(row));
+        for (auto position = i64{}; position != 300; ++position) {
+            const auto bid_value = static_cast<double>(10 + position);
+            const auto ask_value = static_cast<double>(12 + position);
+            const auto bid = Scalar<double>::from(bid_value);
+            const auto ask = Scalar<double>::from(ask_value);
+            const auto null_mid = std::optional<Scalar<>>{};
+            const auto null_label = std::optional<Scalar<>>{};
+            const auto row = std::array<std::optional<Scalar<>>, 4>{Scalar<>::from(bid), Scalar<>::from(ask),
+                                                                   null_mid, null_label};
+            static_cast<void>(output.add(row));
+        }
     });
     const auto compute = node(
         eval = [](In<TSF<SCHEMA>> input, Out<TSF<SCHEMA>, frame::computed<>> output) {
@@ -8142,11 +8928,23 @@ void test_runtime_schema_computed_tsf_output() {
 
             const auto label_index = std::size_t{3};
             output.set<string>(util::symbol{"label"}, ids.front(), std::string_view{"scalar label"});
-            const auto label_values = Column<string>{
-                std::vector<std::optional<std::string_view>>{std::string_view{"batch label"}}};
-            auto label_batch = ColumnBatch<string>{};
-            label_values.view().batches([&](const auto &batch) { label_batch = batch; });
-            output.set_batch<string>(label_index, ids, label_batch);
+            auto label_values = std::vector<std::string>{};
+            label_values.reserve(ids.size());
+            for (auto position = std::size_t{}; position != ids.size(); ++position)
+                label_values.push_back("batch label " + std::to_string(position));
+            auto label_validity = std::vector<std::uint8_t>((ids.size() + 7) / 8, 0xff);
+            for (const auto position : {std::size_t{1}, std::size_t{128}, ids.size() - 1})
+                label_validity[position / 8] &= static_cast<std::uint8_t>(~(std::uint8_t{1} << (position % 8)));
+            const auto label_source = ColumnBatchSource<string>{
+                label_values.data(),
+                [](const void *context, std::size_t position) noexcept {
+                    return std::string_view{static_cast<const std::string *>(context)[position]};
+                },
+                0};
+            output.set_batch<string>(label_index, ids,
+                                     ColumnBatch<string>{0, ids.size(), label_source,
+                                                         ColumnBatch<string>::Validity::from_bitmap(
+                                                             label_validity.data(), 0)});
 
             const auto invalid_ids = std::array{ids.front(), no_row};
             const auto invalid_values = std::array{99.0, 100.0};
@@ -8200,13 +8998,642 @@ void test_runtime_schema_computed_tsf_output() {
     });
     const auto result = hg::run_graph(graph, std::span<const hg::GraphRunInput>{inputs});
     require(result.size() == commands.size() && observations.size() == commands.size() &&
-                observations[1].rows == std::vector<row_id_t>{0} &&
-                observations[1].bids == std::vector<std::optional<double>>{std::nullopt} &&
-                observations[1].asks == std::vector<std::optional<double>>{12.0} &&
-                observations[1].mids == std::vector<std::optional<double>>{11.0} &&
-                observations[1].labels == std::vector<std::optional<std::string>>{"batch label"} &&
+                observations[1].rows.size() == 300 && observations[1].bids.size() == 300 &&
+                observations[1].asks.size() == 300 && observations[1].mids.size() == 300 &&
+                observations[1].labels.size() == 300 &&
+                observations[1].rows.front() == 0 && observations[1].rows.back() == 299 &&
+                observations[1].bids.front() == std::nullopt && observations[1].asks.front() == 12.0 &&
+                observations[1].asks[128] == 140.0 && observations[1].mids.front() == 11.0 &&
+                observations[1].mids[128] == 139.0 &&
+                observations[1].labels[0] == "batch label 0" && !observations[1].labels[1] &&
+                observations[1].labels[127] == "batch label 127" && !observations[1].labels[128] &&
+                observations[1].labels[129] == "batch label 129" && !observations[1].labels.back() &&
                 observations[1].computed_columns_share_slots,
-            "runtime-schema computed TSF output did not materialize its fields on shared row slots");
+            "runtime-schema computed TSF did not materialize large source-backed batches on shared row slots");
+}
+
+void test_computed_tsf_multi_column_batch() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto resource = std::pmr::monotonic_buffer_resource{};
+    auto memory = allocator{resource};
+    const auto schema_fields = std::array{
+        SchemaField{util::symbol{"flag"}, &cpp_scalar_type<bool>()},
+        SchemaField{util::symbol{"text"}, &cpp_scalar_type<string>()},
+        SchemaField{util::symbol{"code"}, &cpp_scalar_type<symbol>()},
+    };
+    const auto &schema = anonymous_schema(schema_fields);
+    const auto &series_type = frame_series_type(schema, TimeSeriesGuarantee::ordinary);
+    const auto computed_names = std::array{util::symbol{"flag"}, util::symbol{"text"}, util::symbol{"code"}};
+    const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(
+        frame_computed_time_series_runtime_type(series_type, computed_names));
+    const auto time = MIN_DT + EvaluationTime::duration{1};
+
+    with_native_storage(schema, memory, [&](NativeFrameStorage &source) {
+        const auto null_flag = std::optional<bool>{};
+        const auto null_text = std::optional<std::string_view>{};
+        const auto null_code = std::optional<symbol>{};
+        const auto null_values = std::array<const void *, 3>{std::addressof(null_flag), std::addressof(null_text),
+                                                             std::addressof(null_code)};
+        const auto ids = std::array{source.add(null_values, time, memory), source.add(null_values, time, memory),
+                                    source.add(null_values, time, memory)};
+
+        auto *allocation = ::operator new(runtime.value_size(), std::align_val_t{runtime.value_alignment()});
+        runtime.construct_initial_value(allocation);
+        auto release = util::scope_exit{[&]() noexcept {
+            runtime.destroy_value(allocation, memory);
+            ::operator delete(allocation, std::align_val_t{runtime.value_alignment()});
+        }};
+        auto &output = *static_cast<RuntimeFrameViewOutputStorage *>(allocation);
+        const auto input = frame::details::frame_read_storage(source, std::addressof(source), nullptr);
+        require(output.bind_projection(input, {}, time, memory),
+                "multi-column computed TSF did not bind its source rows");
+
+        const auto bool_values = std::array<std::uint8_t, 1>{0b00000001};
+        const auto bool_validity = std::array<std::uint8_t, 1>{0b00000101};
+        const auto bool_batch = ColumnBatch<bool>{0, ids.size(), bool_values.data(), 0,
+                                                  ColumnBatch<bool>::Validity::from_bitmap(bool_validity.data(), 0)};
+
+        const auto text_values = std::array{std::string{"first"}, std::string{"second"}, std::string{"unused"}};
+        const auto text_source = ColumnBatchSource<string>{
+            text_values.data(),
+            [](const void *context, std::size_t position) noexcept {
+                return std::string_view{static_cast<const std::string *>(context)[position]};
+            },
+            0};
+        const auto text_validity = std::array<std::uint8_t, 1>{0b00000011};
+        const auto text_batch = ColumnBatch<string>{0, ids.size(), text_source,
+                                                    ColumnBatch<string>::Validity::from_bitmap(
+                                                        text_validity.data(), 0)};
+
+        const auto code_values = std::array{symbol{"A"}, symbol{"B"}, symbol{"C"}};
+        const auto code_source = ColumnBatchSource<symbol>{
+            code_values.data(),
+            [](const void *context, std::size_t position) noexcept {
+                return static_cast<const symbol *>(context)[position];
+            },
+            0};
+        const auto code_validity = std::array<std::uint8_t, 1>{0b00000101};
+        const auto code_batch = ColumnBatch<symbol>{0, ids.size(), code_source,
+                                                    ColumnBatch<symbol>::Validity::from_bitmap(
+                                                        code_validity.data(), 0)};
+        const auto batches = std::array{FrameColumnBatch{0, bool_batch}, FrameColumnBatch{1, text_batch},
+                                        FrameColumnBatch{2, code_batch}};
+        require(output.set_computed_batches(batches, ids, time, memory),
+                "multi-column computed TSF rejected mixed typed batches");
+
+        auto result = runtime.input_storage(allocation);
+        const auto flags = result.generic_column(0).view<bool>();
+        const auto texts = result.generic_column(1).view<string>();
+        const auto codes = result.generic_column(2).view<symbol>();
+        require(flags.cell(0) == true && !flags.cell(1) && flags.cell(2) == false &&
+                    texts.cell(0) == std::string_view{"first"} && texts.cell(1) == std::string_view{"second"} &&
+                    !texts.cell(2) && codes.cell(0) == symbol{"A"} && !codes.cell(1) &&
+                    codes.cell(2) == symbol{"C"},
+                "multi-column computed TSF lost nullable Boolean, text, or symbol values");
+        require(output.changed_rows.count() == ids.size() && output.changed_columns.contains(0) &&
+                    output.changed_columns.contains(1) && output.changed_columns.contains(2) &&
+                    result.modified_at(0)->empty() && result.modified_at(1)->empty() &&
+                    result.modified_at(2)->empty(),
+                "multi-column computed TSF did not record the shared added-row change set");
+        require(result.column(0).physical_rows == result.column(1).physical_rows &&
+                    result.column(1).physical_rows == result.column(2).physical_rows,
+                "multi-column computed TSF did not use its shared row-slot mapping");
+
+        const auto first_values = std::array<std::uint8_t, 1>{0b00000111};
+        const auto last_values = std::array<std::uint8_t, 1>{0b00000001};
+        const auto last_validity = std::array<std::uint8_t, 1>{0b00000011};
+        const auto first_batch = ColumnBatch<bool>{0, ids.size(), first_values.data(),
+                                                   ColumnBatch<bool>::Validity::all_valid()};
+        const auto last_batch = ColumnBatch<bool>{0, ids.size(), last_values.data(), 0,
+                                                  ColumnBatch<bool>::Validity::from_bitmap(last_validity.data(), 0)};
+        const auto repeated_batches = std::array{FrameColumnBatch{0, first_batch},
+                                                 FrameColumnBatch{0, last_batch}};
+        require(output.set_computed_batches(repeated_batches, ids, time, memory),
+                "multi-column computed TSF rejected repeated field descriptors");
+        result = runtime.input_storage(allocation);
+        const auto repeated_flags = result.generic_column(0).view<bool>();
+        require(repeated_flags.cell(0) == true && repeated_flags.cell(1) == false && !repeated_flags.cell(2),
+                "later repeated computed field batch did not replace earlier values and validity");
+
+        const auto wrong_type_values = std::array{1.0, 2.0, 3.0};
+        const auto wrong_type_batch = ColumnBatch<double>{0, ids.size(), wrong_type_values.data(),
+                                                           ColumnBatch<double>::Validity::all_valid()};
+        const auto wrong_type = std::array{FrameColumnBatch{2, code_batch}, FrameColumnBatch{0, wrong_type_batch}};
+        auto wrong_type_rejected = false;
+        try {
+            static_cast<void>(output.set_computed_batches(wrong_type, ids, time + EvaluationTime::duration{1},
+                                                          memory));
+        } catch (const std::invalid_argument &) {
+            wrong_type_rejected = true;
+        }
+        require(wrong_type_rejected && output.delta_time == time,
+                "multi-column computed TSF did not reject a mismatched descriptor before mutation");
+
+        const auto invalid_ids = std::array{ids.front(), no_row};
+        const auto invalid_values = std::array<std::uint8_t, 1>{0b00000001};
+        const auto invalid_batch = ColumnBatch<bool>{0, invalid_ids.size(), invalid_values.data(),
+                                                     ColumnBatch<bool>::Validity::all_valid()};
+        const auto invalid_rows = std::array{FrameColumnBatch{0, invalid_batch}};
+        auto invalid_row_rejected = false;
+        try {
+            static_cast<void>(output.set_computed_batches(invalid_rows, invalid_ids,
+                                                          time + EvaluationTime::duration{1}, memory));
+        } catch (const std::out_of_range &) {
+            invalid_row_rejected = true;
+        }
+        require(invalid_row_rejected && output.delta_time == time && repeated_flags.cell(0) == true &&
+                    repeated_flags.cell(1) == false && !repeated_flags.cell(2),
+                "multi-column computed TSF did not reject invalid row IDs before mutation");
+    });
+}
+
+void test_computed_tsf_batch_failure_keeps_completed_prefix() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto source_memory = allocator{};
+    auto resource = FailingResource{};
+    auto output_memory = allocator{resource};
+    const auto time = MIN_DT + EvaluationTime::duration{1};
+    const auto &series_type = frame_time_series_type<TextColumns>(TimeSeriesGuarantee::ordinary);
+    const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(
+        frame_computed_time_series_runtime_type<TextColumns>(series_type, computed_option<"text">{}));
+    with_native_storage(frame_schema_type<TextColumns>(), source_memory, [&](NativeFrameStorage &source) {
+        const auto null_text = std::optional<std::string_view>{};
+        const auto null_code = std::optional<symbol>{};
+        const auto values = std::array<const void *, 2>{std::addressof(null_text), std::addressof(null_code)};
+        const auto first_id = source.add(values, time, source_memory);
+        const auto second_id = source.add(values, time, source_memory);
+        const auto ids = std::array{first_id, second_id};
+
+        auto *allocation = ::operator new(runtime.value_size(), std::align_val_t{runtime.value_alignment()});
+        runtime.construct_initial_value(allocation);
+        auto release = util::scope_exit{[&]() noexcept {
+            resource.fail_at = 0;
+            runtime.destroy_value(allocation, output_memory);
+            ::operator delete(allocation, std::align_val_t{runtime.value_alignment()});
+        }};
+        auto &output = *static_cast<RuntimeFrameViewOutputStorage *>(allocation);
+        const auto input = frame::details::frame_read_storage(source, std::addressof(source), nullptr);
+        require(output.bind_projection(input, {}, time, output_memory),
+                "computed TSF batch failure test did not bind its source rows");
+        const auto child_published_at_bind = output.child_state(std::addressof(output), 0).time();
+
+        const auto label_values = std::array{std::string(4096, 'a'), std::string(4096, 'b')};
+        const auto label_source = ColumnBatchSource<string>{
+            label_values.data(),
+            [](const void *context, std::size_t position) noexcept {
+                return std::string_view{static_cast<const std::string *>(context)[position]};
+            },
+            0};
+        const auto batch = ColumnBatch<string>{0, ids.size(), label_source,
+                                               ColumnBatch<string>::Validity::all_valid()};
+        const auto positions = std::array<std::size_t, 2>{1, 0};
+        const auto batches = std::array{
+            FrameColumnBatch{0, batch, std::span<const std::size_t>{positions}}};
+        resource.fail_at = resource.attempts + 3;
+        auto allocation_failed = false;
+        try {
+            static_cast<void>(output.set_computed_batches(batches, ids, time + EvaluationTime::duration{1},
+                                                          output_memory));
+        } catch (const std::bad_alloc &) {
+            allocation_failed = true;
+        }
+        const auto output_storage = runtime.input_storage(allocation);
+        const auto labels = output_storage.generic_column(0).view<string>();
+        require(allocation_failed && !output.changed_rows.contains(first_id) &&
+                    output.changed_rows.contains(second_id) && output.changed_columns.contains(0) &&
+                    !labels.cell(first_id) && labels.cell(second_id) == std::string_view{label_values[1]} &&
+                    output.child_state(std::addressof(output), 0).time() == child_published_at_bind,
+                "computed TSF selected batch failure did not preserve its completed position prefix");
+    });
+    require(resource.allocations == resource.deallocations,
+            "computed TSF batch failure leaked its completed string prefix");
+}
+
+void test_computed_tsf_multi_column_batch_failure_keeps_row_union() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto source_resource = std::pmr::monotonic_buffer_resource{};
+    const auto source_memory = allocator{source_resource};
+    const auto schema_fields = std::array{
+        SchemaField{util::symbol{"number"}, &cpp_scalar_type<double>()},
+        SchemaField{util::symbol{"text"}, &cpp_scalar_type<string>()},
+    };
+    const auto &schema = anonymous_schema(schema_fields);
+    const auto &series_type = frame_series_type(schema, TimeSeriesGuarantee::ordinary);
+    const auto computed_names = std::array{util::symbol{"number"}, util::symbol{"text"}};
+    const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(
+        frame_computed_time_series_runtime_type(series_type, computed_names));
+    const auto time = MIN_DT + EvaluationTime::duration{1};
+    const auto next_time = time + EvaluationTime::duration{1};
+    auto completed_whole_field_and_partial_field = false;
+
+    with_native_storage(schema, source_memory, [&](NativeFrameStorage &source) {
+        const auto null_number = std::optional<double>{};
+        const auto null_text = std::optional<std::string_view>{};
+        const auto source_values = std::array<const void *, 2>{std::addressof(null_number),
+                                                               std::addressof(null_text)};
+        const auto ids = std::array{source.add(source_values, time, source_memory),
+                                    source.add(source_values, time, source_memory),
+                                    source.add(source_values, time, source_memory)};
+        const auto numbers = std::array{1.0, 2.0, 3.0};
+        const auto number_batch = ColumnBatch<double>{0, ids.size(), numbers.data(),
+                                                      ColumnBatch<double>::Validity::all_valid()};
+        const auto text_values = std::array{std::string(4096, 'a'), std::string(4096, 'b'),
+                                            std::string(4096, 'c')};
+        const auto text_source = ColumnBatchSource<string>{
+            text_values.data(),
+            [](const void *context, std::size_t position) noexcept {
+                return std::string_view{static_cast<const std::string *>(context)[position]};
+            },
+            0};
+        const auto text_batch = ColumnBatch<string>{0, ids.size(), text_source,
+                                                    ColumnBatch<string>::Validity::all_valid()};
+        const auto batches = std::array{FrameColumnBatch{0, number_batch}, FrameColumnBatch{1, text_batch}};
+        const auto input = frame::details::frame_read_storage(source, std::addressof(source), nullptr);
+
+        const auto attempt = [&](std::size_t failure_offset) {
+            auto resource = FailingResource{};
+            auto output_memory = allocator{resource};
+            auto preserves_prefixes = false;
+            {
+                auto *allocation = ::operator new(runtime.value_size(), std::align_val_t{runtime.value_alignment()});
+                runtime.construct_initial_value(allocation);
+                auto release = util::scope_exit{[&]() noexcept {
+                    resource.fail_at = 0;
+                    runtime.destroy_value(allocation, output_memory);
+                    ::operator delete(allocation, std::align_val_t{runtime.value_alignment()});
+                }};
+                auto &output = *static_cast<RuntimeFrameViewOutputStorage *>(allocation);
+                require(output.bind_projection(input, {}, time, output_memory),
+                        "multi-column batch failure test did not bind its source rows");
+
+                resource.fail_at = resource.attempts + failure_offset;
+                auto allocation_failed = false;
+                try {
+                    static_cast<void>(output.set_computed_batches(batches, ids, next_time, output_memory));
+                } catch (const std::bad_alloc &) {
+                    allocation_failed = true;
+                }
+                resource.fail_at = 0;
+                if (allocation_failed) {
+                    const auto output_storage = runtime.input_storage(allocation);
+                    const auto number_column = output_storage.generic_column(0).view<double>();
+                    const auto text_column = output_storage.generic_column(1).view<string>();
+                    const auto *number_modified = output_storage.modified_at(0);
+                    const auto *text_modified = output_storage.modified_at(1);
+                    const auto number_field_completed = number_column.cell(0) == numbers[0] &&
+                                                        number_column.cell(1) == numbers[1] &&
+                                                        number_column.cell(2) == numbers[2];
+                    const auto text_prefix_completed = text_column.cell(0) == std::string_view{text_values[0]} &&
+                                                       !text_column.cell(1) && !text_column.cell(2);
+                    const auto changed_prefixes_match = output.changed_rows.count() == ids.size() &&
+                                                        output.changed_columns.contains(0) &&
+                                                        output.changed_columns.contains(1) &&
+                                                        number_modified != nullptr &&
+                                                        number_modified->count() == ids.size() &&
+                                                        text_modified != nullptr && text_modified->count() == 1;
+                    preserves_prefixes =
+                        number_field_completed && text_prefix_completed && changed_prefixes_match;
+                }
+            }
+            require(resource.allocations == resource.deallocations,
+                    "multi-column computed TSF failure leaked its completed cells");
+            return preserves_prefixes;
+        };
+
+        for (auto failure_offset = std::size_t{1}; failure_offset != 128 &&
+                                                     !completed_whole_field_and_partial_field;
+             ++failure_offset)
+            completed_whole_field_and_partial_field = attempt(failure_offset);
+    });
+    require(completed_whole_field_and_partial_field,
+            "multi-column computed TSF did not preserve a full earlier field and a partial later field");
+}
+
+template <bool Computed> bool test_prepared_copy_batch_failure_keeps_row_union() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    constexpr auto row_count = std::size_t{258};
+    constexpr auto selected_positions = std::array{std::size_t{0}, std::size_t{1}, std::size_t{256},
+                                                   std::size_t{257}};
+    auto source_ids = std::vector<row_id_t>{};
+    auto output_ids = std::vector<row_id_t>{};
+    auto updated_text = std::vector<std::string>(row_count);
+    for (auto index = std::size_t{}; index != row_count; ++index)
+        updated_text[index] = std::string(1024, static_cast<char>('a' + index % 26));
+
+    struct Observation {
+        bool modified{};
+        bool number_modified{};
+        bool text_modified{};
+        std::vector<row_id_t> changed_rows;
+        std::array<std::optional<double>, 4> numbers;
+        std::array<std::optional<std::string>, 4> texts;
+    };
+    auto observations = std::vector<Observation>{};
+    auto write_failed = false;
+
+    const auto command_source = queue<TS<i64>>(start = [](Queue) {}, mode = QueueMode::standard);
+    const auto source = node([&](In<TS<i64>> command, Out<TSF<PreparedCopyFailureRows>> output) {
+        if (!output.valid()) {
+            source_ids.reserve(row_count);
+            for (auto index = std::size_t{}; index != row_count; ++index)
+                source_ids.push_back(output.add(RowPatch<PreparedCopyFailureRows>{
+                    .id = static_cast<i64>(index), .number = static_cast<double>(index), .text = std::nullopt}));
+            return;
+        }
+        if (*command != 1)
+            return;
+        for (auto index = std::size_t{}; index != row_count; ++index)
+            output.set(source_ids[index], RowPatch<PreparedCopyFailureRows>{
+                                              .number = static_cast<double>(10000 + index),
+                                              .text = std::string_view{updated_text[index]}});
+    });
+
+    const auto set_selected_rows = [&](const auto &input, const auto &output,
+                                       std::span<const row_id_t> destination_ids,
+                                       std::span<const row_id_t> input_ids) {
+        const auto input_storage = std::array{input.extension_descriptor()};
+        const auto number_source = std::array{FrameColumnSource{0, 1}};
+        const auto text_source = std::array{FrameColumnSource{0, 2}};
+        const auto columns = std::array{FrameColumnCopy{1, number_source}, FrameColumnCopy{2, text_source}};
+        const auto block_rows = std::array{input_ids};
+        const auto number_word = std::array<std::uint64_t, 1>{(std::uint64_t{1} << 0) | (std::uint64_t{1} << 3)};
+        const auto text_word = std::array<std::uint64_t, 1>{(std::uint64_t{1} << 1) | (std::uint64_t{1} << 2)};
+        const auto selections = std::array{BatchSelection{number_word.data(), 0},
+                                            BatchSelection{text_word.data(), 0}};
+        try {
+            auto prepared = output.prepare_copy(input_storage, columns);
+            output.set_batch(prepared, FrameCopyBlock{block_rows, selections}, destination_ids);
+        } catch (const std::bad_alloc &) {
+            write_failed = true;
+        }
+    };
+
+    const auto observe = node([&](In<TSF<PreparedCopyFailureRows>> input, In<TS<i64>> command) {
+        if (*command != 2)
+            return;
+        auto observation = Observation{.modified = input.modified(),
+                                       .number_modified = input.column(1).modified(),
+                                       .text_modified = input.column(2).modified()};
+        input.for_each_changed([&](row_id_t id) { observation.changed_rows.push_back(id); });
+        const auto number = input.column(1).view<double>();
+        const auto text = input.column(2).view<string>();
+        for (auto sample = std::size_t{}; sample != selected_positions.size(); ++sample) {
+            const auto id = output_ids[selected_positions[sample]];
+            observation.numbers[sample] = number.cell(id);
+            if (const auto cell = text.cell(id))
+                observation.texts[sample] = std::string{*cell};
+        }
+        observations.push_back(std::move(observation));
+    });
+
+    auto wiring = GraphWiring{};
+    auto command_point = WiringPoint{};
+    const auto copy = [&] {
+        if constexpr (Computed) {
+            return node([&](In<TSF<PreparedCopyFailureRows>> input, In<TS<i64>> command,
+                            Out<TSF<PreparedCopyFailureRows>, computed<"number", "text">> output) {
+                if (!input.valid())
+                    return;
+                output.bind(input);
+                output_ids.clear();
+                input.for_each_row([&](row_id_t id, std::size_t) { output_ids.push_back(id); });
+                if (*command != 2)
+                    return;
+                const auto source_rows = std::array{output_ids[0], output_ids[1], output_ids[256], output_ids[257]};
+                set_selected_rows(input, output, source_rows, source_rows);
+            });
+        } else {
+            return node([&](In<TSF<PreparedCopyFailureRows>> input, In<TS<i64>> command,
+                            Out<TSF<PreparedCopyFailureRows>> output) {
+                if (!input.valid())
+                    return;
+                auto input_rows = std::vector<row_id_t>{};
+                input.for_each_row([&](row_id_t id, std::size_t) { input_rows.push_back(id); });
+                if (!output.valid()) {
+                    output_ids.resize(input_rows.size());
+                    const auto input_storage = std::array{input.extension_descriptor()};
+                    const auto id_source = std::array{FrameColumnSource{0, 0}};
+                    const auto number_source = std::array{FrameColumnSource{0, 1}};
+                    const auto text_source = std::array{FrameColumnSource{0, 2}};
+                    const auto columns = std::array{FrameColumnCopy{0, id_source},
+                                                    FrameColumnCopy{1, number_source},
+                                                    FrameColumnCopy{2, text_source}};
+                    const auto block_rows = std::array{std::span<const row_id_t>{input_rows}};
+                    auto prepared = output.prepare_copy(input_storage, columns);
+                    output.add_batch(prepared, FrameCopyBlock{block_rows, {}}, output_ids);
+                    return;
+                }
+                if (*command != 2)
+                    return;
+                const auto source_rows = std::array{input_rows[0], input_rows[1], input_rows[256], input_rows[257]};
+                const auto destinations = std::array{output_ids[0], output_ids[1], output_ids[256], output_ids[257]};
+                set_selected_rows(input, output, destinations, source_rows);
+            });
+        }
+    }();
+    {
+        const auto context = WiringContext{wiring};
+        command_point = command_source();
+        const auto source_point = source(command_point);
+        const auto copied = copy(source_point, command_point);
+        observe(copied, command_point);
+    }
+    wiring.finalize();
+    const auto command_target = wiring.output_node_index(command_point);
+    const auto compiled = CompiledGraph{wiring};
+
+    const auto time = [](i64 milliseconds) { return MIN_DT + std::chrono::milliseconds{milliseconds}; };
+    auto completed_row_union = false;
+    for (auto failure_offset = std::size_t{1}; failure_offset != 96 && !completed_row_union; ++failure_offset) {
+        source_ids.clear();
+        output_ids.clear();
+        observations.clear();
+        write_failed = false;
+        auto resource = FailingResource{};
+        {
+            auto global_state = GlobalState{};
+            auto runtime = RuntimeGraph{compiled, allocator{resource}, global_state};
+            runtime.start(time(1));
+            auto stop_runtime = util::scope_exit{[&]() noexcept {
+                resource.fail_at = 0;
+                runtime.stop();
+            }};
+            auto command_queue = runtime.make_queue(command_target);
+            require(command_queue.write(literal::TimeSeriesLiteral(i64{0})),
+                    "prepared copy failure test could not write its initial command");
+            runtime.evaluate(time(2));
+            require(command_queue.write(literal::TimeSeriesLiteral(i64{1})),
+                    "prepared copy failure test could not write its source update command");
+            runtime.evaluate(time(3));
+            require(command_queue.write(literal::TimeSeriesLiteral(i64{2})),
+                    "prepared copy failure test could not write its copy command");
+            resource.fail_at = resource.attempts + failure_offset;
+            try {
+                runtime.evaluate(time(4));
+            } catch (const std::bad_alloc &) {
+            }
+            resource.fail_at = 0;
+            runtime.stop();
+            stop_runtime.release();
+        }
+        require(resource.allocations == resource.deallocations,
+                "prepared copy batch failure leaked its completed cells");
+        if (!write_failed || observations.empty())
+            continue;
+
+        auto expected_rows = std::array{output_ids[0], output_ids[1], output_ids[257]};
+        auto actual_rows = observations.back().changed_rows;
+        std::ranges::sort(expected_rows);
+        std::ranges::sort(actual_rows);
+        auto cells_match = true;
+        for (auto sample = std::size_t{}; sample != selected_positions.size(); ++sample) {
+            const auto source_index = selected_positions[sample];
+            const auto number_selected = sample == 0 || sample == 3;
+            const auto number_expected = Computed && !number_selected
+                                             ? std::optional<double>{}
+                                             : std::optional<double>{number_selected
+                                                                         ? static_cast<double>(10000 + source_index)
+                                                                         : static_cast<double>(source_index)};
+            cells_match = cells_match && observations.back().numbers[sample] == number_expected;
+            const auto text_expected = sample == 1
+                                           ? std::optional<std::string>{updated_text[1]}
+                                           : std::optional<std::string>{};
+            cells_match = cells_match && observations.back().texts[sample] == text_expected;
+        }
+        const auto &observation = observations.back();
+        completed_row_union = observation.modified && observation.number_modified && observation.text_modified &&
+                              actual_rows == std::vector<row_id_t>{expected_rows.begin(), expected_rows.end()} &&
+                              cells_match;
+    }
+    return completed_row_union;
+}
+
+void test_computed_tsf_numeric_batch_failure_keeps_completed_block_prefix() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto source_memory = allocator{};
+    auto resource = FailingResource{};
+    auto output_memory = allocator{resource};
+    const auto time = MIN_DT + EvaluationTime::duration{1};
+    const auto &series_type = frame_time_series_type<ComputedQuote>(TimeSeriesGuarantee::ordinary);
+    const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(
+        frame_computed_time_series_runtime_type<ComputedQuote>(series_type, computed_option<"mid">{}));
+
+    with_native_storage(frame_schema_type<Quotes>(), source_memory, [&](NativeFrameStorage &source) {
+        const auto null_size = std::optional<i64>{};
+        const auto null_bid = std::optional<double>{};
+        const auto null_ask = std::optional<double>{};
+        const auto values = std::array<const void *, 3>{std::addressof(null_size), std::addressof(null_bid),
+                                                        std::addressof(null_ask)};
+        auto ids = std::array<row_id_t, 16>{};
+        for (auto &id : ids)
+            id = source.add(values, time, source_memory);
+
+        auto *allocation = ::operator new(runtime.value_size(), std::align_val_t{runtime.value_alignment()});
+        runtime.construct_initial_value(allocation);
+        auto release = util::scope_exit{[&]() noexcept {
+            resource.fail_at = 0;
+            runtime.destroy_value(allocation, output_memory);
+            ::operator delete(allocation, std::align_val_t{runtime.value_alignment()});
+        }};
+        auto &output = *static_cast<RuntimeFrameViewOutputStorage *>(allocation);
+        const auto input = frame::details::frame_read_storage(source, std::addressof(source), nullptr);
+        require(output.bind_projection(input, {}, time, output_memory),
+                "numeric computed TSF failure test did not bind its source rows");
+        const auto child_published_at_bind = output.child_state(std::addressof(output), 0).time();
+
+        auto computed_values = std::array<double, 16>{};
+        for (auto position = std::size_t{}; position != computed_values.size(); ++position)
+            computed_values[position] = static_cast<double>(position + 1);
+        const auto batch = ColumnBatch<double>{0, ids.size(), computed_values.data(),
+                                               ColumnBatch<double>::Validity::all_valid()};
+        resource.fail_at = resource.attempts + 3;
+        auto allocation_failed = false;
+        try {
+            static_cast<void>(output.set_computed_batch(0, ids, batch, time, output_memory));
+        } catch (const std::bad_alloc &) {
+            allocation_failed = true;
+        }
+
+        const auto output_storage = runtime.input_storage(allocation);
+        const auto computed = output_storage.generic_column(0).view<double>();
+        auto completed_prefix_is_valid = true;
+        auto failed_run_is_empty = true;
+        for (auto position = std::size_t{}; position != 8; ++position)
+            completed_prefix_is_valid = completed_prefix_is_valid &&
+                                        computed.cell(position) == computed_values[position];
+        for (auto position = std::size_t{8}; position != ids.size(); ++position)
+            failed_run_is_empty = failed_run_is_empty && !computed.cell(position);
+        const auto *modified = output_storage.modified_at(0);
+        require(allocation_failed && completed_prefix_is_valid && failed_run_is_empty &&
+                    output.added_rows.size() == ids.size() && output.changed_columns.contains(0) &&
+                    modified != nullptr && modified->empty() &&
+                    output.child_state(std::addressof(output), 0).time() == child_published_at_bind,
+                "numeric computed TSF batch failure did not preserve its completed storage-block prefix");
+    });
+    require(resource.allocations == resource.deallocations,
+            "numeric computed TSF batch failure leaked its completed prefix");
+}
+
+void test_computed_tsf_all_added_batch_does_not_reserve_modified_rows() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto source_memory = allocator{};
+    auto resource = FailingResource{};
+    auto output_memory = allocator{resource};
+    const auto time = MIN_DT + EvaluationTime::duration{1};
+    const auto &series_type = frame_time_series_type<TextColumns>(TimeSeriesGuarantee::ordinary);
+    const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(
+        frame_computed_time_series_runtime_type<TextColumns>(series_type, computed_option<"text">{}));
+    with_native_storage(frame_schema_type<TextColumns>(), source_memory, [&](NativeFrameStorage &source) {
+        const auto null_text = std::optional<std::string_view>{};
+        const auto null_code = std::optional<symbol>{};
+        const auto values = std::array<const void *, 2>{std::addressof(null_text), std::addressof(null_code)};
+        auto ids = std::vector<row_id_t>{};
+        ids.reserve(100);
+        for (auto position = std::size_t{}; position != 100; ++position)
+            ids.push_back(source.add(values, time, source_memory));
+
+        auto *allocation = ::operator new(runtime.value_size(), std::align_val_t{runtime.value_alignment()});
+        runtime.construct_initial_value(allocation);
+        auto release = util::scope_exit{[&]() noexcept {
+            resource.fail_at = 0;
+            runtime.destroy_value(allocation, output_memory);
+            ::operator delete(allocation, std::align_val_t{runtime.value_alignment()});
+        }};
+        auto &output = *static_cast<RuntimeFrameViewOutputStorage *>(allocation);
+        const auto input = frame::details::frame_read_storage(source, std::addressof(source), nullptr);
+        require(output.bind_projection(input, {}, time, output_memory),
+                "all-added computed TSF batch test did not bind its source rows");
+        require(ids.size() == output.added_rows.size(),
+                "all-added computed TSF batch test did not bind every row as added");
+
+        const auto batch = ColumnBatch<string>{0, ids.size(), nullptr, 0,
+                                               ColumnBatch<string>::Validity::all_invalid()};
+        const auto attempts = resource.attempts;
+        resource.fail_at = attempts + 1;
+        static_cast<void>(output.set_computed_batch(0, ids, batch, time, output_memory));
+        require(resource.attempts == attempts,
+                "all-added computed TSF batch allocated a modified-row bitmap");
+
+        resource.fail_at = 0;
+        const auto next_time = time + EvaluationTime::duration{1};
+        static_cast<void>(output.set_computed_batch(0, ids, batch, next_time, output_memory));
+        require(output.changed_rows.count() == ids.size(),
+                "computed TSF batch did not mark rows modified after the addition cycle ended");
+    });
+    require(resource.allocations == resource.deallocations,
+            "all-added computed TSF batch leaked output storage");
 }
 
 } // namespace
@@ -8222,7 +9649,11 @@ int main() {
         test_native_frame_composite_keys();
         test_native_frame_compaction_prepares_later_fields_before_moving_each_range();
         test_zero_column_frame_compaction_uses_only_row_mappings();
+        test_native_frame_selected_batch_updates_and_erase();
         test_native_frame_key_insert_rolls_back();
+        test_native_frame_add_batch_string_ownership_rolls_back();
+        test_native_frame_add_batch_duplicate_string_keys_rolls_back();
+        test_native_frame_add_batch_reuses_noncontiguous_slots();
         test_native_frame_key_removal_retention_rolls_back();
         test_runtime_native_storage_mixed_and_zero_column_schemas();
         test_native_storage_validates_row_and_patch_shape_before_mutation();
@@ -8239,6 +9670,7 @@ int main() {
         test_boolean_tsf_row_mutations();
         test_boolean_expression_operators_and_filter();
         test_tsf_graph_behavior();
+        test_tsf_owned_batch_output();
         test_tsf_literal_updates();
         test_tsf_literal_uses_actual_derived_schema();
         test_tsf_literal_unkeyed_append_and_typed_output();
@@ -8259,6 +9691,7 @@ int main() {
         test_keyed_tsf_capture_invalidates_and_revalidates_without_old_deltas();
         test_keyed_tsf_capture_rejects_missing_actual_patch_fields();
         test_frame_view_tick_capture();
+        test_tsf_add_batch_mixed_nullable_values_and_rollback();
         test_computed_tsc_tick_capture();
         test_computed_tsf_tick_capture();
         test_filter_tsf_tick_capture();
@@ -8280,6 +9713,9 @@ int main() {
         test_tsf_projection_rejects_empty_row_domain_mismatch();
         test_tsf_projection_rejects_native_columns_from_another_logical_domain();
         test_view_updates_do_not_traverse_source_rows();
+        test_projection_skips_stale_changed_columns_for_an_unmodified_source();
+        test_projection_uses_changed_column_metadata_and_fallback();
+        test_filtered_view_refreshes_columns_for_membership_only_changes();
         test_projection_normalizes_row_domain_deltas();
         test_filter_row_set_reads_cached_source_order();
         test_filtered_row_set_reuses_order_prefix();
@@ -8317,6 +9753,15 @@ int main() {
         test_computed_tsf_callable_and_aggregate_runtime_hooks();
         test_computed_tsf_runtime_cache_and_source_rebinding();
         test_runtime_schema_computed_tsf_output();
+        test_computed_tsf_multi_column_batch();
+        test_computed_tsf_batch_failure_keeps_completed_prefix();
+        test_computed_tsf_multi_column_batch_failure_keeps_row_union();
+        if (!test_prepared_copy_batch_failure_keeps_row_union<false>())
+            throw std::runtime_error{"native prepared copy batch failure did not preserve the completed row union"};
+        if (!test_prepared_copy_batch_failure_keeps_row_union<true>())
+            throw std::runtime_error{"computed prepared copy batch failure did not preserve the completed row union"};
+        test_computed_tsf_numeric_batch_failure_keeps_completed_block_prefix();
+        test_computed_tsf_all_added_batch_does_not_reserve_modified_rows();
         test_computed_tsf_compaction_moves_only_its_own_mapping();
         test_scalar_variable_frame_input();
     } catch (const std::exception &error) {

@@ -772,6 +772,46 @@ void test_native_row_slots_map_external_ids_and_reuse_clean_cells() {
             "physical slot reuse retained a stale cell or external row mapping");
 }
 
+void test_native_numeric_batch_uses_noncontiguous_reused_slots() {
+    using namespace hg;
+    using namespace hg::frame;
+
+    auto resource = std::pmr::monotonic_buffer_resource{};
+    const auto memory = allocator{resource};
+    auto physical_rows = NativeRowSlots{};
+    auto cells = NativeColumnData<i64>{};
+    auto added = util::index<>{};
+    auto release = util::scope_exit{[&]() noexcept {
+        cells.release(memory);
+        physical_rows.release(memory);
+        added.release(memory.memory_resource());
+    }};
+
+    constexpr auto removed_id = row_id_t{47};
+    constexpr auto retained_id = row_id_t{9};
+    constexpr auto reused_id = row_id_t{75};
+    const auto removed_slot = physical_rows.insert(removed_id, memory);
+    const auto retained_slot = physical_rows.insert(retained_id, memory);
+    cells.add(physical_rows, removed_id, i64{47}, memory);
+    cells.erase_slot(removed_slot, removed_id, memory);
+    physical_rows.erase(removed_id);
+    const auto reused_slot = physical_rows.insert(reused_id, memory);
+    require(reused_slot == removed_slot && retained_slot != reused_slot,
+            "numeric batch test did not reuse a slot beside a retained row");
+
+    added.set(retained_id, memory.memory_resource());
+    added.set(reused_id, memory.memory_resource());
+    const auto ids = std::array{retained_id, reused_id};
+    const auto slots = std::array{retained_slot, reused_slot};
+    const auto values = std::array<i64, 2>{9, 75};
+    const auto batch = ColumnBatch<i64>{0, values.size(), values.data(), ColumnBatch<i64>::Validity::all_valid()};
+    auto completed = std::size_t{};
+    require(cells.set_batch(added, ids, slots, batch, completed, memory) && completed == ids.size() &&
+                cells.cell(physical_rows, retained_id) == i64{9} &&
+                cells.cell(physical_rows, reused_id) == i64{75} && cells.modified().empty(),
+            "numeric batch mishandled added rows in reversed, noncontiguous reused slots");
+}
+
 void test_native_column_compaction_preserves_values_order_and_deltas() {
     using namespace hg;
     using namespace hg::frame;
@@ -1701,6 +1741,7 @@ int main() {
         test_failed_mutations_leave_rows_unchanged();
         test_snapshot_lifetime_and_sparse_batches();
         test_native_row_slots_map_external_ids_and_reuse_clean_cells();
+        test_native_numeric_batch_uses_noncontiguous_reused_slots();
         test_native_column_compaction_preserves_values_order_and_deltas();
         test_native_column_compaction_moves_overlapping_ranges();
         test_packed_boolean_compaction_prepares_destination_bytes();

@@ -852,6 +852,10 @@ For each reusable node and graph, test:
 
 ### Frame extension
 
+- owned and computed frame batch writes, sparse column selections, repeated destinations, key immutability,
+  validation before mutation, completed writes on allocation failure, and batched row removal
+- incremental frame joins, all join modes, declared and wiring-time schemas, duplicate fanout, nullable matching
+  and payloads, exact column changes, stable result row IDs, input remappings, invalidation, and reference retargeting
 - grouped numeric sums through method and operator calls, declared and wiring-time
   schemas, inferred result keys, null and composite grouping cells, captured scalar
   time series, filtered membership, source invalidation, stable group row IDs,
@@ -860,6 +864,12 @@ For each reusable node and graph, test:
 - typed aggregation registration with generated adapters, independent operand
   updates, cached contribution moves, nullable string result ownership across
   groups and ticks, and expression evaluation without computed operand nodes
+- grouped and standalone row counts, non-null counts, numeric means and extrema;
+  all supported count cell types, all-null results, recovery from null results,
+  duplicate extrema, updates and removals of heap entries, group moves, row-ID
+  remapping, integer mean conversion, and NaN/infinity recovery
+- shared aggregation operands evaluated once, independent aggregate states, exact batch publication,
+  and native/wire frame tick replay with independent sender and receiver row IDs
 
 ### Python integration
 

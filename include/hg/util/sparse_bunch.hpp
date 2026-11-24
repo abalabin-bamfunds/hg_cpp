@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <concepts>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <memory_resource>
 #include <ranges>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -20,10 +22,13 @@ namespace hg::util {
 
 // Stores one typed column whose constructed positions are described externally.
 // The caller must use one memory resource for all storage changes and release storage before destruction.
-template <typename T, std::uint32_t InitialElements = 8> class sparse_bunch {
+// MaximumBlockBytes limits each allocated value block. The element count rounds down to a power of two,
+// except that an element larger than the limit still occupies one slot.
+template <typename T, std::uint32_t InitialElements = 8, std::size_t MaximumBlockBytes = 256 * 1024>
+class sparse_bunch {
   public:
     using size_type = std::uint32_t;
-    using const_accessor = typename details::bunch_blocks<T, InitialElements>::const_accessor;
+    using const_accessor = typename details::bunch_blocks<T, InitialElements, MaximumBlockBytes>::const_accessor;
     using storage_block = ::hg::util::storage_block;
 
     sparse_bunch() = default;
@@ -50,6 +55,32 @@ template <typename T, std::uint32_t InitialElements = 8> class sparse_bunch {
         blocks_.added(position);
 
         return *value;
+    }
+
+    // Constructs an unoccupied run within one storage block. The constructor is invoked once per position.
+    // If construction throws, the completed prefix is destroyed and the block's constructed count is unchanged.
+    template <typename Constructor, typename Destructor>
+        requires std::invocable<Constructor &, T *> && std::is_nothrow_invocable_v<Destructor &, T *>
+    T *emplace_run_with(size_type first, size_type count, std::pmr::memory_resource &memory,
+                        Constructor &&construct, Destructor &&destroy) {
+        if (count == 0)
+            return nullptr;
+        const auto block = blocks_.block_containing(first);
+        if (static_cast<std::uint64_t>(first) + count > block.end)
+            throw std::invalid_argument{"sparse bunch construction run crosses a storage block"};
+
+        auto *values = blocks_.ensure(first, memory);
+        auto constructed = size_type{};
+        auto rollback = scope_exit{[&]() noexcept {
+            while (constructed != 0)
+                std::invoke(destroy, values + --constructed);
+            blocks_.release_unused(first, memory);
+        }};
+        for (; constructed != count; ++constructed)
+            std::invoke(construct, values + constructed);
+        blocks_.added_range(first, count);
+        rollback.release();
+        return values;
     }
 
     void erase_at(size_type position, std::pmr::memory_resource &memory) noexcept {
@@ -162,7 +193,7 @@ template <typename T, std::uint32_t InitialElements = 8> class sparse_bunch {
     void swap(sparse_bunch &other) noexcept { blocks_.swap(other.blocks_); }
 
   private:
-    details::bunch_blocks<T, InitialElements> blocks_;
+    details::bunch_blocks<T, InitialElements, MaximumBlockBytes> blocks_;
 };
 
 } // namespace hg::util

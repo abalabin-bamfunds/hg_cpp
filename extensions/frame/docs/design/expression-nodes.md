@@ -176,6 +176,28 @@ Removal changes output membership through the existing output binder. It does
 not require evaluating removed cells. Row selection, null behaviour, and
 concrete intermediate reuse retain the accepted block-operation contract.
 
+## Aggregation execution
+
+During schema inference, aggregation binds each reused `Expression` or
+mixed-expression wiring point once. Copies of an `Expression` share its immutable root
+identity. Independently constructed expression trees remain independent.
+After binding, aggregates with the same column-expression source share one
+compiled expression and parameter bundle.
+
+Evaluation prepares inputs, selects changed rows, evaluates the expression,
+and maps row IDs to groups once per shared operand. Each aggregate receives
+the same result batch and owns independent state. Different operands select
+their changed rows independently. Grouping keys are read for additions and
+grouping-column changes; removals use cached group membership.
+
+Publication removes empty groups before adding new groups so additions can
+reuse their column storage. Removal, existing group updates, and additions use
+bounded batches. Existing group updates select the modified aggregate columns
+and rows. Each kernel result is copied before the next result call because
+the adapter reuses its result storage. Temporary string cells retain their
+stored handles until the output has copied them. Publication buffers use
+invocation scratch and retain no cell values between invocations.
+
 ## Validation
 
 Production arithmetic and conversion use the shared expression compiler,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/allocator.hpp>
+#include <hg/frame/export.hpp>
 #include <hg/scalar/cpp_runtime_type.hpp>
 #include <hg/scalar/declaration.hpp>
 #include <hg/scalar/storage_traits.hpp>
@@ -23,6 +24,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cstddef>
 #include <concepts>
 #include <cstdint>
 #include <cstring>
@@ -41,6 +43,11 @@
 
 namespace hg::util {
 class buffer_reader;
+}
+
+namespace hg {
+class NativeTickReadContext;
+class WireTickReadContext;
 }
 
 namespace hg::frame {
@@ -65,6 +72,7 @@ concept numeric_cell_type = std::same_as<T, i64> || std::same_as<T, double>;
 template <typename T> using cell_value_t = typename scalar_storage_traits<T>::value_type;
 template <typename T> using cell_stored_t = typename scalar_storage_traits<T>::stored_type;
 inline constexpr auto column_cell_storage_size = std::max(sizeof(i64), sizeof(double));
+inline constexpr auto column_value_block_bytes = std::size_t{32} * 1024;
 
 template <typename Function> decltype(auto) visit_cell_type(const Type &type, Function &&function) {
     using result_type = std::invoke_result_t<Function, std::type_identity<bool>>;
@@ -482,6 +490,15 @@ class ColumnBatchValidity {
     std::uint64_t bit_offset_{};
 };
 
+template <cell_type T>
+    requires scalar_storage_traits<T>::uses_shared_handle
+void assign_stored_value(cell_stored_t<T> &destination, const cell_stored_t<T> &source, allocator &memory) {
+    cell_stored_t<T> replacement;
+    scalar_storage_traits<T>::copy_construct(std::addressof(replacement), source, memory);
+    scalar_storage_traits<T>::destroy(std::addressof(destination), memory);
+    std::construct_at(std::addressof(destination), replacement);
+}
+
 template <typename T = void> struct ColumnBatch {
     std::uint64_t first_slot{};
     std::size_t size{};
@@ -514,6 +531,24 @@ template <typename T = void> struct ColumnBatch {
             if (source.read_value != nullptr)
                 return source.read_value(source.context, source.first_position + position);
         return ColumnValueTraits<T>::read(values, position, value_bit_offset);
+    }
+    void construct_at(cell_stored_t<T> *destination, std::size_t position, allocator &memory) const {
+        if constexpr (scalar_storage_traits<T>::uses_shared_handle) {
+            if (source.read_value == nullptr && values != nullptr) {
+                scalar_storage_traits<T>::copy_construct(destination, values[position], memory);
+                return;
+            }
+        }
+        scalar_storage_traits<T>::construct(destination, value_at(position), memory);
+    }
+    void assign_at(cell_stored_t<T> &destination, std::size_t position, allocator &memory) const {
+        if constexpr (scalar_storage_traits<T>::uses_shared_handle) {
+            if (source.read_value == nullptr && values != nullptr) {
+                assign_stored_value<T>(destination, values[position], memory);
+                return;
+            }
+        }
+        scalar_storage_traits<T>::assign(destination, value_at(position), memory);
     }
     ColumnBatch subspan(std::size_t offset, std::size_t count) const noexcept {
         auto bit_offset = value_bit_offset;
@@ -732,12 +767,42 @@ template <typename T> struct ColumnStorage {
 class RowDomain {
   public:
     row_id_t acquire(allocator memory) { return allocated_.acquire(memory.memory_resource()); }
+    void acquire_batch(std::span<row_id_t> ids, allocator memory) {
+        allocated_.acquire_many(ids, memory.memory_resource());
+    }
     void retire(row_id_t id, allocator memory) { retired_.set(id, memory.memory_resource()); }
+    void retire_batch(std::span<const row_id_t> ids, allocator memory) {
+        if (ids.empty())
+            return;
+        auto extent = row_id_t{};
+        for (const auto id : ids)
+            extent = std::max(extent, static_cast<row_id_t>(id + 1));
+        retired_.grow(extent, memory.memory_resource());
+        auto position = std::size_t{};
+        while (position != ids.size()) {
+            const auto first = ids[position];
+            auto count = std::size_t{1};
+            while (position + count != ids.size() && ids[position + count - 1] != no_row - 1 &&
+                   ids[position + count] == ids[position + count - 1] + 1)
+                ++count;
+            retired_.set_range(first, static_cast<util::index<>::size_type>(count), memory.memory_resource());
+            position += count;
+        }
+    }
     void cancel_retire(row_id_t id) noexcept { retired_.reset(id); }
     void release(row_id_t id) noexcept { allocated_.reset(id); }
+    void release_batch(std::span<const row_id_t> ids) noexcept { allocated_.reset_many(ids); }
     void recycle() {
-        for (auto id : retired_)
-            allocated_.reset(id);
+        auto ids = std::array<row_id_t, 128>{};
+        auto count = std::size_t{};
+        for (auto id : retired_) {
+            ids[count++] = id;
+            if (count == ids.size()) {
+                allocated_.reset_many(ids);
+                count = 0;
+            }
+        }
+        allocated_.reset_many(std::span<const row_id_t>{ids}.first(count));
         retired_.clear();
     }
     void release(allocator memory) noexcept {
@@ -839,11 +904,35 @@ class NativeRowSlots {
             throw std::invalid_argument{"frame row ID is already mapped"};
         const auto slot = live_slots_.acquire(memory.memory_resource());
         auto release_slot = util::scope_exit{[&]() noexcept { live_slots_.reset(slot); }};
-        ensure_mapping(id, slot, memory);
+        ensure_mapping_extents(static_cast<row_id_t>(id + 1), static_cast<row_id_t>(slot + 1), memory);
         ids_to_slots_[id] = slot;
         slots_to_ids_[slot] = id;
         release_slot.release();
         return slot;
+    }
+
+    // IDs must be distinct and unmapped. NativeRows supplies IDs reserved as one domain batch.
+    void insert_batch(std::span<const row_id_t> ids, std::span<row_id_t> slots, allocator memory) {
+        assert(ids.size() == slots.size());
+        if (ids.empty())
+            return;
+        for (const auto id : ids) {
+            assert(id != no_row);
+            assert(!contains(id));
+        }
+
+        live_slots_.acquire_many(slots, memory.memory_resource());
+        auto rollback = util::scope_exit{[&]() noexcept { live_slots_.reset_many(slots); }};
+        auto id_extent = row_id_t{};
+        for (const auto id : ids)
+            id_extent = std::max(id_extent, static_cast<row_id_t>(id + 1));
+        const auto slot_extent = static_cast<row_id_t>(slots.back() + 1);
+        ensure_mapping_extents(id_extent, slot_extent, memory);
+        for (auto index = std::size_t{}; index != ids.size(); ++index) {
+            ids_to_slots_[ids[index]] = slots[index];
+            slots_to_ids_[slots[index]] = ids[index];
+        }
+        rollback.release();
     }
 
     void erase(row_id_t id) noexcept {
@@ -853,6 +942,22 @@ class NativeRowSlots {
         live_slots_.reset(slot);
         ids_to_slots_[id] = no_row;
         slots_to_ids_[slot] = no_row;
+    }
+
+    void erase_batch(std::span<const row_id_t> ids, std::span<const row_id_t> slots) noexcept {
+        assert(ids.size() == slots.size());
+        if (ids.empty())
+            return;
+        for (auto index = std::size_t{}; index != ids.size(); ++index) {
+            assert(contains(ids[index]));
+            assert(ids_to_slots_[ids[index]] == slots[index]);
+            assert(slots_to_ids_[slots[index]] == ids[index]);
+        }
+        live_slots_.reset_many(slots);
+        for (auto index = std::size_t{}; index != ids.size(); ++index) {
+            ids_to_slots_[ids[index]] = no_row;
+            slots_to_ids_[slots[index]] = no_row;
+        }
     }
 
     void release(allocator memory) noexcept {
@@ -975,15 +1080,21 @@ class NativeRowSlots {
         live_slots_.relocate(source, destination, count);
     }
 
-    void ensure_mapping(row_id_t id, row_id_t slot, allocator memory) {
-        while (id_extent_ <= id) {
-            ids_to_slots_.emplace_at(id_extent_, memory.memory_resource(), no_row);
-            ++id_extent_;
-        }
-        while (slot_extent_ <= slot) {
-            slots_to_ids_.emplace_at(slot_extent_, memory.memory_resource(), no_row);
-            ++slot_extent_;
-        }
+    void ensure_mapping_extents(row_id_t id_extent, row_id_t slot_extent, allocator memory) {
+        const auto construct_no_row = [&](auto &mapping, row_id_t &current_extent, row_id_t requested_extent) {
+            while (current_extent < requested_extent) {
+                const auto block = mapping.block_containing(current_extent);
+                const auto count = static_cast<row_id_t>(
+                    std::min<std::uint64_t>(requested_extent - current_extent, block.end - current_extent));
+                mapping.emplace_run_with(
+                    current_extent, count, memory.memory_resource(),
+                    [](row_id_t *value) { std::construct_at(value, no_row); },
+                    [](row_id_t *value) noexcept { std::destroy_at(value); });
+                current_extent = static_cast<row_id_t>(current_extent + count);
+            }
+        };
+        construct_no_row(ids_to_slots_, id_extent_, id_extent);
+        construct_no_row(slots_to_ids_, slot_extent_, slot_extent);
     }
 
     util::occupancy_index live_slots_;
@@ -1033,10 +1144,62 @@ class NativeRows {
         return id;
     }
 
+    void add_batch(std::span<row_id_t> ids, std::span<row_id_t> slots, EvaluationTime time, allocator memory) {
+        assert(ids.size() == slots.size());
+        if (ids.empty())
+            return;
+        reset_changes(time);
+        domain_.acquire_batch(ids, memory);
+        auto release_ids = util::scope_exit{[&]() noexcept { domain_.release_batch(ids); }};
+        slots_.insert_batch(ids, slots, memory);
+        auto erase_slots = util::scope_exit{[&]() noexcept { slots_.erase_batch(ids, slots); }};
+
+        auto extent = row_id_t{};
+        for (const auto id : ids)
+            extent = std::max(extent, static_cast<row_id_t>(id + 1));
+        added_.grow(extent, memory.memory_resource());
+        auto position = std::size_t{};
+        while (position != ids.size()) {
+            const auto first = ids[position];
+            auto count = std::size_t{1};
+            while (position + count != ids.size() && ids[position + count - 1] != no_row - 1 &&
+                   ids[position + count] == ids[position + count - 1] + 1)
+                ++count;
+            added_.set_range(first, static_cast<util::index<>::size_type>(count), memory.memory_resource());
+            position += count;
+        }
+        erase_slots.release();
+        release_ids.release();
+    }
+
     void rollback_add(row_id_t id) noexcept {
         slots_.erase(id);
         added_.reset(id);
         domain_.release(id);
+    }
+
+    void rollback_add_batch(std::span<const row_id_t> ids) noexcept {
+        auto slots = std::array<row_id_t, 128>{};
+        auto offset = std::size_t{};
+        while (offset != ids.size()) {
+            const auto count = std::min(slots.size(), ids.size() - offset);
+            auto slot_span = std::span<row_id_t>{slots}.first(count);
+            for (auto index = std::size_t{}; index != count; ++index)
+                slot_span[index] = slots_.slot_of(ids[offset + index]);
+            slots_.erase_batch(ids.subspan(offset, count), slot_span);
+            offset += count;
+        }
+        auto added_position = std::size_t{};
+        while (added_position != ids.size()) {
+            const auto first = ids[added_position];
+            auto count = std::size_t{1};
+            while (added_position + count != ids.size() && ids[added_position + count - 1] != no_row - 1 &&
+                   ids[added_position + count] == ids[added_position + count - 1] + 1)
+                ++count;
+            added_.reset_range(first, static_cast<util::index<>::size_type>(count));
+            added_position += count;
+        }
+        domain_.release_batch(ids);
     }
 
     bool erase(row_id_t id, EvaluationTime time, allocator memory) {
@@ -1056,6 +1219,55 @@ class NativeRows {
         added_.reset(id);
         remove_change.release();
         cancel_retirement.release();
+        return true;
+    }
+
+    bool erase_batch(std::span<const row_id_t> ids, std::span<const row_id_t> slots, EvaluationTime time,
+                     allocator memory) {
+        assert(ids.size() == slots.size());
+        if (ids.empty())
+            return false;
+        for (auto index = std::size_t{}; index != ids.size(); ++index) {
+            assert(contains(ids[index]));
+            assert(slot_of(ids[index]) == slots[index]);
+        }
+
+        reset_changes(time);
+        auto removed_extent = row_id_t{};
+        for (const auto id : ids)
+            if (!added_.contains(id))
+                removed_extent = std::max(removed_extent, static_cast<row_id_t>(id + 1));
+        if (removed_extent != 0)
+            removed_.grow(removed_extent, memory.memory_resource());
+        domain_.retire_batch(ids, memory);
+        if (removed_extent != 0) {
+            auto position = std::size_t{};
+            while (position != ids.size()) {
+                if (added_.contains(ids[position])) {
+                    ++position;
+                    continue;
+                }
+                const auto first = ids[position];
+                auto count = std::size_t{1};
+                while (position + count != ids.size() && ids[position + count - 1] != no_row - 1 &&
+                       ids[position + count] == ids[position + count - 1] + 1 &&
+                       !added_.contains(ids[position + count]))
+                    ++count;
+                removed_.set_range(first, static_cast<util::index<>::size_type>(count), memory.memory_resource());
+                position += count;
+            }
+        }
+        auto added_position = std::size_t{};
+        while (added_position != ids.size()) {
+            const auto first = ids[added_position];
+            auto count = std::size_t{1};
+            while (added_position + count != ids.size() && ids[added_position + count - 1] != no_row - 1 &&
+                   ids[added_position + count] == ids[added_position + count - 1] + 1)
+                ++count;
+            added_.reset_range(first, static_cast<util::index<>::size_type>(count));
+            added_position += count;
+        }
+        slots_.erase_batch(ids, slots);
         return true;
     }
 
@@ -1132,10 +1344,27 @@ template <cell_type T> class ColumnValueStorage {
     using value_type = cell_value_t<T>;
     static_assert(std::is_trivially_destructible_v<stored_type>);
 
+    struct const_accessor {
+        typename util::sparse_bunch<stored_type, 8, column_value_block_bytes>::const_accessor values;
+
+        value_type value(row_id_t slot) const noexcept { return scalar_storage_traits<T>::read(values[slot]); }
+        const stored_type &stored(row_id_t slot) const noexcept { return values[slot]; }
+    };
+
     void set(row_id_t slot, value_type value, allocator memory) {
         values_.emplace_at_with(slot, memory.memory_resource(), [&](stored_type *stored) {
             scalar_storage_traits<T>::construct(stored, value, memory);
         });
+    }
+    template <typename ConstructAt>
+    void set_run(row_id_t first, std::uint32_t count, ConstructAt &&construct_at, allocator memory) {
+        auto offset = std::size_t{};
+        values_.emplace_run_with(
+            first, count, memory.memory_resource(),
+            [&](stored_type *stored) {
+                std::invoke(construct_at, stored, offset++);
+            },
+            [&](stored_type *stored) noexcept { scalar_storage_traits<T>::destroy(stored, memory); });
     }
     void assign(row_id_t slot, value_type value, allocator memory) {
         scalar_storage_traits<T>::assign(values_[slot], value, memory);
@@ -1145,6 +1374,16 @@ template <cell_type T> class ColumnValueStorage {
             scalar_storage_traits<T>::destroy(stored, memory);
         });
     }
+    template <typename Source>
+    void set_from(row_id_t slot, const Source &source, std::size_t position, allocator memory) {
+        values_.emplace_at_with(slot, memory.memory_resource(), [&](stored_type *stored) {
+            source.construct_at(stored, position, memory);
+        });
+    }
+    template <typename Source>
+    void assign_from(row_id_t slot, const Source &source, std::size_t position, allocator memory) {
+        source.assign_at(values_[slot], position, memory);
+    }
     value_type value(row_id_t slot) const noexcept { return scalar_storage_traits<T>::read(values_[slot]); }
     const stored_type &stored(row_id_t slot) const noexcept { return values_[slot]; }
     void prepare_relocation(row_id_t, row_id_t, std::uint32_t, const util::index<> &, allocator) {}
@@ -1152,6 +1391,7 @@ template <cell_type T> class ColumnValueStorage {
         values_.relocate(source, destination, count);
     }
     util::storage_block block_containing(row_id_t slot) const noexcept { return values_.block_containing(slot); }
+    const_accessor accessor() const noexcept { return {values_.accessor()}; }
     ColumnBatch<T> batch(row_id_t first, std::size_t size) const noexcept {
         const auto block = block_containing(first);
         const auto *values = block.data == nullptr
@@ -1166,15 +1406,32 @@ template <cell_type T> class ColumnValueStorage {
     }
 
   private:
-    util::sparse_bunch<stored_type> values_;
+    util::sparse_bunch<stored_type, 8, column_value_block_bytes> values_;
 };
 
 template <> class ColumnValueStorage<bool> {
   public:
+    struct const_accessor {
+        util::sparse_bunch<std::uint8_t, 8, column_value_block_bytes>::const_accessor bytes;
+
+        bool value(row_id_t slot) const noexcept {
+            const auto byte = bytes[slot / 8];
+            return (byte & (std::uint8_t{1} << (slot % 8))) != 0;
+        }
+    };
+
     void set(row_id_t slot, bool value, allocator memory) {
         const auto byte = static_cast<row_id_t>(slot / 8);
         ensure_byte(byte, memory);
         assign(slot, value);
+    }
+    template <typename Source>
+    void set_from(row_id_t slot, const Source &source, std::size_t position, allocator memory) {
+        set(slot, source.value_at(position), memory);
+    }
+    template <typename Source>
+    void assign_from(row_id_t slot, const Source &source, std::size_t position, allocator) {
+        assign(slot, source.value_at(position));
     }
     void assign(row_id_t slot, bool value) noexcept {
         auto &byte = bytes_[slot / 8];
@@ -1216,6 +1473,7 @@ template <> class ColumnValueStorage<bool> {
         const auto block = bytes_.block_containing(slot / 8);
         return {block.first * 8, block.end * 8, block.data};
     }
+    const_accessor accessor() const noexcept { return {bytes_.accessor()}; }
     ColumnBatch<bool> batch(row_id_t first, std::size_t size) const noexcept {
         const auto block = block_containing(first);
         const auto bit_offset = static_cast<std::uint64_t>(first) - block.first;
@@ -1239,13 +1497,34 @@ template <> class ColumnValueStorage<bool> {
     }
 
     util::occupancy_index allocated_bytes_;
-    util::sparse_bunch<std::uint8_t> bytes_;
+    util::sparse_bunch<std::uint8_t, 8, column_value_block_bytes> bytes_;
 };
 
 template <typename T> class NativeColumnData {
   public:
     using cell_type = std::optional<cell_value_t<T>>;
     using Batch = NativeColumnBatch<T>;
+
+    struct const_accessor {
+        typename ColumnValueStorage<T>::const_accessor cells;
+        const util::index<> *valid_cells{};
+
+        bool is_valid(row_id_t slot) const noexcept { return valid_cells->contains(slot); }
+        cell_value_t<T> value(row_id_t slot) const noexcept { return cells.value(slot); }
+        void construct_at(cell_stored_t<T> *destination, row_id_t slot, allocator &memory) const {
+            if constexpr (scalar_storage_traits<T>::uses_shared_handle)
+                scalar_storage_traits<T>::copy_construct(destination, cells.stored(slot), memory);
+            else
+                scalar_storage_traits<T>::construct(destination, cells.value(slot), memory);
+        }
+        void assign_at(cell_stored_t<T> &destination, row_id_t slot, allocator &memory) const {
+            if constexpr (scalar_storage_traits<T>::uses_shared_handle)
+                assign_stored_value<T>(destination, cells.stored(slot), memory);
+            else
+                scalar_storage_traits<T>::assign(destination, cells.value(slot), memory);
+        }
+    };
+
     static constexpr bool supports_byte_copy_initialization = true;
     NativeColumnData() noexcept = default;
     NativeColumnData(const NativeColumnData &) = delete;
@@ -1259,6 +1538,29 @@ template <typename T> class NativeColumnData {
     cell_type cell(const NativeRowSlots &rows, row_id_t id) const {
         const auto slot = rows.slot_of(id);
         return valid_cells_.contains(slot) ? cell_type{cells_.value(slot)} : std::nullopt;
+    }
+    const_accessor accessor() const noexcept { return {cells_.accessor(), std::addressof(valid_cells_)}; }
+    void gather_slots(std::span<const row_id_t> slots, std::span<const std::size_t> output_positions,
+                      std::span<std::byte> destination, std::span<std::uint8_t> validity) const {
+        const auto values = cells_.accessor();
+        for (const auto output_position : output_positions) {
+            const auto slot = slots[output_position];
+            if (slot == no_row || !valid_cells_.contains(slot))
+                continue;
+
+            if constexpr (std::same_as<T, bool>) {
+                if (values.value(slot))
+                    reinterpret_cast<std::uint8_t *>(destination.data())[output_position / 8] |=
+                        std::uint8_t{1} << (output_position % 8);
+            } else {
+                auto *stored = reinterpret_cast<cell_stored_t<T> *>(destination.data());
+                stored[output_position] = values.stored(slot);
+            }
+            validity[output_position / 8] |= std::uint8_t{1} << (output_position % 8);
+        }
+    }
+    bool equal_rows(const NativeRows &rows, row_id_t left, row_id_t right) const {
+        return cell(rows, left) == cell(rows, right);
     }
     const cell_stored_t<T> &stored(const NativeRowSlots &rows, row_id_t id) const noexcept {
         return cells_.stored(rows.slot_of(id));
@@ -1282,14 +1584,16 @@ template <typename T> class NativeColumnData {
         const auto slot = rows.slot_of(id);
         if (!value)
             return;
-        cells_.set(slot, *value, memory);
-        auto erase_cell = util::scope_exit{[&]() noexcept {
-            valid_cells_.reset(slot);
-            cells_.clear(slot, memory);
-        }};
-        valid_cells_.set(slot, memory.memory_resource());
-        erase_cell.release();
+        add_value(slot, *value, memory);
     }
+    void add_batch(std::span<const row_id_t> slots, const ColumnBatch<T> &batch, allocator memory) {
+        assert(slots.size() == batch.size);
+        add_batch_from_reader(slots, batch, memory);
+    }
+    template <typename Reader> void add_batch(std::span<const row_id_t> slots, const Reader &reader, allocator memory) {
+        add_batch_from_reader(slots, reader, memory);
+    }
+
     bool set(const NativeRows &rows, row_id_t id, cell_type value, allocator memory) {
         return set(rows.slots(), rows.added(), id, value, memory);
     }
@@ -1298,33 +1602,31 @@ template <typename T> class NativeColumnData {
         if (!rows.contains(id))
             throw std::out_of_range{"frame row ID"};
         const auto slot = rows.slot_of(id);
-        const auto add_change = !added.contains(id) && !modified_.contains(id);
-        if (add_change)
-            modified_.set(id, memory.memory_resource());
-        auto remove_change = util::scope_exit{[&]() noexcept {
-            if (add_change)
-                modified_.reset(id);
-        }};
-        if (valid_cells_.contains(slot) && value) {
-            if constexpr (std::same_as<T, bool>)
-                cells_.assign(slot, *value);
-            else
-                cells_.assign(slot, *value, memory);
-        } else if (valid_cells_.contains(slot)) {
-            cells_.clear(slot, memory);
-            valid_cells_.reset(slot);
-        }
-        if (!valid_cells_.contains(slot) && value) {
-            cells_.set(slot, *value, memory);
-            auto erase_cell = util::scope_exit{[&]() noexcept {
-                valid_cells_.reset(slot);
-                cells_.clear(slot, memory);
-            }};
-            valid_cells_.set(slot, memory.memory_resource());
-            erase_cell.release();
-        }
-        remove_change.release();
-        return true;
+        return set_at_slot(added, id, slot, std::move(value), memory);
+    }
+    bool set_batch(const util::index<> &added, std::span<const row_id_t> ids,
+                   std::span<const row_id_t> slots, const ColumnBatch<T> &batch,
+                   std::size_t &completed, allocator memory) {
+        assert(ids.size() == slots.size() && ids.size() == batch.size);
+        return set_batch_from_reader(added, ids, slots, batch, completed, memory);
+    }
+    template <typename Reader>
+    bool set_batch(const util::index<> &added, std::span<const row_id_t> ids,
+                   std::span<const row_id_t> slots, const Reader &reader,
+                   std::size_t &completed, allocator memory) {
+        return set_batch_from_reader(added, ids, slots, reader, completed, memory);
+    }
+    bool set_batch(const util::index<> &added, std::span<const row_id_t> ids,
+                   std::span<const row_id_t> slots, const ColumnBatch<T> &batch,
+                   std::optional<std::span<const std::size_t>> positions, std::size_t &completed, allocator memory) {
+        assert(ids.size() == slots.size() && ids.size() == batch.size);
+        return set_batch_from_reader(added, ids, slots, batch, positions, completed, memory);
+    }
+    template <typename Reader>
+    bool set_batch(const util::index<> &added, std::span<const row_id_t> ids,
+                   std::span<const row_id_t> slots, const Reader &reader,
+                   std::optional<std::span<const std::size_t>> positions, std::size_t &completed, allocator memory) {
+        return set_batch_from_reader(added, ids, slots, reader, positions, completed, memory);
     }
     void clear_physical_slot(row_id_t slot, allocator memory) noexcept {
         if (valid_cells_.contains(slot)) {
@@ -1484,6 +1786,193 @@ template <typename T> class NativeColumnData {
     }
 
   private:
+    template <typename Reader>
+    void add_batch_from_reader(std::span<const row_id_t> slots, const Reader &reader, allocator memory) {
+        if constexpr (std::same_as<T, bool>) {
+            for (auto position = std::size_t{}; position != slots.size(); ++position)
+                if (reader.is_valid(position))
+                    add_batch_value(slots[position], reader, position, memory);
+        } else {
+            auto position = std::size_t{};
+            while (position != slots.size()) {
+                if (!reader.is_valid(position)) {
+                    ++position;
+                    continue;
+                }
+
+                const auto first = position;
+                const auto first_slot = slots[first];
+                const auto block = cells_.block_containing(first_slot);
+                auto count = std::size_t{1};
+                while (first + count != slots.size() && reader.is_valid(first + count) &&
+                       slots[first + count] == static_cast<std::uint64_t>(first_slot) + count &&
+                       static_cast<std::uint64_t>(first_slot) + count < block.end)
+                    ++count;
+
+                add_run(first_slot, static_cast<std::uint32_t>(count), reader, first, memory);
+                position += count;
+            }
+        }
+    }
+    template <typename Reader>
+    void add_run(row_id_t first_slot, std::uint32_t count, const Reader &reader,
+                 std::size_t first_position, allocator memory) {
+        const auto end_slot = static_cast<row_id_t>(first_slot + count);
+        valid_cells_.grow(end_slot, memory.memory_resource());
+        cells_.set_run(
+            first_slot, count,
+            [&](cell_stored_t<T> *stored, std::size_t offset) {
+                reader.construct_at(stored, first_position + offset, memory);
+            }, memory);
+        valid_cells_.set_range(first_slot, count, memory.memory_resource());
+    }
+
+    template <typename Reader>
+    void add_batch_value(row_id_t slot, const Reader &reader, std::size_t position, allocator memory) {
+        cells_.set_from(slot, reader, position, memory);
+        auto erase_cell = util::scope_exit{[&]() noexcept {
+            valid_cells_.reset(slot);
+            cells_.clear(slot, memory);
+        }};
+        valid_cells_.set(slot, memory.memory_resource());
+        erase_cell.release();
+    }
+
+    template <typename Reader>
+    bool set_batch_from_reader(const util::index<> &added, std::span<const row_id_t> ids,
+                               std::span<const row_id_t> slots, const Reader &reader,
+                               std::size_t &completed, allocator memory) {
+        assert(ids.size() == slots.size());
+        completed = 0;
+        auto modified_extent = row_id_t{};
+        auto all_added = true;
+        for (const auto id : ids)
+            if (!added.contains(id)) {
+                all_added = false;
+                modified_extent = std::max(modified_extent, static_cast<row_id_t>(id + 1));
+            }
+
+        if constexpr (!std::same_as<T, bool>) {
+            auto can_add_run = all_added && !ids.empty();
+            for (auto position = std::size_t{}; can_add_run && position != ids.size(); ++position) {
+                can_add_run = reader.is_valid(position) && !valid_cells_.contains(slots[position]) &&
+                              (position == 0 || static_cast<std::uint64_t>(slots[position - 1]) + 1 ==
+                                                    slots[position]);
+            }
+
+            if (can_add_run) {
+                while (completed != ids.size()) {
+                    const auto first = completed;
+                    const auto first_slot = slots[first];
+                    const auto block = cells_.block_containing(first_slot);
+                    const auto count = static_cast<std::size_t>(
+                        std::min<std::uint64_t>(ids.size() - first, block.end - first_slot));
+
+                    add_run(first_slot, static_cast<std::uint32_t>(count), reader, first, memory);
+                    completed = first + count;
+                }
+                return true;
+            }
+        }
+
+        modified_.grow(modified_extent, memory.memory_resource());
+
+        auto changed = false;
+        for (auto position = std::size_t{}; position != ids.size(); ++position) {
+            changed = set_batch_at_slot(added, ids[position], slots[position], reader, position, memory) || changed;
+            ++completed;
+        }
+        return changed;
+    }
+
+    template <typename Reader>
+    bool set_batch_from_reader(const util::index<> &added, std::span<const row_id_t> ids,
+                               std::span<const row_id_t> slots, const Reader &reader,
+                               std::optional<std::span<const std::size_t>> positions,
+                               std::size_t &completed, allocator memory) {
+        assert(ids.size() == slots.size());
+        if (!positions)
+            return set_batch_from_reader(added, ids, slots, reader, completed, memory);
+
+        completed = 0;
+        if (positions->empty())
+            return false;
+
+        auto modified_extent = row_id_t{};
+        for (const auto position : *positions)
+            if (!added.contains(ids[position]))
+                modified_extent = std::max(modified_extent, static_cast<row_id_t>(ids[position] + 1));
+        modified_.grow(modified_extent, memory.memory_resource());
+
+        for (const auto position : *positions) {
+            set_batch_at_slot(added, ids[position], slots[position], reader, position, memory);
+            ++completed;
+        }
+        return true;
+    }
+
+    bool set_at_slot(const util::index<> &added, row_id_t id, row_id_t slot, cell_type value, allocator memory) {
+        const auto has_value = value.has_value();
+        return set_at_slot(added, id, slot, has_value, [&](bool is_new) {
+            if (is_new)
+                cells_.set(slot, *value, memory);
+            else if constexpr (std::same_as<T, bool>)
+                cells_.assign(slot, *value);
+            else
+                cells_.assign(slot, *value, memory);
+        }, memory);
+    }
+
+    template <typename Reader>
+    bool set_batch_at_slot(const util::index<> &added, row_id_t id, row_id_t slot,
+                           const Reader &reader, std::size_t position, allocator memory) {
+        return set_at_slot(added, id, slot, reader.is_valid(position), [&](bool is_new) {
+            if (is_new)
+                cells_.set_from(slot, reader, position, memory);
+            else
+                cells_.assign_from(slot, reader, position, memory);
+        }, memory);
+    }
+
+    template <typename WriteValue>
+    bool set_at_slot(const util::index<> &added, row_id_t id, row_id_t slot, bool has_value,
+                     WriteValue &&write_value, allocator memory) {
+        const auto add_change = !added.contains(id) && !modified_.contains(id);
+        if (add_change)
+            modified_.set(id, memory.memory_resource());
+        auto remove_change = util::scope_exit{[&]() noexcept {
+            if (add_change)
+                modified_.reset(id);
+        }};
+        if (valid_cells_.contains(slot) && has_value) {
+            std::invoke(std::forward<WriteValue>(write_value), false);
+        } else if (valid_cells_.contains(slot)) {
+            cells_.clear(slot, memory);
+            valid_cells_.reset(slot);
+        }
+        if (!valid_cells_.contains(slot) && has_value) {
+            std::invoke(std::forward<WriteValue>(write_value), true);
+            auto erase_cell = util::scope_exit{[&]() noexcept {
+                valid_cells_.reset(slot);
+                cells_.clear(slot, memory);
+            }};
+            valid_cells_.set(slot, memory.memory_resource());
+            erase_cell.release();
+        }
+        remove_change.release();
+        return true;
+    }
+
+    void add_value(row_id_t slot, cell_value_t<T> value, allocator memory) {
+        cells_.set(slot, value, memory);
+        auto erase_cell = util::scope_exit{[&]() noexcept {
+            valid_cells_.reset(slot);
+            cells_.clear(slot, memory);
+        }};
+        valid_cells_.set(slot, memory.memory_resource());
+        erase_cell.release();
+    }
+
     ColumnValueStorage<T> cells_;
     util::index<> valid_cells_;
     util::index<> modified_;
@@ -1602,6 +2091,13 @@ class ErasedColumnSeriesView {
                   }
               }
           }},
+          gather_slots_{[](const void *context, std::span<const row_id_t> slots,
+                           std::span<const std::size_t> output_positions, std::span<std::byte> destination,
+                           std::span<std::uint8_t> validity) {
+              const auto &self = *static_cast<const ErasedColumnSeriesView *>(context);
+              const auto &cells = *static_cast<const NativeColumnData<T> *>(self.native_data_);
+              cells.gather_slots(slots, output_positions, destination, validity);
+          }},
           valid_cells_{storage.native == nullptr ? nullptr : std::addressof(storage.native->valid_cells())},
           added_{storage.added != nullptr ? storage.added : (storage.rows == nullptr ? nullptr :
                                                                std::addressof(storage.rows->added()))},
@@ -1637,6 +2133,10 @@ class ErasedColumnSeriesView {
     void gather(std::span<const row_id_t> ids, void *values, std::span<std::uint8_t> validity) const {
         gather_(this, ids, values, validity);
     }
+    void gather_slots(std::span<const row_id_t> slots, std::span<const std::size_t> output_positions,
+                      std::span<std::byte> values, std::span<std::uint8_t> validity) const {
+        gather_slots_(this, slots, output_positions, values, validity);
+    }
     bool contains(row_id_t id) const {
         return visible_rows_.has(id) && coverage_.has(id) && physical_rows_ != nullptr && physical_rows_->contains(id);
     }
@@ -1652,6 +2152,8 @@ class ErasedColumnSeriesView {
     util::storage_block (*block_)(const void *, row_id_t){};
     util::storage_block (*block_at_slot_)(const void *, row_id_t){};
     void (*gather_)(const void *, std::span<const row_id_t>, void *, std::span<std::uint8_t>){};
+    void (*gather_slots_)(const void *, std::span<const row_id_t>, std::span<const std::size_t>,
+                          std::span<std::byte>, std::span<std::uint8_t>){};
     const util::index<> *valid_cells_{};
     const util::index<> *added_{};
     const util::index<> *modified_{};
@@ -1659,9 +2161,11 @@ class ErasedColumnSeriesView {
     EvaluationTime change_time_{MIN_DT};
 };
 
-template <typename Function>
-void for_each_aligned_column_batch(std::span<const ErasedColumnSeriesView> columns, const RowSet &requested_rows,
-                                  std::pmr::memory_resource &memory, Function &&function);
+namespace details {
+HG_FRAME_EXPORT void validate_aligned_column_rows(std::span<const ErasedColumnSeriesView> columns,
+                                                  const RowSet &requested_rows,
+                                                  std::pmr::memory_resource &memory);
+} // namespace details
 
 template <typename Function>
 void for_each_aligned_column_batch(std::span<const ErasedColumnSeriesView> columns, const RowSet &requested_rows,
@@ -1686,13 +2190,8 @@ void for_each_aligned_column_batch(std::span<const ErasedColumnSeriesView> colum
                                       return requested_rows == column.visible_rows() &&
                                              requested_rows == column.coverage();
                                   });
-    if (!full_native_rows) {
-        requested_rows.each([&](row_id_t id) {
-            for (const auto &column : columns)
-                if (!column.contains(id))
-                    throw std::invalid_argument{"aligned columns do not contain every requested row"};
-        });
-    }
+    if (!full_native_rows)
+        details::validate_aligned_column_rows(columns, requested_rows, memory);
 
     auto batches = std::pmr::vector<ColumnBatch<>>{columns.size(), &memory};
     auto value_blocks = std::pmr::vector<util::storage_block>{columns.size(), &memory};
@@ -2349,16 +2848,56 @@ template <typename T> class NativeColumn {
     bool needs_full_copy(const ColumnSeriesView<T> &source, bool output_valid) const noexcept {
         return !output_valid || copy_source_domain_ != source.row_domain();
     }
-    void replay_copy_tick(util::buffer_reader &reader, EvaluationTime time, allocator memory);
+    void replay_copy_tick(NativeTickReadContext &reader, EvaluationTime time, allocator memory);
+    void replay_copy_tick(WireTickReadContext &reader, EvaluationTime time, allocator memory);
     bool copy_from(const ColumnSeriesView<T> &source, EvaluationTime time, allocator memory, bool full_copy) {
         if (!full_copy && source.change_time() != time)
             return false;
+
+        struct CopyReader {
+            typename NativeColumnData<T>::const_accessor accessor;
+            std::span<const row_id_t> slots;
+
+            bool is_valid(std::size_t position) const noexcept { return accessor.is_valid(slots[position]); }
+            cell_value_t<T> value_at(std::size_t position) const noexcept { return accessor.value(slots[position]); }
+            void construct_at(cell_stored_t<T> *destination, std::size_t position, allocator &memory) const {
+                accessor.construct_at(destination, slots[position], memory);
+            }
+            void assign_at(cell_stored_t<T> &destination, std::size_t position, allocator &memory) const {
+                accessor.assign_at(destination, slots[position], memory);
+            }
+        };
+
+        const auto add_copy_batch = [&](std::span<const row_id_t> source_ids, const auto &values) {
+            std::array<row_id_t, 256> destination_ids;
+            std::array<row_id_t, 256> destination_slots;
+            const auto ids = std::span<row_id_t>{destination_ids}.first(source_ids.size());
+            const auto slots = std::span<row_id_t>{destination_slots}.first(source_ids.size());
+            rows_.add_batch(ids, slots, time, memory);
+            auto rollback = util::scope_exit{[&]() noexcept {
+                for (auto position = std::size_t{}; position != source_ids.size(); ++position) {
+                    copied_rows_.erase(source_ids[position], memory.memory_resource());
+                    cells_.clear_physical_slot(slots[position], memory);
+                }
+                rows_.rollback_add_batch(ids);
+                scalar_ = ColumnStorage<T>{cells_, rows_};
+            }};
+            cells_.add_batch(slots, values, memory);
+            for (auto position = std::size_t{}; position != source_ids.size(); ++position)
+                map_source_row(source_ids[position], ids[position], memory);
+            scalar_ = ColumnStorage<T>{cells_, rows_};
+            rollback.release();
+        };
+
         if (full_copy) {
             clear(time, memory);
             copy_source_domain_ = source.row_domain();
             source.for_each_batch([&](const auto &batch) {
-                for (const auto source_id : batch.ids)
-                    map_source_row(source_id, add(source.cell(source_id), time, memory), memory);
+                for (auto first = std::size_t{}; first != batch.ids.size();) {
+                    const auto count = std::min<std::size_t>(256, batch.ids.size() - first);
+                    add_copy_batch(batch.ids.subspan(first, count), batch.cells.subspan(first, count));
+                    first += count;
+                }
             });
             return true;
         }
@@ -2374,19 +2913,65 @@ template <typename T> class NativeColumn {
             copied_rows_.erase(source_id, memory.memory_resource());
             erase_for_copy(output_id, time, memory);
         }
+        const auto source_storage = source.scalar_storage();
+        const auto source_accessor = source_storage.native->accessor();
+        const auto &source_rows = *source_storage.physical_rows;
+        std::array<row_id_t, 256> source_ids;
+        std::array<row_id_t, 256> destination_ids;
+        std::array<row_id_t, 256> destination_slots;
+        std::array<row_id_t, 256> source_slots;
+        auto added_count = std::size_t{};
+        const auto add_added = [&]() {
+            if (added_count == 0)
+                return;
+            const auto ids = std::span<const row_id_t>{source_ids}.first(added_count);
+            for (auto position = std::size_t{}; position != added_count; ++position)
+                source_slots[position] = source_rows.slot_of(ids[position]);
+            const auto slots = std::span<const row_id_t>{source_slots}.first(added_count);
+            add_copy_batch(ids, CopyReader{source_accessor, slots});
+            added_count = 0;
+        };
         for (auto source_id : source.added()) {
             if (!source.contains(source_id) || copied_rows_.contains(source_id))
                 continue;
-            map_source_row(source_id, add(source.cell(source_id), time, memory), memory);
+            source_ids[added_count++] = source_id;
+            if (added_count == source_ids.size())
+                add_added();
         }
+        add_added();
+
+        auto modified_count = std::size_t{};
+        auto set_modified = [&]() {
+            if (modified_count == 0)
+                return;
+            const auto ids = std::span<const row_id_t>{destination_ids}.first(modified_count);
+            const auto slots = std::span<const row_id_t>{destination_slots}.first(modified_count);
+            const auto selected_slots = std::span<const row_id_t>{source_slots}.first(modified_count);
+            auto completed = std::size_t{};
+            try {
+                cells_.set_batch(rows_.added(), ids, slots, CopyReader{source_accessor, selected_slots}, completed,
+                                 memory);
+            } catch (...) {
+                if (completed != 0)
+                    scalar_ = ColumnStorage<T>{cells_, rows_};
+                throw;
+            }
+            scalar_ = ColumnStorage<T>{cells_, rows_};
+            modified_count = 0;
+        };
         for (auto source_id : source.modified()) {
             if (!source.contains(source_id) || source.added().contains(source_id))
                 continue;
             const auto *destination_id = copied_rows_.find(source_id);
             if (destination_id == nullptr)
                 throw std::logic_error{"column copy row mapping is missing; a full copy is required"};
-            set(*destination_id, source.cell(source_id), time, memory);
+            destination_ids[modified_count] = *destination_id;
+            destination_slots[modified_count] = rows_.slot_of(*destination_id);
+            source_slots[modified_count] = source_rows.slot_of(source_id);
+            if (++modified_count == destination_ids.size())
+                set_modified();
         }
+        set_modified();
         return true;
     }
     ColumnSeriesView<T> series_view() const noexcept { return ColumnSeriesView<T>{cells_, rows_, scalar_}; }
@@ -2448,6 +3033,9 @@ template <typename T> class NativeColumn {
     }
 
   private:
+    template <typename Encoding, typename Context>
+    void replay_copy_tick_impl(Context &reader, EvaluationTime time, allocator memory);
+
     bool erase_for_copy(row_id_t id, EvaluationTime time, allocator memory) {
         if (rows_.reset_changes(time))
             cells_.reset_changes();

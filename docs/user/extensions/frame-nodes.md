@@ -128,6 +128,36 @@ value, use `invalidate()`. For updates already expressed as row literals, `apply
 accepts the same syntax as `run_graph` inputs. Frame keys enforce uniqueness and cannot
 be changed by a patch.
 
+Owned frame outputs also accept `output.add_batch(columns, row_ids)`. Pass one
+`ColumnBatch<>` per schema field, in schema order and with the field's stored
+cell layout. Every batch must have `row_ids.size()` cells. Boolean values are
+bit-packed; batches may use nonzero value and validity offsets. The operation copies the
+cells, fills the mutable `row_ids` span, and publishes the completed batch once.
+It enforces the usual key rules and rolls back the batch if insertion fails.
+An empty batch does not publish.
+
+To update several columns, use `output.set_batch(columns, row_ids)`. Each
+`FrameColumnBatch` contains a field index, a typed `ColumnBatch<T>` with
+`row_ids.size()` cells, and an optional `positions` span. An omitted selection
+writes every position; a present empty selection writes nothing. Each selected
+position indexes both `row_ids` and the column's value and validity buffers.
+Null validity requests a null write; unselected cells remain unchanged.
+Descriptors and selected positions apply in their supplied order. Later writes to
+the same cell replace earlier writes.
+The call validates descriptors, row IDs and key restrictions before writing,
+shares destination slot lookup across columns, and records exact column changes.
+If allocation fails, completed writes and their change information remain.
+Batch values, selections and source readers remain borrowed for the call.
+
+Use `output.erase_batch(row_ids)` to remove several rows and publish their
+membership changes together. It returns whether any row was removed and retains
+removed keys for the same lifetime as `erase()`.
+
+For a wiring-time frame schema, `output.set(column_index, row_id, value)` updates
+one cell. Pass a `std::optional<Scalar<>>` with the column's scalar type, or
+`std::nullopt` to set a null cell. The operation preserves row membership and
+enforces the same key immutability rule as a row patch.
+
 ## Copying and sampling
 
 If a consumer needs a snapshot after a gap or must rebuild its state, use
@@ -164,13 +194,33 @@ Computed outputs borrow source membership and own selected calculated cells. Use
 `Out<TSF<Schema>, frame::computed<"field">>` for selected frame fields. The
 [expression API](frame-expressions.md) manages these outputs for ordinary graph code.
 
+After binding a computed output, `for_each_added(callback)` visits its newly added
+row IDs. Fill their computed cells even when the input supplying those values has
+not changed. This also initializes cells when binding changes the row domain.
+
+Computed frame outputs support the same `set_batch(columns, ids)` operation
+described under [publishing rows](#publishing-rows). Every selected field must be
+computed; borrowed fields cannot be written.
+
+```cpp
+const auto columns = std::array{
+    frame::FrameColumnBatch{mid_index,
+        frame::ColumnBatch<double>{0, ids.size(), mids.data(),
+                                   frame::ColumnBatchValidity::all_valid()}},
+    frame::FrameColumnBatch{label_index,
+        frame::ColumnBatch<string>{0, ids.size(), label_source,
+                                   frame::ColumnBatchValidity::from_bitmap(label_validity.data(), 0)}}};
+output.set_batch(columns, ids);
+```
+
 ## Custom grouped aggregates
 
-If a grouped calculation needs an operation beyond numeric sums, register an
+If a grouped calculation needs an application-specific operation, register an
 aggregation implementation with `register_aggregation_function<RESULT, ARG, STATE>`
 from `<hg/frame/aggregation.hpp>`. The frame extension manages grouping and row
 membership; your state retains the contributions needed to update each result.
-This example counts non-null text cells per venue:
+This example implements non-null text counts to demonstrate the registration API.
+Graph code can use `frame::count_non_null` for the built-in implementation:
 
 ::::::{tab-set}
 :sync-group: language

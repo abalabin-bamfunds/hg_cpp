@@ -167,6 +167,9 @@ the existing library operators:
 | `len_(frame_or_column)` | Number of current rows, including null cells |
 | `is_empty(frame_or_column)` | Whether there are no current rows |
 | `sum_(numeric_column)` | Sum of non-null cells in `TSC<i64>` or `TSC<double>` |
+| `frame::count_non_null(column)` | Number of non-null cells in any supported column type |
+| `mean(numeric_column)` | Mean of non-null cells, as `TS<double>` |
+| `min_(numeric_column)` / `max_(numeric_column)` | Minimum or maximum non-null cell, preserving the cell type |
 | `valid(value)` | Whether the root time series is valid |
 | `all_valid(value)` | Whether the root and, for a frame, each immediate column are valid |
 | `count(value)` | Number of root ticks |
@@ -174,6 +177,10 @@ the existing library operators:
 The sum is zero for a valid empty or all-null column. Invalidation invalidates queries
 and sums. Column updates can publish an unchanged row count. Floating-point sums use
 incremental arithmetic and can differ from a fresh scan through rounding.
+
+Mean, minimum, and maximum invalidate their output when a valid column has no
+non-null cells. Counts return zero. Their grouped forms and numeric result rules
+are described in [grouped aggregation](frame-grouping.md#counts-means-and-extrema).
 
 ## Testing and printing
 
@@ -196,5 +203,6 @@ printed scalar columns show nullable cell values.
 
 For row calculations and table transformations, see
 [column expressions](frame-expressions.md). To maintain totals for each venue or
-other key, use [grouped aggregation](frame-grouping.md). For custom row processing
-and aggregate implementations, see [frame nodes and interchange](frame-nodes.md).
+other key, use [grouped aggregation](frame-grouping.md). To combine matching rows
+from two tables, use [frame joins](frame-joins.md). For custom row processing and
+aggregate implementations, see [frame nodes and interchange](frame-nodes.md).

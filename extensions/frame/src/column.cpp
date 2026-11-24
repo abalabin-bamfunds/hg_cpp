@@ -325,18 +325,59 @@ bool hg::frame::ColumnSeriesType::do_match(const hg::Type &supplied, hg::TypeMap
     return true;
 }
 
+namespace hg::frame::details {
+void validate_aligned_column_rows(std::span<const ErasedColumnSeriesView> columns, const RowSet &requested_rows,
+                                  std::pmr::memory_resource &memory) {
+    auto row_descriptors = std::pmr::vector<const RowSet *>{&memory};
+    auto physical_row_owners = std::pmr::vector<const NativeRowSlots *>{&memory};
+    const auto add_row_descriptor = [&](const RowSet &rows) {
+        if (std::ranges::none_of(row_descriptors, [&](const RowSet *descriptor) {
+                return *descriptor == rows;
+            }))
+            row_descriptors.push_back(std::addressof(rows));
+    };
+    for (const auto &column : columns) {
+        add_row_descriptor(column.visible_rows());
+        add_row_descriptor(column.coverage());
+        const auto *owner = column.physical_rows();
+        if (std::ranges::find(physical_row_owners, owner) == physical_row_owners.end())
+            physical_row_owners.push_back(owner);
+    }
+    requested_rows.each([&](row_id_t id) {
+        for (const auto *rows : row_descriptors)
+            if (!rows->has(id))
+                throw std::invalid_argument{"aligned columns do not contain every requested row"};
+        for (const auto *owner : physical_row_owners)
+            if (!owner->contains(id))
+                throw std::invalid_argument{"aligned columns do not contain every requested row"};
+    });
+}
+} // namespace hg::frame::details
+
 namespace hg {
 template <typename T>
-void frame::NativeColumn<T>::replay_copy_tick(util::buffer_reader &reader, EvaluationTime time, allocator memory) {
-    const auto source_domain = reinterpret_cast<const void *>(reader.read_raw<std::uintptr_t>());
-    auto remappings = frame::details::tick_codec::read_row_id_remappings(reader);
+template <typename Encoding, typename Context>
+void frame::NativeColumn<T>::replay_copy_tick_impl(Context &reader, EvaluationTime time, allocator memory) {
+    auto source_domain = static_cast<const void *>(nullptr);
+    if constexpr (std::same_as<Context, NativeTickReadContext>) {
+        std::uintptr_t source_domain_id{};
+        reader.read_bytes(std::as_writable_bytes(std::span{&source_domain_id, std::size_t{1}}));
+        source_domain = reinterpret_cast<const void *>(source_domain_id);
+    }
+    auto remappings = std::vector<frame::RowIdRemapping>{};
+    const auto remapping_count = frame::details::tick_codec::read_integer<Context, std::uint32_t>(reader);
+    remappings.reserve(remapping_count);
+    for (auto index = std::uint32_t{}; index != remapping_count; ++index) {
+        remappings.push_back({frame::details::tick_codec::read_integer<Context, frame::row_id_t>(reader),
+                              frame::details::tick_codec::read_integer<Context, frame::row_id_t>(reader)});
+    }
     copy_source_domain_ = source_domain;
     if (rows_.reset_changes(time)) {
         cells_.reset_changes();
     }
 
     for (;;) {
-        const auto header = hg::details::TickHeader::read(reader);
+        const auto header = Encoding::read_header(reader);
         if (header.operation != hg::details::TickOperation::remove && !remappings.empty()) {
             frame::details::tick_codec::remap_copied_rows(copied_rows_, remappings, memory);
             remappings.clear();
@@ -344,7 +385,7 @@ void frame::NativeColumn<T>::replay_copy_tick(util::buffer_reader &reader, Evalu
         if (header.operation == hg::details::TickOperation::end)
             return;
 
-        const auto source_id = reader.read_raw<frame::row_id_t>();
+        const auto source_id = frame::details::tick_codec::read_integer<Context, frame::row_id_t>(reader);
         if (header.operation == hg::details::TickOperation::remove) {
             const auto *destination_id = copied_rows_.find(source_id);
             if (destination_id == nullptr)
@@ -358,7 +399,8 @@ void frame::NativeColumn<T>::replay_copy_tick(util::buffer_reader &reader, Evalu
             header.operation != hg::details::TickOperation::tick)
             throw std::invalid_argument{"invalid column tick operation"};
 
-        const auto value = frame::details::tick_codec::read_cell<T>(reader);
+        auto owners = std::vector<ScalarValue<>>{};
+        const auto value = frame::details::tick_codec::read_encoded_cell<Context, T>(reader, owners);
         if (header.operation == hg::details::TickOperation::add) {
             if (copied_rows_.contains(source_id))
                 throw std::logic_error{"column tick added an active row ID"};
@@ -371,6 +413,16 @@ void frame::NativeColumn<T>::replay_copy_tick(util::buffer_reader &reader, Evalu
             throw std::logic_error{"column tick row mapping is missing; a full copy is required"};
         static_cast<void>(set(*destination_id, value, time, memory));
     }
+}
+
+template <typename T>
+void frame::NativeColumn<T>::replay_copy_tick(NativeTickReadContext &reader, EvaluationTime time, allocator memory) {
+    replay_copy_tick_impl<hg::details::NativeTickEncoding>(reader, time, memory);
+}
+
+template <typename T>
+void frame::NativeColumn<T>::replay_copy_tick(WireTickReadContext &reader, EvaluationTime time, allocator memory) {
+    replay_copy_tick_impl<hg::details::WireTickEncoding>(reader, time, memory);
 }
 
 template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<i64>>();
@@ -498,10 +550,15 @@ template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<bool>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<string>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<symbol>(const TimeSeriesType &);
-template void frame::NativeColumn<bool>::replay_copy_tick(util::buffer_reader &, EvaluationTime, allocator);
-template void frame::NativeColumn<i64>::replay_copy_tick(util::buffer_reader &, EvaluationTime, allocator);
-template void frame::NativeColumn<double>::replay_copy_tick(util::buffer_reader &, EvaluationTime, allocator);
-template void frame::NativeColumn<string>::replay_copy_tick(util::buffer_reader &, EvaluationTime, allocator);
-template void frame::NativeColumn<symbol>::replay_copy_tick(util::buffer_reader &, EvaluationTime, allocator);
+template void frame::NativeColumn<bool>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<i64>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<double>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<string>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<symbol>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<bool>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<i64>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<double>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<string>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<symbol>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
 
 } // namespace hg

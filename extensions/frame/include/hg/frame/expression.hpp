@@ -397,6 +397,10 @@ class Expression {
     friend WiringPoint details::bind_expression_tree(const Expression &, std::span<const WiringArgument>,
                                                      details::ExpressionBindingSet &,
                                                      const details::ExpressionColumnResolver &, GraphWiring &);
+
+  public:
+    // Engine and extension identity for shared operand reuse. Copies share the root; independent expressions differ.
+    const void *identity() const noexcept { return node_.get(); }
 };
 
 namespace details {

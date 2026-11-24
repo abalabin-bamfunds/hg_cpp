@@ -440,28 +440,23 @@ and [tick-count](../../docs/development/design/library.md#counting-and-one-event
 
 ## Column reductions
 
-`hg::operators::sum_(column)` accepts `TSC<i64>` or `TSC<double>` and returns
-`TS<i64>` or `TS<double>`. Link `hg::frame` and include
-`<hg/library/operators.hpp>`.
+`hg::operators::sum_`, `mean`, `min_`, and `max_` accept numeric columns.
+`hg::frame::count_non_null` accepts every supported column cell type. Link
+`hg::frame` and include `<hg/frame/tsc.hpp>` and `<hg/library/operators.hpp>`.
 
 ```cpp
 const auto total_size = hg::operators::sum_(hg::frame::select_column<"size">(quotes));
 ```
 
-The sum ignores null cells and returns zero for a valid empty or all-null
-column. Input invalidation invalidates the result; revalidation rebuilds it.
-Integer arithmetic wraps modulo 2^64. Floating-point arithmetic uses ordinary
-`double` rounding, so incremental updates can differ from a fresh scan.
-NaN and positive and negative infinity contributions are counted separately.
-The result is NaN while a NaN contributes or both infinity signs contribute.
-Removing those contributions lets the result recover. A finite subtotal that
-overflows is rescanned from cached contributions on the next row change.
+The [query API](../../docs/user/extensions/frame.md#queries-and-reductions)
+defines result types and empty-result behavior. Grouped and standalone forms
+share the [aggregate result rules](../../docs/user/extensions/frame-grouping.md#counts-means-and-extrema).
 
-Each sum node owns previous non-null contributions by row ID. Normal updates
-process changed and removed rows, including filter membership changes. Removal
-uses the cached contribution and does not read removed cells. Initial
-evaluation, source rebinding, revalidation, and unavailable deltas rebuild the
-cache from current batches.
+Standalone and grouped reductions use the same aggregation states. Normal
+updates process changed and removed rows, including filter membership changes.
+Removal uses retained contributions without reading removed cells. A null result
+does not discard current state. Source invalidation clears that state;
+revalidation rebuilds it.
 
 ## Column arithmetic
 
@@ -941,6 +936,20 @@ An empty modification patch does not publish an update.
 `NativeColumn`, `NativeFrame`, scalar storage holders, and provider descriptors are
 extension-facing implementation APIs. Node code uses `In`, `Out`, and scalar
 views.
+
+## Joins
+
+Use `frame::join` to combine matching rows and maintain the result as either
+input changes. Declared and wiring-time schemas use the same operator:
+
+```cpp
+const auto joined = frame::join(orders, quotes,
+                               "on"_n = "instrument", "how"_n = "left");
+```
+
+The [join guide](../../docs/user/extensions/frame-joins.md) defines modes,
+matching columns, null handling, and output columns. The
+[join design](docs/design/joins.md) defines row identity and publication.
 
 ## Runtime schema values and generic input/output APIs
 

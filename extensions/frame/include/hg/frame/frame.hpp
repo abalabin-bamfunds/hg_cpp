@@ -43,11 +43,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <deque>
 #include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -62,6 +64,11 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+namespace hg {
+class NativeTickReadContext;
+class WireTickReadContext;
+}
 
 namespace hg::frame {
 
@@ -190,6 +197,9 @@ extern HG_FRAME_EXPORT operator_<auto(frame::TSF<SCHEMA>, List<symbol>) -> frame
     group_by;
 extern HG_FRAME_EXPORT operator_<OUT, auto(frame::GroupByExpression, TSB<AGGREGATIONS>) -> OUT> agg;
 
+template <template <typename, auto...> typename Field>
+using JOIN_OPTIONS = BundleSchemaVariableDeclaration<"FRAME_JOIN_OPTIONS", Field>;
+
 } // namespace hg::operators
 
 namespace hg {
@@ -284,6 +294,9 @@ struct FrameColumnReadBinding;
 namespace details {
 struct NativeFrameLayout;
 struct FrameSnapshotOwner;
+struct FrameCopyRoute;
+struct FrameCopyOwner;
+struct FrameCopyPlan;
 }
 
 struct FrameSnapshotStorage {
@@ -299,6 +312,7 @@ inline constexpr auto null_key_hash = std::size_t{0x9e3779b9};
 
 struct NativeFrameFieldLayout {
     using add_function = void (*)(void *, NativeRows &, row_id_t, const void *, allocator);
+    using add_batch_function = void (*)(void *, std::span<const row_id_t>, const ColumnBatch<>&, allocator);
     using set_function = void (*)(void *, NativeRows &, row_id_t, const void *, allocator);
     using erase_function = void (*)(void *, row_id_t, row_id_t, allocator);
     using prepare_relocation_function = void (*)(void *, row_id_t, row_id_t, std::uint32_t, allocator);
@@ -314,13 +328,25 @@ struct NativeFrameFieldLayout {
     using destroy_function = void (*)(void *) noexcept;
     using bind_column_view_function = void (*)(const void *, void *);
     using bind_column_series_view_function = void (*)(const void *, void *);
-    using bind_view_storage_function = void (*)(void *, const FrameColumnReadBinding &, RowSet,
-                                                const util::index<> *, const util::index<> *,
-                                                const util::index<> *, EvaluationTime, const void *);
+    using update_view_metadata_function = void (*)(void *, RowSet, const util::index<> *, const util::index<> *,
+                                                   const util::index<> *, EvaluationTime, const void *) noexcept;
     using invalidate_view_storage_function = void (*)(void *, const util::index<> *, const util::index<> *,
                                                       const util::index<> *, EvaluationTime, const void *);
     using set_slots_function = bool (*)(void *, const NativeRowSlots &, const util::index<> &, row_id_t,
                                         const void *, allocator);
+    using set_batch_slots_function = bool (*)(void *, const util::index<> &, std::span<const row_id_t>,
+                                              std::span<const row_id_t>, const void *,
+                                              std::optional<std::span<const std::size_t>>, std::size_t &, allocator);
+    using initialize_copy_readers_function = void (*)(void *, std::span<const details::FrameCopyRoute>,
+                                                      std::span<const details::FrameCopyOwner>);
+    using add_copy_batch_function = void (*)(void *, std::span<const row_id_t>, const void *, std::size_t,
+                                             allocator);
+    using set_copy_batch_function = bool (*)(void *, const util::index<>&, std::span<const row_id_t>,
+                                             std::span<const row_id_t>, const void *, std::size_t,
+                                             std::optional<std::span<const std::size_t>>, std::size_t &, allocator);
+    using equal_copy_key_batch_function = bool (*)(const void *, const NativeRows &,
+                                                   std::span<const row_id_t>, const void *, std::size_t,
+                                                   std::optional<std::span<const std::size_t>>);
     using bind_computed_storage_function = void (*)(void *, const void *, const NativeRowSlots &, RowSet,
                                                     const util::index<> *, const util::index<> *,
                                                     const util::index<> *, EvaluationTime, const void *);
@@ -332,6 +358,7 @@ struct NativeFrameFieldLayout {
     using hash_key_value_function = std::size_t (*)(const void *) noexcept;
     using hash_row_key_function = std::size_t (*)(const void *, const NativeRows &, row_id_t) noexcept;
     using equal_row_key_function = bool (*)(const void *, const NativeRows &, row_id_t, const void *) noexcept;
+    using equal_rows_function = bool (*)(const void *, const NativeRows &, row_id_t, row_id_t);
     using append_row_key_function = void (*)(const void *, const NativeRows &, row_id_t,
                                               std::pmr::vector<KeyValue> &);
     using hash_erased_key_function = std::size_t (*)(const KeyValue &);
@@ -350,6 +377,7 @@ struct NativeFrameFieldLayout {
     std::size_t column_storage_size{};
     std::size_t column_storage_alignment{};
     add_function add{};
+    add_batch_function add_batch{};
     set_function set{};
     erase_function erase{};
     prepare_relocation_function prepare_relocation{};
@@ -367,9 +395,16 @@ struct NativeFrameFieldLayout {
     destroy_function destroy_storage{};
     bind_column_view_function bind_column_view{};
     bind_column_series_view_function bind_column_series_view{};
-    bind_view_storage_function bind_view_storage{};
+    update_view_metadata_function update_view_metadata{};
     invalidate_view_storage_function invalidate_view_storage{};
     set_slots_function set_slots{};
+    set_batch_slots_function set_batch_slots{};
+    std::size_t copy_reader_size{};
+    std::size_t copy_reader_alignment{};
+    initialize_copy_readers_function initialize_copy_readers{};
+    add_copy_batch_function add_copy_batch{};
+    set_copy_batch_function set_copy_batch{};
+    equal_copy_key_batch_function equal_copy_key_batch{};
     bind_computed_storage_function bind_computed_storage{};
     read_binding_function read_binding{};
     copy_snapshot_column_function copy_snapshot_column{};
@@ -379,6 +414,7 @@ struct NativeFrameFieldLayout {
     hash_key_value_function hash_key_value{};
     hash_row_key_function hash_row_key{};
     equal_row_key_function equal_row_key{};
+    equal_rows_function equal_rows{};
     append_row_key_function append_row_key{};
     hash_erased_key_function hash_erased_key{};
     equal_erased_row_key_function equal_erased_row_key{};
@@ -454,6 +490,154 @@ struct FrameColumnReadBinding {
     RowSet coverage{};
     const NativeRowSlots *physical_rows{};
 };
+
+// Describes one source column and the result positions it supplies. Value and validity buffers are indexed by result
+// position and borrowed for the call. Selections combined into one destination use disjoint output positions; the
+// caller clears buffers before combining input frames. Positions index source_rows. A position that selects no_row is
+// left unchanged and invalid when the buffers were cleared.
+// Stored string and symbol values are borrowed from the source; consume them within its lifetime and do not destroy
+// or retain the copied handles.
+struct FrameColumnGather {
+    std::size_t source_field{};
+    std::span<const std::size_t> output_positions;
+    std::span<std::byte> values;
+    std::span<std::uint8_t> validity;
+};
+
+// Copies field and batch metadata; the batch values and any source reader remain borrowed for the call.
+struct FrameColumnBatch {
+    std::size_t field_index{};
+    std::variant<ColumnBatch<bool>, ColumnBatch<i64>, ColumnBatch<double>, ColumnBatch<string>, ColumnBatch<symbol>>
+        values;
+    std::optional<std::span<const std::size_t>> positions{};
+};
+
+struct BatchSelection {
+    const std::uint64_t *words{};
+    std::uint64_t bit_offset{};
+
+    std::uint64_t read_bits(std::size_t position, std::uint32_t count) const noexcept {
+        assert(count <= 64);
+        if (count == 0)
+            return 0;
+        const auto mask = count == 64 ? std::numeric_limits<std::uint64_t>::max()
+                                      : (std::uint64_t{1} << count) - 1;
+        if (words == nullptr)
+            return mask;
+
+        const auto bit = bit_offset + position;
+        const auto shift = static_cast<std::uint32_t>(bit % 64);
+        auto selected = words[bit / 64] >> shift;
+        if (shift + count > 64)
+            selected |= words[bit / 64 + 1] << (64 - shift);
+        return selected & mask;
+    }
+
+    bool contains(std::size_t position) const noexcept {
+        if (words == nullptr)
+            return true;
+        const auto bit = bit_offset + position;
+        return (words[bit / 64] & (std::uint64_t{1} << (bit % 64))) != 0;
+    }
+};
+
+struct FrameColumnSource {
+    std::uint32_t input{};
+    std::uint32_t column{};
+};
+
+// Node-provided routes must match the resolved source and output schemas, including cell type and writability.
+// prepare_copy binds current storage and assumes this route contract.
+struct FrameColumnCopy {
+    std::uint32_t column{};
+    std::span<const FrameColumnSource> sources;
+};
+
+struct FrameCopyBlock {
+    std::span<const std::span<const row_id_t>> rows;
+    std::span<const BatchSelection> selections;
+};
+
+namespace details {
+
+struct FrameCopyOwner {
+    std::uint32_t input{};
+    const NativeRowSlots *physical_rows{};
+    std::array<row_id_t, 256> slots{};
+};
+
+struct FrameCopyRoute {
+    std::size_t owner{std::numeric_limits<std::size_t>::max()};
+    std::uint32_t input{};
+    std::uint32_t column{};
+    const ScalarType *cell_type{};
+    const NativeRowSlots *physical_rows{};
+    const void *native{};
+};
+
+struct FrameCopyColumnState {
+    std::uint32_t column{};
+    mutable bool completed_write{};
+    const NativeFrameFieldLayout *layout{};
+    std::span<const FrameCopyRoute> sources;
+    void *source_readers{};
+};
+
+template <cell_type Cell> class FrameCopyReader {
+  public:
+    using accessor = typename NativeColumnData<Cell>::const_accessor;
+
+    struct Source {
+        accessor column;
+        const row_id_t *slots{};
+    };
+
+    explicit FrameCopyReader(std::span<const Source> sources) noexcept : sources_{sources} {}
+
+    bool is_valid(std::size_t position) const noexcept {
+        const auto selected = source_at(position);
+        return selected.source != no_source && sources_[selected.source].column.is_valid(selected.slot);
+    }
+    cell_value_t<Cell> value_at(std::size_t position) const noexcept {
+        const auto selected = source_at(position);
+        return sources_[selected.source].column.value(selected.slot);
+    }
+    void construct_at(cell_stored_t<Cell> *destination, std::size_t position, allocator &memory) const {
+        const auto selected = source_at(position);
+        sources_[selected.source].column.construct_at(destination, selected.slot, memory);
+    }
+    void assign_at(cell_stored_t<Cell> &destination, std::size_t position, allocator &memory) const {
+        const auto selected = source_at(position);
+        sources_[selected.source].column.assign_at(destination, selected.slot, memory);
+    }
+
+  private:
+    static constexpr auto no_source = std::numeric_limits<std::size_t>::max();
+
+    struct SelectedSource {
+        std::size_t source{no_source};
+        row_id_t slot{no_row};
+    };
+
+    SelectedSource source_at(std::size_t position) const noexcept {
+        for (auto source = std::size_t{}; source != sources_.size(); ++source) {
+            const auto *slots = sources_[source].slots;
+            if (slots == nullptr)
+                continue;
+            const auto slot = slots[position];
+            if (slot == no_row)
+                continue;
+            return {source, slot};
+        }
+        return {};
+    }
+
+    std::span<const Source> sources_;
+};
+
+}
+
+class FrameCopy;
 
 // Extension-facing borrowed descriptor. Copies retain no owner; the source owner controls its lifetime. Descriptors
 // obtained from node inputs are valid only for that invocation.
@@ -570,6 +754,10 @@ const ScalarRuntimeType &frame_snapshot_runtime_type(const FrameType &type);
 class FrameSeriesRuntimeType : public TimeSeriesRuntimeType {
   public:
     virtual FrameReadStorage input_storage(const void *value) const noexcept = 0;
+    // Gathers selected columns from a valid native TSF. Each output position indexes source_rows; no_row entries are
+    // left unchanged. Value and validity buffers are caller-owned and large enough for source_rows.
+    void gather(const void *value, std::span<const row_id_t> source_rows,
+                std::span<const FrameColumnGather> columns, std::pmr::memory_resource &scratch) const;
     hg::details::ReferenceSampleFactory reference_sample_factory() const noexcept override;
     const ScalarRuntimeType &scalar_runtime_type() const {
         if (const auto *runtime = scalar_runtime_.load(std::memory_order_acquire))
@@ -935,6 +1123,71 @@ inline FrameColumnReadBinding FrameReadStorage::column(std::size_t index) const 
     if (schema == nullptr || index >= schema->field_count() || column_binding == nullptr)
         throw std::out_of_range{"frame column index"};
     return column_binding(columns_context, index);
+}
+
+inline void FrameSeriesRuntimeType::gather(const void *value, std::span<const row_id_t> source_rows,
+                                           std::span<const FrameColumnGather> columns,
+                                           std::pmr::memory_resource &scratch) const {
+    if (columns.empty() || source_rows.empty())
+        return;
+
+    struct PreparedColumn {
+        ErasedColumnSeriesView view;
+        FrameColumnGather selection;
+        std::size_t owner_index{};
+    };
+
+    const auto source = input_storage(value);
+    auto prepared_columns = std::pmr::vector<PreparedColumn>{&scratch};
+    auto owners = std::pmr::vector<const NativeRowSlots *>{&scratch};
+    prepared_columns.reserve(columns.size());
+    owners.reserve(columns.size());
+
+    for (const auto &selection : columns) {
+        if (selection.output_positions.empty())
+            continue;
+
+        const auto binding = source.column(selection.source_field);
+        auto view = visit_cell_type(*binding.cell_type, [&](auto type) {
+            using Cell = typename decltype(type)::type;
+            auto typed_view = std::optional<ColumnSeriesView<Cell>>{};
+            binding.bind_column_series_view(binding.payload, std::addressof(typed_view));
+            return ErasedColumnSeriesView{typed_view->scalar_storage()};
+        });
+
+        const auto value_bytes = (source_rows.size() * view.value_bits_per_cell() + 7) / 8;
+        const auto validity_bytes = (source_rows.size() + 7) / 8;
+        assert(selection.values.size() >= value_bytes && selection.validity.size() >= validity_bytes);
+        for (const auto output_position : selection.output_positions)
+            assert(output_position < source_rows.size());
+
+        const auto owner = std::ranges::find(owners, view.physical_rows());
+        auto owner_index = std::size_t{};
+        if (owner == owners.end()) {
+            owners.push_back(view.physical_rows());
+            owner_index = owners.size() - 1;
+        } else {
+            owner_index = static_cast<std::size_t>(owner - owners.begin());
+        }
+        prepared_columns.push_back({std::move(view), selection, owner_index});
+    }
+
+    const auto mapping_size = source_rows.size() * owners.size();
+    auto slots = std::pmr::vector<row_id_t>{mapping_size, &scratch};
+    for (auto owner_index = std::size_t{}; owner_index != owners.size(); ++owner_index) {
+        auto mapping = std::span<row_id_t>{slots}.subspan(owner_index * source_rows.size(), source_rows.size());
+        for (auto position = std::size_t{}; position != source_rows.size(); ++position) {
+            const auto id = source_rows[position];
+            mapping[position] = id == no_row ? no_row : owners[owner_index]->slot_of(id);
+        }
+    }
+
+    for (const auto &column : prepared_columns) {
+        const auto mapping = std::span<const row_id_t>{slots}.subspan(
+            column.owner_index * source_rows.size(), source_rows.size());
+        column.view.gather_slots(mapping, column.selection.output_positions, column.selection.values,
+                                 column.selection.validity);
+    }
 }
 
 template <template <template <typename, auto...> typename> typename Schema>
@@ -1318,8 +1571,9 @@ class NativeFrameStorage {
     }
 
     HG_FRAME_EXPORT bool copy_from(const FrameReadStorage &input, EvaluationTime time, allocator memory,
-                                   bool full_copy);
-    void replay_copy_tick(util::buffer_reader &reader, EvaluationTime time, allocator memory);
+                                   ScratchPad &scratch, bool full_copy);
+    void replay_copy_tick(NativeTickReadContext &reader, EvaluationTime time, allocator memory);
+    void replay_copy_tick(WireTickReadContext &reader, EvaluationTime time, allocator memory);
 
     std::optional<row_id_t> find_key(std::span<const KeyValue> key) const {
         if (key.size() != layout_->key_fields.size())
@@ -1395,45 +1649,48 @@ class NativeFrameStorage {
     row_id_t add(std::span<const void *const> values, EvaluationTime time, allocator memory) {
         if (values.size() != layout_->fields.size())
             throw std::invalid_argument{"frame row field count does not match its schema"};
-        const auto key_hash = layout_->key_fields.empty() ? std::size_t{} : hash_row_values(values);
         reserve_changed_columns(memory);
         begin_cycle(time, memory);
-        const auto id = rows_.add(time, memory);
-        const auto slot = rows_.slot_of(id);
-        auto indexed = false;
-        auto added_fields = std::size_t{};
-        auto rollback = util::scope_exit{[&]() noexcept {
-            if (indexed)
-                key_state().live_rows.erase_with(key_hash, [id](row_id_t candidate) { return candidate == id; },
-                                                 memory.memory_resource(), [](row_id_t *) noexcept {},
-                                                 [](row_id_t *) noexcept {});
-            for (std::size_t index = 0; index != added_fields; ++index)
-                layout_->fields[index].erase(native_field(index), slot, id, memory);
-            changed_.reset(id);
-            rows_.rollback_add(id);
-        }};
-        changed_.set(id, memory.memory_resource());
-        if (!layout_->key_fields.empty()) {
-            const auto [stored_id, inserted] = key_state().live_rows.try_emplace_with(
-                key_hash, [&](row_id_t candidate) { return key_matches_row_values(candidate, values); },
-                memory.memory_resource(), [id](row_id_t *destination) { std::construct_at(destination, id); },
-                [](row_id_t *value) noexcept { std::destroy_at(value); },
-                [id](row_id_t *destination) { std::construct_at(destination, id); });
-            if (!inserted)
-                throw std::invalid_argument{"frame key is not unique"};
-            indexed = true;
-            static_cast<void>(stored_id);
-        }
-        for (std::size_t index = 0; index != layout_->fields.size(); ++index) {
-            layout_->fields[index].add(native_field(index), rows_, id, values[index], memory);
-            ++added_fields;
-        }
+        const auto id = add_unpublished(values, time, memory);
         publish_all_columns(time, memory);
-        valid_ = true;
-        bind_column_storage();
-        rollback.release();
+        mark_valid();
         return id;
     }
+
+    bool add_batch(std::span<const ColumnBatch<>> batches, std::span<row_id_t> ids,
+                   EvaluationTime time, allocator memory) {
+        if (batches.size() != layout_->fields.size())
+            throw std::invalid_argument{"frame batch column count does not match its schema"};
+        const auto size = batches.empty() ? ids.size() : batches.front().size;
+        if (ids.size() != size)
+            throw std::invalid_argument{"frame batch length does not match its row IDs"};
+        for (std::size_t index = 0; index != batches.size(); ++index) {
+            const auto &batch = batches[index];
+            const auto &field = layout_->fields[index];
+            if (batch.size != size)
+                throw std::invalid_argument{"frame batch columns have different lengths"};
+            const auto expected_bits = column_value_bits(*field.cell_type);
+            if (batch.value_bits_per_cell != expected_bits)
+                throw std::invalid_argument{"frame batch cell width does not match its schema"};
+            if (!batch.has_values())
+                for (auto position = std::size_t{}; position != size; ++position)
+                    if (batch.is_valid(position))
+                        throw std::invalid_argument{"frame batch has valid cells but no values"};
+        }
+        if (size == 0)
+            return false;
+        return add_batch_impl(ids, time, memory, [&](std::size_t first, std::span<const row_id_t> destination_slots,
+                                                     std::size_t count) {
+            for (std::size_t index = 0; index != batches.size(); ++index)
+                layout_->fields[index].add_batch(native_field(index), destination_slots,
+                                                 batches[index].subspan(first, count), memory);
+        });
+    }
+
+    bool add_copy_batch(const FrameCopy &copy, FrameCopyBlock block, std::span<row_id_t> ids,
+                        EvaluationTime time, allocator memory);
+    bool add_copy_batch(const details::FrameCopyPlan &copy, FrameCopyBlock block, std::span<row_id_t> ids,
+                        EvaluationTime time, allocator memory);
 
     bool set(row_id_t id, std::span<const details::NativeFrameCellPatch> patches,
              EvaluationTime time, allocator memory) {
@@ -1461,14 +1718,200 @@ class NativeFrameStorage {
             field.set(native_field(index), rows_, id, patches[index].value, memory);
             publish_column(index, time, memory);
         }
-        valid_ = true;
-        bind_column_storage();
+        mark_valid();
         remove_empty_change.release();
         return true;
     }
 
+    void set_cell(std::size_t index, row_id_t id, const void *value, EvaluationTime time, allocator memory) {
+        if (index >= layout_->fields.size())
+            throw std::out_of_range{"frame column index"};
+        if (!rows_.contains(id))
+            throw std::out_of_range{"frame row ID"};
+        if (std::ranges::find(layout_->key_fields, index) != layout_->key_fields.end() &&
+            !layout_->fields[index].equal_row_key(native_field(index), rows_, id, value))
+            throw std::invalid_argument{"frame key columns are immutable"};
+
+        reserve_changed_columns(memory);
+        begin_cycle(time, memory);
+        const auto was_changed = changed_.contains(id);
+        if (!was_changed)
+            changed_.set(id, memory.memory_resource());
+        auto rollback = util::scope_exit{[&]() noexcept {
+            if (!was_changed)
+                changed_.reset(id);
+        }};
+        layout_->fields[index].set(native_field(index), rows_, id, value, memory);
+        publish_column(index, time, memory);
+        mark_valid();
+        rollback.release();
+    }
+
+    bool set_batch(std::span<const FrameColumnBatch> batches, std::span<const row_id_t> ids,
+                   EvaluationTime time, allocator memory) {
+        if (batches.empty())
+            return false;
+
+        auto selected_fields = util::index<>{};
+        auto release_selected_fields = util::scope_exit{[&]() noexcept {
+            selected_fields.release(memory.memory_resource());
+        }};
+        auto row_extent = row_id_t{};
+        auto has_selected_positions = false;
+        auto has_full_batch = false;
+        for (const auto &column : batches) {
+            if (column.field_index >= layout_->fields.size())
+                throw std::out_of_range{"frame column index"};
+            const auto position_count = column.positions ? column.positions->size() : ids.size();
+            has_selected_positions = has_selected_positions || position_count != 0;
+            has_full_batch = has_full_batch || !column.positions;
+            std::visit(
+                [&]<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+                    if (batch.size != ids.size())
+                        throw std::invalid_argument{"frame batch length does not match its row IDs"};
+                    if (layout_->fields[column.field_index].cell_type != std::addressof(cpp_scalar_type<Cell>()))
+                        throw std::invalid_argument{"frame batch type does not match its schema"};
+                    if (column.positions) {
+                        for (const auto position : *column.positions) {
+                            if (position >= ids.size())
+                                throw std::out_of_range{"frame batch position"};
+                            if (!batch.has_values() && batch.is_valid(position))
+                                throw std::invalid_argument{"frame batch has valid cells but no values"};
+                        }
+                    } else if (!batch.has_values()) {
+                        for (auto position = std::size_t{}; position != position_count; ++position)
+                            if (batch.is_valid(position))
+                                throw std::invalid_argument{"frame batch has valid cells but no values"};
+                    }
+                },
+                column.values);
+            if (position_count != 0)
+                selected_fields.set(static_cast<util::index<>::size_type>(column.field_index),
+                                     memory.memory_resource());
+        }
+
+        std::array<row_id_t, 256> local_slots;
+        auto allocated_slots = std::pmr::vector<row_id_t>{std::addressof(memory.memory_resource())};
+        auto slots = std::span<row_id_t>{};
+        if (has_selected_positions) {
+            if (ids.size() > local_slots.size()) {
+                allocated_slots.resize(ids.size());
+                slots = allocated_slots;
+            } else {
+                slots = std::span<row_id_t>{local_slots}.first(ids.size());
+            }
+        }
+        for (auto position = std::size_t{}; position != ids.size(); ++position) {
+            const auto id = ids[position];
+            const auto slot = rows_.slot_of(id);
+            if (has_selected_positions)
+                slots[position] = slot;
+            if (has_full_batch)
+                row_extent = std::max(row_extent, static_cast<row_id_t>(id + 1));
+        }
+        if (!has_selected_positions)
+            return false;
+
+        for (const auto &column : batches) {
+            if (std::ranges::find(layout_->key_fields, column.field_index) == layout_->key_fields.end())
+                continue;
+            std::visit(
+                [&]<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+                    const auto validate_position = [&](std::size_t position) {
+                        auto value = std::optional<cell_value_t<Cell>>{};
+                        if (batch.is_valid(position))
+                            value = batch.value_at(position);
+                        if (!layout_->fields[column.field_index].equal_row_key(
+                                native_field(column.field_index), rows_, ids[position], std::addressof(value)))
+                            throw std::invalid_argument{"frame key columns are immutable"};
+                    };
+                    if (column.positions) {
+                        for (const auto position : *column.positions)
+                            validate_position(position);
+                    } else {
+                        for (auto position = std::size_t{}; position != ids.size(); ++position)
+                            validate_position(position);
+                    }
+                },
+                column.values);
+        }
+
+        if (!has_full_batch)
+            for (const auto &column : batches)
+                for (const auto position : *column.positions)
+                    row_extent = std::max(row_extent, static_cast<row_id_t>(ids[position] + 1));
+
+        reserve_changed_columns(memory);
+        changed_.grow(row_extent, memory.memory_resource());
+
+        begin_cycle(time, memory);
+        {
+            auto maximum_completed = std::size_t{};
+            // Completed dense writes form one prefix shared by all columns, including on failure.
+            auto record_completed_rows = util::scope_exit{[&]() noexcept {
+                for (const auto id : ids.first(maximum_completed))
+                    changed_.set(id, memory.memory_resource());
+            }};
+            for (const auto &column : batches) {
+                auto completed = std::size_t{};
+                {
+                    auto record_completed = util::scope_exit{[&]() noexcept {
+                        if (column.positions) {
+                            for (const auto position : column.positions->first(completed))
+                                changed_.set(ids[position], memory.memory_resource());
+                        } else {
+                            maximum_completed = std::max(maximum_completed, completed);
+                        }
+                        if (completed != 0)
+                            changed_columns_.set(static_cast<util::index<>::size_type>(column.field_index),
+                                                 memory.memory_resource());
+                    }};
+                    std::visit(
+                        [&]<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+                            layout_->fields[column.field_index].set_batch_slots(
+                                native_field(column.field_index), rows_.added(), ids, slots, std::addressof(batch),
+                                column.positions, completed, memory);
+                        },
+                        column.values);
+                }
+            }
+        }
+
+        for (const auto index : selected_fields)
+            publish_column(index, time, memory);
+
+        mark_valid();
+        return true;
+    }
+
+    bool set_copy_batch(const FrameCopy &copy, FrameCopyBlock block, std::span<const row_id_t> ids,
+                        EvaluationTime time, allocator memory);
+    bool set_copy_batch(const details::FrameCopyPlan &copy, FrameCopyBlock block, std::span<const row_id_t> ids,
+                        EvaluationTime time, allocator memory);
+
     bool erase(row_id_t id, EvaluationTime time, allocator memory) {
         return erase_transition(id, time, memory, false);
+    }
+
+    bool erase_batch(std::span<const row_id_t> ids, EvaluationTime time, allocator memory) {
+        if (ids.empty())
+            return false;
+        auto has_rows = false;
+        for (const auto id : ids)
+            has_rows = rows_.contains(id) || has_rows;
+        if (!has_rows)
+            return false;
+
+        reserve_changed_columns(memory);
+        begin_cycle(time, memory);
+        auto erased = false;
+        for (const auto id : ids)
+            erased = erase_row(id, time, memory) || erased;
+        if (!erased)
+            return false;
+        publish_all_columns(time, memory);
+        mark_valid();
+        return true;
     }
 
     bool erase_queue(row_id_t id, EvaluationTime time, allocator memory) {
@@ -1512,8 +1955,7 @@ class NativeFrameStorage {
         }
         if (!was_valid || removed_rows)
             publish_all_columns(time, memory);
-        valid_ = true;
-        bind_column_storage();
+        mark_valid();
     }
 
     void invalidate(EvaluationTime time, allocator memory) {
@@ -1556,14 +1998,136 @@ class NativeFrameStorage {
     }
 
   private:
+    template <typename WriteBatch>
+    bool add_batch_impl(std::span<row_id_t> ids, EvaluationTime time, allocator memory, WriteBatch &&write_batch) {
+        if (ids.empty())
+            return false;
+
+        reserve_changed_columns(memory);
+        begin_cycle(time, memory);
+        auto added_rows = std::size_t{};
+        auto indexed_rows = std::size_t{};
+        auto rollback = util::scope_exit{[&]() noexcept {
+            while (indexed_rows != 0) {
+                const auto id = ids[--indexed_rows];
+                const auto key_hash = hash_row(id);
+                if (!key_state().live_rows.erase_with(
+                        key_hash, [id](row_id_t candidate) { return candidate == id; },
+                        memory.memory_resource(), [](row_id_t *) noexcept {}, [](row_id_t *) noexcept {}))
+                    std::terminate();
+            }
+            for (auto position = std::size_t{}; position != added_rows; ++position) {
+                const auto id = ids[position];
+                const auto slot = rows_.slot_of(id);
+                for (std::size_t index = 0; index != layout_->fields.size(); ++index)
+                    layout_->fields[index].erase(native_field(index), slot, id, memory);
+                changed_.reset(id);
+            }
+            rows_.rollback_add_batch(ids.first(added_rows));
+        }};
+
+        constexpr auto slot_capacity = std::size_t{256};
+        auto slots = std::array<row_id_t, slot_capacity>{};
+        for (auto first = std::size_t{}; first != ids.size();) {
+            const auto count = std::min(slot_capacity, ids.size() - first);
+            const auto batch_ids = ids.subspan(first, count);
+            auto batch_slots = std::span<row_id_t>{slots}.first(count);
+            rows_.add_batch(batch_ids, batch_slots, time, memory);
+            added_rows += count;
+
+            auto extent = row_id_t{};
+            for (const auto id : batch_ids)
+                extent = std::max(extent, static_cast<row_id_t>(id + 1));
+            changed_.grow(extent, memory.memory_resource());
+            auto position = std::size_t{};
+            while (position != count) {
+                const auto first_id = batch_ids[position];
+                auto run_count = std::size_t{1};
+                while (position + run_count != count && batch_ids[position + run_count - 1] != no_row - 1 &&
+                       batch_ids[position + run_count] == batch_ids[position + run_count - 1] + 1)
+                    ++run_count;
+                changed_.set_range(first_id, static_cast<util::index<>::size_type>(run_count),
+                                   memory.memory_resource());
+                position += run_count;
+            }
+
+            std::invoke(write_batch, first, std::span<const row_id_t>{batch_slots}, count);
+            first += count;
+        }
+
+        if (!layout_->key_fields.empty()) {
+            for (const auto id : ids) {
+                const auto key_hash = hash_row(id);
+                const auto [stored_id, inserted] = key_state().live_rows.try_emplace_with(
+                    key_hash, [&](row_id_t candidate) { return key_matches_row_pair(candidate, id); },
+                    memory.memory_resource(), [id](row_id_t *destination) { std::construct_at(destination, id); },
+                    [](row_id_t *value) noexcept { std::destroy_at(value); },
+                    [id](row_id_t *destination) { std::construct_at(destination, id); });
+                if (!inserted)
+                    throw std::invalid_argument{"frame key is not unique"};
+                ++indexed_rows;
+                static_cast<void>(stored_id);
+            }
+        }
+
+        publish_all_columns(time, memory);
+        mark_valid();
+        rollback.release();
+        return true;
+    }
+
+    template <typename Encoding, typename Context>
+    void replay_copy_tick_impl(Context &reader, EvaluationTime time, allocator memory);
+
+    static std::size_t column_value_bits(const Type &type) {
+        return visit_cell_type(type, []<typename Cell>(std::type_identity<Cell>) {
+            return packed_column_value<Cell> ? std::size_t{1} : sizeof(cell_stored_t<Cell>) * 8;
+        });
+    }
+
+    row_id_t add_unpublished(std::span<const void *const> values, EvaluationTime time, allocator memory) {
+        const auto key_hash = layout_->key_fields.empty() ? std::size_t{} : hash_row_values(values);
+        const auto id = rows_.add(time, memory);
+        const auto slot = rows_.slot_of(id);
+        auto indexed = false;
+        auto added_fields = std::size_t{};
+        auto rollback = util::scope_exit{[&]() noexcept {
+            if (indexed)
+                key_state().live_rows.erase_with(key_hash, [id](row_id_t candidate) { return candidate == id; },
+                                                 memory.memory_resource(), [](row_id_t *) noexcept {},
+                                                 [](row_id_t *) noexcept {});
+            for (std::size_t index = 0; index != added_fields; ++index)
+                layout_->fields[index].erase(native_field(index), slot, id, memory);
+            changed_.reset(id);
+            rows_.rollback_add(id);
+        }};
+        changed_.set(id, memory.memory_resource());
+        if (!layout_->key_fields.empty()) {
+            const auto [stored_id, inserted] = key_state().live_rows.try_emplace_with(
+                key_hash, [&](row_id_t candidate) { return key_matches_row_values(candidate, values); },
+                memory.memory_resource(), [id](row_id_t *destination) { std::construct_at(destination, id); },
+                [](row_id_t *value) noexcept { std::destroy_at(value); },
+                [id](row_id_t *destination) { std::construct_at(destination, id); });
+            if (!inserted)
+                throw std::invalid_argument{"frame key is not unique"};
+            indexed = true;
+            static_cast<void>(stored_id);
+        }
+        for (std::size_t index = 0; index != layout_->fields.size(); ++index) {
+            layout_->fields[index].add(native_field(index), rows_, id, values[index], memory);
+            ++added_fields;
+        }
+        rollback.release();
+        return id;
+    }
+
     bool erase_transition(row_id_t id, EvaluationTime time, allocator memory, bool retain_added_key) {
         reserve_changed_columns(memory);
         begin_cycle(time, memory);
         if (!erase_row(id, time, memory, retain_added_key))
             return false;
         publish_all_columns(time, memory);
-        valid_ = true;
-        bind_column_storage();
+        mark_valid();
         return true;
     }
 
@@ -1698,6 +2262,15 @@ class NativeFrameStorage {
         return true;
     }
 
+    bool key_matches_row_pair(row_id_t left, row_id_t right) const {
+        for (auto index : layout_->key_fields) {
+            const auto &field = layout_->fields[index];
+            if (!field.equal_rows(native_field(index), rows_, left, right))
+                return false;
+        }
+        return true;
+    }
+
     void validate_key_patch(row_id_t id, std::span<const details::NativeFrameCellPatch> patches) const {
         for (auto index : layout_->key_fields) {
             if (patches[index].changed &&
@@ -1729,10 +2302,10 @@ class NativeFrameStorage {
         }
         if (!rows_.reset_changes(time))
             return;
+        for (const auto index : changed_columns_)
+            layout_->fields[index].reset(native_field(index));
         changed_.clear();
         changed_columns_.clear();
-        for (std::size_t index = 0; index != layout_->fields.size(); ++index)
-            layout_->fields[index].reset(native_field(index));
     }
 
     void publish_column(std::size_t index, EvaluationTime time, allocator memory) {
@@ -1745,6 +2318,12 @@ class NativeFrameStorage {
     void publish_all_columns(EvaluationTime time, allocator memory) {
         for (std::size_t index = 0; index != layout_->fields.size(); ++index)
             publish_column(index, time, memory);
+    }
+
+    void mark_valid() noexcept {
+        if (!valid_)
+            bind_column_storage();
+        valid_ = true;
     }
 
     void bind_column_storage() noexcept {
@@ -1969,14 +2548,9 @@ template <cell_type Cell> void bind_runtime_frame_column_view(const void *source
 }
 
 template <cell_type Cell>
-void bind_frame_view_storage(void *destination, const FrameColumnReadBinding &source, RowSet visible_rows,
-                             const util::index<> *added, const util::index<> *modified,
-                             const util::index<> *removed, EvaluationTime time,
-                             const void *cycle_start_domain) {
-    if (source.cell_type != std::addressof(cpp_scalar_type<Cell>()) || source.payload == nullptr ||
-        source.copy_column_storage == nullptr)
-        throw std::invalid_argument{"frame column type does not match the view schema"};
-    source.copy_column_storage(destination, source.payload);
+void update_frame_view_storage_metadata(void *destination, RowSet visible_rows, const util::index<> *added,
+                                        const util::index<> *modified, const util::index<> *removed,
+                                        EvaluationTime time, const void *cycle_start_domain) noexcept {
     auto &column = *static_cast<ColumnStorage<Cell> *>(destination);
     column.visible_rows = visible_rows;
     column.coverage = visible_rows;
@@ -2167,6 +2741,10 @@ template <cell_type Cell> NativeFrameFieldLayout make_native_frame_field_layout(
             static_cast<NativeColumnData<Cell> *>(field)->add(
                 rows, id, *static_cast<const std::optional<cell_value_t<Cell>> *>(value), memory);
         },
+        .add_batch = [](void *field, std::span<const row_id_t> slots, const ColumnBatch<> &batch,
+                        allocator memory) {
+            static_cast<NativeColumnData<Cell> *>(field)->add_batch(slots, batch.as<Cell>(), memory);
+        },
         .set = [](void *field, NativeRows &rows, row_id_t id, const void *value, allocator memory) {
             static_cast<NativeColumnData<Cell> *>(field)->set(
                 rows, id, *static_cast<const std::optional<cell_value_t<Cell>> *>(value), memory);
@@ -2209,12 +2787,78 @@ template <cell_type Cell> NativeFrameFieldLayout make_native_frame_field_layout(
         },
         .bind_column_view = &bind_frame_column_view<Cell>,
         .bind_column_series_view = &bind_frame_column_series_view<Cell>,
-        .bind_view_storage = &bind_frame_view_storage<Cell>,
+        .update_view_metadata = &update_frame_view_storage_metadata<Cell>,
         .invalidate_view_storage = &invalidate_frame_view_storage<Cell>,
         .set_slots = [](void *field, const NativeRowSlots &rows, const util::index<> &added, row_id_t id,
                         const void *value, allocator memory) {
             return static_cast<NativeColumnData<Cell> *>(field)->set(
                 rows, added, id, *static_cast<const std::optional<cell_value_t<Cell>> *>(value), memory);
+        },
+        .set_batch_slots = [](void *field, const util::index<> &added,
+                              std::span<const row_id_t> ids, std::span<const row_id_t> slots,
+                              const void *batch, std::optional<std::span<const std::size_t>> positions,
+                              std::size_t &completed, allocator memory) {
+            return static_cast<NativeColumnData<Cell> *>(field)->set_batch(
+                added, ids, slots, *static_cast<const ColumnBatch<Cell> *>(batch), positions, completed, memory);
+        },
+        .copy_reader_size = sizeof(typename FrameCopyReader<Cell>::Source),
+        .copy_reader_alignment = alignof(typename FrameCopyReader<Cell>::Source),
+        .initialize_copy_readers = [](void *readers, std::span<const FrameCopyRoute> sources,
+                                      std::span<const FrameCopyOwner> owners) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            auto *bound_sources = static_cast<Source *>(readers);
+            for (std::size_t index = 0; index != sources.size(); ++index) {
+                const auto &route = sources[index];
+                auto values = typename NativeColumnData<Cell>::const_accessor{};
+                const auto *slots = static_cast<const row_id_t *>(nullptr);
+                if (route.native != nullptr) {
+                    values = static_cast<const NativeColumnData<Cell> *>(route.native)->accessor();
+                    slots = owners[route.owner].slots.data();
+                }
+                std::construct_at(bound_sources + index, Source{std::move(values), slots});
+            }
+        },
+        .add_copy_batch = [](void *field, std::span<const row_id_t> slots, const void *readers,
+                             std::size_t source_count, allocator memory) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            const auto sources = std::span<const Source>{static_cast<const Source *>(readers), source_count};
+            const auto reader = FrameCopyReader<Cell>{sources};
+            static_cast<NativeColumnData<Cell> *>(field)->add_batch(slots, reader, memory);
+        },
+        .set_copy_batch = [](void *field, const util::index<> &added,
+                             std::span<const row_id_t> ids, std::span<const row_id_t> slots,
+                             const void *readers, std::size_t source_count,
+                             std::optional<std::span<const std::size_t>> positions,
+                             std::size_t &completed, allocator memory) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            const auto sources = std::span<const Source>{static_cast<const Source *>(readers), source_count};
+            const auto reader = FrameCopyReader<Cell>{sources};
+            return static_cast<NativeColumnData<Cell> *>(field)->set_batch(
+                added, ids, slots, reader, positions, completed, memory);
+        },
+        .equal_copy_key_batch = [](const void *field, const NativeRows &rows,
+                                   std::span<const row_id_t> ids, const void *readers, std::size_t source_count,
+                                   std::optional<std::span<const std::size_t>> positions) {
+            using Source = typename FrameCopyReader<Cell>::Source;
+            const auto sources = std::span<const Source>{static_cast<const Source *>(readers), source_count};
+            const auto reader = FrameCopyReader<Cell>{sources};
+            const auto count = ids.size();
+            const auto equal = [&](std::size_t position) {
+                auto value = std::optional<cell_value_t<Cell>>{};
+                if (reader.is_valid(position))
+                    value = reader.value_at(position);
+                return static_cast<const NativeColumnData<Cell> *>(field)->cell(rows, ids[position]) == value;
+            };
+            if (positions) {
+                for (const auto position : *positions)
+                    if (!equal(position))
+                        return false;
+                return true;
+            }
+            for (auto position = std::size_t{}; position != count; ++position)
+                if (!equal(position))
+                    return false;
+            return true;
         },
         .bind_computed_storage = &bind_frame_computed_storage<Cell>,
         .read_binding = &frame_column_read_binding<Cell>,
@@ -2238,6 +2882,9 @@ template <cell_type Cell> NativeFrameFieldLayout make_native_frame_field_layout(
             const auto cell = static_cast<const NativeColumnData<Cell> *>(field)->cell(rows, id);
             const auto &candidate = *static_cast<const std::optional<cell_value_t<Cell>> *>(value);
             return cell == candidate;
+        };
+        result.equal_rows = [](const void *field, const NativeRows &rows, row_id_t left, row_id_t right) {
+            return static_cast<const NativeColumnData<Cell> *>(field)->equal_rows(rows, left, right);
         };
         result.append_row_key = [](const void *field, const NativeRows &rows, row_id_t id,
                                    std::pmr::vector<KeyValue> &key) {
@@ -2327,6 +2974,8 @@ class RuntimeFrameViewOutputStorage {
     struct FieldState {
         ColumnMapping mapping;
         util::index<> modified_rows;
+        std::size_t source_index{std::numeric_limits<std::size_t>::max()};
+        std::size_t assigned_index{std::numeric_limits<std::size_t>::max()};
     };
 
     struct SelectedOrderMapping {
@@ -2364,6 +3013,9 @@ class RuntimeFrameViewOutputStorage {
     bool filtering{};
     bool valid{};
     const details::NativeFrameLayout *source_layout{};
+    const hg::Schema *bound_source_schema{};
+    const RuntimeType *bound_source_runtime{};
+    const void *bound_source_owner{};
     const hg::Schema *assigned_source_schema{};
     const TimeSeriesBundleType *assigned_bundle_schema{};
 
@@ -2388,15 +3040,15 @@ class RuntimeFrameViewOutputStorage {
     void begin_cycle(EvaluationTime time) {
         if (cycle_started && delta_time == time)
             return;
-        added_rows.clear();
-        removed_rows.clear();
-        changed_rows.clear();
-        changed_columns.clear();
-        for (std::size_t index = 0; index != layout->fields.size(); ++index) {
+        for (const auto index : changed_columns) {
             field_state(this, index).modified_rows.clear();
             if (is_computed(index))
                 layout->fields[index].column.reset(native_field(this, index));
         }
+        added_rows.clear();
+        removed_rows.clear();
+        changed_rows.clear();
+        changed_columns.clear();
         delta_time = time;
         cycle_start_domain = valid ? source_rows.identity : nullptr;
         row_identity.cycle_start_keys = valid ? row_identity.keys : RowKeySource{};
@@ -2502,6 +3154,8 @@ class RuntimeFrameViewOutputStorage {
                 }
             }};
     }
+
+    RowSet output_rows() const noexcept { return filtering ? filter_rows() : source_rows; }
 
     RowSet requested_predicate_rows(RowSet rows) const noexcept {
         return RowSet{
@@ -2640,7 +3294,7 @@ class RuntimeFrameViewOutputStorage {
     bool set_computed(std::size_t index, row_id_t id, const void *value, EvaluationTime time, allocator memory) {
         if (!is_computed(index))
             throw std::invalid_argument{"frame output field is not computed"};
-        if (!valid || !source_rows.has(id))
+        if (!valid || !output_rows().has(id))
             throw std::out_of_range{"computed frame cell row ID"};
         if (value == nullptr)
             throw std::invalid_argument{"computed frame cell value is absent"};
@@ -2660,11 +3314,150 @@ class RuntimeFrameViewOutputStorage {
         return true;
     }
 
+    template <cell_type Cell>
+    bool set_computed_batch(std::size_t index, std::span<const row_id_t> ids, const ColumnBatch<Cell> &batch,
+                            EvaluationTime time, allocator memory) {
+        const auto column = FrameColumnBatch{index, batch};
+        return set_computed_batches(std::span<const FrameColumnBatch>{std::addressof(column), 1}, ids, time, memory);
+    }
+
+    bool set_computed_batches(std::span<const FrameColumnBatch> batches, std::span<const row_id_t> ids,
+                              EvaluationTime time, allocator memory) {
+        if (batches.empty())
+            return false;
+        if (!valid)
+            throw std::out_of_range{"computed frame batch row ID"};
+
+        auto selected_fields = util::index<>{};
+        auto release_selected_fields = util::scope_exit{[&]() noexcept {
+            selected_fields.release(memory.memory_resource());
+        }};
+        auto field_extent = row_id_t{};
+        auto modified_extent = row_id_t{};
+        auto has_selected_positions = false;
+        auto has_full_batch = false;
+        for (const auto &column : batches) {
+            if (column.field_index >= layout->fields.size() || !is_computed(column.field_index))
+                throw std::invalid_argument{"frame output field is not computed"};
+            field_extent = std::max(field_extent, static_cast<row_id_t>(column.field_index + 1));
+            const auto position_count = column.positions ? column.positions->size() : ids.size();
+            has_selected_positions = has_selected_positions || position_count != 0;
+            has_full_batch = has_full_batch || !column.positions;
+            std::visit(
+                [&]<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+                    if (batch.size != ids.size())
+                        throw std::invalid_argument{"computed frame batch length does not match its row IDs"};
+                    if (layout->fields[column.field_index].column.cell_type !=
+                        std::addressof(cpp_scalar_type<Cell>()))
+                        throw std::invalid_argument{"computed frame batch type does not match its schema"};
+                    if (column.positions) {
+                        for (const auto position : *column.positions) {
+                            if (position >= ids.size())
+                                throw std::out_of_range{"computed frame batch position"};
+                            if (!batch.has_values() && batch.is_valid(position))
+                                throw std::invalid_argument{"computed frame batch has valid cells but no values"};
+                        }
+                    } else if (!batch.has_values()) {
+                        for (auto position = std::size_t{}; position != position_count; ++position)
+                            if (batch.is_valid(position))
+                                throw std::invalid_argument{"computed frame batch has valid cells but no values"};
+                    }
+                },
+                column.values);
+            if (position_count != 0)
+                selected_fields.set(static_cast<util::index<>::size_type>(column.field_index),
+                                     memory.memory_resource());
+        }
+
+        const auto is_added_in_cycle = [&](row_id_t id) {
+            return cycle_started && time == delta_time && added_rows.contains(id);
+        };
+        const auto rows = output_rows();
+        for (const auto id : ids) {
+            if (!rows.has(id) || !computed_rows(this)->contains(id))
+                throw std::out_of_range{"computed frame batch row ID"};
+            if (has_full_batch && !is_added_in_cycle(id))
+                modified_extent = std::max(modified_extent, static_cast<row_id_t>(id + 1));
+        }
+        if (!has_selected_positions)
+            return false;
+
+        if (!has_full_batch)
+            for (const auto &column : batches)
+                for (const auto position : *column.positions) {
+                    const auto id = ids[position];
+                    if (!is_added_in_cycle(id))
+                        modified_extent = std::max(modified_extent, static_cast<row_id_t>(id + 1));
+                }
+
+        changed_rows.grow(modified_extent, memory.memory_resource());
+        changed_columns.grow(field_extent, memory.memory_resource());
+
+        auto local_slots = std::array<row_id_t, 256>{};
+        auto allocated_slots = std::pmr::vector<row_id_t>{std::addressof(memory.memory_resource())};
+        auto slots = std::span<row_id_t>{local_slots.data(), std::size_t{}};
+        if (ids.size() <= local_slots.size())
+            slots = std::span<row_id_t>{local_slots.data(), ids.size()};
+        else {
+            allocated_slots.resize(ids.size());
+            slots = allocated_slots;
+        }
+        for (auto position = std::size_t{}; position != ids.size(); ++position)
+            slots[position] = computed_rows(this)->slot_of(ids[position]);
+
+        begin_cycle(time);
+        auto changed = false;
+        {
+            auto maximum_completed = std::size_t{};
+            // Completed dense writes form one prefix shared by all columns, including on failure.
+            auto record_completed_rows = util::scope_exit{[&]() noexcept {
+                for (const auto id : ids.first(maximum_completed))
+                    if (!is_added_in_cycle(id))
+                        changed_rows.set(id, memory.memory_resource());
+            }};
+            for (const auto &column : batches) {
+                auto completed = std::size_t{};
+                {
+                    auto record_completed = util::scope_exit{[&]() noexcept {
+                        if (column.positions) {
+                            for (const auto position : column.positions->first(completed))
+                                if (!is_added_in_cycle(ids[position]))
+                                    changed_rows.set(ids[position], memory.memory_resource());
+                        } else {
+                            maximum_completed = std::max(maximum_completed, completed);
+                        }
+                        if (completed != 0)
+                            changed_columns.set(static_cast<row_id_t>(column.field_index), memory.memory_resource());
+                    }};
+                    std::visit(
+                        [&](const auto &batch) {
+                            layout->fields[column.field_index].column.set_batch_slots(
+                                native_field(this, column.field_index), added_rows, ids, slots, std::addressof(batch),
+                                column.positions, completed, memory);
+                        },
+                        column.values);
+                }
+                if (completed != 0) {
+                    changed = true;
+                }
+            }
+        }
+
+        for (const auto index : selected_fields)
+            finish_computed_updates(index, time, true);
+        return changed;
+    }
+
+    bool set_computed_copy_batch(const FrameCopy &copy, FrameCopyBlock block,
+                                 std::span<const row_id_t> ids, EvaluationTime time, allocator memory);
+    bool set_computed_copy_batch(const details::FrameCopyPlan &copy, FrameCopyBlock block,
+                                 std::span<const row_id_t> ids, EvaluationTime time, allocator memory);
+
     void finish_computed_updates(std::size_t index, EvaluationTime time, bool changed) {
         const auto &field = layout->fields[index];
         const auto *native_modified = field.column.modified(native_field(this, index));
-        field.column.bind_computed_storage(
-            column_storage(this, index), native_field(this, index), *computed_rows(this), source_rows,
+        field.column.update_view_metadata(
+            column_storage(this, index), output_rows(),
             std::addressof(added_rows), native_modified, std::addressof(removed_rows), time,
             cycle_start_domain);
         if (changed)
@@ -2739,12 +3532,13 @@ class RuntimeFrameViewOutputStorage {
     bool bind_projection(const FrameReadStorage &input, std::span<const std::size_t> source_indices,
                          EvaluationTime time, allocator memory) {
         clear_assigned_fields(memory);
-        return bind_impl(input, source_indices, false, {}, ProjectionOperation{}, time, memory, {});
+        return bind_impl(input, source_indices, false, std::span<const row_id_t>{}, ProjectionOperation{}, time, memory,
+                         {});
     }
 
-    template <typename Evaluator>
+    template <std::ranges::input_range ChangedRows = std::span<const row_id_t>, typename Evaluator>
     bool bind_filter(const FrameReadStorage &input, std::span<const std::size_t> source_indices,
-                     bool rebuild_predicate, std::span<const row_id_t> changed_predicate_rows,
+                     bool rebuild_predicate, const ChangedRows &changed_predicate_rows,
                      Evaluator &&evaluator, EvaluationTime time, allocator memory) {
         clear_assigned_fields(memory);
         return bind_impl(input, source_indices, rebuild_predicate, changed_predicate_rows,
@@ -2771,12 +3565,13 @@ class RuntimeFrameViewOutputStorage {
             mapping.read(column, assigned_inputs[mapping.assigned_index]);
         }
 
-        return bind_impl(input, {}, false, {}, ProjectionOperation{}, time, memory, assigned_inputs);
+        return bind_impl(input, {}, false, std::span<const row_id_t>{}, ProjectionOperation{}, time, memory,
+                         assigned_inputs);
     }
 
-    template <typename Evaluator>
+    template <std::ranges::input_range ChangedRows = std::span<const row_id_t>, typename Evaluator>
     bool bind_impl(const FrameReadStorage &input, std::span<const std::size_t> source_indices,
-                   bool rebuild_requested_predicate, std::span<const row_id_t> changed_predicate_rows,
+                   bool rebuild_requested_predicate, const ChangedRows &changed_predicate_rows,
                    Evaluator &&evaluator, EvaluationTime time, allocator memory,
                    std::span<const details::FrameViewColumnInput> assigned_inputs) {
         constexpr auto filtering = !std::is_same_v<std::remove_cvref_t<Evaluator>, ProjectionOperation>;
@@ -2793,19 +3588,49 @@ class RuntimeFrameViewOutputStorage {
                     .source_index;
             return source_field_index(input, source_indices, index);
         };
+        const auto assigned_index = [&](std::size_t index) {
+            return with_columns
+                       ? assigned_fields[static_cast<util::contiguous_bunch<AssignedFieldMapping>::size_type>(index)]
+                             .assigned_index
+                       : AssignedFieldMapping::no_index;
+        };
         validate_key_mapping(input, source_indices);
         const auto previous = previous_rows.source();
         const auto row_domain_changed = valid && previous.identity != input.rows.identity;
         const auto row_set_rebound = !valid || previous.context != input.rows.context;
         const auto input_delta_current = input.modified && input.change_time == input.last_updated;
+        const auto source_has_changed_column_metadata = input.changed_columns_context != nullptr &&
+                                                        input.column_changed != nullptr;
+        const auto complete_changed_column_metadata = source_has_changed_column_metadata &&
+                                                       input.for_each_changed_column != nullptr;
+        const auto input_rows_changed = input_delta_current &&
+                                        ((input.added != nullptr && !input.added->empty()) ||
+                                         (input.removed != nullptr && !input.removed->empty()));
+        const auto refresh_all_bindings = !valid || bound_source_schema != input.schema ||
+                                          bound_source_runtime != input.source_runtime ||
+                                          bound_source_owner != input.source_owner || row_domain_changed ||
+                                          row_set_rebound || !complete_changed_column_metadata ||
+                                          (input.modified && !input_delta_current);
+        const auto refresh_binding = [&](std::size_t index, std::size_t source_column,
+                                         std::size_t assigned_column) {
+            const auto &state = field_state(this, index);
+            const auto assigned_changed = assigned_column != AssignedFieldMapping::no_index &&
+                                          assigned_inputs[assigned_column].modified;
+            const auto source_changed = input.modified && assigned_column == AssignedFieldMapping::no_index &&
+                                        source_has_changed_column_metadata &&
+                                        input.has_changed_column(source_column);
+            return refresh_all_bindings || input_rows_changed || state.source_index != source_column ||
+                   state.assigned_index != assigned_column || assigned_changed || source_changed;
+        };
         for (std::size_t index = 0; index != layout->fields.size(); ++index) {
             if (is_computed(index))
                 continue;
-            const auto mapping_index = static_cast<util::contiguous_bunch<AssignedFieldMapping>::size_type>(index);
-            const auto assigned_index = with_columns ? assigned_fields[mapping_index].assigned_index
-                                                     : AssignedFieldMapping::no_index;
-            const auto assigned = assigned_index != AssignedFieldMapping::no_index;
-            const auto binding = assigned ? assigned_inputs[assigned_index].binding : input.column(source_index(index));
+            const auto source_column = source_index(index);
+            const auto assigned_column = assigned_index(index);
+            if (!refresh_binding(index, source_column, assigned_column))
+                continue;
+            const auto assigned = assigned_column != AssignedFieldMapping::no_index;
+            const auto binding = assigned ? assigned_inputs[assigned_column].binding : input.column(source_column);
             const auto &field = layout->fields[index].column;
             if (binding.cell_type != field.cell_type || binding.payload == nullptr ||
                 binding.copy_column_storage == nullptr || binding.native == nullptr ||
@@ -2824,7 +3649,9 @@ class RuntimeFrameViewOutputStorage {
             const auto mapping = ColumnMapping{binding.native, binding.rows, binding.physical_rows, binding.snapshot,
                                                binding.visible_rows.context, binding.visible_rows.identity,
                                                binding.coverage.context, binding.coverage.identity};
-            const auto mapping_changed = !valid || field_state(this, index).mapping != mapping;
+            const auto &state = field_state(this, index);
+            const auto mapping_changed = !valid || state.mapping != mapping || state.source_index != source_column ||
+                                         state.assigned_index != assigned_column;
             const auto exact_coverage = binding.coverage.context == input.rows.context &&
                                         binding.coverage.identity == input.rows.identity;
             if (!exact_native_coverage) {
@@ -2832,8 +3659,8 @@ class RuntimeFrameViewOutputStorage {
                     if (!binding.coverage.has(id) || !binding.physical_rows->contains(id))
                         throw std::invalid_argument{"frame view column does not cover every source row"};
                 };
-                const auto full_validation = !exact_coverage || mapping_changed || row_domain_changed ||
-                                             row_set_rebound ||
+                const auto full_validation = !exact_coverage || mapping_changed || refresh_all_bindings ||
+                                             row_domain_changed || row_set_rebound ||
                                              (input.modified && (!input_delta_current || input.added == nullptr));
                 if (full_validation) {
                     input.rows.each(validate_row);
@@ -2982,69 +3809,104 @@ class RuntimeFrameViewOutputStorage {
             auto &state = field_state(this, index);
             auto &output_modified = state.modified_rows;
             if (is_computed(index)) {
-                state.mapping = {};
                 const auto *native_modified = layout->fields[index].column.modified(native_field(this, index));
-                for (auto id : *native_modified)
-                    changed_rows.set(id, memory.memory_resource());
-                if (!valid || row_domain_changed || !native_modified->empty() || membership_changed) {
+                if (!valid) {
+                    layout->fields[index].column.bind_computed_storage(
+                        column_storage(this, index), native_field(this, index), *computed_rows(this), output_rows,
+                        std::addressof(added_rows), native_modified, std::addressof(removed_rows), time,
+                        cycle_start_domain);
+                    layout->fields[index].column.bind_identity(column_storage(this, index), row_identity);
+                }
+                if (!new_cycle && changed_columns.contains(index))
+                    for (auto id : *native_modified)
+                        if (!changed_rows.contains(id))
+                            changed_rows.set(id, memory.memory_resource());
+                if (!valid || row_domain_changed || (!new_cycle && !native_modified->empty()) ||
+                    membership_changed) {
                     changed_columns.set(index, memory.memory_resource());
                     child_state(this, index).publish(time);
                     any_change = true;
                 }
-                const auto &field = layout->fields[index];
-                field.column.bind_computed_storage(
-                    column_storage(this, index), native_field(this, index), *computed_rows(this), output_rows,
-                    std::addressof(added_rows), native_modified, std::addressof(removed_rows), time,
-                    cycle_start_domain);
+                if (!valid || row_domain_changed || row_set_rebound || membership_changed ||
+                    !native_modified->empty())
+                    layout->fields[index].column.update_view_metadata(
+                        column_storage(this, index), output_rows, std::addressof(added_rows), native_modified,
+                        std::addressof(removed_rows), time, cycle_start_domain);
                 continue;
             }
-            const auto mapping_index = static_cast<util::contiguous_bunch<AssignedFieldMapping>::size_type>(index);
-            const auto assigned_index = with_columns ? assigned_fields[mapping_index].assigned_index
-                                                     : AssignedFieldMapping::no_index;
-            const auto assigned = assigned_index != AssignedFieldMapping::no_index;
-            const auto binding = assigned ? assigned_inputs[assigned_index].binding : input.column(source_index(index));
-            const auto mapping = ColumnMapping{binding.native, binding.rows, binding.physical_rows, binding.snapshot,
-                                               binding.visible_rows.context, binding.visible_rows.identity,
-                                               binding.coverage.context, binding.coverage.identity};
-            const auto mapping_changed = !valid || state.mapping != mapping;
-            state.mapping = mapping;
-            const auto *source_modified = assigned
-                                              ? assigned_inputs[assigned_index].modified_rows
-                                              : (input_delta_current ? input.modified_at(source_index(index)) : nullptr);
-            const auto source_modified_tick = assigned ? assigned_inputs[assigned_index].modified
-                                                       : input.modified;
-            const auto source_delta_time = assigned ? assigned_inputs[assigned_index].change_time : input.change_time;
-            const auto source_last_updated = assigned ? assigned_inputs[assigned_index].last_updated : input.last_updated;
-            const auto source_changes_current = assigned
-                                                    ? source_modified_tick && source_delta_time == source_last_updated
-                                                    : input_delta_current;
-            if (mapping_changed || (source_modified_tick && !source_changes_current)) {
-                output_rows.each([&](row_id_t id) {
-                    if (!added_rows.contains(id))
-                        output_modified.set(id, memory.memory_resource());
-                });
-            } else if (source_changes_current && source_modified != nullptr) {
-                for (auto id : *source_modified)
-                    if (output_rows.has(id) && !added_rows.contains(id))
-                        output_modified.set(id, memory.memory_resource());
+            const auto source_column = source_index(index);
+            const auto assigned_column = assigned_index(index);
+            const auto mapping_index_changed = state.source_index != source_column ||
+                                               state.assigned_index != assigned_column;
+            const auto should_refresh_binding = refresh_binding(index, source_column, assigned_column);
+            if (!should_refresh_binding && !membership_changed)
+                continue;
+            const auto assigned = assigned_column != AssignedFieldMapping::no_index;
+            const auto binding = should_refresh_binding
+                                     ? (assigned ? assigned_inputs[assigned_column].binding : input.column(source_column))
+                                     : FrameColumnReadBinding{};
+            auto mapping_changed = false;
+            if (should_refresh_binding) {
+                const auto mapping = ColumnMapping{binding.native, binding.rows, binding.physical_rows,
+                                                   binding.snapshot, binding.visible_rows.context,
+                                                   binding.visible_rows.identity, binding.coverage.context,
+                                                   binding.coverage.identity};
+                mapping_changed = !valid || state.mapping != mapping;
+                state.mapping = mapping;
+                state.source_index = source_column;
+                state.assigned_index = assigned_column;
+
+                const auto *source_modified = assigned
+                                                  ? assigned_inputs[assigned_column].modified_rows
+                                                  : (input_delta_current ? input.modified_at(source_column)
+                                                                         : nullptr);
+                const auto source_modified_tick = assigned ? assigned_inputs[assigned_column].modified
+                                                           : input.modified;
+                const auto source_delta_time = assigned ? assigned_inputs[assigned_column].change_time
+                                                        : input.change_time;
+                const auto source_last_updated = assigned ? assigned_inputs[assigned_column].last_updated
+                                                          : input.last_updated;
+                const auto source_changes_current = assigned
+                                                        ? source_modified_tick &&
+                                                              source_delta_time == source_last_updated
+                                                        : input_delta_current;
+                const auto source_column_changed = assigned || !source_has_changed_column_metadata ||
+                                                   input.has_changed_column(source_column);
+                if (mapping_changed || (source_modified_tick && !source_changes_current)) {
+                    output_rows.each([&](row_id_t id) {
+                        if (!added_rows.contains(id))
+                            output_modified.set(id, memory.memory_resource());
+                    });
+                } else if (source_changes_current && source_modified != nullptr && source_column_changed) {
+                    for (auto id : *source_modified)
+                        if (output_rows.has(id) && !added_rows.contains(id))
+                            output_modified.set(id, memory.memory_resource());
+                }
             }
             for (auto id : output_modified)
-                changed_rows.set(id, memory.memory_resource());
+                if (!changed_rows.contains(id))
+                    changed_rows.set(id, memory.memory_resource());
             if (mapping_changed || !output_modified.empty() || membership_changed) {
                 changed_columns.set(index, memory.memory_resource());
                 auto *bytes = reinterpret_cast<std::byte *>(this);
                 reinterpret_cast<TimeSeriesState *>(bytes + layout->fields[index].state_offset)->publish(time);
                 any_change = true;
             }
-            layout->fields[index].column.bind_view_storage(
-                column_storage(this, index), binding, output_rows, std::addressof(added_rows),
+            if (should_refresh_binding &&
+                (refresh_all_bindings || mapping_index_changed || mapping_changed)) {
+                binding.copy_column_storage(column_storage(this, index), binding.payload);
+                layout->fields[index].column.bind_identity(column_storage(this, index), row_identity);
+            }
+            layout->fields[index].column.update_view_metadata(
+                column_storage(this, index), output_rows, std::addressof(added_rows),
                 std::addressof(output_modified), std::addressof(removed_rows), time, cycle_start_domain);
         }
 
         this->filtering = filtering;
-        for (auto index = std::size_t{}; index != layout->fields.size(); ++index)
-            layout->fields[index].column.bind_identity(column_storage(this, index), row_identity);
         valid = true;
+        bound_source_schema = input.schema;
+        bound_source_runtime = input.source_runtime;
+        bound_source_owner = input.source_owner;
         return any_change;
     }
 
@@ -3087,12 +3949,23 @@ class RuntimeFrameViewOutputStorage {
             auto &field = field_state(this, index);
             field.modified_rows.clear();
             field.mapping = {};
-            layout->fields[index].column.invalidate_view_storage(
-                column_storage(this, index), std::addressof(added_rows), std::addressof(field.modified_rows),
-                std::addressof(removed_rows), time, cycle_start_domain);
-            if (is_computed(index))
+            field.source_index = std::numeric_limits<std::size_t>::max();
+            field.assigned_index = AssignedFieldMapping::no_index;
+            if (is_computed(index)) {
                 layout->fields[index].column.reset(native_field(this, index));
+                layout->fields[index].column.update_view_metadata(
+                    column_storage(this, index), {}, std::addressof(added_rows),
+                    layout->fields[index].column.modified(native_field(this, index)),
+                    std::addressof(removed_rows), time, cycle_start_domain);
+            } else {
+                layout->fields[index].column.invalidate_view_storage(
+                    column_storage(this, index), std::addressof(added_rows), std::addressof(field.modified_rows),
+                    std::addressof(removed_rows), time, cycle_start_domain);
+            }
         }
+        bound_source_schema = nullptr;
+        bound_source_runtime = nullptr;
+        bound_source_owner = nullptr;
         valid = false;
     }
 
@@ -3111,12 +3984,17 @@ class RuntimeFrameViewOutputStorage {
             auto &field = field_state(this, index);
             field.modified_rows.release(memory.memory_resource());
             field.mapping = {};
+            field.source_index = std::numeric_limits<std::size_t>::max();
+            field.assigned_index = AssignedFieldMapping::no_index;
             if (is_computed(index))
                 layout->fields[index].column.release(native_field(this, index), memory);
         }
         if (layout->has_computed_fields)
             computed_rows(this)->release(memory);
         source_rows = {};
+        bound_source_schema = nullptr;
+        bound_source_runtime = nullptr;
+        bound_source_owner = nullptr;
         delta_time = MIN_DT;
         cycle_start_domain = nullptr;
         cycle_started = false;
@@ -3160,6 +4038,608 @@ class RuntimeFrameViewOutputStorage {
             rows.insert(id, memory);
     }
 };
+
+namespace details {
+FrameCopy prepare_frame_copy(OutputState &output, std::span<const FrameReadStorage> inputs,
+                             std::span<const FrameColumnCopy> columns, const NativeFrameLayout &layout);
+FrameCopy prepare_frame_copy(OutputState &output, std::span<const FrameReadStorage> inputs,
+                             std::span<const FrameColumnCopy> columns, const RuntimeFrameViewLayout &layout);
+} // namespace details
+
+namespace details {
+
+// Borrows invocation scratch and source frame storage for batch transfers within one invocation.
+struct FrameCopyPlan {
+    struct RowMask {
+        std::array<std::uint64_t, 4> words{};
+
+        void add_selection(BatchSelection selection, std::size_t first, std::size_t count) noexcept {
+            assert(count <= words.size() * 64);
+            for (auto position = std::size_t{}; position < count; position += 64) {
+                const auto bits = static_cast<std::uint32_t>(std::min<std::size_t>(64, count - position));
+                words[position / 64] |= selection.read_bits(first + position, bits);
+            }
+        }
+
+        void add_completed(std::optional<std::span<const std::size_t>> selected, std::size_t completed) noexcept {
+            if (selected) {
+                for (const auto position : selected->first(completed))
+                    words[position / 64] |= std::uint64_t{1} << (position % 64);
+                return;
+            }
+            add_selection({}, 0, completed);
+        }
+
+        bool empty() const noexcept {
+            return std::ranges::all_of(words, [](auto word) { return word == 0; });
+        }
+
+        template <typename Function> void for_each_set(Function &&function) const {
+            for (auto word_index = std::size_t{}; word_index != words.size(); ++word_index) {
+                auto selected = words[word_index];
+                while (selected != 0) {
+                    const auto position = word_index * 64 + std::countr_zero(selected);
+                    std::invoke(function, position);
+                    selected &= selected - 1;
+                }
+            }
+        }
+    };
+
+    FrameCopyPlan(const FrameCopyPlan &) = delete;
+    FrameCopyPlan &operator=(const FrameCopyPlan &) = delete;
+    FrameCopyPlan(FrameCopyPlan &&other) noexcept
+        : computed{std::exchange(other.computed, false)},
+          columns{std::exchange(other.columns, std::span<FrameCopyColumnState>{})},
+          owners{std::exchange(other.owners, std::span<FrameCopyOwner>{})},
+          completed_write{std::exchange(other.completed_write, false)} {}
+    FrameCopyPlan &operator=(FrameCopyPlan &&) = delete;
+
+    FrameCopyPlan(bool computed, std::span<FrameCopyColumnState> columns,
+                  std::span<FrameCopyOwner> owners) noexcept
+        : computed{computed}, columns{columns}, owners{owners} {}
+
+    void map_source_slots(FrameCopyBlock block, std::size_t first, std::size_t count) const {
+        for (auto &owner : owners) {
+            assert(owner.input < block.rows.size());
+            const auto input_rows = block.rows[owner.input];
+            assert(input_rows.size() >= first + count);
+            for (auto position = std::size_t{}; position != count; ++position) {
+                const auto id = input_rows[first + position];
+                owner.slots[position] = id != no_row && owner.physical_rows->contains(id)
+                                            ? owner.physical_rows->slot_of(id)
+                                            : no_row;
+            }
+        }
+    }
+
+    void reset_completed_columns() const noexcept {
+        for (const auto &column : columns)
+            column.completed_write = false;
+    }
+
+    RowMask selected_rows(FrameCopyBlock block, std::size_t first, std::size_t count) const {
+        auto selected = RowMask{};
+        if (block.selections.empty()) {
+            selected.add_selection({}, 0, count);
+            return selected;
+        }
+
+        assert(block.selections.size() == columns.size());
+        for (const auto selection : block.selections) {
+            selected.add_selection(selection, first, count);
+            if (selection.words == nullptr)
+                return selected;
+        }
+        return selected;
+    }
+
+    std::optional<std::span<const std::size_t>> selected_positions(FrameCopyBlock block, std::size_t column,
+                                                                   std::size_t first, std::size_t count) const {
+        if (block.selections.empty())
+            return std::nullopt;
+        assert(block.selections.size() == columns.size());
+        const auto selection = block.selections[column];
+        if (selection.words == nullptr)
+            return std::nullopt;
+        auto selected = std::size_t{};
+        for (auto position = std::size_t{}; position < count; position += 64) {
+            const auto bits = static_cast<std::uint32_t>(std::min<std::size_t>(64, count - position));
+            auto selected_bits = selection.read_bits(first + position, bits);
+            while (selected_bits != 0) {
+                const auto selected_position = position + std::countr_zero(selected_bits);
+                positions[selected++] = selected_position;
+                selected_bits &= selected_bits - 1;
+            }
+        }
+        if (selected == count)
+            return std::nullopt;
+        return std::span<const std::size_t>{positions}.first(selected);
+    }
+
+    template <typename Function> void for_each_completed_column(Function &&function) const {
+        for (const auto &column : columns)
+            if (column.completed_write)
+                std::invoke(function, static_cast<std::size_t>(column.column));
+    }
+
+    bool computed{};
+    std::span<FrameCopyColumnState> columns;
+    std::span<FrameCopyOwner> owners;
+    mutable std::array<std::size_t, 256> positions;
+    mutable bool completed_write{};
+};
+
+} // namespace details
+
+// Borrows one plan and ties it to the output and node invocation that prepared it.
+class FrameCopy {
+  public:
+    FrameCopy(const FrameCopy &) = delete;
+    FrameCopy &operator=(const FrameCopy &) = delete;
+    FrameCopy(FrameCopy &&other) noexcept
+        : output_{std::exchange(other.output_, nullptr)}, plan_{std::move(other.plan_)} {}
+    FrameCopy &operator=(FrameCopy &&) = delete;
+
+    bool bound_to(const OutputState &output) const noexcept { return output_ == std::addressof(output); }
+    bool has_completed_write() const noexcept { return plan_.completed_write; }
+    template <typename Function> void for_each_completed_column(Function &&function) const {
+        plan_.for_each_completed_column(std::forward<Function>(function));
+    }
+
+  private:
+    friend class NativeFrameStorage;
+    friend class RuntimeFrameViewOutputStorage;
+    friend FrameCopy details::prepare_frame_copy(OutputState &, std::span<const FrameReadStorage>,
+                                                  std::span<const FrameColumnCopy>,
+                                                  const details::NativeFrameLayout &);
+    friend FrameCopy details::prepare_frame_copy(OutputState &, std::span<const FrameReadStorage>,
+                                                  std::span<const FrameColumnCopy>,
+                                                  const RuntimeFrameViewLayout &);
+
+    FrameCopy(OutputState &output, details::FrameCopyPlan plan) noexcept
+        : output_{std::addressof(output)}, plan_{std::move(plan)} {}
+
+    OutputState *output_{};
+    details::FrameCopyPlan plan_;
+};
+
+inline bool NativeFrameStorage::add_copy_batch(const FrameCopy &copy, FrameCopyBlock block,
+                                               std::span<row_id_t> ids, EvaluationTime time, allocator memory) {
+    return add_copy_batch(copy.plan_, block, ids, time, memory);
+}
+
+inline bool NativeFrameStorage::add_copy_batch(const details::FrameCopyPlan &copy, FrameCopyBlock block,
+                                               std::span<row_id_t> ids, EvaluationTime time, allocator memory) {
+    assert(!copy.computed);
+    assert(copy.columns.size() == layout_->fields.size());
+    for (std::size_t column = 0; column != copy.columns.size(); ++column) {
+        assert(copy.columns[column].column < layout_->fields.size());
+        for (auto previous = std::size_t{}; previous != column; ++previous)
+            assert(copy.columns[previous].column != copy.columns[column].column);
+    }
+    if (!block.selections.empty()) {
+        assert(block.selections.size() == copy.columns.size());
+        for (const auto selection : block.selections)
+            for (auto position = std::size_t{}; position != ids.size(); ++position)
+                assert(selection.contains(position));
+    }
+    if (ids.empty())
+        return false;
+
+    return add_batch_impl(ids, time, memory,
+                          [&](std::size_t first, std::span<const row_id_t> destination_slots,
+                              std::size_t count) {
+        copy.map_source_slots(block, first, count);
+        for (std::size_t index = 0; index != copy.columns.size(); ++index) {
+            const auto &column = copy.columns[index];
+            column.layout->add_copy_batch(native_field(column.column), destination_slots, column.source_readers,
+                                          column.sources.size(), memory);
+        }
+    });
+}
+
+inline bool NativeFrameStorage::set_copy_batch(const FrameCopy &copy, FrameCopyBlock block,
+                                               std::span<const row_id_t> ids, EvaluationTime time,
+                                               allocator memory) {
+    return set_copy_batch(copy.plan_, block, ids, time, memory);
+}
+
+inline bool NativeFrameStorage::set_copy_batch(const details::FrameCopyPlan &copy, FrameCopyBlock block,
+                                               std::span<const row_id_t> ids, EvaluationTime time,
+                                               allocator memory) {
+    assert(!copy.computed);
+    copy.completed_write = false;
+    if (ids.empty() || copy.columns.empty())
+        return false;
+
+    auto row_extent = row_id_t{};
+    auto has_selected_positions = false;
+    for (const auto id : ids)
+        if (!rows_.contains(id))
+            throw std::out_of_range{"frame row ID"};
+
+    for (auto first = std::size_t{}; first != ids.size();) {
+        const auto count = std::min<std::size_t>(256, ids.size() - first);
+        const auto selected_rows = copy.selected_rows(block, first, count);
+        if (selected_rows.empty()) {
+            first += count;
+            continue;
+        }
+        has_selected_positions = true;
+        selected_rows.for_each_set([&](std::size_t position) {
+            row_extent = std::max(row_extent, static_cast<row_id_t>(ids[first + position] + 1));
+        });
+        first += count;
+    }
+    if (!has_selected_positions)
+        return false;
+
+    const auto has_key_column = std::ranges::any_of(copy.columns, [&](const auto &column) {
+        return std::ranges::find(layout_->key_fields, column.column) != layout_->key_fields.end();
+    });
+    std::array<row_id_t, 256> local_slots;
+    if (has_key_column) {
+        for (auto first = std::size_t{}; first != ids.size();) {
+            const auto count = std::min(local_slots.size(), ids.size() - first);
+            const auto batch_ids = ids.subspan(first, count);
+            copy.map_source_slots(block, first, count);
+
+            for (std::size_t column_index = 0; column_index != copy.columns.size(); ++column_index) {
+                const auto &column = copy.columns[column_index];
+                if (std::ranges::find(layout_->key_fields, column.column) == layout_->key_fields.end())
+                    continue;
+                const auto selected = copy.selected_positions(block, column_index, first, count);
+                if (selected && selected->empty())
+                    continue;
+                if (!column.layout->equal_copy_key_batch(native_field(column.column), rows_, batch_ids,
+                                                         column.source_readers, column.sources.size(), selected))
+                    throw std::invalid_argument{"frame key columns are immutable"};
+            }
+            first += count;
+        }
+    }
+
+    reserve_changed_columns(memory);
+    changed_.grow(row_extent, memory.memory_resource());
+    begin_cycle(time, memory);
+    auto changed = false;
+    try {
+        for (auto first = std::size_t{}; first != ids.size();) {
+            const auto count = std::min(local_slots.size(), ids.size() - first);
+            const auto batch_ids = ids.subspan(first, count);
+            auto slots = std::span<row_id_t>{local_slots}.first(count);
+            for (auto position = std::size_t{}; position != count; ++position)
+                slots[position] = rows_.slot_of(batch_ids[position]);
+            copy.map_source_slots(block, first, count);
+
+            auto completed_rows = details::FrameCopyPlan::RowMask{};
+            auto record_completed_rows = util::scope_exit{[&]() noexcept {
+                completed_rows.for_each_set([&](std::size_t position) {
+                    changed_.set(batch_ids[position], memory.memory_resource());
+                });
+            }};
+
+            for (std::size_t column_index = 0; column_index != copy.columns.size(); ++column_index) {
+                const auto &column = copy.columns[column_index];
+                const auto selected = copy.selected_positions(block, column_index, first, count);
+                if (selected && selected->empty())
+                    continue;
+                auto completed = std::size_t{};
+                auto record_completed = util::scope_exit{[&]() noexcept {
+                    if (completed == 0)
+                        return;
+                    copy.completed_write = true;
+                    changed = true;
+                    completed_rows.add_completed(selected, completed);
+                    changed_columns_.set(static_cast<util::index<>::size_type>(column.column),
+                                         memory.memory_resource());
+                }};
+                column.layout->set_copy_batch(native_field(column.column), rows_.added(), batch_ids, slots,
+                                              column.source_readers, column.sources.size(), selected, completed,
+                                              memory);
+            }
+            first += count;
+        }
+    } catch (...) {
+        if (copy.completed_write) {
+            for (const auto index : changed_columns_)
+                publish_column(index, time, memory);
+            mark_valid();
+        }
+        throw;
+    }
+
+    if (!changed)
+        return false;
+    for (const auto index : changed_columns_)
+        publish_column(index, time, memory);
+    mark_valid();
+    return true;
+}
+
+inline bool RuntimeFrameViewOutputStorage::set_computed_copy_batch(const FrameCopy &copy, FrameCopyBlock block,
+                                                                   std::span<const row_id_t> ids,
+                                                                   EvaluationTime time, allocator memory) {
+    return set_computed_copy_batch(copy.plan_, block, ids, time, memory);
+}
+
+inline bool RuntimeFrameViewOutputStorage::set_computed_copy_batch(const details::FrameCopyPlan &copy,
+                                                                   FrameCopyBlock block,
+                                                                   std::span<const row_id_t> ids,
+                                                                   EvaluationTime time, allocator memory) {
+    assert(copy.computed);
+    copy.completed_write = false;
+    copy.reset_completed_columns();
+    if (ids.empty() || copy.columns.empty())
+        return false;
+    if (!valid)
+        throw std::out_of_range{"computed frame batch row ID"};
+
+    const auto is_added_in_cycle = [&](row_id_t id) {
+        return cycle_started && time == delta_time && added_rows.contains(id);
+    };
+    const auto rows = output_rows();
+    auto modified_extent = row_id_t{};
+    auto has_selected_positions = false;
+    for (auto first = std::size_t{}; first != ids.size();) {
+        const auto count = std::min<std::size_t>(256, ids.size() - first);
+        for (const auto id : ids.subspan(first, count))
+            if (!rows.has(id) || !computed_rows(this)->contains(id))
+                throw std::out_of_range{"computed frame batch row ID"};
+        const auto selected_rows = copy.selected_rows(block, first, count);
+        if (selected_rows.empty()) {
+            first += count;
+            continue;
+        }
+        has_selected_positions = true;
+        selected_rows.for_each_set([&](std::size_t position) {
+            const auto id = ids[first + position];
+            if (!is_added_in_cycle(id))
+                modified_extent = std::max(modified_extent, static_cast<row_id_t>(id + 1));
+        });
+        first += count;
+    }
+    if (!has_selected_positions)
+        return false;
+
+    auto field_extent = row_id_t{};
+    for (const auto &column : copy.columns)
+        field_extent = std::max(field_extent, static_cast<row_id_t>(column.column + 1));
+    changed_rows.grow(modified_extent, memory.memory_resource());
+    changed_columns.grow(field_extent, memory.memory_resource());
+
+    auto local_slots = std::array<row_id_t, 256>{};
+    begin_cycle(time);
+    auto changed = false;
+    try {
+        for (auto first = std::size_t{}; first != ids.size();) {
+            const auto count = std::min(local_slots.size(), ids.size() - first);
+            const auto batch_ids = ids.subspan(first, count);
+            auto slots = std::span<row_id_t>{local_slots}.first(count);
+            for (auto position = std::size_t{}; position != count; ++position)
+                slots[position] = computed_rows(this)->slot_of(batch_ids[position]);
+            copy.map_source_slots(block, first, count);
+
+            auto completed_rows = details::FrameCopyPlan::RowMask{};
+            auto record_completed_rows = util::scope_exit{[&]() noexcept {
+                completed_rows.for_each_set([&](std::size_t position) {
+                    const auto id = batch_ids[position];
+                    if (!is_added_in_cycle(id))
+                        changed_rows.set(id, memory.memory_resource());
+                });
+            }};
+
+            for (std::size_t column_index = 0; column_index != copy.columns.size(); ++column_index) {
+                const auto &column = copy.columns[column_index];
+                const auto selected = copy.selected_positions(block, column_index, first, count);
+                if (selected && selected->empty())
+                    continue;
+                auto completed = std::size_t{};
+                auto record_completed = util::scope_exit{[&]() noexcept {
+                    if (completed == 0)
+                        return;
+                    copy.completed_write = true;
+                    column.completed_write = true;
+                    changed = true;
+                    completed_rows.add_completed(selected, completed);
+                    changed_columns.set(column.column, memory.memory_resource());
+                }};
+                column.layout->set_copy_batch(native_field(this, column.column), added_rows, batch_ids, slots,
+                                              column.source_readers, column.sources.size(), selected, completed,
+                                              memory);
+            }
+            first += count;
+        }
+    } catch (...) {
+        copy.for_each_completed_column([&](std::size_t index) { finish_computed_updates(index, time, true); });
+        throw;
+    }
+
+    if (!changed)
+        return false;
+    copy.for_each_completed_column([&](std::size_t index) { finish_computed_updates(index, time, true); });
+    return true;
+}
+
+namespace details {
+
+template <typename GetField, typename IsWritable>
+FrameCopyPlan make_frame_copy_plan(ScratchPad &scratch, bool computed, std::span<const FrameReadStorage> inputs,
+                                       std::span<const FrameColumnCopy> specifications,
+                                       std::size_t output_field_count, GetField &&get_field,
+                                       IsWritable &&is_writable) {
+    auto route_count = std::size_t{};
+    for (const auto &column : specifications)
+        route_count += column.sources.size();
+
+    auto column_index = std::size_t{};
+    for (const auto &column : specifications) {
+        assert(column.column < output_field_count);
+        assert(std::invoke(is_writable, static_cast<std::size_t>(column.column)));
+        for (auto previous = std::size_t{}; previous != column_index; ++previous)
+            assert(specifications[previous].column != column.column);
+        for (std::size_t source_index = 0; source_index != column.sources.size(); ++source_index) {
+            const auto source = column.sources[source_index];
+            assert(source.input < inputs.size());
+            const auto &input = inputs[source.input];
+            assert(input.schema != nullptr && source.column < input.schema->field_count());
+        }
+        ++column_index;
+    }
+
+    auto *columns = specifications.empty()
+                        ? nullptr
+                        : static_cast<FrameCopyColumnState *>(scratch.allocate(
+                              specifications.size() * sizeof(FrameCopyColumnState), alignof(FrameCopyColumnState)));
+    for (std::size_t index = 0; index != specifications.size(); ++index)
+        std::construct_at(columns + index);
+    auto *routes = route_count == 0
+                       ? nullptr
+                       : static_cast<FrameCopyRoute *>(
+                             scratch.allocate(route_count * sizeof(FrameCopyRoute), alignof(FrameCopyRoute)));
+    auto *route_order = route_count == 0
+                            ? nullptr
+                            : static_cast<std::size_t *>(
+                                  scratch.allocate(route_count * sizeof(std::size_t), alignof(std::size_t)));
+    auto route_offset = std::size_t{};
+    for (std::size_t index = 0; index != specifications.size(); ++index) {
+        const auto &specification = specifications[index];
+        auto &destination = columns[index];
+        destination.column = specification.column;
+        destination.layout = std::addressof(std::invoke(get_field, static_cast<std::size_t>(specification.column)));
+        destination.sources = {routes == nullptr ? nullptr : routes + route_offset, specification.sources.size()};
+
+        for (std::size_t source_index = 0; source_index != specification.sources.size(); ++source_index) {
+            const auto source = specification.sources[source_index];
+            auto *route = std::construct_at(routes + route_offset++);
+            route->input = source.input;
+            route->column = source.column;
+            route_order[route_offset - 1] = route_offset - 1;
+        }
+    }
+
+    if (route_count != 0) {
+        std::sort(route_order, route_order + route_count, [&](std::size_t left, std::size_t right) {
+            const auto &left_route = routes[left];
+            const auto &right_route = routes[right];
+            return left_route.input != right_route.input ? left_route.input < right_route.input
+                                                         : left_route.column < right_route.column;
+        });
+
+        auto previous_route = static_cast<const FrameCopyRoute *>(nullptr);
+        for (auto index = std::size_t{}; index != route_count; ++index) {
+            auto &route = routes[route_order[index]];
+            const auto &input = inputs[route.input];
+            if (!input.valid)
+                continue;
+            if (previous_route != nullptr && previous_route->input == route.input &&
+                previous_route->column == route.column) {
+                route = *previous_route;
+                continue;
+            }
+            const auto binding = input.column(route.column);
+            if (binding.native == nullptr || binding.physical_rows == nullptr)
+                throw std::invalid_argument{"frame copy source column has no native storage"};
+            route.cell_type = binding.cell_type;
+            route.native = binding.native;
+            route.physical_rows = binding.physical_rows;
+            previous_route = std::addressof(route);
+        }
+
+        std::sort(route_order, route_order + route_count, [&](std::size_t left, std::size_t right) {
+            const auto &left_route = routes[left];
+            const auto &right_route = routes[right];
+            if (left_route.input != right_route.input)
+                return left_route.input < right_route.input;
+            return std::less<const NativeRowSlots *>{}(left_route.physical_rows, right_route.physical_rows);
+        });
+    }
+
+    auto owner_count = std::size_t{};
+    auto previous_route = static_cast<const FrameCopyRoute *>(nullptr);
+    for (auto index = std::size_t{}; index != route_count; ++index) {
+        auto &route = routes[route_order[index]];
+        if (route.native == nullptr)
+            continue;
+        if (previous_route == nullptr || previous_route->input != route.input ||
+            previous_route->physical_rows != route.physical_rows) {
+            ++owner_count;
+        }
+        route.owner = owner_count - 1;
+        previous_route = std::addressof(route);
+    }
+
+    auto *owners = owner_count == 0
+                       ? nullptr
+                       : static_cast<FrameCopyOwner *>(
+                             scratch.allocate(owner_count * sizeof(FrameCopyOwner), alignof(FrameCopyOwner)));
+    for (std::size_t index = 0; index != owner_count; ++index)
+        std::construct_at(owners + index);
+    auto result_owners = std::span<FrameCopyOwner>{owners, owner_count};
+    for (auto &route : std::span<FrameCopyRoute>{routes, route_count}) {
+        if (route.native == nullptr)
+            continue;
+        result_owners[route.owner].input = route.input;
+        result_owners[route.owner].physical_rows = route.physical_rows;
+    }
+
+    for (auto &column : std::span<FrameCopyColumnState>{columns, specifications.size()}) {
+        if (column.sources.empty())
+            continue;
+        const auto &field = *column.layout;
+        for (const auto &route : column.sources)
+            assert(route.native == nullptr || route.cell_type == field.cell_type);
+        auto *readers = scratch.allocate(column.sources.size() * field.copy_reader_size,
+                                         field.copy_reader_alignment);
+        field.initialize_copy_readers(readers, column.sources, result_owners);
+        column.source_readers = readers;
+    }
+
+    return {computed, {columns, specifications.size()}, result_owners};
+}
+
+inline FrameCopyPlan prepare_frame_copy_plan(ScratchPad &scratch, const FrameReadStorage &input,
+                                             const NativeFrameLayout &layout) {
+    auto inputs = std::span<const FrameReadStorage>{std::addressof(input), 1};
+    const auto field_count = layout.fields.size();
+    auto *sources = field_count == 0 ? nullptr : static_cast<FrameColumnSource *>(
+        scratch.allocate(field_count * sizeof(FrameColumnSource), alignof(FrameColumnSource)));
+    auto *columns = field_count == 0 ? nullptr : static_cast<FrameColumnCopy *>(
+        scratch.allocate(field_count * sizeof(FrameColumnCopy), alignof(FrameColumnCopy)));
+    for (std::size_t index = 0; index != field_count; ++index) {
+        std::construct_at(sources + index, FrameColumnSource{0, static_cast<std::uint32_t>(index)});
+        std::construct_at(columns + index, FrameColumnCopy{
+            static_cast<std::uint32_t>(index), std::span<const FrameColumnSource>{sources + index, 1}});
+    }
+    return make_frame_copy_plan(scratch, false, inputs, {columns, field_count}, field_count,
+                                [&](std::size_t index) -> const NativeFrameFieldLayout & {
+                                    return layout.fields[index];
+                                },
+                                [](std::size_t) { return true; });
+}
+
+inline FrameCopy prepare_frame_copy(OutputState &output, std::span<const FrameReadStorage> inputs,
+                                    std::span<const FrameColumnCopy> columns, const NativeFrameLayout &layout) {
+    auto plan = make_frame_copy_plan(
+        output.context().scratch(), false, inputs, columns, layout.fields.size(),
+        [&](std::size_t index) -> const NativeFrameFieldLayout & {
+            return layout.fields[index];
+        }, [](std::size_t) { return true; });
+    return FrameCopy{output, std::move(plan)};
+}
+
+inline FrameCopy prepare_frame_copy(OutputState &output, std::span<const FrameReadStorage> inputs,
+                                    std::span<const FrameColumnCopy> columns, const RuntimeFrameViewLayout &layout) {
+    auto plan = make_frame_copy_plan(
+        output.context().scratch(), true, inputs, columns, layout.fields.size(),
+        [&](std::size_t index) -> const NativeFrameFieldLayout & {
+            return layout.fields[index].column;
+        }, [&](std::size_t index) { return layout.fields[index].computed; });
+    return FrameCopy{output, std::move(plan)};
+}
+
+} // namespace details
 
 namespace details {
 WiringPoint select_frame_column_reference(WiringPoint source, std::size_t index);
@@ -3342,6 +4822,10 @@ template <template <template <typename, auto...> typename> typename Schema,
           auto... Properties, auto... ReferenceProperties, typename... Names>
 auto group_by(wp<REF<TSF<Schema, Properties...>, ReferenceProperties...>> source, Names &&...names) {
     return group_by(source.template as<TSF<Schema, Properties...>>(), std::forward<Names>(names)...);
+}
+
+template <typename... Arguments> auto join(Arguments &&...arguments) {
+    return wp<TSF<RESULT>>{operators::join(std::forward<Arguments>(arguments)...)};
 }
 
 template <template <template <typename, auto...> typename> typename Schema, auto... Properties>
@@ -3585,7 +5069,7 @@ class NativeFrameSeriesRuntimeType final : public hg::frame::FrameSeriesRuntimeT
         auto source = source_runtime.input_storage(input.data());
         source.last_updated = input.last_updated();
         source.modified = input.modified();
-        destination.copy_from(source, output.evaluation_time(), output.allocator(), true);
+        destination.copy_from(source, output.evaluation_time(), output.allocator(), output.context().scratch(), true);
         output.publish();
     }
 
@@ -3602,7 +5086,8 @@ class NativeFrameSeriesRuntimeType final : public hg::frame::FrameSeriesRuntimeT
         source.last_updated = input.last_updated();
         source.modified = input.modified();
         const auto full_copy = destination.needs_full_copy(source);
-        if (!destination.copy_from(source, output.evaluation_time(), output.allocator(), full_copy))
+        if (!destination.copy_from(source, output.evaluation_time(), output.allocator(), output.context().scratch(),
+                                   full_copy))
             return;
         output.publish();
     }
@@ -4159,6 +5644,15 @@ class In<frame::TSF<Schema, SeriesProperties...>, Properties...>
         for (auto id : *input.changed)
             std::invoke(function, id);
     }
+    template <typename Function> void for_each_updated(Function &&function) const {
+        if (!modified())
+            return;
+        data_.runtime_type().for_each_updated_item(
+            data_.last_updated_ref(), data_.data(), std::addressof(function),
+            [](void *context, item_id_t id) {
+                std::invoke(*static_cast<std::remove_reference_t<Function> *>(context), id);
+            });
+    }
     template <typename Function> void for_each_removed(Function &&function) const {
         const auto input = extension_descriptor();
         if (!changes_current(input) || input.removed == nullptr)
@@ -4219,6 +5713,33 @@ class Out<frame::TSF<Schema, Properties...>> {
   public:
     explicit Out(TimeSeriesOutputBinding binding) noexcept : binding_{std::move(binding)} {}
 
+    frame::FrameCopy prepare_copy(std::span<const frame::FrameReadStorage> inputs,
+                                  std::span<const frame::FrameColumnCopy> columns) const {
+        return frame::details::prepare_frame_copy(binding_.get(), inputs, columns, native_storage().layout());
+    }
+
+    void add_batch(frame::FrameCopy &copy, frame::FrameCopyBlock block,
+                   std::span<frame::row_id_t> ids) const {
+        assert(copy.bound_to(binding_.get()));
+        if (native_storage().add_copy_batch(copy, block, ids, binding_->context().evaluation_time(),
+                                            binding_->allocator()))
+            binding_->publish();
+    }
+
+    void set_batch(const frame::FrameCopy &copy, frame::FrameCopyBlock block,
+                   std::span<const frame::row_id_t> ids) const {
+        assert(copy.bound_to(binding_.get()));
+        try {
+            if (native_storage().set_copy_batch(copy, block, ids, binding_->context().evaluation_time(),
+                                                binding_->allocator()))
+                binding_->publish();
+        } catch (...) {
+            if (copy.has_completed_write())
+                binding_->publish();
+            throw;
+        }
+    }
+
     void apply(const literal::TimeSeriesLiteral &literal) const {
         frame::details::apply_series_literal(literal, binding_.get());
     }
@@ -4256,6 +5777,11 @@ class Out<frame::TSF<Schema, Properties...>> {
         const auto id = native_storage().add(values, binding_->context().evaluation_time(), binding_->allocator());
         binding_->publish();
         return id;
+    }
+
+    void add_batch(std::span<const frame::ColumnBatch<>> batches, std::span<frame::row_id_t> ids) const {
+        if (native_storage().add_batch(batches, ids, binding_->context().evaluation_time(), binding_->allocator()))
+            binding_->publish();
     }
 
     template <template <template <typename, auto...> typename> typename SourceSchema>
@@ -4316,6 +5842,23 @@ class Out<frame::TSF<Schema, Properties...>> {
             binding_->publish();
     }
 
+    void set_batch(std::span<const frame::FrameColumnBatch> batches,
+                   std::span<const frame::row_id_t> ids) const {
+        if (native_storage().set_batch(batches, ids, binding_->context().evaluation_time(), binding_->allocator()))
+            binding_->publish();
+    }
+
+    void set(std::size_t index, frame::row_id_t id, const std::optional<Scalar<>> &value) const {
+        const auto &fields = schema();
+        if (index >= fields.field_count())
+            throw std::out_of_range{"frame column index"};
+
+        auto cell_value = CellValue{};
+        const auto *decoded = decode_cell(value, *fields.field(index).type, cell_value);
+        native_storage().set_cell(index, id, decoded, binding_->context().evaluation_time(), binding_->allocator());
+        binding_->publish();
+    }
+
     template <template <template <typename, auto...> typename> typename SourceSchema>
         requires(!hg::details::schema_variable_template<SourceSchema> &&
                  frame::details::frame_schema_declaration_traits<SourceSchema>::fields_supported)
@@ -4325,6 +5868,13 @@ class Out<frame::TSF<Schema, Properties...>> {
     }
     bool erase(frame::row_id_t id) const {
         const auto erased = storage().erase(id, binding_->context().evaluation_time(), binding_->allocator());
+        if (erased)
+            binding_->publish();
+        return erased;
+    }
+    bool erase_batch(std::span<const frame::row_id_t> ids) const {
+        const auto erased = native_storage().erase_batch(ids, binding_->context().evaluation_time(),
+                                                         binding_->allocator());
         if (erased)
             binding_->publish();
         return erased;
@@ -4523,6 +6073,12 @@ class FrameViewOutputImplementation {
   public:
     explicit FrameViewOutputImplementation(TimeSeriesOutputBinding binding) noexcept : binding_{std::move(binding)} {}
 
+    ::hg::frame::FrameCopy prepare_copy(std::span<const ::hg::frame::FrameReadStorage> inputs,
+                                        std::span<const ::hg::frame::FrameColumnCopy> columns) const {
+        return ::hg::frame::details::prepare_frame_copy(binding_.get(), inputs, columns,
+                                                        *runtime_storage().layout);
+    }
+
     const hg::Schema &schema() const {
         return static_cast<const hg::Schema &>(
             static_cast<const ::hg::frame::FrameSeriesType &>(binding_->runtime_type().type()).schema_type());
@@ -4533,27 +6089,47 @@ class FrameViewOutputImplementation {
     EvaluationTime last_updated() const noexcept { return binding_->last_updated(); }
     const TimeSeriesRuntimeType &runtime_type() const noexcept { return binding_->runtime_type(); }
 
+    template <typename Function> void for_each_added(Function &&function) const {
+        const auto &output = runtime_storage();
+        if (!output.valid || output.delta_time != binding_->context().evaluation_time())
+            return;
+        for (auto id : output.added_rows)
+            std::invoke(function, static_cast<::hg::frame::row_id_t>(id));
+    }
+
     template <typename... Functions> decltype(auto) visit(Functions &&...functions) const {
         auto output = hg::details::output_factory::make<Out<TS_T>>(binding_.get());
         return output.visit(std::forward<Functions>(functions)...);
     }
 
-  protected:
     template <template <template <typename, auto...> typename> typename SourceSchema,
               auto... SeriesProperties, auto... InputProperties>
-    bool bind_source(const In<::hg::frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source) const {
+    bool bind_projection(
+        const In<::hg::frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source,
+        std::span<const std::size_t> source_indices) const {
         const auto input = source.extension_descriptor();
         auto &output = runtime_storage();
         if (input.schema == nullptr)
             throw std::logic_error{"TSF view has no resolved source schema"};
+        if (!source_indices.empty() && source_indices.size() != output.layout->fields.size())
+            throw std::invalid_argument{"frame view projection column count does not match its output schema"};
+        for (auto index = std::size_t{}; index != source_indices.size(); ++index) {
+            if (output.is_computed(index))
+                continue;
+            const auto source_index = source_indices[index];
+            if (source_index >= input.schema->field_count())
+                throw std::out_of_range{"frame view projection source column index"};
+            if (input.schema->field(source_index).type != output.layout->schema->field(index).type)
+                throw std::invalid_argument{"frame view projection column type does not match its output schema"};
+        }
         if (!input.valid) {
-            output.validate_key_mapping(input, {});
+            output.validate_key_mapping(input, source_indices);
             if (output.valid)
                 binding_->invalidate();
             return false;
         }
-        const auto changed = output.bind_projection(input, {}, binding_->context().evaluation_time(),
-                                                    binding_->allocator());
+        const auto changed = output.bind_projection(input, source_indices,
+                                                    binding_->context().evaluation_time(), binding_->allocator());
         if (changed) {
             for (auto index : output.changed_columns)
                 binding_->publish_item(
@@ -4561,6 +6137,43 @@ class FrameViewOutputImplementation {
             binding_->publish();
         }
         return changed;
+    }
+
+    template <template <template <typename, auto...> typename> typename SourceSchema,
+              auto... SeriesProperties, auto... InputProperties,
+              std::ranges::input_range ChangedRows = std::span<const ::hg::frame::row_id_t>,
+              typename Evaluator>
+    bool bind_filter(
+        const In<::hg::frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source,
+        std::span<const std::size_t> source_indices, bool rebuild_predicate,
+        const ChangedRows &changed_predicate_rows, Evaluator &&evaluator) const {
+        const auto input = source.extension_descriptor();
+        auto &output = runtime_storage();
+        if (input.schema == nullptr)
+            throw std::logic_error{"TSF view has no resolved source schema"};
+        if (!input.valid) {
+            output.validate_key_mapping(input, source_indices);
+            if (output.valid)
+                binding_->invalidate();
+            return false;
+        }
+        const auto changed = output.bind_filter(input, source_indices, rebuild_predicate, changed_predicate_rows,
+                                                std::forward<Evaluator>(evaluator),
+                                                binding_->context().evaluation_time(), binding_->allocator());
+        if (changed) {
+            for (auto index : output.changed_columns)
+                binding_->publish_item(
+                    static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
+            binding_->publish();
+        }
+        return changed;
+    }
+
+  protected:
+    template <template <template <typename, auto...> typename> typename SourceSchema,
+              auto... SeriesProperties, auto... InputProperties>
+    bool bind_source(const In<::hg::frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source) const {
+        return bind_projection(source, {});
     }
 
     template <::hg::frame::cell_type Cell>
@@ -4608,40 +6221,60 @@ class FrameViewOutputImplementation {
     template <::hg::frame::cell_type Cell>
     void set_computed_batch(std::size_t index, std::span<const ::hg::frame::row_id_t> ids,
                             const ::hg::frame::ColumnBatch<Cell> &batch) const {
-        if (batch.size != ids.size())
-            throw std::invalid_argument{"computed frame batch length does not match its row IDs"};
         auto &output = runtime_storage();
-        if (index >= output.layout->fields.size() || !output.is_computed(index))
-            throw std::invalid_argument{"frame output field is not declared computed"};
-        if (output.layout->schema->field(index).type != std::addressof(cpp_scalar_type<Cell>()))
-            throw std::invalid_argument{"computed frame batch type does not match its schema"};
-        auto has_valid_cell = false;
-        for (std::size_t position = 0; position != ids.size(); ++position) {
-            if (!output.source_rows.has(ids[position]))
-                throw std::out_of_range{"computed frame batch row ID"};
-            has_valid_cell = has_valid_cell || batch.is_valid(position);
-        }
-        if (has_valid_cell && !batch.has_values())
-            throw std::invalid_argument{"computed frame batch has valid cells but no values"};
-        if (ids.empty())
-            return;
-
         const auto time = binding_->context().evaluation_time();
-        output.begin_cycle(time);
-        auto changed = false;
-        for (std::size_t position = 0; position != ids.size(); ++position) {
-            auto value = std::optional<::hg::frame::cell_value_t<Cell>>{};
-            if (batch.is_valid(position))
-                value = batch.value_at(position);
-            changed = output.write_computed(index, ids[position], std::addressof(value),
-                                            binding_->allocator()) || changed;
-        }
-        output.finish_computed_updates(index, time, changed);
-        if (changed) {
-            binding_->publish_item(
-                static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
+        if (output.set_computed_batch(index, ids, batch, time, binding_->allocator())) {
+            binding_->publish_item(static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
             binding_->publish();
         }
+    }
+
+    void set_computed_batches(std::span<const ::hg::frame::FrameColumnBatch> batches,
+                              std::span<const ::hg::frame::row_id_t> ids) const {
+        auto &output = runtime_storage();
+        const auto time = binding_->context().evaluation_time();
+        auto memory = binding_->allocator();
+        auto selected_fields = util::index<>{};
+        auto release_selected_fields = util::scope_exit{[&]() noexcept {
+            selected_fields.release(memory.memory_resource());
+        }};
+        selected_fields.grow(static_cast<util::index<>::size_type>(output.layout->fields.size()),
+                             memory.memory_resource());
+        if (!output.set_computed_batches(batches, ids, time, memory))
+            return;
+        for (const auto &column : batches)
+            if ((!column.positions && !ids.empty()) || (column.positions && !column.positions->empty()))
+                selected_fields.set(static_cast<util::index<>::size_type>(column.field_index),
+                                     memory.memory_resource());
+        for (const auto index : selected_fields)
+            binding_->publish_item(static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
+        binding_->publish();
+    }
+
+    void set_computed_copy_batch(const ::hg::frame::FrameCopy &copy,
+                                 ::hg::frame::FrameCopyBlock block,
+                                 std::span<const ::hg::frame::row_id_t> ids) const {
+        assert(copy.bound_to(binding_.get()));
+        auto &output = runtime_storage();
+        const auto time = binding_->context().evaluation_time();
+        const auto memory = binding_->allocator();
+        try {
+            if (!output.set_computed_copy_batch(copy, block, ids, time, memory))
+                return;
+        } catch (...) {
+            if (copy.has_completed_write()) {
+                copy.for_each_completed_column([&](std::size_t index) {
+                    binding_->publish_item(static_cast<item_id_t>(index),
+                                           output.child_state(std::addressof(output), index));
+                });
+                binding_->publish();
+            }
+            throw;
+        }
+        copy.for_each_completed_column([&](std::size_t index) {
+            binding_->publish_item(static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
+        });
+        binding_->publish();
     }
 
     ::hg::frame::RuntimeFrameViewOutputStorage &runtime_storage() const noexcept {
@@ -4664,40 +6297,8 @@ class Out<frame::TSF<Schema, Properties...>, frame::view>
     using Base::runtime_type;
     using Base::schema;
     using Base::valid;
-
-    template <template <template <typename, auto...> typename> typename SourceSchema,
-              auto... SeriesProperties, auto... InputProperties>
-    bool bind_projection(const In<frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source,
-                         std::span<const std::size_t> source_indices) const {
-        const auto input = source.extension_descriptor();
-        auto &output = runtime_storage();
-        if (input.schema == nullptr)
-            throw std::logic_error{"TSF view has no resolved source schema"};
-        if (source_indices.size() != output.layout->fields.size())
-            throw std::invalid_argument{"frame view projection column count does not match its output schema"};
-        for (auto index = std::size_t{}; index != source_indices.size(); ++index) {
-            const auto source_index = source_indices[index];
-            if (source_index >= input.schema->field_count())
-                throw std::out_of_range{"frame view projection source column index"};
-            if (input.schema->field(source_index).type != output.layout->schema->field(index).type)
-                throw std::invalid_argument{"frame view projection column type does not match its output schema"};
-        }
-        if (!input.valid) {
-            output.validate_key_mapping(input, source_indices);
-            if (output.valid)
-                binding_->invalidate();
-            return false;
-        }
-        const auto changed = output.bind_projection(input, source_indices,
-                                                    binding_->context().evaluation_time(), binding_->allocator());
-        if (changed) {
-            for (auto index : output.changed_columns)
-                binding_->publish_item(
-                    static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
-            binding_->publish();
-        }
-        return changed;
-    }
+    using Base::bind_projection;
+    using Base::bind_filter;
 
     template <template <template <typename, auto...> typename> typename SourceSchema,
               auto... SeriesProperties, auto... InputProperties, util::compile_time_string... Names>
@@ -4767,30 +6368,14 @@ class Out<frame::TSF<Schema, Properties...>, frame::view>
     }
 
     template <template <template <typename, auto...> typename> typename SourceSchema,
-              auto... SeriesProperties, auto... InputProperties, typename Evaluator>
+              auto... SeriesProperties, auto... InputProperties,
+              std::ranges::input_range ChangedRows = std::span<const frame::row_id_t>,
+              typename Evaluator>
     bool bind_filter(const In<frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source,
-                     bool rebuild_predicate, std::span<const frame::row_id_t> changed_predicate_rows,
+                     bool rebuild_predicate, const ChangedRows &changed_predicate_rows,
                      Evaluator &&evaluator) const {
-        const auto input = source.extension_descriptor();
-        auto &output = runtime_storage();
-        if (input.schema == nullptr)
-            throw std::logic_error{"TSF view has no resolved source schema"};
-        if (!input.valid) {
-            output.validate_key_mapping(input, {});
-            if (output.valid)
-                binding_->invalidate();
-            return false;
-        }
-        const auto changed = output.bind_filter(input, {}, rebuild_predicate, changed_predicate_rows,
-                                                std::forward<Evaluator>(evaluator),
-                                                binding_->context().evaluation_time(), binding_->allocator());
-        if (changed) {
-            for (auto index : output.changed_columns)
-                binding_->publish_item(
-                    static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
-            binding_->publish();
-        }
-        return changed;
+        return Base::bind_filter(source, {}, rebuild_predicate, changed_predicate_rows,
+                                 std::forward<Evaluator>(evaluator));
     }
 
     using time_series_type = frame::TSF<Schema, Properties...>;
@@ -4812,12 +6397,26 @@ class Out<frame::TSF<Schema, Properties...>, Option>
     using Base::runtime_type;
     using Base::schema;
     using Base::valid;
+    using Base::bind_projection;
+    using Base::bind_filter;
+    using Base::for_each_added;
+    using Base::prepare_copy;
     using time_series_type = frame::TSF<Schema, Properties...>;
 
     template <template <template <typename, auto...> typename> typename SourceSchema,
               auto... SeriesProperties, auto... InputProperties>
     bool bind(const In<frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source) const {
         return this->bind_source(source);
+    }
+
+    void set_batch(std::span<const frame::FrameColumnBatch> columns,
+                   std::span<const frame::row_id_t> ids) const {
+        this->set_computed_batches(columns, ids);
+    }
+
+    void set_batch(const frame::FrameCopy &copy, frame::FrameCopyBlock block,
+                   std::span<const frame::row_id_t> ids) const {
+        this->set_computed_copy_batch(copy, block, ids);
     }
 
     template <util::compile_time_string Name, frame::cell_type Cell>

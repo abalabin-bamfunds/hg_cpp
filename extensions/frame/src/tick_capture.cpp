@@ -218,85 +218,96 @@ std::vector<FrameColumnView> bind_frame_columns(const FrameReadStorage &storage)
     return columns;
 }
 
-template <typename T>
-void write_column_cell(ScalarBufferWriteContext &writer, const ColumnSeriesView<T> &column, row_id_t id,
-                       allocator &memory) {
+template <typename Encoding, typename Context, typename T>
+void write_column_cell(Context &writer, const ColumnSeriesView<T> &column, row_id_t id) {
     const auto value = column.cell(id);
-    const auto valid = static_cast<std::uint8_t>(value.has_value());
-    hg::details::write_bytes(writer, valid);
+    writer.template write_integer<std::uint8_t>(static_cast<std::uint8_t>(value.has_value()));
     if (!value)
         return;
 
     if constexpr (std::same_as<T, string>) {
         const auto &storage = column.scalar_storage();
         const auto &stored = storage.native->stored(*storage.physical_rows, id);
-        writer.write(ScalarValue<string>{Scalar<string>::from(stored), memory});
+        Encoding::write_scalar(writer, Scalar<string>::from(stored));
     } else {
-        hg::details::write_bytes(writer, *value);
+        Encoding::write_scalar(writer, Scalar<T>::from(*value));
     }
 }
 
-void write_column_cell(ScalarBufferWriteContext &writer, const std::vector<FrameColumnView> &columns,
-                       std::size_t index, row_id_t id, allocator &memory) {
+template <typename Encoding, typename Context>
+void write_column_cell(Context &writer, const std::vector<FrameColumnView> &columns, std::size_t index, row_id_t id) {
     std::visit(
         [&](const auto &column) {
-            write_column_cell(writer, column, id, memory);
+            write_column_cell<Encoding>(writer, column, id);
         },
         columns[index]);
 }
 
-void write_live_key(ScalarBufferWriteContext &writer, const std::vector<FrameColumnView> &columns,
-                    const NativeFrameLayout &layout, row_id_t id, allocator &memory) {
+template <typename Encoding, typename Context>
+void write_live_key(Context &writer, const std::vector<FrameColumnView> &columns, const NativeFrameLayout &layout,
+                    row_id_t id) {
     for (const auto index : layout.key_fields)
-        write_column_cell(writer, columns, index, id, memory);
+        write_column_cell<Encoding>(writer, columns, index, id);
 }
 
-void write_frame_tick(const hg::details::TimeSeriesInputData &input, ScalarBufferWriteContext &writer,
-                      allocator &memory) {
+template <typename Encoding, typename Context>
+void write_frame_tick(const hg::details::TimeSeriesInputData &input, Context &writer) {
     const auto &runtime = static_cast<const FrameSeriesRuntimeType &>(input.runtime_type());
     auto storage = runtime.input_storage(input.data());
     storage.last_updated = input.last_updated();
     storage.modified = input.modified();
     const auto &layout = native_frame_layout(*storage.schema);
+    const auto current = storage.change_time == input.last_updated();
 
-    hg::details::write_bytes(writer, storage.schema);
-    hg::details::write_bytes(writer, reinterpret_cast<std::uintptr_t>(storage.rows.identity));
-    tick_codec::write_row_id_remappings(writer, storage.change_time == input.last_updated() &&
-        storage.row_identity != nullptr ? storage.row_identity->remappings : std::span<const RowIdRemapping>{});
+    if constexpr (std::same_as<Encoding, hg::details::NativeTickEncoding>) {
+        writer.write_bytes(std::as_bytes(std::span{std::addressof(storage.schema), std::size_t{1}}));
+        const auto source_domain = reinterpret_cast<std::uintptr_t>(storage.rows.identity);
+        writer.write_bytes(std::as_bytes(std::span{&source_domain, std::size_t{1}}));
+    }
+
+    auto remappings = current && storage.row_identity != nullptr
+                          ? storage.row_identity->remappings
+                          : std::span<const RowIdRemapping>{};
+    writer.template write_integer<std::uint32_t>(static_cast<std::uint32_t>(remappings.size()));
+    for (const auto [old_id, new_id] : remappings) {
+        writer.write_integer(old_id);
+        writer.write_integer(new_id);
+    }
     auto changed_columns = std::vector<std::size_t>{};
-    if (storage.change_time == input.last_updated()) {
+    if (current) {
         storage.each_changed_column(std::addressof(changed_columns), [](void *context, std::size_t index) {
             static_cast<std::vector<std::size_t> *>(context)->push_back(index);
         });
     }
     if (changed_columns.size() > std::numeric_limits<std::uint32_t>::max())
         throw std::length_error{"frame tick has too many changed columns"};
-    hg::details::write_bytes(writer, static_cast<std::uint32_t>(changed_columns.size()));
+    writer.template write_integer<std::uint32_t>(static_cast<std::uint32_t>(changed_columns.size()));
     for (const auto index : changed_columns)
-        hg::details::write_bytes(writer, static_cast<std::uint32_t>(index));
+        writer.write_integer(static_cast<std::uint32_t>(index));
 
-    if (storage.change_time != input.last_updated()) {
-        hg::details::TickHeader{hg::details::TickOperation::end}.write(writer);
+    if (!current) {
+        Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::end});
         return;
     }
     const auto columns = bind_frame_columns(storage);
 
     if (storage.removed != nullptr)
         for (const auto id : *storage.removed) {
-            hg::details::TickHeader{hg::details::TickOperation::remove}.write(writer);
-            hg::details::write_bytes(writer, id);
+            Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::remove});
+            writer.write_integer(id);
         }
 
-    if (storage.added != nullptr)
+    if (storage.added != nullptr) {
         for (const auto id : *storage.added) {
-            hg::details::TickHeader{hg::details::TickOperation::add}.write(writer);
-            hg::details::write_bytes(writer, id);
-            write_live_key(writer, columns, layout, id, memory);
+            Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::add});
+            writer.write_integer(id);
+            write_live_key<Encoding>(writer, columns, layout, id);
             for (auto index = std::size_t{}; index != layout.fields.size(); ++index) {
                 if (std::ranges::find(layout.key_fields, index) == layout.key_fields.end())
-                    write_column_cell(writer, columns, index, id, memory);
+                    write_column_cell<Encoding>(writer, columns, index, id);
             }
         }
+    }
 
     if (storage.changed != nullptr) {
         for (const auto id : *storage.changed) {
@@ -304,9 +315,9 @@ void write_frame_tick(const hg::details::TimeSeriesInputData &input, ScalarBuffe
                 (storage.rows.identity == storage.cycle_start_domain &&
                  storage.removed != nullptr && storage.removed->contains(id)))
                 continue;
-            hg::details::TickHeader{hg::details::TickOperation::tick}.write(writer);
-            hg::details::write_bytes(writer, id);
-            write_live_key(writer, columns, layout, id, memory);
+            Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::tick});
+            writer.write_integer(id);
+            write_live_key<Encoding>(writer, columns, layout, id);
 
             auto modified_count = std::uint32_t{};
             for (const auto index : changed_columns) {
@@ -314,47 +325,56 @@ void write_frame_tick(const hg::details::TimeSeriesInputData &input, ScalarBuffe
                 if (modified != nullptr && modified->contains(id))
                     ++modified_count;
             }
-            hg::details::write_bytes(writer, modified_count);
+            writer.write_integer(modified_count);
             for (const auto index : changed_columns) {
                 const auto *modified = storage.modified_at(index);
                 if (modified == nullptr || !modified->contains(id))
                     continue;
-                hg::details::write_bytes(writer, static_cast<std::uint32_t>(index));
-                write_column_cell(writer, columns, index, id, memory);
+                writer.write_integer(static_cast<std::uint32_t>(index));
+                write_column_cell<Encoding>(writer, columns, index, id);
             }
         }
     }
-    hg::details::TickHeader{hg::details::TickOperation::end}.write(writer);
+    Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::end});
 }
 
-template <cell_type T>
-void write_column_tick(const In<TSC<T>> &input, ScalarBufferWriteContext &writer, allocator &memory) {
+template <typename Encoding, typename Context, cell_type T>
+void write_column_tick(const In<TSC<T>> &input, Context &writer) {
     const auto descriptor = input.extension_descriptor();
     const auto storage = ColumnSeriesView<T>{descriptor.storage};
-    hg::details::write_bytes(writer, reinterpret_cast<std::uintptr_t>(storage.row_domain()));
-    tick_codec::write_row_id_remappings(writer, input.row_id_remappings());
+    if constexpr (std::same_as<Encoding, hg::details::NativeTickEncoding>) {
+        const auto source_domain = reinterpret_cast<std::uintptr_t>(storage.row_domain());
+        writer.write_bytes(std::as_bytes(std::span{&source_domain, std::size_t{1}}));
+    }
+    const auto remappings = input.row_id_remappings();
+    writer.template write_integer<std::uint32_t>(static_cast<std::uint32_t>(remappings.size()));
+    for (const auto [old_id, new_id] : remappings) {
+        writer.write_integer(old_id);
+        writer.write_integer(new_id);
+    }
     if (storage.change_time() != input.last_updated()) {
-        hg::details::TickHeader{hg::details::TickOperation::end}.write(writer);
+        Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::end});
         return;
     }
 
     for (const auto id : storage.removed()) {
-        hg::details::TickHeader{hg::details::TickOperation::remove}.write(writer);
-        hg::details::write_bytes(writer, id);
+        Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::remove});
+        writer.write_integer(id);
     }
+
     for (const auto id : storage.added()) {
-        hg::details::TickHeader{hg::details::TickOperation::add}.write(writer);
-        hg::details::write_bytes(writer, id);
-        write_column_cell(writer, storage, id, memory);
+        Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::add});
+        writer.write_integer(id);
+        write_column_cell<Encoding>(writer, storage, id);
     }
     for (const auto id : storage.modified()) {
         if (storage.added().contains(id))
             continue;
-        hg::details::TickHeader{hg::details::TickOperation::tick}.write(writer);
-        hg::details::write_bytes(writer, id);
-        write_column_cell(writer, storage, id, memory);
+        Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::tick});
+        writer.write_integer(id);
+        write_column_cell<Encoding>(writer, storage, id);
     }
-    hg::details::TickHeader{hg::details::TickOperation::end}.write(writer);
+    Encoding::write_header(writer, hg::details::TickHeader{hg::details::TickOperation::end});
 }
 
 void discard_frame_tick(util::buffer_reader &reader) {
@@ -695,10 +715,16 @@ template <cell_type T> void discard_column_tick(util::buffer_reader &reader) {
 } // namespace
 
 void register_frame_series_tick_comparison(const TimeSeriesType &type) {
-    auto operations = TimeSeriesTickOperations::for_discard(&discard_frame_tick);
+    auto operations = TimeSeriesTickOperations::for_discard([](NativeTickReadContext &reader) {
+        discard_frame_tick(reader.reader());
+    });
     static_cast<void>(operations.set_write<TS_T>(
-        [](const In<TS_T> &input, ScalarBufferWriteContext &writer, allocator &memory) {
-            write_frame_tick(input.input_data(), writer, memory);
+        [](const In<TS_T> &input, auto &writer, allocator &) {
+            using Context = std::remove_cvref_t<decltype(writer)>;
+            if constexpr (std::same_as<Context, NativeTickWriteContext>)
+                write_frame_tick<hg::details::NativeTickEncoding>(input.input_data(), writer);
+            else
+                write_frame_tick<hg::details::WireTickEncoding>(input.input_data(), writer);
         }));
     static_cast<void>(TimeSeriesDispatch<TimeSeriesTickOperations>::instance().add(type, std::move(operations)));
     static_cast<void>(TimeSeriesDispatch<testing::TickLiteralComparison>::instance().add(
@@ -709,7 +735,7 @@ void register_frame_series_tick_comparison(const TimeSeriesType &type) {
 
 void register_frame_series_tick_replay(const TimeSeriesRuntimeType &runtime) {
     auto replay_operations = TimeSeriesTickOperations::for_replay<Out<TS_T>>(
-        [](util::buffer_reader &reader, const Out<TS_T> &output) {
+        [](auto &reader, const Out<TS_T> &output) {
             auto &state = output.output_state();
             auto &storage = *static_cast<NativeFrameStorage *>(state.mutable_data());
             storage.replay_copy_tick(reader, state.evaluation_time(), state.allocator());
@@ -721,10 +747,16 @@ void register_frame_series_tick_replay(const TimeSeriesRuntimeType &runtime) {
 
 template <typename T> void register_column_series_tick_writer(const TimeSeriesRuntimeType &runtime) {
     auto &dispatch = TimeSeriesDispatch<TimeSeriesTickOperations>::instance();
-    auto operations = TimeSeriesTickOperations::for_discard(&discard_column_tick<T>);
+    auto operations = TimeSeriesTickOperations::for_discard([](NativeTickReadContext &reader) {
+        discard_column_tick<T>(reader.reader());
+    });
     static_cast<void>(operations.template set_write<TSC<T>>(
-        [](const In<TSC<T>> &input, ScalarBufferWriteContext &writer, allocator &memory) {
-            write_column_tick(input, writer, memory);
+        [](const In<TSC<T>> &input, auto &writer, allocator &) {
+            using Context = std::remove_cvref_t<decltype(writer)>;
+            if constexpr (std::same_as<Context, NativeTickWriteContext>)
+                write_column_tick<hg::details::NativeTickEncoding>(input, writer);
+            else
+                write_column_tick<hg::details::WireTickEncoding>(input, writer);
         }));
     static_cast<void>(dispatch.add(runtime.type(), std::move(operations)));
     static_cast<void>(TimeSeriesDispatch<testing::TickLiteralComparison>::instance().add(
@@ -735,7 +767,7 @@ template <typename T> void register_column_series_tick_writer(const TimeSeriesRu
 
 template <typename T> void register_column_series_tick_replay(const TimeSeriesRuntimeType &runtime) {
     auto operations = TimeSeriesTickOperations::for_replay<Out<TS_T>>(
-        [](util::buffer_reader &reader, const Out<TS_T> &output) {
+        [](auto &reader, const Out<TS_T> &output) {
             auto &state = output.output_state();
             auto &storage = *static_cast<NativeColumn<T> *>(state.mutable_data());
             storage.replay_copy_tick(reader, state.evaluation_time(), state.allocator());

@@ -12,9 +12,10 @@ auto totals = grouped.agg(
     "notional"_n = operators::sum_(col("price") * frame::convert<double>(col("size"))));
 ```
 
-The first implementation groups by existing column names and provides numeric
-sums. Callers can calculate a grouping column with `with_columns` first. Names
-and aggregation assignments can also be supplied as wiring-time collections.
+Grouping uses existing column names and supports row counts, non-null counts,
+numeric sums, means, and extrema. Callers can calculate a grouping column with
+`with_columns` first. Names and aggregation assignments can also be supplied as
+wiring-time collections.
 Source and result schemas use the same implementation whether their fields
 come from C++ declarations or wiring-time registration.
 
@@ -26,10 +27,9 @@ retain the source frame and grouping names. `wiring_point_methods` supplies
 register the same operator through `hg::python::register_wiring_method`; this
 change does not add a Python frame module.
 
-The `sum_` expression overload returns a free TSB that retains the aggregation
-description and its operand. This preserves scalar expressions and captured
-time series for inspection during wiring. The existing numeric TSC overload
-continues to produce a scalar time series.
+An aggregate's expression overload returns a free TSB that retains the operation
+and its operand. This preserves scalar expressions and captured time series for
+inspection during wiring. Its TSC overload produces a scalar time series.
 
 `agg` resolves operands against the source schema through the existing column
 expression operators. It infers an anonymous output schema containing the
@@ -42,6 +42,10 @@ bound operands after BG records materialisation requirements. It uses the same
 compiler as column arithmetic and filtering. A materialised intermediate becomes
 a leaf column; other expression operations execute inside the aggregation node.
 Each aggregation retains its leaf-column and scalar-parameter dependencies.
+
+Reused operands share expression compilation and batch evaluation. Each aggregate
+owns independent state. The [expression-node design](../../../extensions/frame/docs/design/expression-nodes.md#aggregation-execution)
+defines operand identity and batch publication.
 
 The node consumes the source frame and bundles of leaf columns and parameter
 values. It evaluates operand blocks and applies the selected aggregation kernels
@@ -71,8 +75,8 @@ row IDs and aligned group positions:
 - `add_group` and `erase_group` manage group state.
 - `result` returns `cell_value_t<RESULT>` or `std::optional<cell_value_t<RESULT>>`.
   The adapter owns the returned scalar storage until its next result call.
-  `AggregationRows` provides the node-owned membership mapping for kernels that
-  need a rescan.
+  `AggregationRows` provides node-owned membership and a group-size callback.
+  Grouped kernels obtain maintained row counts without scanning membership.
 
 Implementations own group state and cached row contributions; they do not derive
 from the erased interface. Input batches and membership views are borrowed for
@@ -80,9 +84,44 @@ their calls. Column block functions write a result batch into caller storage;
 aggregation implementations retain state across blocks and publish one scalar
 per group. Both interfaces use `ColumnBatch<T>` and BG's scalar storage traits.
 
-Grouping contains no numeric reduction dispatch. The `sum_` expression overloads
-contribute the sum registry. Its integer and floating-point implementations use
-the same arithmetic as standalone column sums.
+Grouping contains no operation-specific reduction dispatch. Each expression
+overload contributes its operation's registry.
+
+## Standalone reductions
+
+Standalone column reductions use the same aggregation adapters with one group.
+They pass batches and changes through the existing block operations. Kernel
+selection happens during wiring; evaluation dispatches once per block.
+
+Cache initialization is independent of output validity. Mean and extrema can
+invalidate their result while the source remains valid and the cache remains
+initialized. Source invalidation clears the cache; revalidation rebuilds it.
+
+## Retained aggregation state
+
+Row counts use the membership owner's maintained group size. Non-null counts
+retain a validity bitmap by row ID and one count per group. They read batch
+validity without reading cell values.
+
+Integer means convert contributions to `double` and retain a compensated finite
+sum and count. Double means use the double sum accumulator, including its
+non-finite counts and overflow recovery. Both share the compensation arithmetic.
+
+Each extrema kernel retains a binary heap per group in `std::pmr::vector`
+and a row-ID-to-heap-position table in `util::sparse_bunch`. Heap entry moves
+update that table. Insertion, modification, removal, and movement between groups
+take O(log group size) without searching for a row or rescanning its group.
+Each heap entry contains its value and row ID. An ordinary numeric modification
+replaces its entry and restores heap order in place. Double groups count NaNs
+separately and exclude them from the heap; integer groups have no NaN state.
+
+Result publication releases an empty heap's allocation. When heap size is at
+most one quarter of capacity, publication copies entries in heap order into a
+buffer reserved for twice the current size. Heap positions remain unchanged.
+This decision runs after all mutations in the batch, so removals followed by
+additions do not trigger intermediate shrinking.
+
+See the [aggregate result rules](../../user/extensions/frame-grouping.md#counts-means-and-extrema).
 
 ## Row changes
 

@@ -50,6 +50,25 @@ TEST_CASE("a contiguous bunch grows without moving its values", "[contiguous_bun
     CHECK(memory.allocations() == 0);
 }
 
+TEST_CASE("a contiguous bunch uses its configured maximum block size", "[contiguous_bunch][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto values = util::contiguous_bunch<std::uint32_t, 8, 64>{};
+    auto *first = &values.emplace_back(memory, 0);
+
+    for (auto value = std::uint32_t{1}; value != 100; ++value)
+        values.emplace_back(memory, value);
+
+    CHECK(&values[0] == first);
+    CHECK(values.allocated_block_count() == 7);
+    for (auto position = std::uint32_t{}; position != 100; ++position)
+        CHECK(values[position] == position);
+
+    values.release(memory);
+    CHECK(values.empty());
+    CHECK(memory.allocations() == 0);
+    CHECK(memory.allocated_bytes() == 0);
+}
+
 namespace {
 
 struct throwing_value {

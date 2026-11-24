@@ -167,17 +167,17 @@ struct PreparedColumns {
     std::pmr::vector<RowChanges> changes;
 };
 
-struct PreparedExpressionInputs {
+struct PreparedParameters {
     struct ParameterStorageBlock {
         alignas(std::max_align_t) std::byte bytes[sizeof(std::max_align_t)];
     };
 
-    PreparedExpressionInputs(const CompiledExpression &expression, const TimeSeriesInputData &columns,
-                             const TimeSeriesInputData &parameters,
-                             std::pmr::memory_resource &memory)
-        : columns{columns, std::span{expression.columns}, &memory},
-          parameter_storage{&memory},
-          parameter_addresses{std::pmr::polymorphic_allocator<const void *>{&memory}} {
+    PreparedParameters(const CompiledExpression &expression, const TimeSeriesInputData &parameters,
+                       std::pmr::memory_resource &memory)
+        : parameter_storage{&memory}, parameter_addresses{std::pmr::polymorphic_allocator<const void *>{&memory}} {
+        if (expression.parameters.empty())
+            return;
+
         parameter_storage.resize((expression.parameter_storage_size + sizeof(std::max_align_t) - 1) /
                                  sizeof(std::max_align_t));
         parameter_addresses.reserve(expression.parameters.size());
@@ -192,10 +192,9 @@ struct PreparedExpressionInputs {
         }
     }
 
-    PreparedExpressionInputs(const PreparedExpressionInputs &) = delete;
-    PreparedExpressionInputs &operator=(const PreparedExpressionInputs &) = delete;
+    PreparedParameters(const PreparedParameters &) = delete;
+    PreparedParameters &operator=(const PreparedParameters &) = delete;
 
-    PreparedColumns columns;
     std::pmr::vector<ParameterStorageBlock> parameter_storage;
     std::pmr::vector<const void *> parameter_addresses;
 };

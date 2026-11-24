@@ -101,6 +101,70 @@ TEST_CASE("TSC integer sum wraps at the scalar width",
               .equals<i64>({std::numeric_limits<i64>::min(), 1}));
 }
 
+struct LargeIntegerMeanState {
+    row_id_t first{no_row};
+    row_id_t second{no_row};
+};
+
+struct LargeIntegerMeanSource {
+    In<TS<i64>> tick;
+    State<LargeIntegerMeanState> state;
+    Out<TSC<i64>> output;
+
+    void evaluate() const {
+        if (*tick == 0) {
+            state->first = output.add(std::numeric_limits<i64>::max());
+            state->second = output.add(std::numeric_limits<i64>::max());
+        } else if (*tick == 1) {
+            output.set(state->first, std::nullopt);
+        } else if (*tick == 2) {
+            output.set(state->second, std::nullopt);
+        } else if (*tick == 3) {
+            output.set(state->first, std::numeric_limits<i64>::max());
+        }
+    }
+};
+
+TEST_CASE("TSC integer mean widens values before accumulation",
+          "[feature:operator][series:value][scalar:i64][transition:removal]") {
+    const auto source = node<LargeIntegerMeanSource>();
+    const auto graph = [&](wp<TS<i64>> tick) -> wp<TS<double>> {
+        return operators::mean(source(tick)).as<TS<double>>();
+    };
+    const auto maximum = static_cast<double>(std::numeric_limits<i64>::max());
+
+    CHECK(run_graph(graph, std::array<i64, 4>{0, 1, 2, 3}).equals<double>({maximum, maximum, std::nullopt, maximum}));
+}
+
+TEST_CASE("registered standalone reducers reuse row deltas and recover after invalidation",
+          "[feature:operator][series:value][transition:update][transition:removal][transition:invalidation]"
+          "[transition:revalidation]") {
+    const auto source = node<IntegerSource>();
+    const auto ticks = std::array<i64, 6>{0, 1, 2, 3, 4, 5};
+    const auto sum_graph = [&](wp<TS<i64>> tick) -> wp<TS<i64>> {
+        return operators::sum_(source(tick)).as<TS<i64>>();
+    };
+    const auto count_graph = [&](wp<TS<i64>> tick) -> wp<TS<i64>> {
+        return frame::count_non_null(source(tick)).as<TS<i64>>();
+    };
+    const auto mean_graph = [&](wp<TS<i64>> tick) -> wp<TS<double>> {
+        return operators::mean(source(tick)).as<TS<double>>();
+    };
+    const auto min_graph = [&](wp<TS<i64>> tick) -> wp<TS<i64>> {
+        return operators::min_(source(tick)).as<TS<i64>>();
+    };
+    const auto max_graph = [&](wp<TS<i64>> tick) -> wp<TS<i64>> {
+        return operators::max_(source(tick)).as<TS<i64>>();
+    };
+
+    CHECK(run_graph(sum_graph, ticks).equals<i64>({6, 14, 0, std::nullopt, 9, std::nullopt}));
+    CHECK(run_graph(count_graph, ticks).equals<i64>({2, 3, 0, std::nullopt, 1, std::nullopt}));
+    CHECK(run_graph(mean_graph, ticks).equals<double>({3.0, 14.0 / 3.0, std::nullopt, std::nullopt, 9.0,
+                                                       std::nullopt}));
+    CHECK(run_graph(min_graph, ticks).equals<i64>({-4, 2, std::nullopt, std::nullopt, 9, std::nullopt}));
+    CHECK(run_graph(max_graph, ticks).equals<i64>({10, 7, std::nullopt, std::nullopt, 9, std::nullopt}));
+}
+
 struct FloatingSourceState {
     row_id_t first{no_row};
     row_id_t second{no_row};
@@ -155,6 +219,9 @@ TEST_CASE("TSC double sum recovers after overflow and non-finite changes",
     const auto graph = [&](wp<TS<i64>> tick) -> wp<TS<double>> {
         return operators::sum_(source(tick)).as<TS<double>>();
     };
+    const auto mean_graph = [&](wp<TS<i64>> tick) -> wp<TS<double>> {
+        return operators::mean(source(tick)).as<TS<double>>();
+    };
 
     const auto result = run_graph(graph, std::array<i64, 9>{0, 1, 2, 3, 4, 5, 6, 7, 8});
     const auto positive_infinity = std::numeric_limits<double>::infinity();
@@ -167,6 +234,17 @@ TEST_CASE("TSC double sum recovers after overflow and non-finite changes",
     CHECK((result[6] && std::isnan(result[6]->view().value())));
     CHECK((result[7] && result[7]->view().value() == 0.0));
     CHECK((result[8] && result[8]->view().value() == 2.0));
+
+    const auto means = run_graph(mean_graph, std::array<i64, 9>{0, 1, 2, 3, 4, 5, 6, 7, 8});
+    CHECK((means[0] && std::isinf(means[0]->view().value())));
+    CHECK((means[1] && means[1]->view().value() == 0.0));
+    CHECK((means[2] && means[2]->view().value() == std::numeric_limits<double>::max()));
+    CHECK((means[3] && std::isinf(means[3]->view().value())));
+    CHECK((means[4] && std::isnan(means[4]->view().value())));
+    CHECK((means[5] && std::isinf(means[5]->view().value())));
+    CHECK((means[6] && std::isnan(means[6]->view().value())));
+    CHECK_FALSE(means[7]);
+    CHECK((means[8] && means[8]->view().value() == 2.0));
 }
 
 struct CompensatedSourceState {
@@ -279,8 +357,13 @@ TEST_CASE("TSC double sum retains a small contribution after large removals and 
     const auto graph = [&](wp<TS<i64>> tick) -> wp<TS<double>> {
         return operators::sum_(source(tick)).as<TS<double>>();
     };
+    const auto mean_graph = [&](wp<TS<i64>> tick) -> wp<TS<double>> {
+        return operators::mean(source(tick)).as<TS<double>>();
+    };
 
     CHECK(run_graph(graph, std::array<i64, 4>{0, 1, 2, 3}).equals<double>({1e16, 1.0, 1e16, 1.0}));
+    CHECK(run_graph(mean_graph, std::array<i64, 4>{0, 1, 2, 3})
+              .equals<double>({5e15, 1.0, 5e15, 1.0}));
 }
 
 struct RecyclingSourceState {
@@ -347,6 +430,84 @@ TEST_CASE("TSC sum rebuilds when its source column binding changes",
                                   input<TSC<i64>>({literal::TimeSeriesLiteral{}, {i64{4}}, literal::SKIP}),
                                   input<TSC<i64>>({literal::TimeSeriesLiteral{}, {i64{7}}, literal::SKIP}));
     CHECK(result.equals<i64>({0, 4, 7}));
+}
+
+TEST_CASE("standalone reducers reconcile row remaps when a column view rebinds",
+          "[feature:operator][series:value][series:tsc][transition:update][transition:remapping]") {
+    const auto select = node<SelectColumnSource>();
+    const auto first = input<TSC<i64>>({literal::TimeSeriesLiteral{}, {i64{4}, i64{8}}, literal::SKIP,
+                                         literal::SKIP});
+    const auto second = input<TSC<i64>>({literal::TimeSeriesLiteral{}, {i64{7}}, literal::SKIP, literal::SKIP});
+    const auto selections = std::array<i64, 4>{0, 0, 1, 0};
+    const auto sum_graph = [&](wp<TS<i64>> selection, wp<TSC<i64>> lhs, wp<TSC<i64>> rhs) -> wp<TS<i64>> {
+        return operators::sum_(select(selection, lhs, rhs)).as<TS<i64>>();
+    };
+    const auto count_graph = [&](wp<TS<i64>> selection, wp<TSC<i64>> lhs, wp<TSC<i64>> rhs) -> wp<TS<i64>> {
+        return frame::count_non_null(select(selection, lhs, rhs)).as<TS<i64>>();
+    };
+    const auto mean_graph = [&](wp<TS<i64>> selection, wp<TSC<i64>> lhs, wp<TSC<i64>> rhs) -> wp<TS<double>> {
+        return operators::mean(select(selection, lhs, rhs)).as<TS<double>>();
+    };
+    const auto min_graph = [&](wp<TS<i64>> selection, wp<TSC<i64>> lhs, wp<TSC<i64>> rhs) -> wp<TS<i64>> {
+        return operators::min_(select(selection, lhs, rhs)).as<TS<i64>>();
+    };
+    const auto max_graph = [&](wp<TS<i64>> selection, wp<TSC<i64>> lhs, wp<TSC<i64>> rhs) -> wp<TS<i64>> {
+        return operators::max_(select(selection, lhs, rhs)).as<TS<i64>>();
+    };
+
+    CHECK(run_graph(sum_graph, selections, first, second).equals<i64>({0, 12, 7, 12}));
+    CHECK(run_graph(count_graph, selections, first, second).equals<i64>({0, 2, 1, 2}));
+    CHECK(run_graph(mean_graph, selections, first, second).equals<double>({std::nullopt, 6.0, 7.0, 6.0}));
+    CHECK(run_graph(min_graph, selections, first, second).equals<i64>({std::nullopt, 4, 7, 4}));
+    CHECK(run_graph(max_graph, selections, first, second).equals<i64>({std::nullopt, 8, 7, 8}));
+}
+
+TEST_CASE("count_non_null supports every frame cell type and valid-empty frames",
+          "[feature:operator][feature:frame][transition:update][transition:removal][transition:invalidation]"
+          "[transition:revalidation][scalar:bool][scalar:i64][scalar:floating-point][scalar:string][scalar:symbol]") {
+    const auto fields = std::array{
+        SchemaField{symbol{"id"}, &cpp_scalar_type<i64>()},
+        SchemaField{symbol{"flag"}, &cpp_scalar_type<bool>()},
+        SchemaField{symbol{"number"}, &cpp_scalar_type<i64>()},
+        SchemaField{symbol{"price"}, &cpp_scalar_type<double>()},
+        SchemaField{symbol{"text"}, &cpp_scalar_type<string>()},
+        SchemaField{symbol{"code"}, &cpp_scalar_type<symbol>()},
+    };
+    const auto &schema = anonymous_schema(fields, key_metadata<"id">());
+    const auto &runtime_type = frame_series_type(schema, TimeSeriesGuarantee::ordinary);
+    const auto updates = input(runtime_type, {
+        literal::TimeSeriesLiteral{},
+        {{{"id", i64{1}}, {"flag", true}, {"number", i64{10}}, {"price", 1.5}, {"text", "first"},
+          {"code", symbol{"A"}}},
+         {{"id", i64{2}}, {"flag", NULL_VALUE}, {"number", NULL_VALUE}, {"price", NULL_VALUE},
+          {"text", NULL_VALUE}, {"code", NULL_VALUE}}},
+        {{{"id", i64{2}}, {"flag", false}, {"number", i64{20}}, {"price", 2.5}, {"text", "second"},
+          {"code", symbol{"B"}}}},
+        {literal::REMOVE({{"id", i64{1}}})},
+        literal::INVALID,
+        {{{"id", i64{3}}, {"flag", true}, {"number", i64{30}}, {"price", 3.5}, {"text", "third"},
+          {"code", symbol{"C"}}}},
+    });
+    const auto flag = [](wp<TSF<SCHEMA>> source) {
+        return frame::count_non_null(source["flag"]).as<TS<i64>>();
+    };
+    const auto number = [](wp<TSF<SCHEMA>> source) {
+        return frame::count_non_null(source["number"]).as<TS<i64>>();
+    };
+    const auto price = [](wp<TSF<SCHEMA>> source) {
+        return frame::count_non_null(source["price"]).as<TS<i64>>();
+    };
+    const auto text = [](wp<TSF<SCHEMA>> source) {
+        return frame::count_non_null(source["text"]).as<TS<i64>>();
+    };
+    const auto code = [](wp<TSF<SCHEMA>> source) {
+        return frame::count_non_null(source["code"]).as<TS<i64>>();
+    };
+    CHECK(run_graph(flag, updates).equals<i64>({0, 1, 2, 1, std::nullopt, 1}));
+    CHECK(run_graph(number, updates).equals<i64>({0, 1, 2, 1, std::nullopt, 1}));
+    CHECK(run_graph(price, updates).equals<i64>({0, 1, 2, 1, std::nullopt, 1}));
+    CHECK(run_graph(text, updates).equals<i64>({0, 1, 2, 1, std::nullopt, 1}));
+    CHECK(run_graph(code, updates).equals<i64>({0, 1, 2, 1, std::nullopt, 1}));
 }
 
 struct IndependentSumsSourceState {

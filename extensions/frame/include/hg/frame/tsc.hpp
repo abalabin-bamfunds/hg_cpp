@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/frame/column.hpp>
+#include <hg/frame/aggregation.hpp>
 #include <hg/frame/literal.hpp>
 
 #include <hg/scalar/declaration.hpp>

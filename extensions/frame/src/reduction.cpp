@@ -1,26 +1,20 @@
-#include "numeric_sum.hpp"
 #include "expression_evaluation.hpp"
 
+#include <hg/frame/aggregation.hpp>
+#include <hg/frame/frame.hpp>
 #include <hg/frame/tsc.hpp>
 #include <hg/graph.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/node.hpp>
 #include <hg/overload.hpp>
-#include <hg/util/index.hpp>
-#include <hg/util/scope_exit.hpp>
-#include <hg/util/sparse_bunch.hpp>
+#include <hg/scalar/opaque.hpp>
+#include <hg/time_series/tsb/details/wiring.hpp>
 
-#include <algorithm>
 #include <array>
-#include <bit>
-#include <cmath>
-#include <cstddef>
-#include <cstdint>
-#include <limits>
+#include <memory>
 #include <memory_resource>
 #include <optional>
 #include <span>
-#include <type_traits>
 #include <vector>
 
 namespace hg::frame {
@@ -28,130 +22,107 @@ namespace {
 
 using namespace hg::literals;
 
-template <cell_type T> struct SumState {
-    explicit SumState(allocator memory) : memory_{memory} {}
-    SumState(const SumState &) = delete;
-    SumState &operator=(const SumState &) = delete;
+class ReductionState {
+  public:
+    ReductionState(AggregationFunctionAdapter function, allocator memory)
+        : function_{function}, memory_{memory} {}
 
-    ~SumState() { clear(); }
+    void clear() { state_.reset(); }
 
-    void clear() noexcept {
-        contributions_.release(positions_, memory_.memory_resource());
-        positions_.release(memory_.memory_resource());
-        sum_ = {};
+    template <cell_type CELL> void rebuild(const In<TSC<CELL>> &input, std::pmr::memory_resource &scratch) {
+        state_.reset();
+        state_ = function_.create(memory_);
+        state_->add_group(0);
+        const auto storage = input.extension_descriptor().storage;
+        const auto column = ErasedColumnSeriesView{storage};
+        const auto columns = std::array{column};
+        for_each_aligned_column_batch(columns, storage.visible_rows, scratch,
+                                      [&](std::span<const row_id_t> rows,
+                                          std::span<const ColumnBatch<>> batches) {
+                                          update(rows, batches.front(), scratch);
+                                      });
     }
 
-    void rebuild(const In<TSC<T>> &input) {
-        clear();
-        input.for_each_batch([&](const auto &batch) {
-            for (auto position = std::size_t{}; position != batch.cells.size; ++position) {
-                if (batch.cells.is_valid(position))
-                    insert(batch.ids[position], batch.cells.value_at(position));
-            }
-        });
-        if constexpr (std::same_as<T, double>)
-            recompute_finite_if_overflowed();
-    }
-
-    void apply_changes(const In<TSC<T>> &input, std::pmr::memory_resource &scratch) {
-        input.for_each_removed([&](row_id_t id) { erase(id); });
+    template <cell_type CELL> void apply_changes(const In<TSC<CELL>> &input, std::pmr::memory_resource &scratch) {
+        auto removed = std::pmr::vector<row_id_t>{&scratch};
+        input.for_each_removed([&](row_id_t id) { removed.push_back(id); });
         if (input.has_row_id_remapping())
-            input.for_each_row_id_remapping([&](row_id_t old_id, row_id_t) { erase(old_id); });
+            input.for_each_row_id_remapping([&](row_id_t old_id, row_id_t) { removed.push_back(old_id); });
+        if (!removed.empty()) {
+            auto groups = std::pmr::vector<std::uint32_t>{removed.size(), 0, &scratch};
+            state_->remove(removed, groups);
+        }
+
         const auto storage = input.extension_descriptor().storage;
         auto changed = details::EvaluationRows{storage.visible_rows, &scratch};
         const auto changes = std::array{input.changes()};
         changed.select_changes(changes);
-        if (!changed.ids.empty()) {
-            const auto columns = std::array{ColumnSeriesView<T>{storage}};
-            ColumnSeriesView<T>::for_each_aligned_batch(
-                std::span<const ColumnSeriesView<T>>{columns}, changed.requested, scratch,
-                [&](std::span<const row_id_t> ids, std::span<const ColumnBatch<T>> batches) {
-                    const auto &cells = batches.front();
-                    for (auto position = std::size_t{}; position != ids.size(); ++position) {
-                        if (cells.is_valid(position))
-                            update(ids[position], cells.value_at(position));
-                        else
-                            update(ids[position], std::nullopt);
-                    }
-                });
-        }
+        if (changed.ids.empty())
+            return;
 
-        if constexpr (std::same_as<T, double>)
-            recompute_finite_if_overflowed();
+        const auto column = ErasedColumnSeriesView{storage};
+        const auto columns = std::array{column};
+        for_each_aligned_column_batch(columns, changed.requested, scratch,
+                                      [&](std::span<const row_id_t> rows,
+                                          std::span<const ColumnBatch<>> batches) {
+                                          update(rows, batches.front(), scratch);
+                                      });
     }
 
-    T result() const noexcept { return sum_.result(); }
+    template <cell_type RESULT, cell_type ARG>
+    std::optional<cell_value_t<RESULT>> result(const In<TSC<ARG>> &input) {
+        const auto storage = input.extension_descriptor().storage;
+        const auto membership = AggregationRows{
+            storage.visible_rows, &storage.visible_rows, [](const void *, row_id_t) { return std::uint32_t{}; },
+            [](const void *context, std::uint32_t) {
+                return static_cast<const RowSet *>(context)->count();
+            }};
+        const auto value = state_->result(0, membership);
+        if (!value)
+            return std::nullopt;
+        return Scalar<RESULT>::from(*value).value();
+    }
+
+    bool initialized() const noexcept { return state_ != nullptr; }
 
   private:
-    void update(row_id_t id, std::optional<T> value) {
-        if (positions_.contains(id)) {
-            if (value) {
-                const auto previous = contributions_[id];
-                sum_.remove(previous);
-                contributions_[id] = *value;
-                sum_.add(*value);
-                return;
-            }
-            erase(id);
-            return;
-        }
-        if (value)
-            insert(id, *value);
+    void update(std::span<const row_id_t> rows, const ColumnBatch<> &values,
+                std::pmr::memory_resource &scratch) {
+        auto groups = std::pmr::vector<std::uint32_t>{rows.size(), 0, &scratch};
+        state_->update(rows, groups, values);
     }
 
-    void erase(row_id_t id) noexcept {
-        if (!positions_.contains(id))
-            return;
-
-        sum_.remove(contributions_[id]);
-        contributions_.erase_at(id, memory_.memory_resource());
-        positions_.reset(id);
-    }
-
-    void insert(row_id_t id, T value) {
-        positions_.set(id, memory_.memory_resource());
-        auto rollback = util::scope_exit{[&]() noexcept { positions_.reset(id); }};
-        contributions_.emplace_at(id, memory_.memory_resource(), value);
-        rollback.release();
-        sum_.add(value);
-    }
-
-    void recompute_finite_if_overflowed() {
-        sum_.recompute_finite_if_overflowed([&](auto visit) {
-            for (const auto id : positions_)
-                visit(contributions_[id]);
-        });
-    }
-
+    AggregationFunctionAdapter function_;
     allocator memory_;
-    util::sparse_bunch<T> contributions_;
-    util::index<> positions_;
-    details::NumericSum<T> sum_;
+    std::unique_ptr<details::AggregationState> state_;
 };
 
-template <cell_type T> struct sum_tsc_node {
-    In<TSC<T>> values;
-    State<SumState<T> *> state;
-    Out<TS<T>> output;
+template <cell_type ARG, cell_type RESULT> struct aggregation_reduction_node {
+    Scalar<Opaque<AggregationFunctionAdapter>> function;
+    In<TSC<ARG>> values;
+    State<ReductionState *> state;
+    Out<TS<RESULT>> output;
 
     void start(EvaluationContext *context) const {
-        *state = context->runtime_graph().allocation().new_object<SumState<T>>(
-            context->runtime_graph().allocation());
+        auto memory = context->runtime_graph().allocation();
+        *state = memory.new_object<ReductionState>(*function, memory);
     }
 
     void evaluate(EvaluationContext *context) const {
         auto &cache = **state;
-        if (!output.valid()) {
-            cache.rebuild(values);
-        } else if (values.modified()) {
-            auto scratch = details::ScratchResource{context->scratch()};
+        auto scratch = details::ScratchResource{context->scratch()};
+        if (!cache.initialized())
+            cache.rebuild(values, scratch);
+        else if (values.modified())
             cache.apply_changes(values, scratch);
-        }
-
-        output.set(cache.result());
+        const auto result = cache.result<RESULT>(values);
+        if (result)
+            output.set(*result);
+        else if (output.valid())
+            output.invalidate();
     }
 
-    void on_invalidation() const noexcept {
+    void on_invalidation() const {
         (*state)->clear();
         output.invalidate();
     }
@@ -162,13 +133,36 @@ template <cell_type T> struct sum_tsc_node {
     }
 };
 
-struct column_reduction_overloads {
-    template <cell_type T> using sum_tsc_family = sum_tsc_node<T>;
-    instantiate_overloads<operators::sum_, sum_tsc_family, i64, double> tsc;
-};
+template <cell_type ARG, cell_type RESULT, typename OP>
+void add_reduction_overload(OP &operation, const ScalarDispatch<AggregationFunctionAdapter> &functions) {
+    operation.overload(graph([&functions](wp<TSC<ARG>> values) -> wp<TS<RESULT>> {
+        const auto *function = functions.find(cpp_scalar_type<ARG>());
+        static const auto definition = node<aggregation_reduction_node<ARG, RESULT>>();
+        return definition(ScalarValue<Opaque<AggregationFunctionAdapter>>{*function}, values).template as<TS<RESULT>>();
+    }));
+}
+
+} // namespace
+
+void register_count_non_null_reductions() {
+    add_reduction_overload<bool, i64>(count_non_null, count_non_null_aggregation_kernels());
+    add_reduction_overload<i64, i64>(count_non_null, count_non_null_aggregation_kernels());
+    add_reduction_overload<double, i64>(count_non_null, count_non_null_aggregation_kernels());
+    add_reduction_overload<string, i64>(count_non_null, count_non_null_aggregation_kernels());
+    add_reduction_overload<symbol, i64>(count_non_null, count_non_null_aggregation_kernels());
+}
+
+namespace {
 
 const auto registered = [] {
-    register_overloads<column_reduction_overloads>();
+    add_reduction_overload<i64, i64>(operators::sum_, sum_aggregation_kernels());
+    add_reduction_overload<double, double>(operators::sum_, sum_aggregation_kernels());
+    add_reduction_overload<i64, double>(operators::mean, mean_aggregation_kernels());
+    add_reduction_overload<double, double>(operators::mean, mean_aggregation_kernels());
+    add_reduction_overload<i64, i64>(operators::min_, min_aggregation_kernels());
+    add_reduction_overload<double, double>(operators::min_, min_aggregation_kernels());
+    add_reduction_overload<i64, i64>(operators::max_, max_aggregation_kernels());
+    add_reduction_overload<double, double>(operators::max_, max_aggregation_kernels());
     return true;
 }();
 

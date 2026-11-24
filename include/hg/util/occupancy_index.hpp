@@ -4,10 +4,12 @@
 #include <hg/util/index.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory_resource>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 
@@ -43,6 +45,49 @@ class occupancy_index {
         return position;
     }
 
+    // Acquires the lowest free positions in increasing order. Allocation failure leaves membership unchanged.
+    void acquire_many(std::span<size_type> positions, std::pmr::memory_resource &memory) {
+        if (positions.empty())
+            return;
+        if (positions.size() > static_cast<std::size_t>(npos - count_))
+            throw std::length_error{"occupancy index is full"};
+
+        auto cursor = std::uint64_t{next_free_};
+        auto remaining = positions.size();
+        auto written = std::size_t{};
+        while (remaining != 0) {
+            if (cursor >= npos)
+                throw std::length_error{"occupancy index is full"};
+            const auto chunk = static_cast<size_type>(std::min(std::uint64_t{64}, std::uint64_t{npos} - cursor));
+            auto available = ~positions_.read_bits(static_cast<size_type>(cursor), chunk) & details::low_bits(chunk);
+            while (available != 0 && remaining != 0) {
+                positions[written++] = static_cast<size_type>(cursor + std::countr_zero(available));
+                available &= available - 1;
+                --remaining;
+            }
+            cursor += chunk;
+        }
+
+        const auto end = static_cast<size_type>(std::uint64_t{positions.back()} + 1);
+        positions_.grow(end, memory);
+
+        auto run_first = positions.front();
+        auto run_count = size_type{1};
+        for (auto index = std::size_t{1}; index != positions.size(); ++index) {
+            if (positions[index] == positions[index - 1] + 1) {
+                ++run_count;
+                continue;
+            }
+            positions_.set_range(run_first, run_count, memory);
+            run_first = positions[index];
+            run_count = 1;
+        }
+        positions_.set_range(run_first, run_count, memory);
+
+        count_ += static_cast<size_type>(positions.size());
+        next_free_ = positions_.first_unset(end);
+    }
+
     bool set(size_type position, std::pmr::memory_resource &memory) {
         if (!positions_.set(position, memory)) {
             return false;
@@ -65,6 +110,46 @@ class occupancy_index {
         next_free_ = std::min(next_free_, position);
 
         return true;
+    }
+
+    // Resets positions in arbitrary order. Repeated IDs have no additional effect.
+    void reset_many(std::span<const size_type> positions) noexcept {
+        auto run_first = size_type{};
+        auto run_count = std::uint64_t{};
+        auto has_run = false;
+
+        const auto reset_run = [&](size_type first, std::uint64_t count) noexcept {
+            auto position = std::uint64_t{first};
+            auto remaining = count;
+            while (remaining != 0) {
+                const auto chunk = static_cast<size_type>(std::min(std::uint64_t{64}, remaining));
+                const auto bits = positions_.read_bits(static_cast<size_type>(position), chunk);
+                if (bits != 0) {
+                    positions_.reset_range(static_cast<size_type>(position), chunk);
+                    count_ -= static_cast<size_type>(std::popcount(bits));
+                    next_free_ = std::min(next_free_, static_cast<size_type>(position + std::countr_zero(bits)));
+                }
+                position += chunk;
+                remaining -= chunk;
+            }
+        };
+
+        for (const auto id : positions) {
+            if (id == npos)
+                continue;
+            if (has_run && std::uint64_t{id} == std::uint64_t{run_first} + run_count) {
+                ++run_count;
+                continue;
+            }
+
+            if (has_run)
+                reset_run(run_first, run_count);
+            run_first = id;
+            run_count = 1;
+            has_run = true;
+        }
+        if (has_run)
+            reset_run(run_first, run_count);
     }
 
     // Moves [source, source + count) to destination without allocation and clears source-only bits. Extent and

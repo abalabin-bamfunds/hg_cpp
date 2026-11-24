@@ -150,9 +150,9 @@ template <cell_type RESULT> struct ColumnExpressionNode {
     void evaluate(EvaluationContext *context) const {
         const auto &compiled_expression = **expression;
         auto memory = ScratchResource{context->scratch()};
-        auto prepared = PreparedExpressionInputs{
-            compiled_expression, columns.input_data(), parameters.input_data(), memory};
-        const auto &views = prepared.columns.views;
+        auto prepared_columns = PreparedColumns{
+            columns.input_data(), std::span{compiled_expression.columns}, &memory};
+        const auto &views = prepared_columns.views;
 
         const auto rebuild_values = !output.valid() || parameters.modified();
 
@@ -162,11 +162,12 @@ template <cell_type RESULT> struct ColumnExpressionNode {
         const auto &rows = views.front().visible_rows();
         auto selected_rows = EvaluationRows{rows, &memory};
         if (!rebuild_values)
-            selected_rows.select_changes(prepared.columns.changes);
+            selected_rows.select_changes(prepared_columns.changes);
 
         if (rebuild_values || !selected_rows.ids.empty()) {
+            auto prepared_parameters = PreparedParameters{compiled_expression, parameters.input_data(), memory};
             compiled_expression.for_each_result_batch(
-                views, prepared.parameter_addresses, selected_rows.requested, memory,
+                views, prepared_parameters.parameter_addresses, selected_rows.requested, memory,
                 [&](std::span<const row_id_t> ids, const ColumnBatch<> &result) {
                     output.set_batch(ids, ColumnBatch<RESULT>{result.first_slot, result.size,
                                                               static_cast<typename ColumnValueTraits<RESULT>::pointer>(
@@ -386,20 +387,21 @@ template <template <template <typename, auto...> typename> typename Schema> stru
     void evaluate(EvaluationContext *context) const {
         const auto &compiled_expression = **expression;
         auto memory = ScratchResource{context->scratch()};
-        auto prepared = PreparedExpressionInputs{
-            compiled_expression, columns.input_data(), parameters.input_data(), memory};
+        auto prepared_columns = PreparedColumns{
+            columns.input_data(), std::span{compiled_expression.columns}, &memory};
         const auto &input_rows = source.extension_descriptor().rows;
-        if (prepared.columns.views.front().visible_rows() != input_rows)
+        if (prepared_columns.views.front().visible_rows() != input_rows)
             throw std::invalid_argument{"frame filter predicate columns must share the source row selection"};
 
         const auto rebuild_predicate = !output.valid() || parameters.modified();
         auto changed_rows = EvaluationRows{input_rows, &memory};
         if (!rebuild_predicate)
-            changed_rows.select_changes(prepared.columns.changes);
+            changed_rows.select_changes(prepared_columns.changes);
 
         const auto evaluate_predicate = [&](const RowSet &requested, auto consume) {
+            auto prepared_parameters = PreparedParameters{compiled_expression, parameters.input_data(), memory};
             compiled_expression.for_each_result_batch(
-                prepared.columns.views, prepared.parameter_addresses, requested, memory,
+                prepared_columns.views, prepared_parameters.parameter_addresses, requested, memory,
                 [&](std::span<const row_id_t> ids, const ColumnBatch<> &result) {
                     consume(ids, ColumnBatch<bool>{
                                     result.first_slot, result.size,

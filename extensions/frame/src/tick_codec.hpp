@@ -20,14 +20,92 @@ struct FrameChange {
     row_id_t id{};
     std::vector<KeyValue> key;
     std::vector<Cell> cells;
+    std::vector<ScalarValue<>> owners{};
 };
+
+template <typename Context, std::integral T> T read_integer(Context &reader) {
+    if constexpr (std::same_as<Context, WireTickReadContext>)
+        reader.next_field();
+    return reader.template read_integer<T>();
+}
+
+template <typename Context, cell_type T>
+std::optional<cell_value_t<T>> read_encoded_cell(Context &reader, std::vector<ScalarValue<>> &owners) {
+    if (read_integer<Context, std::uint8_t>(reader) == 0)
+        return std::nullopt;
+
+    if constexpr (std::same_as<Context, WireTickReadContext>)
+        reader.next_field();
+    auto result = std::optional<cell_value_t<T>>{};
+    reader.template visit_scalar<T>([&](auto value, auto *owned) {
+        result.emplace(value.value());
+        if constexpr (std::same_as<T, string>) {
+            if (owned != nullptr)
+                owners.emplace_back(std::move(*owned));
+        }
+    });
+    return result;
+}
+
+template <typename Context> Cell read_encoded_cell(Context &reader, const ScalarType &type,
+                                                   std::vector<ScalarValue<>> &owners) {
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<bool>()))
+        return read_encoded_cell<Context, bool>(reader, owners);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<i64>()))
+        return read_encoded_cell<Context, i64>(reader, owners);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<double>()))
+        return read_encoded_cell<Context, double>(reader, owners);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<string>()))
+        return read_encoded_cell<Context, string>(reader, owners);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<symbol>()))
+        return read_encoded_cell<Context, symbol>(reader, owners);
+    throw std::invalid_argument{"frame tick payload has an unsupported cell type"};
+}
+
+template <typename Context>
+FrameChange read_encoded_change(Context &reader, const hg::Schema &schema, const NativeFrameLayout &layout,
+                                hg::details::TickHeader header) {
+    auto change = FrameChange{header.operation, read_integer<Context, row_id_t>(reader), {},
+                              std::vector<Cell>(schema.field_count()), {}};
+    if (header.operation == hg::details::TickOperation::remove)
+        return change;
+
+    for (const auto index : layout.key_fields) {
+        if (header.operation == hg::details::TickOperation::add) {
+            change.cells[index] = read_encoded_cell(reader, *layout.fields[index].cell_type, change.owners);
+        } else {
+            auto ignored_owners = std::vector<ScalarValue<>>{};
+            static_cast<void>(read_encoded_cell(reader, *layout.fields[index].cell_type, ignored_owners));
+        }
+    }
+
+    if (header.operation == hg::details::TickOperation::add) {
+        for (auto index = std::size_t{}; index != schema.field_count(); ++index) {
+            if (std::ranges::find(layout.key_fields, index) == layout.key_fields.end())
+                change.cells[index] = read_encoded_cell(reader, *layout.fields[index].cell_type, change.owners);
+        }
+        return change;
+    }
+
+    if (header.operation != hg::details::TickOperation::tick)
+        throw std::invalid_argument{"invalid frame tick operation"};
+
+    const auto field_count = read_integer<Context, std::uint32_t>(reader);
+    for (auto count = std::uint32_t{}; count != field_count; ++count) {
+        const auto index = read_integer<Context, std::uint32_t>(reader);
+        if (index >= schema.field_count())
+            throw std::invalid_argument{"frame tick update names an unknown column"};
+        change.cells[index] = read_encoded_cell(reader, *layout.fields[index].cell_type, change.owners);
+    }
+    return change;
+}
 
 template <cell_type T> std::optional<cell_value_t<T>> read_cell(util::buffer_reader &reader) {
     if (reader.read_raw<std::uint8_t>() == 0)
         return std::nullopt;
     if constexpr (std::same_as<T, string>) {
-        const auto value = reader.peek<ScalarValue<string>>().view().value();
-        reader.consume<ScalarValue<string>>();
+        const auto value = scalar_cast<string>(reader.peek<ScalarValue<>>().view()).value();
+        reader.consume<ScalarValue<>>();
         return value;
     } else {
         return reader.read_raw<cell_value_t<T>>();
@@ -64,7 +142,7 @@ inline void discard_cell(util::buffer_reader &reader, const ScalarType &type) {
         return;
     }
     if (std::addressof(type) == std::addressof(cpp_scalar_type<string>())) {
-        reader.skip<ScalarValue<string>>();
+        reader.skip<ScalarValue<>>();
         return;
     }
     if (std::addressof(type) == std::addressof(cpp_scalar_type<symbol>())) {
@@ -80,7 +158,7 @@ void project_cell(const std::optional<cell_value_t<T>> &cell, ScalarBufferProjec
     if (!cell)
         return;
     if constexpr (std::same_as<T, string>)
-        projection.template emplace<ScalarValue<string>>();
+        projection.template emplace<ScalarValue<>>();
     else
         projection.write_bytes(sizeof(cell_value_t<T>));
 }
@@ -92,17 +170,9 @@ void write_cell(const std::optional<cell_value_t<T>> &cell, ScalarBufferWriteCon
     if (!cell)
         return;
     if constexpr (std::same_as<T, string>) {
-        writer.emplace<ScalarValue<string>>(*cell, memory);
+        writer.emplace<ScalarValue<>>(ScalarValue<string>{*cell, memory});
     } else {
         writer.write_bytes(std::as_bytes(std::span{std::addressof(*cell), std::size_t{1}}));
-    }
-}
-
-inline void write_row_id_remappings(ScalarBufferWriteContext &writer, std::span<const RowIdRemapping> mappings) {
-    hg::details::write_bytes(writer, static_cast<std::uint32_t>(mappings.size()));
-    for (const auto [old_id, new_id] : mappings) {
-        hg::details::write_bytes(writer, old_id);
-        hg::details::write_bytes(writer, new_id);
     }
 }
 
@@ -192,9 +262,9 @@ inline void read_key(util::buffer_reader &reader, const NativeFrameLayout &layou
                 key.emplace_back(std::monostate{});
                 continue;
             }
-            const auto &value = reader.peek<ScalarValue<string>>();
-            key.emplace_back(ScalarValue<string>{value.view()});
-            reader.consume<ScalarValue<string>>();
+            const auto value = scalar_cast<string>(reader.peek<ScalarValue<>>().view());
+            key.emplace_back(ScalarValue<string>{value});
+            reader.consume<ScalarValue<>>();
             continue;
         }
         if (std::addressof(type) == std::addressof(cpp_scalar_type<i64>())) {

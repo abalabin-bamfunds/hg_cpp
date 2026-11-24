@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <new>
@@ -79,6 +80,146 @@ TEST_CASE("a runtime-sized index grows, resets, clears, and iterates set positio
 
     index.release(memory);
     CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("an index assigns and sets ranges across bitmap and word boundaries", "[index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto index = util::index<>{};
+    CHECK(index.set(60, memory));
+    CHECK(index.set(145, memory));
+    CHECK(index.set(170, memory));
+    const auto bitmap = std::array<std::uint8_t, 12>{0b10110101, 0b01100011, 0b10010110,
+                                                     0b01011001, 0b11100010, 0b00110110,
+                                                     0b10101001, 0b01110100, 0b10001101,
+                                                     0b00101111, 0b11010010, 0b00000001};
+    constexpr auto first = std::uint32_t{61};
+    constexpr auto count = std::uint32_t{80};
+    constexpr auto bit_offset = std::uint64_t{3};
+    index.assign_bits(first, count, bitmap.data(), bit_offset, memory);
+
+    CHECK(index.contains(60));
+    CHECK(index.contains(145));
+    CHECK(index.contains(170));
+    for (auto offset = std::uint32_t{}; offset != count; ++offset) {
+        const auto bit = bit_offset + offset;
+        const auto expected = (bitmap[bit / 8] & (std::uint8_t{1} << (bit % 8))) != 0;
+        CHECK(index.contains(first + offset) == expected);
+    }
+
+    index.set_range(63, 70, memory);
+    CHECK(index.contains(60));
+    CHECK(index.contains(145));
+    CHECK(index.contains(170));
+    for (auto position = std::uint32_t{63}; position != 133; ++position)
+        CHECK(index.contains(position));
+
+    index.release(memory);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("index range operations handle inline bits, exact words, and empty ranges",
+          "[index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto dynamic = util::index<>{};
+    CHECK(dynamic.set(2, memory));
+    const auto inline_bitmap = std::array<std::uint8_t, 8>{0b10010110, 0b01101001, 0b11000011, 0b01011100,
+                                                           0b00110101, 0b11100010, 0b01001011, 0b10110100};
+    dynamic.assign_bits(8, 48, inline_bitmap.data(), 0, memory);
+    CHECK(dynamic.size() == util::index<>::inline_capacity);
+    CHECK(dynamic.contains(2));
+    for (auto offset = std::uint32_t{}; offset != 48; ++offset)
+        CHECK(dynamic.contains(8 + offset) ==
+              ((inline_bitmap[offset / 8] & (std::uint8_t{1} << (offset % 8))) != 0));
+    dynamic.set_range(56, 0, memory);
+    dynamic.assign_bits(56, 0, nullptr, 0, memory);
+    CHECK(dynamic.size() == util::index<>::inline_capacity);
+    dynamic.release(memory);
+    CHECK(memory.allocations() == 0);
+
+    auto fixed = util::index<128>{};
+    const auto word_bitmap = std::array<std::uint8_t, 8>{0b11001010, 0b00010111, 0b10110001, 0b01000110,
+                                                         0b01110100, 0b10001001, 0b00101101, 0b11100010};
+    fixed.assign_bits(0, 64, word_bitmap.data(), 0);
+    fixed.set_range(64, 64);
+    for (auto position = std::uint32_t{}; position != 64; ++position)
+        CHECK(fixed.contains(position) ==
+              ((word_bitmap[position / 8] & (std::uint8_t{1} << (position % 8))) != 0));
+    for (auto position = std::uint32_t{64}; position != 128; ++position)
+        CHECK(fixed.contains(position));
+    fixed.assign_bits(128, 0, nullptr, 0);
+    CHECK_THROWS_AS(fixed.set_range(127, 2), std::out_of_range);
+}
+
+TEST_CASE("dynamic index range operations reject overflow before changing bits",
+          "[index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto index = util::index<>{};
+    CHECK(index.set(3, memory));
+    const auto previous_size = index.size();
+
+    CHECK_THROWS_AS(index.set_range(util::dynamic_index_extent - 1, 2, memory), std::length_error);
+    CHECK_THROWS_AS(index.assign_bits(0, 1, nullptr, 0, memory), std::invalid_argument);
+    index.set_range(util::dynamic_index_extent, 0, memory);
+    index.assign_bits(util::dynamic_index_extent, 0, nullptr, 0, memory);
+    CHECK(index.size() == previous_size);
+    CHECK(index.contains(3));
+
+    index.release(memory);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("an index reads and resets bounded ranges across words", "[index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto inline_index = util::index<>{};
+    REQUIRE(inline_index.set(1, memory));
+    REQUIRE(inline_index.set(3, memory));
+    REQUIRE(inline_index.set(9, memory));
+    CHECK(inline_index.read_bits(1, 10) == 0b100000101);
+    inline_index.reset_range(2, 2);
+    CHECK(inline_index.read_bits(1, 10) == 0b100000001);
+    CHECK(memory.allocations() == 0);
+    inline_index.release(memory);
+
+    auto dynamic = util::index<>{};
+    for (const auto position : std::array{std::uint32_t{1}, std::uint32_t{3}, std::uint32_t{62},
+                                          std::uint32_t{63}, std::uint32_t{64}, std::uint32_t{65},
+                                          std::uint32_t{126}})
+        REQUIRE(dynamic.set(position, memory));
+
+    CHECK(dynamic.read_bits(1, 6) == 0b00000101);
+    CHECK(dynamic.read_bits(62, 6) == 0b001111);
+    CHECK(dynamic.read_bits(124, 8) == 0b00000100);
+    CHECK(dynamic.read_bits(126, 64) == 0b1);
+    CHECK(dynamic.read_bits(127, 64) == 0);
+    CHECK(dynamic.read_bits(1, 0) == 0);
+
+    const auto allocations = memory.allocations();
+    dynamic.reset_range(3, 59);
+    CHECK(dynamic.read_bits(1, 64) == ((std::uint64_t{1} << 0) | (std::uint64_t{0b111} << 61)));
+    CHECK(dynamic.contains(63));
+    CHECK(dynamic.contains(64));
+    CHECK(dynamic.contains(65));
+    CHECK(dynamic.contains(126));
+    dynamic.reset_range(62, 65);
+    CHECK(dynamic.read_bits(62, 64) == 0);
+    dynamic.reset_range(std::numeric_limits<std::uint32_t>::max(), 64);
+    CHECK(memory.allocations() == allocations);
+    CHECK(dynamic.size() == 127);
+
+    dynamic.release(memory);
+    CHECK(memory.allocations() == 0);
+
+    const auto fixed = util::index<70>{};
+    CHECK(fixed.read_bits(69, 64) == 0);
+    CHECK(fixed.read_bits(70, 64) == 0);
+    auto populated = util::index<70>{};
+    for (const auto position : std::array{std::uint32_t{0}, std::uint32_t{63}, std::uint32_t{64},
+                                          std::uint32_t{69}})
+        REQUIRE(populated.set(position));
+    CHECK(populated.read_bits(63, 64) == 0b1000011);
+    populated.reset_range(63, 64);
+    CHECK(populated.read_bits(63, 64) == 0);
+    CHECK(populated.contains(0));
 }
 
 TEST_CASE("an index finds the next set position", "[index][coverage-exempt]") {

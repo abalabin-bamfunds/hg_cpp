@@ -4,6 +4,7 @@
 #include <hg/util/scope_exit.hpp>
 
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -14,7 +15,10 @@ namespace hg::util {
 
 // Stores positions [0, size) without relocating live values when storage grows.
 // The caller must use one memory resource for all storage changes and release storage before destruction.
-template <typename T, std::uint32_t InitialElements = 8> class contiguous_bunch {
+// MaximumBlockBytes limits each allocated value block. The element count rounds down to a power of two,
+// except that an element larger than the limit still occupies one slot.
+template <typename T, std::uint32_t InitialElements = 8, std::size_t MaximumBlockBytes = 256 * 1024>
+class contiguous_bunch {
   public:
     using size_type = std::uint32_t;
 
@@ -92,7 +96,7 @@ template <typename T, std::uint32_t InitialElements = 8> class contiguous_bunch 
     }
 
   private:
-    details::bunch_blocks<T, InitialElements> blocks_;
+    details::bunch_blocks<T, InitialElements, MaximumBlockBytes> blocks_;
     size_type size_{};
 };
 

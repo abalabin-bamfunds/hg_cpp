@@ -14,7 +14,8 @@
 
 namespace hg::util::details {
 
-template <typename T, std::uint32_t InitialElements = 8> class bunch_blocks {
+template <typename T, std::uint32_t InitialElements = 8, std::size_t MaximumBlockBytes = 256 * 1024>
+class bunch_blocks {
   public:
     using size_type = std::uint32_t;
 
@@ -24,11 +25,13 @@ template <typename T, std::uint32_t InitialElements = 8> class bunch_blocks {
     };
 
   private:
-    static constexpr auto maximum_block_bytes = std::size_t{256} * 1024;
-    static constexpr auto maximum_elements = [] {
-        const auto count = std::max<std::size_t>(maximum_block_bytes / sizeof(T), 1);
+    static_assert(MaximumBlockBytes != 0);
 
-        return static_cast<size_type>(std::bit_floor(count));
+    static constexpr auto maximum_elements = [] {
+        const auto count = std::max<std::size_t>(MaximumBlockBytes / sizeof(T), 1);
+        const auto representable = std::min(count, static_cast<std::size_t>(std::numeric_limits<size_type>::max()));
+
+        return std::bit_floor(static_cast<size_type>(representable));
     }();
     static constexpr auto initial_elements = std::min<size_type>(InitialElements, maximum_elements);
     static_assert(initial_elements != 0 && std::has_single_bit(initial_elements));
@@ -147,6 +150,17 @@ template <typename T, std::uint32_t InitialElements = 8> class bunch_blocks {
     }
 
     void added(size_type position) noexcept { ++block_at(locate(position).block).constructed; }
+
+    void added_range(size_type first, size_type count) noexcept {
+        if (count == 0)
+            return;
+        const auto [block_index, offset] = locate(first);
+        const auto capacity = block_capacity(block_index);
+        auto &current = block_at(block_index);
+        assert(current.data != nullptr);
+        assert(offset <= capacity && count <= capacity - offset);
+        current.constructed += count;
+    }
 
     void removed(size_type position, std::pmr::memory_resource &memory) noexcept {
         const auto block_index = locate(position).block;

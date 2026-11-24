@@ -92,6 +92,21 @@ constexpr std::uint64_t low_bits(std::uint32_t count) noexcept {
     return (std::uint64_t{1} << count) - 1;
 }
 
+inline std::uint64_t read_bitmap_bits(const std::uint8_t *bitmap, std::uint64_t bit_offset,
+                                     std::uint32_t count) noexcept {
+    const auto byte_offset = static_cast<std::size_t>(bit_offset / 8);
+    const auto shift = static_cast<std::uint32_t>(bit_offset % 8);
+    const auto bytes = static_cast<std::uint32_t>((shift + count + 7) / 8);
+    auto low = std::uint64_t{};
+    const auto low_bytes = std::min(bytes, std::uint32_t{8});
+    for (auto index = std::uint32_t{}; index != low_bytes; ++index)
+        low |= std::uint64_t{bitmap[byte_offset + index]} << (index * 8);
+    auto result = low >> shift;
+    if (bytes > 8)
+        result |= std::uint64_t{bitmap[byte_offset + 8]} << (64 - shift);
+    return result & low_bits(count);
+}
+
 template <typename ReadWord, typename WriteBits>
 void relocate_bits(std::uint32_t source, std::uint32_t destination, std::uint32_t count,
                    ReadWord &&read_word, WriteBits &&write_bits) noexcept {
@@ -215,6 +230,83 @@ template <> class index<dynamic_index_extent> {
         raw_ &= ~shifted_mask;
 
         return removed;
+    }
+
+    // Returns up to 64 bits starting at first. Count must be at most 64. Positions outside the extent are zero.
+    std::uint64_t read_bits(size_type first, size_type count) const noexcept {
+        assert(count <= bits_per_word);
+        if (count == 0 || first >= size())
+            return 0;
+
+        const auto available = std::min(count, static_cast<size_type>(size() - first));
+        const auto word_index = first / bits_per_word;
+        const auto offset = first % bits_per_word;
+        auto bits = word(word_index) >> offset;
+        if (available > bits_per_word - offset)
+            bits |= word(word_index + 1) << (bits_per_word - offset);
+        return bits & details::low_bits(available);
+    }
+
+    // Clears [first, first + count) without changing the index extent or allocating storage.
+    void reset_range(size_type first, size_type count) noexcept {
+        const auto current_size = size();
+        if (first >= current_size || count == 0)
+            return;
+
+        const auto end = std::min(std::uint64_t{first} + count, std::uint64_t{current_size});
+        auto position = std::uint64_t{first};
+        while (position != end) {
+            const auto offset = static_cast<size_type>(position % bits_per_word);
+            const auto chunk = static_cast<size_type>(std::min(end - position,
+                                                                std::uint64_t{bits_per_word - offset}));
+            const auto mask = details::low_bits(chunk) << offset;
+            assign_word(static_cast<size_type>(position / bits_per_word), mask, 0);
+            position += chunk;
+        }
+    }
+
+    // Assigns [first, first + count) from bitmap bits beginning at bit_offset. The index grows as needed.
+    void assign_bits(size_type first, size_type count, const std::uint8_t *bitmap, std::uint64_t bit_offset,
+                     std::pmr::memory_resource &memory) {
+        if (count == 0)
+            return;
+        if (first == dynamic_index_extent || count > dynamic_index_extent - first)
+            throw std::length_error{"index range exceeds the supported size"};
+        if (bitmap == nullptr)
+            throw std::invalid_argument{"index bitmap is absent"};
+        const auto end = static_cast<size_type>(first + count);
+        grow(end, memory);
+
+        auto copied = size_type{};
+        while (copied != count) {
+            const auto position = static_cast<size_type>(first + copied);
+            const auto offset = position % bits_per_word;
+            const auto chunk = std::min(count - copied, static_cast<size_type>(bits_per_word - offset));
+            const auto mask = details::low_bits(chunk) << offset;
+            const auto value = details::read_bitmap_bits(bitmap, bit_offset + copied, chunk) << offset;
+            assign_word(position / bits_per_word, mask, value);
+            copied += chunk;
+        }
+    }
+
+    // Sets every position in [first, first + count). The index grows as needed.
+    void set_range(size_type first, size_type count, std::pmr::memory_resource &memory) {
+        if (count == 0)
+            return;
+        if (first == dynamic_index_extent || count > dynamic_index_extent - first)
+            throw std::length_error{"index range exceeds the supported size"};
+        const auto end = static_cast<size_type>(first + count);
+        grow(end, memory);
+
+        auto assigned = size_type{};
+        while (assigned != count) {
+            const auto position = static_cast<size_type>(first + assigned);
+            const auto offset = position % bits_per_word;
+            const auto chunk = std::min(count - assigned, static_cast<size_type>(bits_per_word - offset));
+            const auto mask = details::low_bits(chunk) << offset;
+            assign_word(position / bits_per_word, mask, mask);
+            assigned += chunk;
+        }
     }
 
     bool contains(size_type position) const noexcept {
@@ -484,6 +576,16 @@ template <> class index<dynamic_index_extent> {
         return allocated() ? allocated_words()[word_index] : inline_word();
     }
 
+    void assign_word(size_type word_index, std::uint64_t mask, std::uint64_t value) noexcept {
+        if (allocated()) {
+            auto &target = allocated_words()[word_index];
+            target = (target & ~mask) | (value & mask);
+            return;
+        }
+        const auto bits = (inline_word() & ~mask) | (value & mask);
+        raw_ = (raw_ & inline_metadata_mask) | (bits << inline_bits_shift);
+    }
+
     size_type word_count() const noexcept { return static_cast<size_type>(word_count(size())); }
 
     size_type last_set() const noexcept {
@@ -568,6 +670,73 @@ template <std::uint32_t Extent> class index {
         target &= ~mask;
 
         return removed;
+    }
+
+    // Returns up to 64 bits starting at first. Count must be at most 64. Positions outside the extent are zero.
+    std::uint64_t read_bits(size_type first, size_type count) const noexcept {
+        assert(count <= bits_per_word);
+        if (count == 0 || first >= Extent)
+            return 0;
+
+        const auto available = std::min(count, static_cast<size_type>(Extent - first));
+        const auto word_index = first / bits_per_word;
+        const auto offset = first % bits_per_word;
+        auto bits = word(word_index) >> offset;
+        if (available > bits_per_word - offset)
+            bits |= word(word_index + 1) << (bits_per_word - offset);
+        return bits & details::low_bits(available);
+    }
+
+    // Clears [first, first + count) without changing the index extent.
+    void reset_range(size_type first, size_type count) noexcept {
+        if (first >= Extent || count == 0)
+            return;
+
+        const auto end = std::min(std::uint64_t{first} + count, std::uint64_t{Extent});
+        auto position = std::uint64_t{first};
+        while (position != end) {
+            const auto offset = static_cast<size_type>(position % bits_per_word);
+            const auto chunk = static_cast<size_type>(std::min(end - position,
+                                                                std::uint64_t{bits_per_word - offset}));
+            const auto mask = details::low_bits(chunk) << offset;
+            auto &target = words_[position / bits_per_word];
+            target &= ~mask;
+            position += chunk;
+        }
+    }
+
+    void assign_bits(size_type first, size_type count, const std::uint8_t *bitmap,
+                     std::uint64_t bit_offset) {
+        require_range(first, count);
+        if (count == 0)
+            return;
+        if (bitmap == nullptr)
+            throw std::invalid_argument{"index bitmap is absent"};
+
+        auto copied = size_type{};
+        while (copied != count) {
+            const auto position = static_cast<size_type>(first + copied);
+            const auto offset = position % bits_per_word;
+            const auto chunk = std::min(count - copied, static_cast<size_type>(bits_per_word - offset));
+            const auto mask = details::low_bits(chunk) << offset;
+            const auto value = details::read_bitmap_bits(bitmap, bit_offset + copied, chunk) << offset;
+            auto &target = words_[position / bits_per_word];
+            target = (target & ~mask) | (value & mask);
+            copied += chunk;
+        }
+    }
+
+    void set_range(size_type first, size_type count) {
+        require_range(first, count);
+        auto assigned = size_type{};
+        while (assigned != count) {
+            const auto position = static_cast<size_type>(first + assigned);
+            const auto offset = position % bits_per_word;
+            const auto chunk = std::min(count - assigned, static_cast<size_type>(bits_per_word - offset));
+            const auto mask = details::low_bits(chunk) << offset;
+            words_[position / bits_per_word] |= mask;
+            assigned += chunk;
+        }
     }
 
     bool contains(size_type position) const noexcept {
@@ -658,6 +827,11 @@ template <std::uint32_t Extent> class index {
         if (position >= Extent) {
             throw std::out_of_range{"index position is out of range"};
         }
+    }
+
+    static void require_range(size_type first, size_type count) {
+        if (first > Extent || count > Extent - first)
+            throw std::out_of_range{"index range is out of range"};
     }
 
     static constexpr size_type word_count() noexcept { return words; }

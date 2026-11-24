@@ -11,11 +11,29 @@ if(NOT TARGET hg::hg)
     find_package(hg CONFIG REQUIRED)
 endif()
 
-add_library(hg_frame SHARED src/aggregation_sum.cpp src/arithmetic.cpp src/column.cpp src/column_expression.cpp src/comparison.cpp
-                            src/expression.cpp src/frame.cpp src/group_by.cpp src/literal.cpp src/logical.cpp src/reduction.cpp
-                            src/reference_sample.cpp src/tick_capture.cpp src/queue_operations.cpp
-                            src/with_columns.cpp src/collection.cpp
-                            src/format.cpp)
+add_library(
+    hg_frame SHARED
+    src/aggregation_count.cpp
+    src/aggregation_statistics.cpp
+    src/aggregation_sum.cpp
+    src/arithmetic.cpp
+    src/column.cpp
+    src/column_expression.cpp
+    src/comparison.cpp
+    src/expression.cpp
+    src/frame.cpp
+    src/group_by.cpp
+    src/join.cpp
+    src/literal.cpp
+    src/logical.cpp
+    src/reduction.cpp
+    src/reference_sample.cpp
+    src/tick_capture.cpp
+    src/queue_operations.cpp
+    src/with_columns.cpp
+    src/collection.cpp
+    src/format.cpp
+)
 add_library(hg::frame ALIAS hg_frame)
 
 target_compile_features(hg_frame PUBLIC cxx_std_23)
@@ -92,6 +110,10 @@ if(BUILD_TESTING)
     add_test(NAME hg_frame_expression_test COMMAND hg_frame_expression_test)
 
     find_package(Catch2 3 CONFIG REQUIRED)
+    add_executable(hg_frame_batch_storage_test tests/batch_storage_test.cpp)
+    target_link_libraries(hg_frame_batch_storage_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_batch_storage_test COMMAND hg_frame_batch_storage_test)
+
     add_executable(hg_frame_with_columns_binding_test tests/with_columns_binding_test.cpp)
     target_link_libraries(hg_frame_with_columns_binding_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_with_columns_binding_test COMMAND hg_frame_with_columns_binding_test)
@@ -107,6 +129,10 @@ if(BUILD_TESTING)
     add_executable(hg_frame_group_by_test tests/group_by_test.cpp)
     target_link_libraries(hg_frame_group_by_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_group_by_test COMMAND hg_frame_group_by_test)
+
+    add_executable(hg_frame_join_test tests/join_test.cpp tests/join_publication_test.cpp)
+    target_link_libraries(hg_frame_join_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_join_test COMMAND hg_frame_join_test)
 
     add_executable(hg_frame_collection_test tests/collection_test.cpp)
     target_link_libraries(hg_frame_collection_test PRIVATE hg::frame Catch2::Catch2WithMain)
@@ -127,6 +153,10 @@ if(BUILD_TESTING)
     add_executable(hg_frame_format_test tests/format_test.cpp)
     target_link_libraries(hg_frame_format_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_format_test COMMAND hg_frame_format_test)
+
+    add_executable(hg_frame_tick_serialization_test tests/tick_serialization_test.cpp)
+    target_link_libraries(hg_frame_tick_serialization_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_tick_serialization_test COMMAND hg_frame_tick_serialization_test)
 
     if(HG_FRAME_BUILD_ARROW)
         add_executable(hg_frame_arrow_test tests/arrow_test.cpp)

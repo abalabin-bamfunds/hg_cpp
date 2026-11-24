@@ -5,6 +5,7 @@
 #include <hg/scalar/dispatch.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/scalar.hpp>
+#include <hg/operator.hpp>
 
 #include <concepts>
 #include <memory>
@@ -18,11 +19,15 @@ namespace hg::frame {
 // Extension-facing row membership. The aggregation node owns the mapping and updates it before applying kernels.
 // Row IDs and group positions are independent. This view is valid only during the result call.
 struct AggregationRows {
+    using group_size_function = std::size_t (*)(const void *, std::uint32_t);
+
     RowSet rows;
     const void *context{};
     std::uint32_t (*group_at)(const void *, row_id_t){};
+    group_size_function group_size_at{};
 
     std::uint32_t group(row_id_t id) const { return group_at(context, id); }
+    std::size_t group_size(std::uint32_t index) const { return group_size_at(context, index); }
 };
 
 namespace details {
@@ -115,5 +120,12 @@ template <cell_type RESULT, cell_type ARG, typename STATE>
 using AggregationOperation = Opaque<const ScalarDispatch<AggregationFunctionAdapter> *>;
 
 HG_FRAME_EXPORT const ScalarDispatch<AggregationFunctionAdapter> &sum_aggregation_kernels();
+HG_FRAME_EXPORT const ScalarDispatch<AggregationFunctionAdapter> &count_non_null_aggregation_kernels();
+HG_FRAME_EXPORT const ScalarDispatch<AggregationFunctionAdapter> &row_count_aggregation_kernels();
+HG_FRAME_EXPORT const ScalarDispatch<AggregationFunctionAdapter> &mean_aggregation_kernels();
+HG_FRAME_EXPORT const ScalarDispatch<AggregationFunctionAdapter> &min_aggregation_kernels();
+HG_FRAME_EXPORT const ScalarDispatch<AggregationFunctionAdapter> &max_aggregation_kernels();
+
+extern HG_FRAME_EXPORT operator_<OUT, auto(TS_T) -> OUT> count_non_null;
 
 } // namespace hg::frame

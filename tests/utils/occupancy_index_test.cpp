@@ -103,6 +103,134 @@ TEST_CASE("an occupancy index retains its state when allocation fails", "[occupa
     CHECK(memory.allocations() == 0);
 }
 
+TEST_CASE("an occupancy index acquires batches in lowest-position order", "[occupancy_index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto positions = util::occupancy_index{};
+    positions.acquire_many(std::span<std::uint32_t>{}, memory);
+    positions.reset_many(std::span<const std::uint32_t>{});
+    CHECK(positions.empty());
+    CHECK(memory.allocations() == 0);
+    const auto existing = std::array<std::uint32_t, 6>{0, 1, 4, 63, 64, 65};
+    for (const auto position : existing)
+        REQUIRE(positions.set(position, memory));
+
+    auto acquired = std::array<std::uint32_t, 8>{};
+    positions.acquire_many(acquired, memory);
+    CHECK((acquired == std::array<std::uint32_t, 8>{2, 3, 5, 6, 7, 8, 9, 10}));
+    CHECK(positions.size() == existing.size() + acquired.size());
+    for (const auto position : acquired)
+        CHECK(positions.contains(position));
+
+    positions.release(memory);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("an occupancy index clears one long increasing reset run", "[occupancy_index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto positions = util::occupancy_index{};
+    for (std::uint32_t position = 0; position != 140; ++position)
+        REQUIRE(positions.set(position, memory));
+
+    auto removed = std::vector<std::uint32_t>{};
+    removed.reserve(100);
+    for (std::uint32_t position = 20; position != 120; ++position)
+        removed.push_back(position);
+    positions.reset_many(removed);
+
+    CHECK(positions.size() == 40);
+    CHECK(std::vector<std::uint32_t>{positions.begin(), positions.end()} == [&] {
+        auto expected = std::vector<std::uint32_t>{};
+        for (std::uint32_t position = 0; position != 20; ++position)
+            expected.push_back(position);
+        for (std::uint32_t position = 120; position != 140; ++position)
+            expected.push_back(position);
+        return expected;
+    }());
+    CHECK(positions.acquire(memory) == 20);
+
+    positions.release(memory);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("an occupancy index acquires across bitmap words and reuses holes", "[occupancy_index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto batch = util::occupancy_index{};
+    auto scalar = util::occupancy_index{};
+    for (auto position = std::uint32_t{}; position != 140; ++position) {
+        REQUIRE(batch.set(position, memory));
+        REQUIRE(scalar.set(position, memory));
+    }
+    for (const auto position : std::array<std::uint32_t, 5>{1, 63, 64, 65, 139}) {
+        REQUIRE(batch.reset(position));
+        REQUIRE(scalar.reset(position));
+    }
+
+    auto acquired = std::array<std::uint32_t, 8>{};
+    auto expected = std::array<std::uint32_t, 8>{};
+    batch.acquire_many(acquired, memory);
+    for (auto &position : expected)
+        position = scalar.acquire(memory);
+    CHECK(acquired == expected);
+    CHECK(batch.size() == scalar.size());
+    CHECK(std::vector<std::uint32_t>{batch.begin(), batch.end()} ==
+          std::vector<std::uint32_t>{scalar.begin(), scalar.end()});
+
+    batch.release(memory);
+    scalar.release(memory);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("an occupancy index batch acquisition leaves membership unchanged on allocation failure",
+          "[occupancy_index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto positions = util::occupancy_index{};
+    REQUIRE(positions.set(1, memory));
+    const auto extent = positions.extent();
+    auto acquired = std::array<std::uint32_t, 80>{};
+    memory.fail_after(0);
+
+    CHECK_THROWS_AS(positions.acquire_many(acquired, memory), std::bad_alloc);
+    memory.allow_allocations();
+
+    CHECK(positions.size() == 1);
+    CHECK(positions.extent() == extent);
+    CHECK(positions.contains(1));
+    CHECK_FALSE(positions.contains(2));
+    CHECK(positions.acquire(memory) == 0);
+    CHECK(positions.size() == 2);
+
+    positions.release(memory);
+    CHECK(memory.allocations() == 0);
+}
+
+TEST_CASE("an occupancy index resets arbitrary batches once and reuses the first hole",
+          "[occupancy_index][coverage-exempt]") {
+    auto memory = counting_memory_resource{};
+    auto positions = util::occupancy_index{};
+    for (auto position = std::uint32_t{}; position != 140; ++position)
+        REQUIRE(positions.set(position, memory));
+
+    const auto resets = std::array<std::uint32_t, 11>{64, 10, 11, 12, 11, 65, 63, 64, 139,
+                                                       util::occupancy_index::npos, 300};
+    const auto allocations = memory.allocations();
+    positions.reset_many(resets);
+    CHECK(memory.allocations() == allocations);
+    CHECK(positions.size() == 133);
+    CHECK_FALSE(positions.contains(10));
+    CHECK_FALSE(positions.contains(11));
+    CHECK_FALSE(positions.contains(12));
+    CHECK_FALSE(positions.contains(63));
+    CHECK_FALSE(positions.contains(64));
+    CHECK_FALSE(positions.contains(65));
+    CHECK_FALSE(positions.contains(139));
+    CHECK(positions.contains(62));
+    CHECK(positions.contains(66));
+    CHECK(positions.acquire(memory) == 10);
+
+    positions.release(memory);
+    CHECK(memory.allocations() == 0);
+}
+
 TEST_CASE("an occupancy index enumerates live position runs", "[occupancy_index][coverage-exempt]") {
     auto memory = counting_memory_resource{};
     auto index = util::occupancy_index{};

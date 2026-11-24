@@ -11,8 +11,11 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <memory_resource>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
@@ -132,6 +135,501 @@ TEST_CASE("grouped sums apply additions, updates, group changes, and removals",
     }));
 }
 
+TEST_CASE("grouped row and non-null counts use the aggregation interface",
+          "[feature:operator][feature:group-by][transition:update][transition:removal]") {
+    const auto graph = [](wp<TSF<Trades>> trades) {
+        return frame::group_by(trades, "venue").agg(
+            "rows"_n = operators::len_(col("size")),
+            "valid_sizes"_n = frame::count_non_null(col("size")),
+            "valid_notes"_n = frame::count_non_null(col("note")));
+    };
+    const auto updates = input<TSF<Trades>>({
+        {{{"id", i64{1}}, {"venue", symbol{"X"}}, {"size", i64{4}}, {"note", "first"}},
+         {{"id", i64{2}}, {"venue", symbol{"X"}}, {"size", NULL_VALUE}, {"note", NULL_VALUE}}},
+        {{{"id", i64{2}}, {"size", i64{6}}, {"note", "second"}}},
+        {literal::REMOVE({{"id", i64{1}}})},
+    });
+    CHECK(run_graph(graph, updates).equals({
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"valid_sizes", i64{1}}, {"valid_notes", i64{1}}}},
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"valid_sizes", i64{2}}, {"valid_notes", i64{2}}}},
+        {{{"venue", symbol{"X"}}, {"rows", i64{1}}, {"valid_sizes", i64{1}}, {"valid_notes", i64{1}}}},
+    }));
+}
+
+TEST_CASE("grouped numeric reductions update incrementally and ignore null cells",
+          "[feature:operator][feature:group-by][transition:update][transition:removal]") {
+    const auto graph = [](wp<TSF<Trades>> trades) {
+        return frame::group_by(trades, "venue").agg(
+            "rows"_n = operators::len_(col("size")),
+            "mean"_n = operators::mean(col("size")),
+            "minimum"_n = operators::min_(col("size")),
+            "maximum"_n = operators::max_(col("size")),
+            "low_price"_n = operators::min_(col("price")),
+            "high_price"_n = operators::max_(col("price")));
+    };
+    const auto updates = input<TSF<Trades>>({
+        {{{"id", i64{1}}, {"venue", symbol{"X"}}, {"size", i64{4}}, {"price", 1.0}},
+         {{"id", i64{2}}, {"venue", symbol{"X"}}, {"size", NULL_VALUE}, {"price", 3.0}},
+         {{"id", i64{3}}, {"venue", symbol{"Y"}}, {"size", NULL_VALUE}, {"price", NULL_VALUE}}},
+        {{{"id", i64{2}}, {"size", i64{6}}}},
+        {{{"id", i64{3}}, {"venue", symbol{"X"}}, {"size", i64{8}}, {"price", 2.0}}},
+        {literal::REMOVE({{"id", i64{1}}})},
+    });
+    const auto result = run_graph(graph, updates);
+    CHECK(result.equals({
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"mean", 4.0}, {"minimum", i64{4}},
+          {"maximum", i64{4}}, {"low_price", 1.0}, {"high_price", 3.0}},
+         {{"venue", symbol{"Y"}}, {"rows", i64{1}}, {"mean", NULL_VALUE}, {"minimum", NULL_VALUE},
+          {"maximum", NULL_VALUE}, {"low_price", NULL_VALUE}, {"high_price", NULL_VALUE}}},
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"mean", 5.0}, {"minimum", i64{4}},
+          {"maximum", i64{6}}}},
+        {literal::REMOVE({{"venue", symbol{"Y"}}}),
+         {{"venue", symbol{"X"}}, {"rows", i64{3}}, {"mean", 6.0}, {"minimum", i64{4}},
+          {"maximum", i64{8}}, {"low_price", 1.0}, {"high_price", 3.0}}},
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"mean", 7.0}, {"minimum", i64{6}},
+          {"maximum", i64{8}}, {"low_price", 2.0}, {"high_price", 3.0}}},
+    }));
+    CHECK(result.equals({
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"mean", 4.0}, {"minimum", i64{4}},
+          {"maximum", i64{4}}, {"low_price", 1.0}, {"high_price", 3.0}},
+         {{"venue", symbol{"Y"}}, {"rows", i64{1}}, {"mean", NULL_VALUE}, {"minimum", NULL_VALUE},
+          {"maximum", NULL_VALUE}, {"low_price", NULL_VALUE}, {"high_price", NULL_VALUE}}},
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"mean", 5.0}, {"minimum", i64{4}},
+          {"maximum", i64{6}}}},
+        {{{"venue", symbol{"X"}}, {"rows", i64{3}}, {"mean", 6.0}, {"minimum", i64{4}},
+          {"maximum", i64{8}}, {"low_price", 1.0}, {"high_price", 3.0}},
+         literal::REMOVE({{"venue", symbol{"Y"}}})},
+        {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"mean", 7.0}, {"minimum", i64{6}},
+          {"maximum", i64{8}}, {"low_price", 2.0}, {"high_price", 3.0}}},
+    }));
+}
+
+TEST_CASE("grouped integer means retain cancellation and reset after the last valid contribution",
+          "[feature:operator][feature:group-by][transition:update][transition:removal][feature:state]") {
+    const auto maximum = std::numeric_limits<i64>::max();
+    const auto graph = [](wp<TSF<Trades>> trades) {
+        return frame::group_by(trades, "venue").agg("average"_n = operators::mean(col("size")));
+    };
+    const auto updates = input<TSF<Trades>>({
+        {{{"id", i64{1}}, {"venue", symbol{"X"}}, {"size", maximum}},
+         {{"id", i64{2}}, {"venue", symbol{"X"}}, {"size", i64{1}}},
+         {{"id", i64{3}}, {"venue", symbol{"X"}}, {"size", -maximum}}},
+        {{{"id", i64{2}}, {"size", NULL_VALUE}}},
+        {{{"id", i64{2}}, {"size", i64{1}}}},
+        {{{"id", i64{1}}, {"size", NULL_VALUE}},
+         {{"id", i64{2}}, {"size", NULL_VALUE}},
+         {{"id", i64{3}}, {"size", NULL_VALUE}}},
+        {{{"id", i64{1}}, {"size", maximum}}, {{"id", i64{2}}, {"size", maximum}}},
+    });
+
+    CHECK(run_graph(graph, updates).equals({
+        {{{"venue", symbol{"X"}}, {"average", 1.0 / 3.0}}},
+        {{{"venue", symbol{"X"}}, {"average", 0.0}}},
+        {{{"venue", symbol{"X"}}, {"average", 1.0 / 3.0}}},
+        {{{"venue", symbol{"X"}}, {"average", NULL_VALUE}}},
+        {{{"venue", symbol{"X"}}, {"average", static_cast<double>(maximum)}}},
+    }));
+}
+
+TEST_CASE("grouped floating extrema ignore NaN ordering and retain NaN-only results",
+          "[feature:operator][feature:group-by][scalar:floating-point][transition:update][transition:removal]") {
+    const auto updates = input<TSF<Trades>>({
+        {{{"id", i64{1}}, {"venue", symbol{"X"}}, {"price", std::numeric_limits<double>::infinity()}},
+         {{"id", i64{2}}, {"venue", symbol{"X"}}, {"price", std::numeric_limits<double>::quiet_NaN()}},
+         {{"id", i64{3}}, {"venue", symbol{"X"}}, {"price", -std::numeric_limits<double>::infinity()}},
+         {{"id", i64{4}}, {"venue", symbol{"Y"}}, {"price", std::numeric_limits<double>::quiet_NaN()}}},
+        {{{"id", i64{3}}, {"price", 4.0}}},
+        {{{"id", i64{1}}, {"price", std::numeric_limits<double>::quiet_NaN()}}},
+        {literal::REMOVE({{"id", i64{3}}})},
+        {{{"id", i64{4}}, {"price", std::numeric_limits<double>::infinity()}}},
+    });
+    auto snapshots = std::vector<std::array<std::optional<double>, 4>>{};
+    const auto observe = node([&](In<TSF<RESULT>> result, In<TS<i64>> tick, Out<TS<i64>> output) {
+        auto values = std::array<std::optional<double>, 4>{};
+        const auto venues = result.column("venue").input<symbol>();
+        const auto minimum = result.column("minimum").input<double>();
+        const auto maximum = result.column("maximum").input<double>();
+        result.for_each_row([&](row_id_t id, std::size_t) {
+            const auto offset = *venues.cell(id) == symbol{"X"} ? std::size_t{} : std::size_t{2};
+            values[offset] = *minimum.cell(id);
+            values[offset + 1] = *maximum.cell(id);
+        });
+        snapshots.push_back(values);
+        output.set(*tick);
+    });
+    const auto graph = [&](wp<TSF<Trades>> source, wp<TS<i64>> tick) {
+        const auto grouped = frame::group_by(source, "venue").agg(
+            "minimum"_n = operators::min_(col("price")),
+            "maximum"_n = operators::max_(col("price")));
+        return observe(grouped, tick);
+    };
+
+    CHECK(run_graph(graph, updates, std::array<i64, 5>{0, 1, 2, 3, 4}).equals<i64>({0, 1, 2, 3, 4}));
+    REQUIRE(snapshots.size() == 5);
+    CHECK(*snapshots[0][0] == -std::numeric_limits<double>::infinity());
+    CHECK(*snapshots[0][1] == std::numeric_limits<double>::infinity());
+    CHECK(std::isnan(*snapshots[0][2]));
+    CHECK(std::isnan(*snapshots[0][3]));
+    CHECK(*snapshots[1][0] == 4.0);
+    CHECK(*snapshots[1][1] == std::numeric_limits<double>::infinity());
+    CHECK(std::isnan(*snapshots[1][2]));
+    CHECK(*snapshots[2][0] == 4.0);
+    CHECK(*snapshots[2][1] == 4.0);
+    CHECK(std::isnan(*snapshots[3][0]));
+    CHECK(std::isnan(*snapshots[3][1]));
+    CHECK(*snapshots[4][2] == std::numeric_limits<double>::infinity());
+    CHECK(*snapshots[4][3] == std::numeric_limits<double>::infinity());
+}
+
+template <template <typename, auto...> typename Field> struct HeapRows {
+    Field<symbol> venue;
+    Field<i64> size;
+};
+
+class AggregationMemoryResource final : public std::pmr::memory_resource {
+  public:
+    std::size_t allocated_bytes() const noexcept { return allocated_bytes_; }
+    std::size_t deallocated_bytes() const noexcept { return deallocated_bytes_; }
+    std::size_t retained_bytes() const noexcept { return retained_bytes_; }
+
+  private:
+    void *do_allocate(std::size_t bytes, std::size_t alignment) override {
+        auto *storage = std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        allocated_bytes_ += bytes;
+        retained_bytes_ += bytes;
+        return storage;
+    }
+
+    void do_deallocate(void *storage, std::size_t bytes, std::size_t alignment) override {
+        std::pmr::new_delete_resource()->deallocate(storage, bytes, alignment);
+        deallocated_bytes_ += bytes;
+        retained_bytes_ -= bytes;
+    }
+
+    bool do_is_equal(const std::pmr::memory_resource &other) const noexcept override { return this == &other; }
+
+    std::size_t allocated_bytes_{};
+    std::size_t deallocated_bytes_{};
+    std::size_t retained_bytes_{};
+};
+
+TEST_CASE("grouped extrema update heap entries in place and release empty heap storage",
+          "[feature:operator][feature:group-by][transition:update][transition:removal][feature:state]") {
+    const auto verify_kernel = [](const ScalarDispatch<AggregationFunctionAdapter> &kernels, bool minimum) {
+        auto memory = AggregationMemoryResource{};
+        const auto *kernel = kernels.find(cpp_scalar_type<i64>());
+        REQUIRE(kernel != nullptr);
+        auto state = kernel->create(allocator{memory});
+        state->add_group(0);
+
+        const auto rows = std::array<row_id_t, 8>{0, 1, 2, 3, 4, 5, 6, 7};
+        const auto groups = std::array<std::uint32_t, 8>{};
+        const auto values = std::array<i64, 8>{1, 2, 3, 4, 5, 6, 7, 8};
+        const auto initial = ColumnBatch<>{0, values.size(), values.data(), 0, sizeof(i64) * 8,
+                                           ColumnBatchValidity::all_valid()};
+        state->update(rows, groups, initial);
+        auto result = state->result(0, AggregationRows{});
+        REQUIRE(result);
+        CHECK(Scalar<i64>::from(*result).value() == (minimum ? 1 : 8));
+
+        const auto allocations = memory.allocated_bytes();
+        const auto deallocations = memory.deallocated_bytes();
+        const auto update = [&](row_id_t row, i64 value, i64 expected) {
+            const auto changed_row = std::array{row};
+            const auto changed_group = std::array<std::uint32_t, 1>{0};
+            const auto changed_value = std::array{value};
+            const auto batch = ColumnBatch<>{0, 1, changed_value.data(), 0, sizeof(i64) * 8,
+                                             ColumnBatchValidity::all_valid()};
+            state->update(changed_row, changed_group, batch);
+            const auto actual = state->result(0, AggregationRows{});
+            REQUIRE(actual);
+            CHECK(Scalar<i64>::from(*actual).value() == expected);
+        };
+        update(0, 9, minimum ? 2 : 9);
+        update(7, -1, minimum ? -1 : 9);
+        CHECK(memory.allocated_bytes() == allocations);
+        CHECK(memory.deallocated_bytes() == deallocations);
+
+        const auto invalid = ColumnBatch<>{0, rows.size(), nullptr, 0, sizeof(i64) * 8,
+                                           ColumnBatchValidity::all_invalid()};
+        state->update(rows, groups, invalid);
+        const auto retained_before_empty_result = memory.retained_bytes();
+        CHECK_FALSE(state->result(0, AggregationRows{}));
+        CHECK(memory.retained_bytes() < retained_before_empty_result);
+
+        const auto row = std::array<row_id_t, 1>{0};
+        const auto group = std::array<std::uint32_t, 1>{0};
+        const auto value = std::array<i64, 1>{42};
+        const auto batch = ColumnBatch<>{0, 1, value.data(), 0, sizeof(i64) * 8,
+                                        ColumnBatchValidity::all_valid()};
+        state->update(row, group, batch);
+        const auto reinserted = state->result(0, AggregationRows{});
+        REQUIRE(reinserted);
+        CHECK(Scalar<i64>::from(*reinserted).value() == 42);
+
+        state.reset();
+        CHECK(memory.retained_bytes() == 0);
+    };
+
+    SECTION("minimum") { verify_kernel(min_aggregation_kernels(), true); }
+    SECTION("maximum") { verify_kernel(max_aggregation_kernels(), false); }
+}
+
+TEST_CASE("grouped double extrema preserve NaN and null transitions",
+          "[feature:operator][feature:group-by][scalar:floating-point][transition:update][transition:removal]") {
+    const auto verify_kernel = [](const ScalarDispatch<AggregationFunctionAdapter> &kernels, bool minimum) {
+        const auto *kernel = kernels.find(cpp_scalar_type<double>());
+        REQUIRE(kernel != nullptr);
+        auto state = kernel->create(allocator{});
+        state->add_group(0);
+
+        const auto rows = std::array<row_id_t, 3>{0, 1, 2};
+        const auto groups = std::array<std::uint32_t, 3>{};
+        const auto values = std::array<double, 3>{1, 2, 3};
+        const auto initial = ColumnBatch<>{0, values.size(), values.data(), 0, sizeof(double) * 8,
+                                           ColumnBatchValidity::all_valid()};
+        state->update(rows, groups, initial);
+        const auto initial_result = state->result(0, AggregationRows{});
+        REQUIRE(initial_result);
+        CHECK(Scalar<double>::from(*initial_result).value() == (minimum ? 1.0 : 3.0));
+
+        const auto update = [&](row_id_t row, double value) {
+            const auto changed_row = std::array{row};
+            const auto group = std::array<std::uint32_t, 1>{0};
+            const auto changed_value = std::array{value};
+            const auto batch = ColumnBatch<>{0, 1, changed_value.data(), 0, sizeof(double) * 8,
+                                             ColumnBatchValidity::all_valid()};
+            state->update(changed_row, group, batch);
+        };
+        const auto set_null = [&](row_id_t row) {
+            const auto changed_row = std::array{row};
+            const auto group = std::array<std::uint32_t, 1>{0};
+            const auto batch = ColumnBatch<>{0, 1, nullptr, 0, sizeof(double) * 8,
+                                             ColumnBatchValidity::all_invalid()};
+            state->update(changed_row, group, batch);
+        };
+        const auto result_value = [&]() -> std::optional<double> {
+            const auto result = state->result(0, AggregationRows{});
+            if (!result)
+                return std::nullopt;
+            return Scalar<double>::from(*result).value();
+        };
+
+        update(1, std::numeric_limits<double>::quiet_NaN());
+        const auto finite_after_nan = result_value();
+        REQUIRE(finite_after_nan);
+        CHECK(*finite_after_nan == (minimum ? 1.0 : 3.0));
+        set_null(0);
+        const auto finite_after_null = result_value();
+        REQUIRE(finite_after_null);
+        CHECK(*finite_after_null == 3.0);
+        update(2, std::numeric_limits<double>::quiet_NaN());
+        const auto nan_only = result_value();
+        REQUIRE(nan_only);
+        CHECK(std::isnan(*nan_only));
+        update(0, 4.0);
+        const auto finite_after_reinsert = result_value();
+        REQUIRE(finite_after_reinsert);
+        CHECK(*finite_after_reinsert == 4.0);
+        set_null(0);
+        const auto nan_after_null = result_value();
+        REQUIRE(nan_after_null);
+        CHECK(std::isnan(*nan_after_null));
+        set_null(1);
+        set_null(2);
+        CHECK_FALSE(result_value());
+    };
+
+    SECTION("minimum") { verify_kernel(min_aggregation_kernels(), true); }
+    SECTION("maximum") { verify_kernel(max_aggregation_kernels(), false); }
+}
+
+TEST_CASE("grouped extrema heaps match a row scan through updates, moves, removals, and row reuse",
+          "[feature:operator][feature:group-by][transition:update][transition:removal][feature:state]") {
+    struct ExpectedRow {
+        symbol venue;
+        i64 size;
+    };
+    struct Extrema {
+        bool present{};
+        i64 minimum{};
+        i64 maximum{};
+    };
+
+    auto expected = std::unordered_map<row_id_t, ExpectedRow>{};
+    auto ids = std::vector<row_id_t>{};
+    auto retired = std::array<row_id_t, 4>{no_row, no_row, no_row, no_row};
+    auto reused = no_row;
+    const auto source = node([&](In<TS<i64>> tick, Out<TSF<HeapRows>> output) {
+        const auto add = [&](symbol venue, i64 size) {
+            const auto id = output.add(Row<HeapRows>{.venue = venue, .size = size});
+            expected.emplace(id, ExpectedRow{venue, size});
+            return id;
+        };
+        const auto set_size = [&](row_id_t id, i64 size) {
+            output.set(id, RowPatch<HeapRows>{.size = size});
+            expected.at(id).size = size;
+        };
+        const auto erase = [&](row_id_t id) {
+            CHECK(output.erase(id));
+            expected.erase(id);
+        };
+        switch (*tick) {
+        case 0:
+            ids.reserve(131);
+            for (auto value = i64{-65}; value != 65; ++value)
+                ids.push_back(add(symbol{"X"}, value));
+            ids.push_back(add(symbol{"Y"}, (i64{1} << 53) + 3));
+            return;
+        case 1:
+            set_size(ids[0], 9000);
+            set_size(ids[60], 9001);
+            set_size(ids[129], -9000);
+            return;
+        case 2:
+            retired[0] = ids[60];
+            erase(ids[60]);
+            output.set(ids[2], RowPatch<HeapRows>{.venue = symbol{"Y"}});
+            expected.at(ids[2]).venue = symbol{"Y"};
+            output.set(ids[130], RowPatch<HeapRows>{.venue = symbol{"X"}});
+            expected.at(ids[130]).venue = symbol{"X"};
+            return;
+        case 3:
+            retired[1] = ids[0];
+            retired[2] = ids[129];
+            retired[3] = ids[2];
+            erase(ids[0]);
+            erase(ids[129]);
+            erase(ids[2]);
+            static_cast<void>(add(symbol{"X"}, 42));
+            static_cast<void>(add(symbol{"X"}, 42));
+            return;
+        case 4:
+            reused = add(symbol{"X"}, 100);
+            return;
+        default:
+            return;
+        }
+    });
+    const auto observe = node([&](In<TSF<RESULT>> result, In<TS<i64>> tick, Out<TS<i64>> output) {
+        auto scanned = std::array<Extrema, 2>{};
+        for (const auto &[id, row] : expected) {
+            static_cast<void>(id);
+            auto &extrema = scanned[row.venue == symbol{"X"} ? 0 : 1];
+            if (!extrema.present) {
+                extrema = {true, row.size, row.size};
+            } else {
+                extrema.minimum = std::min(extrema.minimum, row.size);
+                extrema.maximum = std::max(extrema.maximum, row.size);
+            }
+        }
+
+        auto actual = std::array<Extrema, 2>{};
+        const auto venues = result.column("venue").input<symbol>();
+        const auto minimum = result.column("minimum").input<i64>();
+        const auto maximum = result.column("maximum").input<i64>();
+        result.for_each_row([&](row_id_t id, std::size_t) {
+            auto &extrema = actual[*venues.cell(id) == symbol{"X"} ? 0 : 1];
+            extrema = {true, *minimum.cell(id), *maximum.cell(id)};
+        });
+        for (auto index = std::size_t{}; index != actual.size(); ++index) {
+            CHECK(actual[index].present == scanned[index].present);
+            CHECK(actual[index].minimum == scanned[index].minimum);
+            CHECK(actual[index].maximum == scanned[index].maximum);
+        }
+        output.set(*tick);
+    });
+    const auto graph = [&](wp<TS<i64>> tick) {
+        const auto grouped = frame::group_by(source(tick), "venue").agg(
+            "minimum"_n = operators::min_(col("size")),
+            "maximum"_n = operators::max_(col("size")));
+        return observe(grouped, tick);
+    };
+
+    CHECK(run_graph(graph, std::array<i64, 5>{0, 1, 2, 3, 4}).equals<i64>({0, 1, 2, 3, 4}));
+    CHECK(std::ranges::find(retired, reused) != retired.end());
+}
+
+TEST_CASE("grouped extrema preserve row positions when compacted and regrown",
+          "[feature:operator][feature:group-by][transition:update][transition:removal][feature:state]") {
+    auto expected = std::unordered_map<row_id_t, i64>{};
+    auto ids = std::vector<row_id_t>{};
+    auto retired = std::vector<row_id_t>{};
+    auto reused = no_row;
+    const auto source = node([&](In<TS<i64>> tick, Out<TSF<HeapRows>> output) {
+        const auto add = [&](i64 size) {
+            const auto id = output.add(Row<HeapRows>{.venue = symbol{"X"}, .size = size});
+            expected.emplace(id, size);
+            return id;
+        };
+        const auto set_size = [&](row_id_t id, i64 size) {
+            output.set(id, RowPatch<HeapRows>{.size = size});
+            expected.at(id) = size;
+        };
+        const auto erase = [&](row_id_t id) {
+            CHECK(output.erase(id));
+            expected.erase(id);
+        };
+        switch (*tick) {
+        case 0:
+            ids.reserve(128);
+            for (auto size = i64{1}; size <= 64; ++size)
+                ids.push_back(add(size));
+            break;
+        case 1:
+            for (auto index = std::size_t{4}; index != ids.size(); ++index) {
+                retired.push_back(ids[index]);
+                erase(ids[index]);
+            }
+            break;
+        case 2:
+            set_size(ids[0], 100);
+            set_size(ids[3], -100);
+            break;
+        case 3:
+            for (auto size = i64{5}; size <= 64; ++size) {
+                const auto id = add(size);
+                if (std::ranges::find(retired, id) != retired.end())
+                    reused = id;
+            }
+            break;
+        default:
+            break;
+        }
+    });
+    const auto observe = node([&](In<TSF<RESULT>> result, In<TS<i64>> tick, Out<TS<i64>> output) {
+        auto scanned = std::optional<std::pair<i64, i64>>{};
+        for (const auto &[id, size] : expected) {
+            static_cast<void>(id);
+            if (!scanned)
+                scanned = std::pair{size, size};
+            else {
+                scanned->first = std::min(scanned->first, size);
+                scanned->second = std::max(scanned->second, size);
+            }
+        }
+
+        auto actual = std::optional<std::pair<i64, i64>>{};
+        const auto minimum = result.column("minimum").input<i64>();
+        const auto maximum = result.column("maximum").input<i64>();
+        result.for_each_row([&](row_id_t id, std::size_t) {
+            actual = std::pair{*minimum.cell(id), *maximum.cell(id)};
+        });
+        CHECK(actual == scanned);
+        output.set(*tick);
+    });
+    const auto graph = [&](wp<TS<i64>> tick) {
+        const auto grouped = frame::group_by(source(tick), "venue").agg(
+            "minimum"_n = operators::min_(col("size")),
+            "maximum"_n = operators::max_(col("size")));
+        return observe(grouped, tick);
+    };
+
+    CHECK(run_graph(graph, std::array<i64, 4>{0, 1, 2, 3}).equals<i64>({0, 1, 2, 3}));
+    CHECK(reused != no_row);
+    CHECK(std::ranges::find(retired, reused) != retired.end());
+}
+
 TEST_CASE("grouped sums bind expression operands and captured scalar time series",
           "[feature:operator][schema:unnamed][declaration:runtime][transition:update]") {
     const auto fields = std::array{
@@ -143,7 +641,11 @@ TEST_CASE("grouped sums bind expression operands and captured scalar time series
     const auto graph = [](wp<TSF<SCHEMA>> trades, wp<TS<double>> multiplier) {
         return frame::group_by(trades, std::vector<std::string>{"venue"}).agg(
             "total"_n = operators::sum_(col("size") * i64{2}),
-            "notional"_n = operators::sum_(col("price") * frame::convert<double>(col("size")) * multiplier));
+            "notional"_n = operators::sum_(col("price") * frame::convert<double>(col("size")) * multiplier),
+            "mean_size"_n = operators::mean(col("size")),
+            "mean_notional"_n = operators::mean(col("price") * frame::convert<double>(col("size")) * multiplier),
+            "low_price"_n = operators::min_(col("price")),
+            "high_price"_n = operators::max_(col("price")));
     };
     const auto updates = input(frame_series_type(schema, TimeSeriesGuarantee::ordinary), {
         {{{"id", i64{1}}, {"venue", symbol{"X"}}, {"size", i64{5}}, {"price", 2.0}},
@@ -155,10 +657,13 @@ TEST_CASE("grouped sums bind expression operands and captured scalar time series
     const auto result = run_graph(graph, updates, input<TS<double>>({1.0, 2.0, literal::SKIP, literal::SKIP}));
     INFO(result);
     CHECK(result.equals({
-        {{{"venue", symbol{"X"}}, {"total", i64{24}}, {"notional", 31.0}}},
-        {{{"venue", symbol{"X"}}, {"notional", 62.0}}},
-        {{{"venue", symbol{"X"}}, {"total", i64{30}}, {"notional", 80.0}}},
-        {{{"venue", symbol{"X"}}, {"total", i64{20}}, {"notional", 60.0}}},
+        {{{"venue", symbol{"X"}}, {"total", i64{24}}, {"notional", 31.0}, {"mean_size", 6.0},
+          {"mean_notional", 15.5}, {"low_price", 2.0}, {"high_price", 3.0}}},
+        {{{"venue", symbol{"X"}}, {"notional", 62.0}, {"mean_notional", 31.0}}},
+        {{{"venue", symbol{"X"}}, {"total", i64{30}}, {"notional", 80.0}, {"mean_size", 7.5},
+          {"mean_notional", 40.0}}},
+        {{{"venue", symbol{"X"}}, {"total", i64{20}}, {"notional", 60.0}, {"mean_size", 10.0},
+          {"mean_notional", 60.0}, {"low_price", 3.0}, {"high_price", 3.0}}},
     }));
 }
 
@@ -233,6 +738,8 @@ TEST_CASE("grouped sums reject invalid grouping and aggregation declarations dur
     const auto grouped = frame::group_by(trades, "venue");
     CHECK_THROWS_AS(grouped.agg("venue"_n = operators::sum_(col("size"))), WiringError);
     CHECK_THROWS_AS(grouped.agg("total"_n = operators::sum_(col("note"))), WiringError);
+    CHECK_THROWS_AS(grouped.agg("mean"_n = operators::mean(col("note"))), WiringError);
+    CHECK_THROWS_AS(grouped.agg("minimum"_n = operators::min_(col("note"))), WiringError);
     CHECK_THROWS_AS(grouped.agg("total"_n = operators::sum_(col("absent"))), WiringError);
     CHECK_THROWS_AS(grouped.agg("total"_n = col("size")), WiringError);
     CHECK_THROWS_AS(operators::agg[type<TS<i64>>](grouped, "total"_n = operators::sum_(col("size"))), WiringError);
@@ -712,6 +1219,331 @@ class CountLabelAggregation : public NonNullAggregation {
     std::string label_;
 };
 
+class ThrowAfterStagedStringsAggregation : public NonNullAggregation {
+  public:
+    using NonNullAggregation::NonNullAggregation;
+
+    static inline std::size_t result_calls{};
+
+    std::string_view result(std::uint32_t, const AggregationRows &) {
+        if (++result_calls == 4)
+            throw std::runtime_error{"group result failed after staging three strings"};
+        return label_;
+    }
+
+  private:
+    std::string label_ = std::string(256, 'x');
+};
+
+TEST_CASE("grouped publication finalizes staged strings when aggregation throws",
+          "[feature:operator][scalar:string][transition:addition][exception]") {
+    auto functions = ScalarDispatch<AggregationFunctionAdapter>{};
+    static_cast<void>(register_aggregation_function<string, string, ThrowAfterStagedStringsAggregation>(functions));
+    ThrowAfterStagedStringsAggregation::result_calls = 0;
+    const auto graph = [&](wp<TSF<Trades>> input) {
+        const auto labels = bundle<AggregationExpression>(
+            "operation"_n = ScalarValue<AggregationOperation>{&functions}, "operand"_n = col("note"));
+        return frame::group_by(input, "venue").agg("label"_n = labels);
+    };
+
+    CHECK_THROWS_MATCHES(
+        run_graph(graph, input<TSF<Trades>>({
+                             {{{"id", i64{1}}, {"venue", symbol{"A"}}, {"note", "first"}},
+                              {{"id", i64{2}}, {"venue", symbol{"B"}}, {"note", "second"}},
+                              {{"id", i64{3}}, {"venue", symbol{"C"}}, {"note", "third"}},
+                              {{"id", i64{4}}, {"venue", symbol{"D"}}, {"note", "fourth"}}},
+                         })),
+        std::runtime_error,
+        Catch::Matchers::MessageMatches(
+            Catch::Matchers::ContainsSubstring("group result failed after staging three strings")));
+    CHECK(ThrowAfterStagedStringsAggregation::result_calls == 4);
+}
+
+TEST_CASE("grouped aggregations preserve copied and independent arithmetic expressions",
+          "[feature:operator][transition:update]") {
+    auto observed = std::vector<std::array<bool, 3>>{};
+    auto results = std::vector<std::pair<i64, double>>{};
+    const auto observe = node([&](In<TSF<RESULT>> input, In<TS<i64>> tick, Out<TS<i64>> output) {
+        observed.push_back({input.column("total").modified(), input.column("mean").modified(),
+                            input.column("independent").modified()});
+        const auto totals = input.column("total").input<i64>();
+        const auto means = input.column("mean").input<double>();
+        const auto independent = input.column("independent").input<i64>();
+        input.for_each_row([&](row_id_t id, std::size_t) {
+            results.emplace_back(*totals.cell(id), *means.cell(id));
+            CHECK(*independent.cell(id) == *totals.cell(id));
+        });
+        output.set(*tick);
+    });
+    const auto graph = [&](wp<TSF<Trades>> trades, wp<TS<i64>> tick) {
+        const auto shared = col("size") * i64{2} + i64{1};
+        const auto copied = shared;
+        const auto independent = col("size") * i64{2} + i64{1};
+        CHECK(shared.identity() == copied.identity());
+        CHECK(shared.identity() != independent.identity());
+        const auto grouped = frame::group_by(trades, "venue").agg(
+            "total"_n = operators::sum_(shared), "mean"_n = operators::mean(copied),
+            "independent"_n = operators::sum_(independent));
+        return observe(grouped, tick);
+    };
+    const auto updates = input<TSF<Trades>>({
+        {{{"id", i64{1}}, {"venue", symbol{"X"}}, {"size", i64{2}}},
+         {{"id", i64{2}}, {"venue", symbol{"X"}}, {"size", i64{4}}}},
+        {{{"id", i64{1}}, {"size", i64{3}}}},
+    });
+
+    CHECK(run_graph(graph, updates, std::array<i64, 2>{0, 1}).equals<i64>({0, 1}));
+    CHECK(observed == std::vector<std::array<bool, 3>>{{true, true, true}, {true, true, true}});
+    CHECK(results == std::vector<std::pair<i64, double>>{{14, 7.0}, {16, 8.0}});
+}
+
+auto counted_expression_rows = std::vector<std::size_t>{};
+
+void counted_multiply(std::span<const row_id_t> ids, const ColumnOperandBatch<double> &price,
+                      const ColumnOperandBatch<double> &factor, MutableColumnBatch<double> output) {
+    counted_expression_rows.push_back(ids.size());
+    for (auto position = std::size_t{}; position != ids.size(); ++position) {
+        const auto valid = price.is_valid(position) && factor.is_valid(position);
+        output.set_valid(position, valid);
+        if (valid)
+            output.set_value(position, price.value(position) * factor.value(position));
+    }
+}
+
+TEST_CASE("grouped aggregations reuse mixed operands and keep equal operands independent",
+          "[feature:operator][transition:update]") {
+    register_column_block_function<double, double, double>();
+    counted_expression_rows.clear();
+    auto observed = std::vector<std::array<bool, 4>>{};
+    auto results = std::vector<std::array<double, 4>>{};
+    const auto observe = node([&](In<TSF<RESULT>> input, In<TS<i64>> tick, Out<TS<i64>> output) {
+        observed.push_back({input.column("total").modified(), input.column("mean").modified(),
+                            input.column("equal_a").modified(), input.column("equal_b").modified()});
+        auto values = std::array<double, 4>{};
+        const auto total = input.column("total").input<double>();
+        const auto mean = input.column("mean").input<double>();
+        const auto equal_a = input.column("equal_a").input<double>();
+        const auto equal_b = input.column("equal_b").input<double>();
+        input.for_each_row([&](row_id_t id, std::size_t) {
+            values = {*total.cell(id), *mean.cell(id), *equal_a.cell(id), *equal_b.cell(id)};
+        });
+        results.push_back(values);
+        output.set(*tick);
+    });
+    const auto graph = [&](wp<TSF<Trades>> trades, wp<TS<double>> factor, wp<TS<i64>> tick) {
+        const auto price = select_column<"price">(trades);
+        const auto multiply = ColumnBlockFunction<double, double, double>{&counted_multiply};
+        const auto counted = make_column_expression(multiply, price, factor);
+        const auto shared = col("price") + counted;
+        const auto shared_copy = shared;
+        const auto equal_a = col("price") + counted;
+        const auto equal_b = col("price") + counted;
+        CHECK(static_cast<WiringPoint>(shared).record()->source_identity() ==
+              static_cast<WiringPoint>(shared_copy).record()->source_identity());
+        CHECK(static_cast<WiringPoint>(equal_a).record()->source_identity() !=
+              static_cast<WiringPoint>(equal_b).record()->source_identity());
+        const auto grouped = frame::group_by(trades, "venue").agg(
+            "total"_n = operators::sum_(shared), "mean"_n = operators::mean(shared_copy),
+            "equal_a"_n = operators::sum_(equal_a), "equal_b"_n = operators::sum_(equal_b));
+        return observe(grouped, tick);
+    };
+    const auto updates = input<TSF<Trades>>({
+        {{{"id", i64{1}}, {"venue", symbol{"X"}}, {"price", 2.0}},
+         {{"id", i64{2}}, {"venue", symbol{"X"}}, {"price", 4.0}}},
+        literal::SKIP,
+        {{{"id", i64{1}}, {"price", 5.0}}},
+    });
+
+    CHECK(run_graph(graph, updates, input<TS<double>>({2.0, 3.0, literal::SKIP}),
+                    std::array<i64, 3>{0, 1, 2})
+              .equals<i64>({0, 1, 2}));
+    CHECK(observed == std::vector<std::array<bool, 4>>{{true, true, true, true},
+                                                        {true, true, true, true},
+                                                        {true, true, true, true}});
+    CHECK(results == std::vector<std::array<double, 4>>{{18.0, 9.0, 18.0, 18.0},
+                                                        {24.0, 12.0, 24.0, 24.0},
+                                                        {36.0, 18.0, 36.0, 36.0}});
+    CHECK(counted_expression_rows == std::vector<std::size_t>{2, 2, 2, 2, 2, 2, 1, 1, 1});
+}
+
+class NonNullFlagAggregation : public NonNullAggregation {
+  public:
+    using NonNullAggregation::NonNullAggregation;
+
+    bool result(std::uint32_t group, const AggregationRows &membership) {
+        return NonNullAggregation::result(group, membership) != 0;
+    }
+};
+
+class NotePresenceAggregation : public NonNullAggregation {
+  public:
+    using NonNullAggregation::NonNullAggregation;
+
+    symbol result(std::uint32_t group, const AggregationRows &membership) {
+        return NonNullAggregation::result(group, membership) == 0 ? symbol{"missing"} : symbol{"present"};
+    }
+};
+
+TEST_CASE("grouped publication batches large outputs and preserves sparse typed deltas",
+          "[feature:operator][transition:addition][transition:update][transition:removal]") {
+    auto flag_kernels = ScalarDispatch<AggregationFunctionAdapter>{};
+    auto note_kernels = ScalarDispatch<AggregationFunctionAdapter>{};
+    auto label_kernels = ScalarDispatch<AggregationFunctionAdapter>{};
+    static_cast<void>(register_aggregation_function<bool, string, NonNullFlagAggregation>(flag_kernels));
+    static_cast<void>(register_aggregation_function<symbol, string, NotePresenceAggregation>(note_kernels));
+    static_cast<void>(register_aggregation_function<string, string, CountLabelAggregation>(label_kernels));
+
+    auto source_rows = std::vector<row_id_t>{};
+    source_rows.reserve(300);
+    const auto source = node([&](In<TS<i64>> tick, Out<TSF<Trades>> output) {
+        switch (*tick) {
+        case 0:
+            for (auto index = i64{}; index != 300; ++index) {
+                const auto venue = symbol{std::to_string(index)};
+                const auto id = output.add(Row<Trades>{.id = index,
+                                                       .venue = venue,
+                                                       .size = index,
+                                                       .price = 0.0,
+                                                       .note = std::string_view{"initial"}});
+                if (index % 2 == 0)
+                    output.set(id, RowPatch<Trades>{.note = std::nullopt});
+                source_rows.push_back(id);
+            }
+            break;
+        case 1:
+            output.set(source_rows[17], RowPatch<Trades>{.size = 1000});
+            break;
+        case 2:
+            output.set(source_rows[130], RowPatch<Trades>{.note = std::string_view{"updated"}});
+            break;
+        case 3:
+            CHECK(output.erase(source_rows[42]));
+            break;
+        case 4:
+            output.set(source_rows[200], RowPatch<Trades>{.price = 12.5});
+            break;
+        default:
+            break;
+        }
+    });
+
+    struct GroupValues {
+        row_id_t output_row{no_row};
+        i64 total{};
+        bool flag{};
+        symbol note_state;
+        std::optional<std::string> label;
+    };
+    struct Changes {
+        std::size_t size{};
+        std::vector<row_id_t> total{};
+        std::vector<row_id_t> flag{};
+        std::vector<row_id_t> note_state{};
+        std::vector<row_id_t> label{};
+        std::vector<row_id_t> removed{};
+        GroupValues seventeen{};
+        GroupValues one_thirty{};
+        GroupValues forty_two{};
+        GroupValues two_fifty_five{};
+        GroupValues two_fifty_six{};
+        GroupValues two_ninety_nine{};
+    };
+    auto changes = std::vector<Changes>{};
+    const auto observe = node([&](In<TSF<RESULT>> result, In<TS<i64>> tick, Out<TS<i64>> output) {
+        auto change = Changes{};
+        change.size = result.size();
+        const auto venues = result.column("venue").input<symbol>();
+        const auto totals = result.column("total").input<i64>();
+        const auto flags = result.column("has_note").input<bool>();
+        const auto note_states = result.column("note_state").input<symbol>();
+        const auto labels = result.column("label").input<string>();
+        totals.for_each_changed([&](row_id_t id) { change.total.push_back(id); });
+        flags.for_each_changed([&](row_id_t id) { change.flag.push_back(id); });
+        note_states.for_each_changed([&](row_id_t id) { change.note_state.push_back(id); });
+        labels.for_each_changed([&](row_id_t id) { change.label.push_back(id); });
+        result.for_each_removed([&](row_id_t id) { change.removed.push_back(id); });
+        result.for_each_row([&](row_id_t id, std::size_t) {
+            const auto venue = *venues.cell(id);
+            const auto label = labels.cell(id);
+            const auto label_value = label ? std::optional<std::string>{std::string{*label}} : std::nullopt;
+            const auto values = GroupValues{id, *totals.cell(id), *flags.cell(id), *note_states.cell(id),
+                                            label_value};
+            if (venue == symbol{"17"})
+                change.seventeen = values;
+            if (venue == symbol{"130"})
+                change.one_thirty = values;
+            if (venue == symbol{"42"})
+                change.forty_two = values;
+            if (venue == symbol{"255"})
+                change.two_fifty_five = values;
+            if (venue == symbol{"256"})
+                change.two_fifty_six = values;
+            if (venue == symbol{"299"})
+                change.two_ninety_nine = values;
+        });
+        changes.push_back(std::move(change));
+        output.set(*tick);
+    });
+    const auto graph = [&](wp<TS<i64>> tick) {
+        const auto large = bundle<AggregationExpression>(
+            "operation"_n = ScalarValue<AggregationOperation>{&flag_kernels}, "operand"_n = col("note"));
+        const auto note_state = bundle<AggregationExpression>(
+            "operation"_n = ScalarValue<AggregationOperation>{&note_kernels}, "operand"_n = col("note"));
+        const auto label = bundle<AggregationExpression>(
+            "operation"_n = ScalarValue<AggregationOperation>{&label_kernels}, "operand"_n = col("note"));
+        const auto grouped = frame::group_by(source(tick), "venue").agg(
+            "total"_n = operators::sum_(col("size")), "has_note"_n = large, "note_state"_n = note_state,
+            "label"_n = label);
+        return observe(grouped, tick);
+    };
+
+    CHECK(run_graph(graph, std::array<i64, 5>{0, 1, 2, 3, 4}).equals<i64>({0, 1, 2, 3, 4}));
+    REQUIRE(changes.size() == 5);
+    CHECK(changes[0].size == 300);
+    CHECK(changes[0].total.size() == 300);
+    CHECK(changes[0].flag.size() == 300);
+    CHECK(changes[0].note_state.size() == 300);
+    CHECK(changes[0].label.size() == 300);
+    CHECK(changes[0].two_fifty_five.total == 255);
+    CHECK(changes[0].two_fifty_five.flag);
+    CHECK(changes[0].two_fifty_five.note_state == symbol{"present"});
+    CHECK(changes[0].two_fifty_five.label == "1 non-null values in this group");
+    CHECK(changes[0].two_fifty_six.total == 256);
+    CHECK_FALSE(changes[0].two_fifty_six.flag);
+    CHECK(changes[0].two_fifty_six.note_state == symbol{"missing"});
+    CHECK_FALSE(changes[0].two_fifty_six.label);
+    CHECK(changes[0].two_ninety_nine.total == 299);
+    CHECK(changes[0].two_ninety_nine.flag);
+    CHECK(changes[0].two_ninety_nine.note_state == symbol{"present"});
+    CHECK(changes[0].two_ninety_nine.label == "1 non-null values in this group");
+    CHECK(changes[1].size == 300);
+    CHECK(changes[1].total == std::vector<row_id_t>{changes[1].seventeen.output_row});
+    CHECK(changes[1].flag.empty());
+    CHECK(changes[1].note_state.empty());
+    CHECK(changes[1].label.empty());
+    CHECK(changes[1].seventeen.total == 1000);
+    CHECK(changes[1].seventeen.flag);
+    CHECK(changes[2].total.empty());
+    CHECK(changes[2].flag == std::vector<row_id_t>{changes[2].one_thirty.output_row});
+    CHECK(changes[2].note_state == std::vector<row_id_t>{changes[2].one_thirty.output_row});
+    CHECK(changes[2].label == std::vector<row_id_t>{changes[2].one_thirty.output_row});
+    CHECK(changes[2].one_thirty.flag);
+    CHECK(changes[2].one_thirty.note_state == symbol{"present"});
+    CHECK(changes[2].one_thirty.label == "1 non-null values in this group");
+    CHECK(changes[3].size == 299);
+    CHECK(changes[3].removed == std::vector<row_id_t>{changes[0].forty_two.output_row});
+    CHECK(changes[3].total.empty());
+    CHECK(changes[3].flag.empty());
+    CHECK(changes[3].note_state.empty());
+    CHECK(changes[3].label.empty());
+    CHECK(changes[4].size == 299);
+    CHECK(changes[4].total.empty());
+    CHECK(changes[4].flag.empty());
+    CHECK(changes[4].note_state.empty());
+    CHECK(changes[4].label.empty());
+    CHECK(changes[4].removed.empty());
+}
+
 TEST_CASE("aggregation registration reports duplicates and retains the first handler", "[feature:dispatch]") {
     auto functions = ScalarDispatch<AggregationFunctionAdapter>{};
     CHECK(register_aggregation_function<i64, string, NonNullAggregation>(functions));
@@ -995,6 +1827,68 @@ TEST_CASE("grouped aggregates match a full recomputation after mixed mutations",
             CHECK(actual->total == group.total);
             CHECK(actual->notes == group.notes);
         }
+    }
+}
+
+TEST_CASE("grouped replacement reuses output slots before adding new groups",
+          "[feature:operator][transition:removal][transition:addition]") {
+    constexpr auto group_count = std::size_t{300};
+    struct ReplacementObservation {
+        std::vector<std::pair<symbol, i64>> groups;
+        std::vector<row_id_t> slots;
+    };
+    struct ReplacementSource {
+        In<TS<i64>> tick;
+        State<std::array<row_id_t, 300>> rows;
+        Out<TSF<Trades>> output;
+
+        void evaluate() const {
+            auto &row_ids = *rows;
+            if (*tick == 0) {
+                for (auto index = std::size_t{}; index != 300; ++index)
+                    row_ids[index] = output.add(Row<Trades>{.id = static_cast<i64>(index + 1),
+                                                            .venue = symbol{"old-" + std::to_string(index)},
+                                                            .size = static_cast<i64>(index + 1),
+                                                            .price = 0.0,
+                                                            .note = std::string_view{}});
+                return;
+            }
+            for (auto index = std::size_t{}; index != 300; ++index)
+                output.set(row_ids[index], RowPatch<Trades>{.venue = symbol{"new-" + std::to_string(index)}});
+        }
+    };
+
+    auto observed = std::array<ReplacementObservation, 2>{};
+    const auto source = node<ReplacementSource>();
+    const auto observe = node([&](In<TSF<RESULT>> input, In<TS<i64>> tick, Out<TS<i64>> output) {
+        auto &observation = observed[static_cast<std::size_t>(*tick)];
+        const auto storage = input.extension_descriptor();
+        const auto *physical_rows = storage.column(0).physical_rows;
+        const auto venues = input.column("venue").input<symbol>();
+        const auto totals = input.column("total").input<i64>();
+        input.for_each_row([&](row_id_t id, std::size_t) {
+            observation.groups.emplace_back(*venues.cell(id), *totals.cell(id));
+            observation.slots.push_back(physical_rows->slot_of(id));
+        });
+        output.set(*tick);
+    });
+    const auto graph = [&](wp<TS<i64>> tick) {
+        const auto trades = source(tick);
+        const auto grouped = frame::group_by(trades, "venue").agg("total"_n = operators::sum_(col("size")));
+        return observe(grouped, tick);
+    };
+
+    CHECK(run_graph(graph, std::array<i64, 2>{0, 1}).equals<i64>({0, 1}));
+    REQUIRE(observed[0].slots.size() == group_count);
+    REQUIRE(observed[1].slots.size() == group_count);
+    std::ranges::sort(observed[0].slots);
+    std::ranges::sort(observed[1].slots);
+    CHECK(observed[1].slots == observed[0].slots);
+    REQUIRE(observed[1].groups.size() == group_count);
+    for (auto index = std::size_t{}; index != group_count; ++index) {
+        const auto venue = symbol{"new-" + std::to_string(index)};
+        CHECK(std::ranges::find(observed[1].groups, std::pair{venue, static_cast<i64>(index + 1)}) !=
+              observed[1].groups.end());
     }
 }
 

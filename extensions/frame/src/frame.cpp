@@ -237,92 +237,135 @@ std::size_t combine_frame_key_hash(std::size_t result, std::size_t value) noexce
     return result ^ (value + constant + (result << 6) + (result >> 2));
 }
 
-class FrameCopySource {
-  public:
-    using Cell = std::variant<std::optional<bool>, std::optional<i64>, std::optional<double>,
-                              std::optional<std::string_view>, std::optional<symbol>>;
-    using Column = std::variant<ColumnSeriesView<bool>, ColumnSeriesView<i64>, ColumnSeriesView<double>,
-                                ColumnSeriesView<string>, ColumnSeriesView<symbol>>;
-
-    FrameCopySource(const FrameReadStorage &input, const details::NativeFrameLayout &layout)
-        : input_{input}, cells_(layout.fields.size()), values_(layout.fields.size()), patches_(layout.fields.size()) {
-        if (input.schema != layout.schema) {
-            if (!input.schema->derives_from(*layout.schema))
-                throw std::invalid_argument{"frame copy requires the same schema or a derived schema"};
-
-            const auto source_fields = input.schema->fields();
-            const auto destination_fields = layout.schema->fields();
-            for (auto index = std::size_t{}; index != destination_fields.size(); ++index) {
-                if (source_fields[index].name != destination_fields[index].name ||
-                    source_fields[index].type != destination_fields[index].type)
-                    throw std::invalid_argument{"frame copy requires matching inherited field types"};
-            }
-        }
-
-        columns_.reserve(layout.fields.size());
-        for (auto index = std::size_t{}; index != layout.fields.size(); ++index) {
-            const auto binding = input.column(index);
-            columns_.push_back(visit_cell_type(
-                *layout.fields[index].cell_type, [&]<typename Cell>(std::type_identity<Cell>) {
-                    auto column = std::optional<ColumnSeriesView<Cell>>{};
-                    binding.bind_column_series_view(binding.payload, std::addressof(column));
-                    return Column{*column};
-                }));
-        }
-    }
-
-    std::span<const void *const> row_values(row_id_t source_id) {
-        for (auto index = std::size_t{}; index != columns_.size(); ++index) {
-            cells_[index] = std::visit(
-                [source_id](const auto &column) -> Cell { return column.cell(source_id); }, columns_[index]);
-            values_[index] =
-                std::visit([](auto &value) -> const void * { return std::addressof(value); }, cells_[index]);
-        }
-        return values_;
-    }
-
-    std::span<const details::NativeFrameCellPatch> row_patches(row_id_t source_id) {
-        for (auto index = std::size_t{}; index != columns_.size(); ++index) {
-            const auto *modified = input_.modified_at(index);
-            if (modified == nullptr || !modified->contains(source_id)) {
-                patches_[index] = {};
-                continue;
-            }
-            cells_[index] = std::visit(
-                [source_id](const auto &column) -> Cell { return column.cell(source_id); }, columns_[index]);
-            const auto *value =
-                std::visit([](auto &cell) -> const void * { return std::addressof(cell); }, cells_[index]);
-            patches_[index] = {true, value};
-        }
-        return patches_;
-    }
-
-  private:
-    const FrameReadStorage &input_;
-    std::vector<Column> columns_;
-    std::vector<Cell> cells_;
-    std::vector<const void *> values_;
-    std::vector<details::NativeFrameCellPatch> patches_;
-};
-
 } // namespace
 
 bool NativeFrameStorage::copy_from(const FrameReadStorage &input, EvaluationTime time, allocator memory,
-                                   bool full_copy) {
+                                   ScratchPad &scratch, bool full_copy) {
     if (!input.valid)
         throw std::invalid_argument{"cannot copy an invalid frame input"};
     if (!full_copy && input.change_time != input.last_updated)
         return false;
-    auto source = FrameCopySource{input, *layout_};
-    if (full_copy) {
-        clear(time, memory);
-        publish_all_columns(time, memory);
-        copy_source_domain_ = input.rows.identity;
-        input.rows.each([&](row_id_t source_id) {
-            const auto destination_id = add(source.row_values(source_id), time, memory);
-            map_source_row(source_id, destination_id, memory);
+
+    if (input.schema != layout_->schema) {
+        if (!input.schema->derives_from(*layout_->schema))
+            throw std::invalid_argument{"frame copy requires the same schema or a derived schema"};
+
+        const auto source_fields = input.schema->fields();
+        const auto destination_fields = layout_->schema->fields();
+        for (auto index = std::size_t{}; index != destination_fields.size(); ++index) {
+            if (source_fields[index].name != destination_fields[index].name ||
+                source_fields[index].type != destination_fields[index].type)
+                throw std::invalid_argument{"frame copy requires matching inherited field types"};
+        }
+    }
+
+    const auto add_rows = [&](const details::FrameCopyPlan &copy, auto &&visit_source_ids) {
+        std::array<row_id_t, 256> source_ids;
+        std::array<row_id_t, 256> destination_ids;
+        auto source_rows = std::array<std::span<const row_id_t>, 1>{};
+        auto block = FrameCopyBlock{source_rows, {}};
+        auto count = std::size_t{};
+        auto added = false;
+        const auto flush = [&]() {
+            if (count == 0)
+                return;
+            source_rows[0] = std::span<const row_id_t>{source_ids}.first(count);
+            const auto ids = std::span<row_id_t>{destination_ids}.first(count);
+            add_copy_batch(copy, block, ids, time, memory);
+            for (auto position = std::size_t{}; position != count; ++position)
+                map_source_row(source_ids[position], destination_ids[position], memory);
+            added = true;
+            count = 0;
+        };
+        std::invoke(std::forward<decltype(visit_source_ids)>(visit_source_ids), [&](row_id_t source_id) {
+            source_ids[count++] = source_id;
+            if (count == source_ids.size())
+                flush();
         });
+        flush();
+        return added;
+    };
+
+    if (full_copy) {
+        auto copy = details::prepare_frame_copy_plan(scratch, input, *layout_);
+        clear(time, memory);
+        copy_source_domain_ = input.rows.identity;
+        if (!add_rows(copy, [&](auto &&visit) { input.rows.each(std::forward<decltype(visit)>(visit)); })) {
+            publish_all_columns(time, memory);
+        }
         return true;
+    }
+
+    auto add_copy = std::optional<details::FrameCopyPlan>{};
+    if (input.added != nullptr && !input.added->empty())
+        add_copy.emplace(details::prepare_frame_copy_plan(scratch, input, *layout_));
+
+    const auto has_complete_changed_column_metadata = input.changed_columns_context != nullptr &&
+                                                      input.column_changed != nullptr &&
+                                                      input.for_each_changed_column != nullptr;
+    const auto complete_source_schema = input.schema->field_count() == layout_->fields.size();
+    const auto has_complete_changed_rows = complete_source_schema && input.changed != nullptr;
+    const auto each_modified_column = [&](auto &&visit) {
+        const auto visit_column = [&](std::size_t index, const util::index<> *modified) {
+            if (modified != nullptr)
+                std::invoke(visit, index, modified);
+        };
+        if (has_complete_changed_column_metadata) {
+            auto visit_index = [&](std::size_t index) {
+                if (index < layout_->fields.size())
+                    visit_column(index, input.modified_at(index));
+            };
+            using Visitor = decltype(visit_index);
+            input.each_changed_column(std::addressof(visit_index), [](void *context, std::size_t index) {
+                std::invoke(*static_cast<Visitor *>(context), index);
+            });
+            return;
+        }
+        for (auto index = std::size_t{}; index != layout_->fields.size(); ++index) {
+            const auto *modified = input.modified_at(index);
+            if (modified != nullptr && !modified->empty())
+                visit_column(index, modified);
+        }
+    };
+    auto active_count = std::size_t{};
+    each_modified_column([&](std::size_t, const util::index<> *) { ++active_count; });
+
+    auto copy = std::optional<details::FrameCopyPlan>{};
+    auto modified_columns = std::span<const util::index<> *const>{};
+    auto selections = std::span<BatchSelection>{};
+    auto selection_words = std::span<std::uint64_t>{};
+    if (active_count != 0) {
+        auto *sources = static_cast<FrameColumnSource *>(
+            scratch.allocate(active_count * sizeof(FrameColumnSource), alignof(FrameColumnSource)));
+        auto *column_specs = static_cast<FrameColumnCopy *>(
+            scratch.allocate(active_count * sizeof(FrameColumnCopy), alignof(FrameColumnCopy)));
+        auto *modified = static_cast<const util::index<> **>(
+            scratch.allocate(active_count * sizeof(const util::index<> *), alignof(const util::index<> *)));
+        auto active = std::size_t{};
+        each_modified_column([&](std::size_t index, const util::index<> *column_modified) {
+            auto *source = sources + active;
+            std::construct_at(source, FrameColumnSource{0, static_cast<std::uint32_t>(index)});
+            std::construct_at(column_specs + active,
+                              FrameColumnCopy{static_cast<std::uint32_t>(index),
+                                              std::span<const FrameColumnSource>{source, 1}});
+            modified[active++] = column_modified;
+        });
+        assert(active == active_count);
+        modified_columns = {modified, active};
+        auto *batch_selections = static_cast<BatchSelection *>(
+            scratch.allocate(active * sizeof(BatchSelection), alignof(BatchSelection)));
+        auto *words = static_cast<std::uint64_t *>(
+            scratch.allocate(active * 4 * sizeof(std::uint64_t), alignof(std::uint64_t)));
+        for (auto column = std::size_t{}; column != active; ++column)
+            std::construct_at(batch_selections + column, BatchSelection{words + column * 4, 0});
+        selections = {batch_selections, active};
+        selection_words = {words, active * 4};
+        copy.emplace(details::make_frame_copy_plan(
+            scratch, false, std::span<const FrameReadStorage>{std::addressof(input), 1},
+            std::span<const FrameColumnCopy>{column_specs, active},
+            layout_->fields.size(),
+            [&](std::size_t field) -> const details::NativeFrameFieldLayout & { return layout_->fields[field]; },
+            [](std::size_t) { return true; }));
     }
 
     reserve_changed_columns(memory);
@@ -338,41 +381,105 @@ bool NativeFrameStorage::copy_from(const FrameReadStorage &input, EvaluationTime
             erase(output_id, time, memory);
         }
     }
-    if (input.added != nullptr) {
-        for (auto source_id : *input.added) {
-            if (!input.rows.has(source_id) || copied_rows_.contains(source_id))
-                continue;
-            const auto destination_id = add(source.row_values(source_id), time, memory);
-            map_source_row(source_id, destination_id, memory);
-        }
+    if (add_copy) {
+        static_cast<void>(add_rows(*add_copy, [&](auto &&visit) {
+            for (const auto source_id : *input.added) {
+                if (input.rows.has(source_id) && !copied_rows_.contains(source_id))
+                    std::invoke(visit, source_id);
+            }
+        }));
     }
-    if (input.changed != nullptr) {
-        for (auto source_id : *input.changed) {
+
+    if (copy) {
+        std::array<row_id_t, 256> source_ids;
+        std::array<row_id_t, 256> destination_ids;
+        auto source_rows = std::array<std::span<const row_id_t>, 1>{};
+        auto block = FrameCopyBlock{source_rows, selections};
+        auto count = std::size_t{};
+        const auto flush = [&]() {
+            if (count == 0)
+                return;
+
+            std::fill(selection_words.begin(), selection_words.end(), std::uint64_t{});
+            for (auto column = std::size_t{}; column != modified_columns.size(); ++column) {
+                auto *words = selection_words.data() + column * 4;
+                for (auto position = std::size_t{}; position != count; ++position) {
+                    if (!modified_columns[column]->contains(source_ids[position]))
+                        continue;
+                    words[position / 64] |= std::uint64_t{1} << (position % 64);
+                }
+            }
+            source_rows[0] = std::span<const row_id_t>{source_ids}.first(count);
+            set_copy_batch(*copy, block, std::span<const row_id_t>{destination_ids}.first(count), time, memory);
+            count = 0;
+        };
+        const auto add_modified_row = [&](row_id_t source_id) {
             if (!input.rows.has(source_id) || (input.added != nullptr && input.added->contains(source_id)))
-                continue;
+                return;
             const auto *destination_id = copied_rows_.find(source_id);
             if (destination_id == nullptr)
                 throw std::logic_error{"frame copy row mapping is missing; a full copy is required"};
-            const auto patches = source.row_patches(source_id);
-            static_cast<void>(set(*destination_id, patches, time, memory));
-        }
+            source_ids[count] = source_id;
+            destination_ids[count] = *destination_id;
+            ++count;
+            if (count == source_ids.size())
+                flush();
+        };
+        auto changed_rows = modified_columns;
+        if (has_complete_changed_rows)
+            changed_rows = std::span<const util::index<> *const>{std::addressof(input.changed), 1};
+        util::index<>::for_each_set_union(changed_rows, [&](util::index<>::size_type source_position) {
+            add_modified_row(static_cast<row_id_t>(source_position));
+        });
+        flush();
     }
 
-    for (auto index = std::size_t{}; index != layout_->fields.size(); ++index) {
-        if (!input.has_changed_column(index))
-            continue;
-        publish_column(index, time, memory);
+    if (has_complete_changed_column_metadata) {
+        auto publish = [&](std::size_t index) {
+            if (index < layout_->fields.size())
+                publish_column(index, time, memory);
+        };
+        using Visitor = decltype(publish);
+        input.each_changed_column(std::addressof(publish), [](void *context, std::size_t index) {
+            std::invoke(*static_cast<Visitor *>(context), index);
+        });
+    } else if (input.changed_columns_context != nullptr && input.column_changed != nullptr) {
+        for (auto index = std::size_t{}; index != layout_->fields.size(); ++index)
+            if (input.has_changed_column(index))
+                publish_column(index, time, memory);
     }
     return true;
 }
 
-void NativeFrameStorage::replay_copy_tick(util::buffer_reader &reader, EvaluationTime time, allocator memory) {
-    const auto &schema = details::tick_codec::read_schema(reader);
-    if (std::addressof(schema) != layout_->schema)
-        throw std::invalid_argument{"frame tick replay requires a matching schema"};
-    const auto source_domain = reinterpret_cast<const void *>(reader.read_raw<std::uintptr_t>());
-    auto remappings = details::tick_codec::read_row_id_remappings(reader);
-    const auto changed_columns = details::tick_codec::read_changed_columns(reader);
+template <typename Encoding, typename Context>
+void NativeFrameStorage::replay_copy_tick_impl(Context &reader, EvaluationTime time, allocator memory) {
+    auto source_domain = static_cast<const void *>(nullptr);
+    if constexpr (std::same_as<Context, NativeTickReadContext>) {
+        const hg::Schema *schema{};
+        reader.read_bytes(std::as_writable_bytes(std::span{&schema, std::size_t{1}}));
+        if (schema != layout_->schema)
+            throw std::invalid_argument{"frame tick replay requires a matching schema"};
+        std::uintptr_t source_domain_id{};
+        reader.read_bytes(std::as_writable_bytes(std::span{&source_domain_id, std::size_t{1}}));
+        source_domain = reinterpret_cast<const void *>(source_domain_id);
+    }
+
+    auto remappings = std::vector<RowIdRemapping>{};
+    const auto remapping_count = details::tick_codec::read_integer<Context, std::uint32_t>(reader);
+    remappings.reserve(remapping_count);
+    for (auto index = std::uint32_t{}; index != remapping_count; ++index) {
+        remappings.push_back({details::tick_codec::read_integer<Context, row_id_t>(reader),
+                              details::tick_codec::read_integer<Context, row_id_t>(reader)});
+    }
+    auto changed_columns = std::vector<std::size_t>{};
+    const auto changed_column_count = details::tick_codec::read_integer<Context, std::uint32_t>(reader);
+    changed_columns.reserve(changed_column_count);
+    for (auto index = std::uint32_t{}; index != changed_column_count; ++index) {
+        const auto column = details::tick_codec::read_integer<Context, std::uint32_t>(reader);
+        if (column >= layout_->fields.size())
+            throw std::invalid_argument{"frame tick names an unknown changed column"};
+        changed_columns.push_back(column);
+    }
 
     copy_source_domain_ = source_domain;
     reserve_changed_columns(memory);
@@ -391,7 +498,7 @@ void NativeFrameStorage::replay_copy_tick(util::buffer_reader &reader, Evaluatio
     };
 
     for (;;) {
-        const auto header = hg::details::TickHeader::read(reader);
+        const auto header = Encoding::read_header(reader);
         if (header.operation != hg::details::TickOperation::remove && !remappings.empty()) {
             details::tick_codec::remap_copied_rows(copied_rows_, remappings, memory);
             remappings.clear();
@@ -403,7 +510,7 @@ void NativeFrameStorage::replay_copy_tick(util::buffer_reader &reader, Evaluatio
             header.operation != hg::details::TickOperation::remove)
             throw std::invalid_argument{"invalid frame tick operation"};
 
-        auto change = details::tick_codec::read_change(reader, *layout_->schema, *layout_, header);
+        auto change = details::tick_codec::read_encoded_change(reader, *layout_->schema, *layout_, header);
         if (header.operation == hg::details::TickOperation::remove) {
             const auto *destination_id = copied_rows_.find(change.id);
             if (destination_id == nullptr)
@@ -440,8 +547,15 @@ void NativeFrameStorage::replay_copy_tick(util::buffer_reader &reader, Evaluatio
 
     for (const auto index : changed_columns)
         publish_column(index, time, memory);
-    valid_ = true;
-    bind_column_storage();
+    mark_valid();
+}
+
+void NativeFrameStorage::replay_copy_tick(NativeTickReadContext &reader, EvaluationTime time, allocator memory) {
+    replay_copy_tick_impl<hg::details::NativeTickEncoding>(reader, time, memory);
+}
+
+void NativeFrameStorage::replay_copy_tick(WireTickReadContext &reader, EvaluationTime time, allocator memory) {
+    replay_copy_tick_impl<hg::details::WireTickEncoding>(reader, time, memory);
 }
 
 const details::NativeFrameLayout &details::native_frame_layout(const SchemaType &schema) {
