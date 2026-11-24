@@ -8,6 +8,7 @@
 #include <hg/node/node_template_identity.hpp>
 #include <hg/node/state_layout.hpp>
 #include <hg/queue_mode.hpp>
+#include <hg/time_series/item_id.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/type/signature.hpp>
 
@@ -19,6 +20,15 @@
 namespace hg {
 
 class ScalarType;
+
+struct NodeExceptionCapture {
+    const TimeSeriesType *published_type;
+    const TimeSeriesRuntimeType *published_runtime_type;
+    item_id_t implementation_output_item;
+    bool invalidate_output_on_exception;
+
+    bool operator==(const NodeExceptionCapture &) const noexcept = default;
+};
 
 using CompiledNodeDataDestructionFunction = void (*)(void *) noexcept;
 
@@ -195,7 +205,8 @@ class NodeTemplate : public WiringTemplate {
     [[nodiscard]] std::optional<WiringPoint> bind(GraphWiring &wiring, ResolvedSignature signature,
                                                   const TypeMap &type_map,
                                                   std::span<const WiringArgument> arguments,
-                                                  const TimeSeriesRuntimeType *output_runtime_type) const;
+                                                  const TimeSeriesRuntimeType *output_runtime_type,
+                                                  std::optional<NodeExceptionCapture> exception_capture = std::nullopt) const;
 
   public:
     const NodeWiringDefinition &node_definition() const noexcept {

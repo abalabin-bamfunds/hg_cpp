@@ -5,6 +5,7 @@
 #include <hg/graph/details/service_binding_section.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/runtime_graph.hpp>
+#include <hg/details/node_exception_capture.hpp>
 #include <hg/node/node_template.hpp>
 #include <hg/scalar/runtime_type.hpp>
 #include <hg/scalar/scalar.hpp>
@@ -45,9 +46,10 @@
 
 namespace hg {
 
-void DefaultInputDescriptor::notify_value(OutputChangeContext &context, std::size_t node_index,
+void DefaultInputDescriptor::notify_value(OutputChangeContext &context, const CompiledNode *compiled_node,
+                                          std::size_t node_index,
                                           std::size_t parameter_index, OutputChange change) {
-    auto runtime_node = context.runtime_graph().node(node_index);
+    auto runtime_node = context.runtime_graph().node(*compiled_node);
     auto &input = runtime_node.default_input(parameter_index);
     const auto notification = runtime_node.default_descriptor(parameter_index).notification;
     const auto initial_revalidation = change == OutputChange::revalidation && !input.last_updated.valid() &&
@@ -57,21 +59,22 @@ void DefaultInputDescriptor::notify_value(OutputChangeContext &context, std::siz
                                               .time();
     input.last_updated.publish(context.evaluation_time());
     if (notification.function != nullptr) {
-        notification.function(context, node_index, notification.data,
+        notification.function(context, compiled_node, node_index, notification.data,
                               initial_revalidation ? OutputChange::revalidation : OutputChange::update);
     }
 }
 
-void DefaultInputDescriptor::notify_startup(OutputChangeContext &context, std::size_t node_index,
+void DefaultInputDescriptor::notify_startup(OutputChangeContext &context, const CompiledNode *compiled_node,
+                                            std::size_t node_index,
                                             std::size_t parameter_index, OutputChange) {
-    auto runtime_node = context.runtime_graph().node(node_index);
+    auto runtime_node = context.runtime_graph().node(*compiled_node);
     if (runtime_node.default_input(parameter_index).last_updated.valid()) {
         return;
     }
 
     const auto notification = runtime_node.default_descriptor(parameter_index).notification;
     if (notification.function != nullptr) {
-        notification.function(context, node_index, notification.data, OutputChange::revalidation);
+        notification.function(context, compiled_node, node_index, notification.data, OutputChange::revalidation);
     }
 }
 
@@ -185,6 +188,7 @@ struct FixedNodeLayout {
     StorageSection generic_state_runtime_types;
     StorageSection invalidation_function;
     StorageSection node_invocation_metadata;
+    StorageSection queue_binding;
     StorageSection runtime_type_metadata;
     StorageSection runtime_types;
     StorageSection all_valid_metadata;
@@ -288,12 +292,16 @@ struct NodePlan {
     SubscriptionPlan subscriptions;
     std::vector<ItemSubscriptionPlan> item_subscriptions;
     InvalidationBehavior invalidation;
+    InvalidationBehavior implementation_invalidation;
+    const TimeSeriesType *published_type{};
+    OutputLayout published_output;
     OutputLayout output;
     StateLayout state;
     CompiledNodeDataLayout compiled_data;
     std::vector<TimeSeriesInputPlan> time_series_inputs;
     std::vector<std::uint32_t> input_node_indices;
     FixedNodeLayout fixed;
+    FixedNodeLayout published_fixed;
 };
 
 struct ConstantPlan {
@@ -477,7 +485,7 @@ OutputLayout physical_output_layout(std::size_t output, std::span<const WiredOut
         if (wired_output.node_index == WiredOutput::npos) {
             return {0, 0, wired_output.runtime_type};
         }
-        return node_plans[wired_output.node_index].output;
+        return node_plans[wired_output.node_index].published_output;
     }
 
     const auto parent = physical_output_layout(wired_output.parent, outputs, node_plans);
@@ -885,24 +893,14 @@ std::vector<const ScalarRuntimeType *> parameter_runtime_types(const WiredNode &
     return result;
 }
 
-const TimeSeriesRuntimeType *find_output_runtime_type(const WiredNode &node, const NodePlan &node_plan) {
-    if (node_plan.output.runtime_type != nullptr) {
-        return node_plan.output.runtime_type;
-    }
-
-    return &resolve_time_series_runtime_type(*node.signature().output);
-}
-
-[[nodiscard]] OutputLayout add_output_layout(StorageLayout &storage, const WiredNode &node, const NodePlan &node_plan,
-                                             std::span<const WiredOutput> outputs, std::span<const NodePlan> node_plans,
-                                             const CompilationPlan &plan) {
-    if (node.signature().output == nullptr) {
-        return {};
-    }
-
-    const auto *runtime_type = find_output_runtime_type(node, node_plan);
+[[nodiscard]] OutputLayout add_output_layout(StorageLayout &storage, const TimeSeriesType &type,
+                                             const TimeSeriesRuntimeType *selected_runtime_type) {
+    const auto *runtime_type = selected_runtime_type;
     if (runtime_type == nullptr) {
-        throw std::logic_error{"node output has no runtime type"};
+        runtime_type = &resolve_time_series_runtime_type(type);
+    }
+    if (runtime_type == nullptr) {
+        throw std::logic_error{"published output has no runtime type"};
     }
     if (!runtime_type->supports_byte_copy_initialization()) {
         throw std::logic_error{"output storage does not support byte-copy initialization"};
@@ -983,7 +981,26 @@ void plan_runtime_storage(CompilationPlan &plan) {
             continue;
         }
         auto &node_plan = plan.node_plans[i];
-        node_plan.output = add_output_layout(storage, plan.nodes[i], node_plan, plan.outputs, plan.node_plans, plan);
+        if (node_plan.published_type != nullptr) {
+            node_plan.published_output = add_output_layout(storage, *node_plan.published_type,
+                                                           node_plan.published_output.runtime_type);
+            if (const auto capture = plan.nodes[i].exception_capture();
+                capture && plan.nodes[i].signature().output != nullptr) {
+                const auto item = node_plan.published_output.runtime_type->item_layout(
+                    capture->implementation_output_item);
+                node_plan.output = {
+                    packed_offset(node_plan.published_output.value_offset + item.last_updated_offset,
+                                  "runtime storage reaches 1 GiB"),
+                    packed_offset(node_plan.published_output.value_offset + item.value_offset,
+                                  "runtime storage reaches 1 GiB"),
+                    &item.runtime_type,
+                };
+            } else if (plan.nodes[i].signature().output != nullptr) {
+                node_plan.output = node_plan.published_output;
+            }
+        } else if (plan.nodes[i].signature().output != nullptr) {
+            throw std::logic_error{"a node output has no published root"};
+        }
         add_item_samples(add_item_samples, node_plan.item_subscriptions);
 
         for (auto &input : node_plan.time_series_inputs) {
@@ -1113,10 +1130,12 @@ struct RuntimeTypeCounts {
     }
 };
 
-RuntimeTypeCounts runtime_type_counts(const WiredNode &node) {
-    auto result = RuntimeTypeCounts{.dynamic_inputs = node.dynamic_input_types().size(),
-                                    .output = node.node_template().uses_output_runtime_type() ||
-                                              node.node_template().uses_queue()};
+RuntimeTypeCounts runtime_type_counts(const WiredNode &node, bool published) {
+    auto result = RuntimeTypeCounts{
+        .dynamic_inputs = node.dynamic_input_types().size(),
+        .output = (node.exception_capture().has_value() &&
+                   (published || node.signature().output != nullptr)) ||
+                  node.node_template().uses_output_runtime_type() || node.node_template().uses_queue()};
     for (auto parameter = std::size_t{}; parameter < node.signature().parameters.size(); ++parameter) {
         if (node.node_template().uses_time_series_input_runtime_type(node.signature(), parameter) ||
             node.node_template().uses_scalar_input_runtime_type(node.signature(), parameter)) {
@@ -1127,7 +1146,7 @@ RuntimeTypeCounts runtime_type_counts(const WiredNode &node) {
     return result;
 }
 
-[[nodiscard]] FixedNodeLayout make_node_layout(const WiredNode &node, const NodePlan &node_plan) {
+[[nodiscard]] FixedNodeLayout make_node_layout(const WiredNode &node, const NodePlan &node_plan, bool published) {
     if (node.signature().parameters.size() > max_parameter_count) {
         throw std::length_error{"a node has more than 1023 parameters"};
     }
@@ -1142,7 +1161,10 @@ RuntimeTypeCounts runtime_type_counts(const WiredNode &node) {
 
     auto storage = StorageLayout{};
     auto result = FixedNodeLayout{};
-    const auto runtime_types = runtime_type_counts(node);
+    const auto is_published_record = published && node.exception_capture().has_value();
+    const auto is_implementation_record = !published && node.exception_capture().has_value();
+    const auto &invalidation = is_published_record ? node_plan.invalidation : node_plan.implementation_invalidation;
+    const auto runtime_types = runtime_type_counts(node, published);
     const auto all_valid_input_count = std::ranges::count_if(
         node_plan.time_series_inputs, [&](const auto &input) {
             return node.signature().parameters[input.parameter].validity == InputValidity::all_valid &&
@@ -1170,13 +1192,15 @@ RuntimeTypeCounts runtime_type_counts(const WiredNode &node) {
     }
     const auto default_input_count =
         std::ranges::count(node_plan.time_series_inputs, true, &TimeSeriesInputPlan::default_value);
-    result.subscribers = storage.add<Subscriber>(node_plan.subscriptions.nodes.size());
-    if (!node_plan.subscriptions.controlled_inputs.empty() || !node_plan.subscriptions.reference_inputs.empty() ||
-        !node_plan.subscriptions.input_subscribers.empty()) {
+    const auto subscriber_count = is_implementation_record ? 0 : node_plan.subscriptions.nodes.size();
+    result.subscribers = storage.add<Subscriber>(subscriber_count);
+    if (!is_implementation_record &&
+        (!node_plan.subscriptions.controlled_inputs.empty() || !node_plan.subscriptions.reference_inputs.empty() ||
+         !node_plan.subscriptions.input_subscribers.empty())) {
         result.output_notification =
             storage.add_bytes(output_notification_size(node_plan.subscriptions), alignof(OutputNotification));
     }
-    if (!node_plan.item_subscriptions.empty()) {
+    if (!is_implementation_record && !node_plan.item_subscriptions.empty()) {
         result.item_subscription_root = storage.add<ItemSubscriptionRoot>();
         result.item_subscribers =
             storage.add_bytes(item_subscriber_size(node_plan.item_subscriptions), alignof(ItemSubscription));
@@ -1193,16 +1217,21 @@ RuntimeTypeCounts runtime_type_counts(const WiredNode &node) {
                 storage.add<const ScalarRuntimeType *>(node_plan.state.node.generic_runtime_types.size());
         }
     }
-    if (node_plan.invalidation.mode == InvalidationMode::invoke) {
+    if (invalidation.mode == InvalidationMode::invoke) {
         result.invalidation_function = storage.add<NodeFunction>();
     }
-    if (node.node_template().uses_node_invocation_parameters() || node_plan.compiled_data.size != 0) {
+    if ((node.node_template().uses_node_invocation_parameters() && !is_published_record) ||
+        (node_plan.compiled_data.size != 0 && !is_published_record) || is_published_record ||
+        node.node_template().uses_queue()) {
         result.node_invocation_metadata = storage.add<NodeInvocationMetadata>();
+    }
+    if (node.node_template().uses_queue()) {
+        result.queue_binding = storage.add<QueueBinding>();
     }
 
     result.scalar_offsets.reserve(node.scalar_values().size());
     for (const auto &scalar : node.scalar_values()) {
-        if (!scalar.has_value()) {
+        if (is_published_record || !scalar.has_value()) {
             result.scalar_offsets.push_back(0);
             continue;
         }
@@ -1212,7 +1241,7 @@ RuntimeTypeCounts runtime_type_counts(const WiredNode &node) {
         result.scalar_offsets.push_back(value.offset);
     }
 
-    if (node.node_template().uses_node_invocation_parameters()) {
+    if (node.node_template().uses_node_invocation_parameters() && !is_published_record) {
         if (!node.signature().parameters.empty()) {
             result.node_invocation_parameters =
                 storage.add<NodeInvocationParameterMetadata>(node.signature().parameters.size());
@@ -1223,10 +1252,12 @@ RuntimeTypeCounts runtime_type_counts(const WiredNode &node) {
                 storage.add<std::uint16_t>(node.signature().parameters.size());
         }
     }
-    if (node_plan.compiled_data.size != 0) {
+    if (is_published_record) {
+        result.compiled_data = storage.add_bytes(sizeof(details::NodeExceptionCaptureMetadata),
+                                                 alignof(details::NodeExceptionCaptureMetadata));
+    } else if (node_plan.compiled_data.size != 0) {
         result.compiled_data = storage.add_bytes(node_plan.compiled_data.size, node_plan.compiled_data.alignment);
     }
-
     if (default_input_count != 0) {
         result.default_inputs = storage.add<DefaultInputDescriptor>(default_input_count);
     }
@@ -1308,9 +1339,15 @@ void plan_fixed_storage(CompilationPlan &plan) {
     }
 
     for (auto node : plan.wired_node_indices) {
-        auto &fixed = plan.node_plans[node].fixed;
-        const auto section = storage.add_bytes(fixed.size, fixed.alignment);
-        fixed.offset = section.offset;
+        auto &node_plan = plan.node_plans[node];
+        if (plan.nodes[node].exception_capture()) {
+            auto &published = node_plan.published_fixed;
+            const auto published_section = storage.add_bytes(published.size, published.alignment);
+            published.offset = published_section.offset;
+        }
+        auto &implementation = node_plan.fixed;
+        const auto implementation_section = storage.add_bytes(implementation.size, implementation.alignment);
+        implementation.offset = implementation_section.offset;
     }
     for (auto &constant : plan.constants) {
         const auto &scalar = plan.nodes[constant.node].scalar_values()[constant.scalar];
@@ -1382,14 +1419,31 @@ void plan_fixed_storage(CompilationPlan &plan) {
     auto root_output_indices = std::vector<std::size_t>(result.nodes.size(), WiredOutput::npos);
     for (auto output_index = std::size_t{}; output_index < result.outputs.size(); ++output_index) {
         const auto &output = result.outputs[output_index];
-        if (output.parent == WiredOutput::npos && output.node_index != WiredOutput::npos &&
-            root_output_indices[output.node_index] == WiredOutput::npos) {
+        if (output.node_index == WiredOutput::npos) {
+            continue;
+        }
+        auto &node_plan = result.node_plans[output.node_index];
+        if (output.parent == WiredOutput::npos && root_output_indices[output.node_index] == WiredOutput::npos) {
             root_output_indices[output.node_index] = output_index;
+            node_plan.published_type = output.type;
+            node_plan.published_output.runtime_type = output.runtime_type;
+            if (!result.nodes[output.node_index].exception_capture()) {
+                node_plan.output.runtime_type = output.runtime_type;
+            }
+            continue;
+        }
+        if (result.nodes[output.node_index].exception_capture() &&
+            output.parent == root_output_indices[output.node_index]) {
+            node_plan.output.runtime_type = output.runtime_type;
         }
     }
 
     for (auto node_index = std::size_t{}; node_index < result.nodes.size(); ++node_index) {
         const auto &node = result.nodes[node_index];
+        if (node.exception_capture()) {
+            result.compiled_node_indices[node_index] = node_index;
+            continue;
+        }
         const auto output_index = root_output_indices[node_index];
         if (node.node_template().produces_nothing(node.signature())) {
             if (node.signature().output == nullptr || !node.signature().output->is_time_series() ||
@@ -1521,22 +1575,27 @@ void plan_fixed_storage(CompilationPlan &plan) {
     for (auto index = std::size_t{}; index < result.constants.size(); ++index) {
         result.constant_outputs[result.constants[index].output] = index;
     }
-    for (const auto &output : result.outputs) {
-        if (output.parent == WiredOutput::npos && output.node_index != WiredOutput::npos &&
-            output.runtime_type != nullptr) {
-            result.node_plans[output.node_index].output.runtime_type = output.runtime_type;
-        }
-    }
-
     plan_subscribers(result.nodes, result.outputs, result.node_plans, result);
     result.wiring_paths = make_wiring_path_layout(result.nodes, result.wired_node_indices);
 
     for (const auto i : result.wired_node_indices) {
         const auto &node = result.nodes[i];
-        result.node_plans[i].invalidation = node.node_template().invalidation_behavior(node.signature());
+        auto &node_plan = result.node_plans[i];
+        node_plan.implementation_invalidation = node.node_template().invalidation_behavior(node.signature());
+        node_plan.invalidation = node_plan.implementation_invalidation;
         const auto compiled_node = static_cast<std::uint32_t>(result.compiled_node_index(i));
-        result.starts.add(node.node_template().start_function(node.signature()), compiled_node);
-        result.stops.add(node.node_template().stop_function(node.signature()), compiled_node);
+        if (node.exception_capture()) {
+            if (node.node_template().start_function(node.signature()) != nullptr) {
+                result.starts.add(&details::NodeExceptionCaptureMetadata::start, compiled_node);
+            }
+            if (node.node_template().stop_function(node.signature()) != nullptr) {
+                result.stops.add(&details::NodeExceptionCaptureMetadata::stop, compiled_node);
+            }
+            node_plan.invalidation = {InvalidationMode::invoke, &details::NodeExceptionCaptureMetadata::invalidate};
+        } else {
+            result.starts.add(node.node_template().start_function(node.signature()), compiled_node);
+            result.stops.add(node.node_template().stop_function(node.signature()), compiled_node);
+        }
         result.uses_timed_scheduling |= node.node_template().uses_timed_scheduling();
         result.uses_cycle_callbacks |= node.node_template().uses_cycle_callbacks();
         result.uses_queue |= node.node_template().uses_queue();
@@ -1553,16 +1612,19 @@ void plan_fixed_storage(CompilationPlan &plan) {
         if (result.is_lowered_node(i)) {
             continue;
         }
-        auto &invalidation = result.node_plans[i].invalidation;
+        auto &invalidation = result.node_plans[i].implementation_invalidation;
         const auto *output_type = result.nodes[i].signature().output;
         if (invalidation.mode == InvalidationMode::invalidate_output && output_type != nullptr &&
             !output_type->supports_invalidation()) {
             invalidation.mode = InvalidationMode::preserve_output;
         }
+        if (!result.nodes[i].exception_capture()) {
+            result.node_plans[i].invalidation = invalidation;
+        }
     }
     result.output_destruction_count =
         static_cast<std::size_t>(std::ranges::count_if(result.wired_node_indices, [&](const auto node_index) {
-            const auto &output = result.node_plans[node_index].output;
+            const auto &output = result.node_plans[node_index].published_output;
             return output.runtime_type != nullptr && output.runtime_type->requires_destruction();
         }));
 
@@ -1572,7 +1634,10 @@ void plan_fixed_storage(CompilationPlan &plan) {
         }
         const auto &node = result.nodes[i];
         auto &node_plan = result.node_plans[i];
-        node_plan.fixed = make_node_layout(node, node_plan);
+        node_plan.fixed = make_node_layout(node, node_plan, false);
+        if (node.exception_capture()) {
+            node_plan.published_fixed = make_node_layout(node, node_plan, true);
+        }
 
         for (const auto &scalar : node.scalar_values()) {
             if (!scalar.has_value()) {
@@ -1787,7 +1852,8 @@ class CompiledGraphBuilder {
         auto notifications = plan.fixed.constant_notifications.objects<InputNotificationSubscriber>(storage);
         for (auto index = std::size_t{}; index < notifications.size(); ++index) {
             const auto &source = plan.constant_notifications[index];
-            std::construct_at(notifications.data() + index, source.function, source.data, source.node_index);
+            std::construct_at(notifications.data() + index, source.function, source.data, source.node_index,
+                              notification_node(plan, storage, source.node_index));
         }
     }
 
@@ -1866,7 +1932,7 @@ class CompiledGraphBuilder {
 
         for (const auto node_index : plan.wired_node_indices) {
             const auto &node = plan.node_plans[node_index];
-            const auto &output = node.output;
+            const auto &output = node.published_output;
             if (output.runtime_type == nullptr) {
                 continue;
             }
@@ -1923,7 +1989,7 @@ class CompiledGraphBuilder {
         auto offsets = plan.fixed.output_destruction_offsets.objects<std::uint32_t>(fixed_storage).begin();
 
         for (const auto node_index : plan.wired_node_indices) {
-            const auto &output = plan.node_plans[node_index].output;
+            const auto &output = plan.node_plans[node_index].published_output;
             if (output.runtime_type == nullptr || !output.runtime_type->requires_destruction()) {
                 continue;
             }
@@ -1992,10 +2058,11 @@ class CompiledGraphBuilder {
     }
 
     static void construct_parameters(const CompilationPlan &plan, std::size_t node_index, std::byte *storage,
-                                     allocator variable_memory, std::vector<ConstructedScalar> &constructed_scalars,
+                                     const FixedNodeLayout &layout, const FixedNodeLayout &scalar_layout,
+                                     bool construct_scalars, allocator variable_memory,
+                                     std::vector<ConstructedScalar> &constructed_scalars,
                                      std::size_t &scalar_destruction_index) {
         const auto &node = plan.nodes[node_index];
-        const auto &layout = plan.node_plans[node_index].fixed;
         const auto &node_plan = plan.node_plans[node_index];
         auto *node_storage = storage + layout.offset;
         auto parameters = layout.parameters.objects<ParameterBinding>(node_storage);
@@ -2064,16 +2131,19 @@ class CompiledGraphBuilder {
             }
 
             const auto &runtime_type = scalar.runtime_type();
-            const auto scalar_offset = layout.scalar_offsets[current_scalar_index];
-            auto *scalar_data = node_storage + scalar_offset;
-            runtime_type.copy_construct(scalar_data, scalar.data(), variable_memory);
+            auto *scalar_data = storage + scalar_layout.offset + scalar_layout.scalar_offsets[current_scalar_index];
+            if (construct_scalars) {
+                runtime_type.copy_construct(scalar_data, scalar.data(), variable_memory);
+            }
 
-            const auto parameter_offset = layout.parameters.offset + parameter_index * sizeof(ParameterBinding);
+            const auto parameter_offset = layout.offset + layout.parameters.offset +
+                                          parameter_index * sizeof(ParameterBinding);
+            const auto scalar_offset = static_cast<std::size_t>(scalar_data - storage);
             std::construct_at(parameters.data() + parameter_index,
                               ParameterBinding{packed_offset(scalar_offset - parameter_offset,
                                                              "a scalar is more than 1 GiB from its parameter")});
 
-            if (!runtime_type.requires_destruction()) {
+            if (!construct_scalars || !runtime_type.requires_destruction()) {
                 continue;
             }
 
@@ -2086,12 +2156,12 @@ class CompiledGraphBuilder {
         }
     }
 
-    static void construct_runtime_types(const CompilationPlan &plan, std::size_t node_index, std::byte *storage) {
+    static void construct_runtime_types(const CompilationPlan &plan, std::size_t node_index, std::byte *storage,
+                                        const FixedNodeLayout &layout, bool published) {
         const auto &node = plan.nodes[node_index];
-        const auto &layout = plan.node_plans[node_index].fixed;
         auto *node_storage = storage + layout.offset;
         auto runtime_types = layout.runtime_types.objects<const RuntimeType *>(node_storage);
-        const auto counts = runtime_type_counts(node);
+        const auto counts = runtime_type_counts(node, published);
         if (layout.runtime_type_metadata.count != 0) {
             std::construct_at(layout.runtime_type_metadata.objects<RuntimeTypeMetadata>(node_storage).data(),
                               RuntimeTypeMetadata{static_cast<std::uint32_t>(layout.runtime_types.count),
@@ -2176,7 +2246,10 @@ class CompiledGraphBuilder {
         }
 
         if (counts.output) {
-            const auto *runtime_type = plan.node_plans[node_index].output.runtime_type;
+            const auto &node_plan = plan.node_plans[node_index];
+            const auto *runtime_type = published && node.exception_capture()
+                                           ? node_plan.published_output.runtime_type
+                                           : node_plan.output.runtime_type;
             set_runtime_type(counts.dynamic_input_begin() - 1, runtime_type);
         }
 
@@ -2199,8 +2272,16 @@ class CompiledGraphBuilder {
         return resolve_time_series_runtime_type(type_cast<TimeSeriesType>(parameter));
     }
 
+    static const CompiledNode *notification_node(const CompilationPlan &plan, const std::byte *storage,
+                                                 std::uint32_t compiled_node_index) noexcept {
+        const auto wired_node_index = plan.wired_node_indices[compiled_node_index];
+        const auto &implementation = plan.node_plans[wired_node_index].fixed;
+        return reinterpret_cast<const CompiledNode *>(storage + implementation.offset +
+                                                      implementation.compiled_node.offset);
+    }
+
     static std::byte *construct_output_notifications(const CompilationPlan &plan, const SubscriptionPlan &subscribers,
-                                                     std::byte *destination) {
+                                                     std::byte *storage, std::byte *destination) {
         destination = reinterpret_cast<std::byte *>(
             align_up(reinterpret_cast<std::uintptr_t>(destination), alignof(OutputNotification)));
         const auto notifying_reference_count =
@@ -2269,7 +2350,8 @@ class CompiledGraphBuilder {
                 std::construct_at(records++, input.offset, subscriber.notification.data, subscriber.node_index,
                                   subscriber.active, subscriber.required, subscriber.controlled_activity,
                                   requested_reference_runtime_type(plan, subscriber), subscriber.sampled_reference,
-                                  subscriber.notification.function);
+                                  subscriber.notification.function,
+                                  notification_node(plan, storage, subscriber.node_index));
             }
         };
 
@@ -2311,7 +2393,8 @@ class CompiledGraphBuilder {
                                                    notify_input_subscribers, static_cast<std::uint32_t>(input_bytes));
             auto *records = reinterpret_cast<InputNotificationSubscriber *>(notification + 1);
             for (const auto &subscriber : subscribers.input_subscribers) {
-                std::construct_at(records++, subscriber.function, subscriber.data, subscriber.node_index);
+                std::construct_at(records++, subscriber.function, subscriber.data, subscriber.node_index,
+                                  notification_node(plan, storage, subscriber.node_index));
             }
         }
 
@@ -2325,7 +2408,7 @@ class CompiledGraphBuilder {
             std::uninitialized_copy(requirement.subscriptions.nodes.begin(), requirement.subscriptions.nodes.end(),
                                     requirement.subscribers.objects<Subscriber>(storage).data());
             if (requirement.output_notification.count != 0) {
-                construct_output_notifications(plan, requirement.subscriptions,
+                construct_output_notifications(plan, requirement.subscriptions, storage,
                                                storage + requirement.output_notification.offset);
             }
 
@@ -2352,7 +2435,7 @@ class CompiledGraphBuilder {
             std::uninitialized_copy(input.subscriptions.nodes.begin(), input.subscriptions.nodes.end(),
                                     input.subscribers.objects<Subscriber>(storage).data());
             if (input.output_notification.count != 0) {
-                construct_output_notifications(plan, input.subscriptions,
+                construct_output_notifications(plan, input.subscriptions, storage,
                                                storage + input.output_notification.offset);
             }
             std::construct_at(
@@ -2381,7 +2464,7 @@ class CompiledGraphBuilder {
         }
     }
 
-    static std::byte *construct_item_subscribers(const CompilationPlan &plan,
+    static std::byte *construct_item_subscribers(const CompilationPlan &plan, std::byte *storage,
                                                  std::span<const ItemSubscriptionPlan> items, std::byte *destination) {
         for (const auto &item : items) {
             destination = reinterpret_cast<std::byte *>(
@@ -2397,11 +2480,11 @@ class CompiledGraphBuilder {
             destination = reinterpret_cast<std::byte *>(subscribers + item.subscriptions.nodes.size());
             if (!item.subscriptions.controlled_inputs.empty() || !item.subscriptions.reference_inputs.empty() ||
                 !item.subscriptions.input_subscribers.empty()) {
-                destination = construct_output_notifications(plan, item.subscriptions, destination);
+                destination = construct_output_notifications(plan, item.subscriptions, storage, destination);
             }
             destination = reinterpret_cast<std::byte *>(
                 align_up(reinterpret_cast<std::uintptr_t>(destination), alignof(ItemSubscription)));
-            destination = construct_item_subscribers(plan, item.items, destination);
+            destination = construct_item_subscribers(plan, storage, item.items, destination);
             destination = reinterpret_cast<std::byte *>(
                 align_up(reinterpret_cast<std::uintptr_t>(destination), alignof(ItemSubscription)));
         }
@@ -2420,127 +2503,193 @@ class CompiledGraphBuilder {
             const auto i = plan.wired_node_indices[compiled_node];
             const auto &node = plan.nodes[i];
             const auto &node_plan = plan.node_plans[i];
-            const auto &layout = node_plan.fixed;
-            auto *node_storage = storage + layout.offset;
+            const auto construct_record = [&](const FixedNodeLayout &layout, bool published,
+                                              bool construct_scalars) {
+                auto *node_storage = storage + layout.offset;
+                construct_parameters(plan, i, storage, layout, node_plan.fixed, construct_scalars, variable_memory,
+                                     constructed_scalars, scalar_destruction_index);
 
-            construct_parameters(plan, i, storage, variable_memory, constructed_scalars, scalar_destruction_index);
-            std::uninitialized_copy(node_plan.subscriptions.nodes.begin(), node_plan.subscriptions.nodes.end(),
-                                    layout.subscribers.objects<Subscriber>(node_storage).data());
-            if (!node_plan.subscriptions.controlled_inputs.empty() ||
-                !node_plan.subscriptions.reference_inputs.empty() ||
-                !node_plan.subscriptions.input_subscribers.empty()) {
-                construct_output_notifications(plan, node_plan.subscriptions,
-                                               node_storage + layout.output_notification.offset);
-            }
-            if (!node_plan.item_subscriptions.empty()) {
-                std::construct_at(layout.item_subscription_root.objects<ItemSubscriptionRoot>(node_storage).data(),
-                                  *node_plan.output.runtime_type,
-                                  static_cast<std::uint32_t>(item_subscriber_size(node_plan.item_subscriptions)));
-                construct_item_subscribers(plan, node_plan.item_subscriptions,
-                                           node_storage + layout.item_subscribers.offset);
-            }
-            if (node_plan.state.node.size != 0) {
-                const auto has_state_metadata = !node_plan.state.node.generic_runtime_types.empty();
-                std::construct_at(layout.state_offset.objects<std::uint32_t>(node_storage).data(),
-                                  node_plan.state.offset |
-                                      (node_plan.state.requires_destruction ? CompiledNode::state_destruction_flag
-                                                                            : std::uint32_t{}) |
-                                      (has_state_metadata ? CompiledNode::state_metadata_flag : std::uint32_t{}));
-                if (node_plan.state.requires_destruction) {
-                    std::construct_at(layout.state_destruction_function.objects<NodeFunction>(node_storage).data(),
-                                      node.node_template().state_destruction_function(node.signature()));
+                if (layout.subscribers.count != 0) {
+                    std::uninitialized_copy_n(node_plan.subscriptions.nodes.begin(), layout.subscribers.count,
+                                              layout.subscribers.objects<Subscriber>(node_storage).data());
                 }
-                if (has_state_metadata) {
+                const auto has_output_notification =
+                    (!node_plan.subscriptions.controlled_inputs.empty() ||
+                     !node_plan.subscriptions.reference_inputs.empty() ||
+                     !node_plan.subscriptions.input_subscribers.empty()) &&
+                    (!node.exception_capture() || published);
+                if (has_output_notification) {
+                    construct_output_notifications(plan, node_plan.subscriptions, storage,
+                                                   node_storage + layout.output_notification.offset);
+                }
+                if (layout.item_subscription_root.count != 0) {
                     std::construct_at(
-                        layout.state_metadata_counts.objects<StateMetadataCounts>(node_storage).data(),
-                        StateMetadataCounts{
-                            static_cast<std::uint16_t>(node_plan.state.node.field_offsets.size()),
-                            static_cast<std::uint16_t>(node_plan.state.node.generic_runtime_types.size())});
-                    std::ranges::transform(
-                        node_plan.state.node.field_offsets,
-                        layout.state_field_offsets.objects<std::uint32_t>(node_storage).begin(),
-                        [](auto offset) { return packed_offset(offset, "node state reaches 1 GiB"); });
-                    std::uninitialized_copy(
-                        node_plan.state.node.generic_runtime_types.begin(),
-                        node_plan.state.node.generic_runtime_types.end(),
-                        layout.generic_state_runtime_types.objects<const ScalarRuntimeType *>(node_storage).data());
+                        layout.item_subscription_root.objects<ItemSubscriptionRoot>(node_storage).data(),
+                        *node_plan.published_output.runtime_type,
+                        static_cast<std::uint32_t>(item_subscriber_size(node_plan.item_subscriptions)));
+                    construct_item_subscribers(plan, storage, node_plan.item_subscriptions,
+                                               node_storage + layout.item_subscribers.offset);
                 }
-            }
-            if (node_plan.invalidation.mode == InvalidationMode::invoke) {
-                std::construct_at(layout.invalidation_function.objects<NodeFunction>(node_storage).data(),
-                                  node_plan.invalidation.function);
-            }
-            if (layout.node_invocation_metadata.count != 0) {
-                const auto parameter_offset = layout.node_invocation_parameters.count == 0
-                                                  ? std::uint32_t{}
-                                                  : packed_offset(layout.node_invocation_parameters.offset -
-                                                                      layout.compiled_node.offset,
-                                                                  "compiled node metadata reaches 1 GiB");
-                const auto compiled_data_offset =
-                    node_plan.compiled_data.size == 0
-                        ? std::uint32_t{}
-                        : packed_offset(layout.compiled_data.offset - layout.compiled_node.offset,
-                                        "compiled node data reaches 1 GiB");
-                std::construct_at(layout.node_invocation_metadata.objects<NodeInvocationMetadata>(node_storage).data(),
-                                  NodeInvocationMetadata{parameter_offset, compiled_data_offset,
-                                                         node_plan.compiled_data.destruction_function});
-            }
+                if (node_plan.state.node.size != 0) {
+                    const auto has_state_metadata = !node_plan.state.node.generic_runtime_types.empty();
+                    std::construct_at(layout.state_offset.objects<std::uint32_t>(node_storage).data(),
+                                      node_plan.state.offset |
+                                          (node_plan.state.requires_destruction ? CompiledNode::state_destruction_flag
+                                                                                : std::uint32_t{}) |
+                                          (has_state_metadata ? CompiledNode::state_metadata_flag
+                                                              : std::uint32_t{}));
+                    if (node_plan.state.requires_destruction) {
+                        const auto destruction = published && node.exception_capture()
+                                                     ? &details::NodeExceptionCaptureMetadata::destroy_state
+                                                     : node.node_template().state_destruction_function(
+                                                           node.signature());
+                        std::construct_at(
+                            layout.state_destruction_function.objects<NodeFunction>(node_storage).data(),
+                            destruction);
+                    }
+                    if (has_state_metadata) {
+                        std::construct_at(
+                            layout.state_metadata_counts.objects<StateMetadataCounts>(node_storage).data(),
+                            StateMetadataCounts{
+                                static_cast<std::uint16_t>(node_plan.state.node.field_offsets.size()),
+                                static_cast<std::uint16_t>(node_plan.state.node.generic_runtime_types.size())});
+                        std::ranges::transform(
+                            node_plan.state.node.field_offsets,
+                            layout.state_field_offsets.objects<std::uint32_t>(node_storage).begin(),
+                            [](auto offset) { return packed_offset(offset, "node state reaches 1 GiB"); });
+                        std::uninitialized_copy(
+                            node_plan.state.node.generic_runtime_types.begin(),
+                            node_plan.state.node.generic_runtime_types.end(),
+                            layout.generic_state_runtime_types.objects<const ScalarRuntimeType *>(node_storage)
+                                .data());
+                    }
+                }
 
-            if (node.node_template().uses_node_invocation_parameters()) {
-                auto parameters =
-                    layout.node_invocation_parameters.objects<NodeInvocationParameterMetadata>(node_storage);
-                auto controlled_input_indices =
-                    layout.node_invocation_controlled_input_indices.objects<std::uint16_t>(node_storage);
-                if (!controlled_input_indices.empty()) {
-                    std::uninitialized_value_construct(controlled_input_indices.begin(),
-                                                       controlled_input_indices.end());
+                const auto &invalidation = published ? node_plan.invalidation : node_plan.implementation_invalidation;
+                if (invalidation.mode == InvalidationMode::invoke) {
+                    std::construct_at(layout.invalidation_function.objects<NodeFunction>(node_storage).data(),
+                                      invalidation.function);
                 }
-                auto input_index = std::size_t{};
-                auto controlled_input_index = std::uint16_t{};
-                for (auto parameter = std::size_t{}; parameter < parameters.size(); ++parameter) {
-                    const auto &source = node.signature().parameters[parameter];
-                    auto controlled = ControlledInput::no_control;
-                    if (source.type->is_time_series()) {
-                        const auto &input = node_plan.time_series_inputs[input_index++];
-                        if (input.dynamic_activity) {
-                            controlled = controlled_input_index++;
+                if (layout.node_invocation_metadata.count != 0) {
+                    const auto parameter_offset = layout.node_invocation_parameters.count == 0
+                                                      ? std::uint32_t{}
+                                                      : packed_offset(layout.node_invocation_parameters.offset -
+                                                                          layout.compiled_node.offset,
+                                                                      "compiled node metadata reaches 1 GiB");
+                    const auto has_compiled_data = published && node.exception_capture()
+                                                       ? true
+                                                       : !published && node_plan.compiled_data.size != 0;
+                    const auto compiled_data_offset =
+                        has_compiled_data
+                            ? packed_offset(layout.compiled_data.offset - layout.compiled_node.offset,
+                                            "compiled node data reaches 1 GiB")
+                            : std::uint32_t{};
+                    const auto destruction = published && node.exception_capture()
+                                                 ? &details::NodeExceptionCaptureMetadata::destroy_compiled_data
+                                                 : published ? nullptr : node_plan.compiled_data.destruction_function;
+                    std::construct_at(
+                        layout.node_invocation_metadata.objects<NodeInvocationMetadata>(node_storage).data(),
+                        NodeInvocationMetadata{parameter_offset, compiled_data_offset, destruction});
+                }
+
+                if (layout.node_invocation_parameters.count != 0) {
+                    auto parameters =
+                        layout.node_invocation_parameters.objects<NodeInvocationParameterMetadata>(node_storage);
+                    auto controlled_input_indices =
+                        layout.node_invocation_controlled_input_indices.objects<std::uint16_t>(node_storage);
+                    if (!controlled_input_indices.empty()) {
+                        std::uninitialized_value_construct(controlled_input_indices.begin(),
+                                                           controlled_input_indices.end());
+                    }
+                    auto input_index = std::size_t{};
+                    auto controlled_input_index = std::uint16_t{};
+                    for (auto parameter = std::size_t{}; parameter < parameters.size(); ++parameter) {
+                        const auto &source = node.signature().parameters[parameter];
+                        auto controlled = ControlledInput::no_control;
+                        if (source.type->is_time_series()) {
+                            const auto &input = node_plan.time_series_inputs[input_index++];
+                            if (input.dynamic_activity) {
+                                controlled = controlled_input_index++;
+                            }
+                        }
+                        std::construct_at(parameters.data() + parameter,
+                                          NodeInvocationParameterMetadata{source.name, source.type});
+                        if (!controlled_input_indices.empty()) {
+                            controlled_input_indices[parameter] = static_cast<std::uint16_t>(controlled);
                         }
                     }
-                    std::construct_at(parameters.data() + parameter,
-                                      NodeInvocationParameterMetadata{source.name, source.type});
-                    if (!controlled_input_indices.empty()) {
-                        controlled_input_indices[parameter] = static_cast<std::uint16_t>(controlled);
+                }
+
+                if (!published && node_plan.compiled_data.size != 0) {
+                    auto *data = node_storage + layout.compiled_data.offset;
+                    node.node_template().construct_compiled_data(node.signature(), data, compiled_allocator);
+                    if (node_plan.compiled_data.destruction_function != nullptr) {
+                        constructed_node_data.push_back({node_plan.compiled_data.destruction_function, data});
                     }
                 }
-            }
 
-            if (node_plan.compiled_data.size != 0) {
-                auto *data = node_storage + layout.compiled_data.offset;
-                node.node_template().construct_compiled_data(node.signature(), data, compiled_allocator);
-                if (node_plan.compiled_data.destruction_function != nullptr) {
-                    constructed_node_data.push_back({node_plan.compiled_data.destruction_function, data});
+                construct_runtime_types(plan, i, storage, layout, published);
+
+                const auto &output = published && node.exception_capture() ? node_plan.published_output
+                                                                            : node_plan.output;
+                const auto function = published && node.exception_capture()
+                                          ? &details::NodeExceptionCaptureMetadata::evaluate
+                                          : node.node_template().evaluation_function(node.signature());
+                const auto has_output = published && node.exception_capture()
+                                            ? node_plan.published_output.runtime_type != nullptr
+                                            : node.signature().output != nullptr;
+                const auto &runtime_types = runtime_type_counts(node, published);
+                const auto *compiled = std::construct_at(
+                    reinterpret_cast<CompiledNode *>(node_storage + layout.compiled_node.offset),
+                    CompiledNode{function, output.last_updated_offset, output.value_offset,
+                                 static_cast<std::uint32_t>(node.signature().parameters.size()),
+                                 static_cast<std::uint32_t>(layout.subscribers.count), has_output,
+                                 node_plan.state.node.size != 0, has_output_notification,
+                                 layout.item_subscription_root.count != 0,
+                                 layout.node_invocation_metadata.count != 0,
+                                 layout.all_valid_metadata.count != 0, runtime_types.output,
+                                 static_cast<std::uint32_t>(layout.controlled_inputs.count),
+                                 layout.input_node_indices.count != 0, invalidation.mode,
+                                 node.node_template().queue_mode()});
+
+                if (layout.queue_binding.count != 0) {
+                    const auto &implementation_output = node_plan.output;
+                    std::construct_at(
+                        layout.queue_binding.objects<QueueBinding>(node_storage).data(),
+                        QueueBinding{implementation_output.runtime_type,
+                                     implementation_output.last_updated_offset,
+                                     implementation_output.value_offset,
+                                     published && node.exception_capture()
+                                         ? &details::NodeExceptionCaptureMetadata::prepare_queue_apply
+                                         : nullptr});
                 }
-            }
-            construct_runtime_types(plan, i, storage);
 
-            std::construct_at(
-                reinterpret_cast<CompiledNode *>(node_storage + layout.compiled_node.offset),
-                CompiledNode{node.node_template().evaluation_function(node.signature()),
-                             node_plan.output.last_updated_offset, node_plan.output.value_offset,
-                             static_cast<std::uint32_t>(node.signature().parameters.size()),
-                             static_cast<std::uint32_t>(node_plan.subscriptions.nodes.size()),
-                             node.signature().output != nullptr, node_plan.state.node.size != 0,
-                             !node_plan.subscriptions.controlled_inputs.empty() ||
-                                 !node_plan.subscriptions.reference_inputs.empty() ||
-                             !node_plan.subscriptions.input_subscribers.empty(),
-                             !node_plan.item_subscriptions.empty(), layout.node_invocation_metadata.count != 0,
-                             layout.all_valid_metadata.count != 0,
-                             runtime_type_counts(node).output,
-                             static_cast<std::uint32_t>(layout.controlled_inputs.count),
-                             !node_plan.input_node_indices.empty(), node_plan.invalidation.mode,
-                             node.node_template().queue_mode()});
+                return compiled;
+            };
+
+            const auto *implementation = construct_record(node_plan.fixed, false, true);
+            const auto *published = implementation;
+            if (node.exception_capture()) {
+                published = construct_record(node_plan.published_fixed, true, false);
+                const auto &capture = *node.exception_capture();
+                const auto path_index = plan.wiring_paths.node_paths[compiled_node];
+                const auto *path = plan.fixed.wiring_paths.objects<WiringPath>(storage).data() + path_index;
+                auto *metadata = node_plan.published_fixed.compiled_data
+                                     .objects<details::NodeExceptionCaptureMetadata>(
+                                         storage + node_plan.published_fixed.offset)
+                                     .data();
+                std::construct_at(metadata, details::NodeExceptionCaptureMetadata{
+                                                implementation,
+                                                capture.implementation_output_item,
+                                                capture.invalidate_output_on_exception,
+                                                node.node_template().start_function(node.signature()),
+                                                node.node_template().stop_function(node.signature()),
+                                                path});
+            }
+
             std::construct_at(node_offsets.data() + compiled_node,
-                              packed_offset(layout.offset + layout.compiled_node.offset,
+                              packed_offset(static_cast<std::size_t>(reinterpret_cast<const std::byte *>(published) -
+                                                                    storage),
                                             "compiled fixed storage reaches 1 GiB"));
         }
     }

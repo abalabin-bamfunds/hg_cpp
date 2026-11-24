@@ -74,8 +74,9 @@ class ReferenceNodeDefinition final : public NodeWiringDefinition {
         ReferenceProvider::destroy_root(root, memory);
     }
 
-    static void notify_input(OutputChangeContext &context, std::size_t node_index, std::size_t, OutputChange change) {
-        auto &root = *static_cast<RootReference *>(context.runtime_graph().node(node_index).state());
+    static void notify_input(OutputChangeContext &context, const CompiledNode *compiled_node, std::size_t,
+                             std::size_t, OutputChange change) {
+        auto &root = *static_cast<RootReference *>(context.runtime_graph().node(*compiled_node).state());
         ReferenceProvider::notify(Reference{&root}, context, change);
     }
 

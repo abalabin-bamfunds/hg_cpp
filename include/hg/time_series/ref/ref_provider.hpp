@@ -152,7 +152,8 @@ class ReferenceProvider {
 
     static void add_subscriber(Reference reference, RuntimeGraph &graph, std::uint32_t input_offset,
                                std::size_t notification_data, std::uint32_t node_index, bool active, bool required,
-                               InputNotificationFunction notification = nullptr, bool controlled_activity = false);
+                               InputNotificationFunction notification = nullptr, bool controlled_activity = false,
+                               const CompiledNode *compiled_node = nullptr);
     static void remove_subscriber(Reference reference, RuntimeGraph &graph, std::size_t input_offset) noexcept;
     static void retain(Reference reference);
     static void release(Reference reference) noexcept;
@@ -231,7 +232,8 @@ class ReferenceProvider {
 
     void add_root_subscriber(RuntimeGraph &graph, std::uint32_t input_offset, std::size_t notification_data,
                              std::uint32_t node_index, bool active, bool required,
-                             InputNotificationFunction notification, bool controlled_activity);
+                             InputNotificationFunction notification, bool controlled_activity,
+                             const CompiledNode *compiled_node);
     void add_root_observer(RuntimeGraph &graph, void *receiver, RuntimeObserverFunction function);
     void remove_root_subscriber(RuntimeGraph &graph, std::size_t input_offset) noexcept;
     void remove_root_observer(RuntimeGraph &graph, const void *receiver) noexcept;
@@ -241,7 +243,8 @@ class ReferenceProvider {
     std::size_t add_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
                                std::uint32_t input_offset, std::size_t notification_data,
                                std::uint32_t node_index, bool active, bool required,
-                               InputNotificationFunction notification, bool controlled_activity);
+                               InputNotificationFunction notification, bool controlled_activity,
+                               const CompiledNode *compiled_node);
     std::size_t add_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph, void *receiver,
                              RuntimeObserverFunction function);
     std::size_t remove_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,

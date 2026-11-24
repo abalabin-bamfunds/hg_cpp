@@ -79,6 +79,10 @@ class EvaluationContext {
                            bool call_on_stop = false) const;
     void add_invocation_end_callback(extension::InvocationEndRegistration &registration, void *receiver,
                                      void (*function)(void *, EvaluationContext &)) const;
+    void add_invocation_cleanup(void *receiver,
+                               void (*function)(void *, EvaluationContext &) noexcept) const;
+    void run_invocation_end_callbacks() const;
+    void cancel_invocation_end_callbacks() const noexcept;
 
     EvaluationContext child(details::EvaluationContextSection &section) noexcept;
     EvaluationContext child(RuntimeGraph &runtime_graph, const RuntimeGraphInput *inputs) noexcept;

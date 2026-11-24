@@ -70,6 +70,7 @@ struct NodeShape {
     std::vector<ParameterShape> parameters{};
     const TimeSeriesType *output;
     const TimeSeriesRuntimeType *output_runtime_type{};
+    std::optional<NodeExceptionCapture> exception_capture{};
     std::vector<const ScalarType *> state_types{};
     std::vector<const TimeSeriesType *> dynamic_input_types{};
     std::vector<StoredScalar> scalars{};
@@ -97,7 +98,8 @@ bool same_scalar(const StoredScalar &left, const StoredScalar &right) {
 
 bool same_node_label(const NodeShape &left, const NodeShape &right) {
     return left.identity == right.identity && left.parameters == right.parameters && left.output == right.output &&
-           left.output_runtime_type == right.output_runtime_type && left.state_types == right.state_types &&
+           left.output_runtime_type == right.output_runtime_type && left.exception_capture == right.exception_capture &&
+           left.state_types == right.state_types &&
            left.dynamic_input_types == right.dynamic_input_types &&
            left.scalars.size() == right.scalars.size() &&
            std::ranges::equal(left.scalars, right.scalars, same_scalar) && left.inputs.size() == right.inputs.size() &&
@@ -117,6 +119,12 @@ std::size_t node_label_hash(const NodeShape &node) {
     }
     combine_pointer(result, node.output);
     combine_pointer(result, node.output_runtime_type);
+    if (node.exception_capture) {
+        combine_pointer(result, node.exception_capture->published_type);
+        combine_pointer(result, node.exception_capture->published_runtime_type);
+        combine(result, node.exception_capture->implementation_output_item);
+        combine(result, node.exception_capture->invalidate_output_on_exception);
+    }
     for (const auto *type : node.state_types) {
         combine_pointer(result, type);
     }
@@ -380,6 +388,7 @@ std::shared_ptr<GraphWiringStructure::Data> snapshot(const GraphWiring &wiring,
         auto node = NodeShape{
             .identity = wired.node_template().definition_identity(),
             .output = wired.signature().output,
+            .exception_capture = wired.exception_capture(),
         };
         data->cacheable &= node.identity.cacheable();
         node.parameters.reserve(wired.signature().parameters.size());
@@ -390,7 +399,14 @@ std::shared_ptr<GraphWiringStructure::Data> snapshot(const GraphWiring &wiring,
         }
         node_indices[original_index] = data->nodes.size();
         if (root_outputs[original_index] != nullptr) {
-            node.output_runtime_type = root_outputs[original_index]->runtime_type;
+            if (const auto capture = wired.exception_capture()) {
+                if (wired.signature().output != nullptr) {
+                    node.output_runtime_type =
+                        &capture->published_runtime_type->item_runtime_type(capture->implementation_output_item);
+                }
+            } else {
+                node.output_runtime_type = root_outputs[original_index]->runtime_type;
+            }
         }
         node.state_types.assign(wired.state_types().begin(), wired.state_types().end());
         node.dynamic_input_types.assign(wired.dynamic_input_types().begin(),

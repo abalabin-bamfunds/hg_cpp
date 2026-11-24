@@ -118,6 +118,8 @@ add_library(
     src/guarantee_parameter.cpp
     src/runtime_type.cpp
     src/runtime_graph.cpp
+    src/node_exception_capture.cpp
+    src/try_except.cpp
     src/graph/dynamic_node_subscriber_storage.cpp
     src/scratch_pad.cpp
     src/service.cpp

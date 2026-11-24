@@ -3,6 +3,7 @@
 #include <hg/graph/wiring_parameter.hpp>
 #include <hg/library/key_value.hpp>
 #include <hg/library/operators.hpp>
+#include <hg/node/node_error.hpp>
 #include <hg/node/runtime_signature_node_template.hpp>
 #include <hg/operators.hpp>
 #include <hg/evaluation_engine.hpp>
@@ -1527,6 +1528,11 @@ void bind_core(nb::module_ &module) {
     module.def("_register_if_result_schema", [](nb::handle python_type) {
         const auto &bundle = static_cast<const TimeSeriesBundleType &>(TSB<operators::if_result>::type());
         export_schema(python_type, bundle.schema());
+    });
+    module.def("_register_node_error_schema", [](nb::handle python_type) {
+        const auto &bundle = static_cast<const TimeSeriesBundleType &>(TSB<hg::details::NODE_ERROR>::type());
+        const auto &scalar = hg::details::hierarchical_scalar_type<hg::details::NODE_ERROR>();
+        export_schema(python_type, bundle.schema(), &scalar.schema());
     });
     module.def("_bundle_scalar_type", [](const TypeDescriptor &schema_type) {
         const auto *schema = dynamic_cast<const SchemaType *>(&schema_type.type());

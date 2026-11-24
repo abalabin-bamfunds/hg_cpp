@@ -58,7 +58,9 @@ class InvocationEndCallbackScope {
     InvocationEndCallbackScope &operator=(const InvocationEndCallbackScope &) = delete;
 
     ~InvocationEndCallbackScope() {
-        clear();
+        if (head_ != nullptr) {
+            clear_non_empty();
+        }
         context_->invocation_end_callbacks_ = nullptr;
         context_->reset_scratch();
     }
@@ -76,41 +78,73 @@ class InvocationEndCallbackScope {
         head_ = callback;
     }
 
-    bool has_active() const noexcept {
-        for (auto *callback = head_; callback != nullptr; callback = callback->next) {
-            if (callback->registration != nullptr) {
-                return true;
-            }
+    void add_cleanup(void *receiver, void (*function)(void *, EvaluationContext &) noexcept) {
+        auto *callback = static_cast<InvocationEndCallback *>(
+            context_->scratch().allocate(sizeof(InvocationEndCallback), alignof(InvocationEndCallback)));
+        std::construct_at(callback, InvocationEndCallback{head_, nullptr, receiver, function});
+        head_ = callback;
+    }
+
+    void cancel_remaining() noexcept {
+        if (head_ != nullptr) {
+            clear_non_empty();
         }
-        return false;
     }
 
     void run() {
-        while (head_ != nullptr) {
-            auto *callback = head_;
-            head_ = callback->next;
-            if (callback->registration == nullptr) {
-                continue;
-            }
-
-            callback->registration->cancel();
-            callback->function(callback->receiver, *context_);
+        if (head_ == nullptr) {
+            return;
         }
+        run_non_empty();
     }
+
+    void validate_pending() const;
+    void run_non_empty();
+    void clear_non_empty() noexcept;
 
   private:
-    void clear() noexcept {
-        for (auto *callback = head_; callback != nullptr; callback = callback->next) {
-            if (auto *registration = callback->registration; registration != nullptr) {
-                registration->cancel();
-            }
-        }
-        head_ = nullptr;
-    }
-
     EvaluationContext *context_;
     InvocationEndCallback *head_{};
 };
+
+void InvocationEndCallbackScope::validate_pending() const {
+    for (auto *callback = head_; callback != nullptr; callback = callback->next) {
+        if (callback->registration != nullptr) {
+            throw std::logic_error{"node " + std::to_string(context_->node_index()) +
+                                   " returned pending with invocation-end callbacks registered"};
+        }
+    }
+}
+
+void InvocationEndCallbackScope::run_non_empty() {
+    while (head_ != nullptr) {
+        auto *callback = head_;
+        head_ = callback->next;
+        auto *function = callback->function;
+        if (function == nullptr) {
+            continue;
+        }
+
+        if (auto *registration = callback->registration; registration != nullptr) {
+            registration->cancel();
+        }
+        function(callback->receiver, *context_);
+    }
+}
+
+void InvocationEndCallbackScope::clear_non_empty() noexcept {
+    while (head_ != nullptr) {
+        auto *callback = head_;
+        head_ = callback->next;
+        if (auto *registration = callback->registration; registration != nullptr) {
+            registration->cancel();
+            continue;
+        }
+        if (callback->function != nullptr) {
+            callback->function(callback->receiver, *context_);
+        }
+    }
+}
 
 } // namespace details
 
@@ -127,6 +161,7 @@ void extension::InvocationEndRegistration::cancel() noexcept {
     if (auto *callback = callback_; callback != nullptr) {
         callback_ = nullptr;
         callback->registration = nullptr;
+        callback->function = nullptr;
     }
 }
 
@@ -1282,7 +1317,7 @@ void RuntimeGraph::discard_queue() noexcept {
 
     while (const auto target = queue_state()->reader.next_target()) {
         const auto &compiled_node = compiled_graph_->node(*target);
-        const auto &runtime_type = compiled_node.output_runtime_type();
+        const auto &runtime_type = *compiled_node.queue_binding().runtime_type;
         queue_state()->reader.discard(runtime_type.type(), compiled_node.queue_mode());
     }
 }
@@ -1296,19 +1331,22 @@ void RuntimeGraph::drain_queue(EvaluationContext &context) {
     while (const auto target = reader.next_target()) {
         const auto &compiled_node = compiled_graph_->node(*target);
         const auto runtime_node = node(compiled_node);
+        const auto &binding = compiled_node.queue_binding();
         context.node_index_ = *target;
         const auto allocation_context = details::ScalarAllocationContext{
             allocator_, context.global_state().scalar_allocation_pool(), this, *target};
-        auto output = OutputState{compiled_node.output_runtime_type()};
-        output.bind(runtime_node.output_last_updated(), runtime_node.output_value(), context);
+        auto output = OutputState{*binding.runtime_type};
+        output.bind(*reinterpret_cast<TimeSeriesState *>(storage_ + binding.output_last_updated_offset),
+                    storage_ + binding.output_value_offset, context);
         const auto restore_context = util::scope_exit{[&]() noexcept { context.node_index_ = 0; }};
-        {
-            auto callbacks = details::InvocationEndCallbackScope{context};
-            if (!reader.apply(output, compiled_node.queue_mode())) {
-                return;
-            }
-            callbacks.run();
+        auto callbacks = details::InvocationEndCallbackScope{context};
+        if (binding.prepare_apply != nullptr) {
+            binding.prepare_apply(compiled_node, storage_, context);
         }
+        if (!reader.apply(output, compiled_node.queue_mode())) {
+            return;
+        }
+        callbacks.run();
 
         if (runtime_node.output_last_updated().time() == evaluation_time_) {
             schedule(*target);
@@ -1335,7 +1373,7 @@ Queue RuntimeGraph::make_queue(std::size_t target) {
     }
 
     return queue_state()->control.make_queue(queue_state()->reader.current_block(), target,
-                                              compiled_node.output_runtime_type(), compiled_node.queue_mode());
+                                              *compiled_node.queue_binding().runtime_type, compiled_node.queue_mode());
 }
 
 void RuntimeGraph::bind_queue_wakeup(details::EngineWakeup &wakeup) {
@@ -1507,7 +1545,7 @@ void RuntimeGraph::notify_dynamic_subscribers(details::DynamicSubscribers &subsc
     const auto notification_context = publication_context.for_graph(*this);
     subscribers.for_each_input_subscriber([&](const auto &subscriber) {
         auto context = notification_context.for_graph(*subscriber.graph);
-        subscriber.function(context, subscriber.node_index, subscriber.data, change);
+        subscriber.function(context, subscriber.compiled_node, subscriber.node_index, subscriber.data, change);
     });
 
     subscribers.for_each_observer([&](const auto &observer) {
@@ -1686,13 +1724,12 @@ void RuntimeGraphEvaluator::start(RuntimeGraph &graph, EvaluationContext &parent
     for (const auto node_index : starts.nodes) {
         started_node_count = node_index;
         const auto &node = graph.compiled_graph_->node(node_index);
-        const auto prior_state = node.has_output() ? Node{node, graph.storage_}.output_last_updated()
-                                                   : TimeSeriesState{};
-        const auto output_was_valid = node.has_output() && prior_state.valid();
-
+        const auto runtime_node = Node{node, graph.storage_};
+        const auto prior_state = node.has_output() ? runtime_node.output_last_updated() : TimeSeriesState{};
         context.node_index_ = node_index;
         const auto allocation_context = details::ScalarAllocationContext{
             graph.allocator_, context.global_state().scalar_allocation_pool(), &graph, node_index};
+
         {
             auto callbacks = details::InvocationEndCallbackScope{context};
             (*function)(node, graph.storage_, &context);
@@ -1703,7 +1740,7 @@ void RuntimeGraphEvaluator::start(RuntimeGraph &graph, EvaluationContext &parent
         ++function;
 
         if (node.has_output()) {
-            if (const auto change = graph.output_change(node, output_was_valid)) {
+            if (const auto change = graph.output_change(node, prior_state.valid())) {
                 graph.publish_output(node, *change, prior_state);
             }
         }
@@ -1988,9 +2025,8 @@ bool RuntimeGraphEvaluator::evaluate_graph(RuntimeGraph &graph, EvaluationContex
             {
                 auto callbacks = details::InvocationEndCallbackScope{context};
                 evaluation_completed = evaluate(node, graph.storage_, &context);
-                if (!evaluation_completed && callbacks.has_active()) {
-                    throw std::logic_error{"node " + std::to_string(node_index) +
-                                           " returned pending with invocation-end callbacks registered"};
+                if (!evaluation_completed) {
+                    callbacks.validate_pending();
                 }
                 if (evaluation_completed) {
                     callbacks.run();
@@ -2084,6 +2120,19 @@ void EvaluationContext::add_invocation_end_callback(extension::InvocationEndRegi
         throw std::logic_error{"invocation-end callbacks can only be registered during an output-writing invocation"};
     }
     invocation_end_callbacks_->add(registration, receiver, function);
+}
+
+void EvaluationContext::add_invocation_cleanup(void *receiver,
+                                              void (*function)(void *, EvaluationContext &) noexcept) const {
+    invocation_end_callbacks_->add_cleanup(receiver, function);
+}
+
+void EvaluationContext::run_invocation_end_callbacks() const {
+    invocation_end_callbacks_->run();
+}
+
+void EvaluationContext::cancel_invocation_end_callbacks() const noexcept {
+    invocation_end_callbacks_->cancel_remaining();
 }
 
 EvaluationContext EvaluationContext::child(details::EvaluationContextSection &section) noexcept {

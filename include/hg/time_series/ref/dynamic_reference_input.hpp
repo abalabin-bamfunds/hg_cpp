@@ -59,8 +59,8 @@ class DynamicReferenceInputStorage {
         return evaluation_time != MIN_DT && last_updated_.time() == evaluation_time;
     }
 
-    static void notify(OutputChangeContext &context, std::size_t node_index, std::size_t storage_offset,
-                       OutputChange change);
+    static void notify(OutputChangeContext &context, const CompiledNode *, std::size_t node_index,
+                       std::size_t storage_offset, OutputChange change);
 
     void bind(ReferenceBinding binding, EvaluationContext &context, std::size_t storage_offset);
     void unbind(RuntimeGraph &graph, std::size_t storage_offset) noexcept;

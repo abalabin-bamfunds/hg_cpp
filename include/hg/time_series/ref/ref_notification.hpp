@@ -10,6 +10,7 @@
 namespace hg {
 
 class TimeSeriesRuntimeType;
+class CompiledNode;
 
 namespace details {
 
@@ -36,7 +37,7 @@ class ReferenceInputSubscriber {
     void update_input(OutputChangeContext &context, ReferenceInputSampleLookup &samples,
                       Reference reference,
                       std::size_t notification_data,
-                      InputNotificationFunction notification) const;
+                      InputNotificationFunction notification, const CompiledNode *compiled_node) const;
 
   private:
     static constexpr std::uint32_t active_flag = std::uint32_t{1} << 31;
@@ -56,19 +57,22 @@ class ReferenceInputNotificationSubscriber {
                                          std::uint32_t node_index, bool active, bool required, bool controlled_activity,
                                          const TimeSeriesRuntimeType &requested_runtime_type,
                                          bool sampled_reference,
-                                         InputNotificationFunction notification) noexcept
+                                         InputNotificationFunction notification,
+                                         const CompiledNode *compiled_node) noexcept
         : subscription_{input_offset, node_index, active, required, controlled_activity, requested_runtime_type,
                        sampled_reference},
-          notification_data_{notification_data}, notification_{notification} {}
+          notification_data_{notification_data}, notification_{notification}, compiled_node_{compiled_node} {}
 
     const ReferenceInputSubscriber &subscription() const noexcept { return subscription_; }
     std::size_t notification_data() const noexcept { return notification_data_; }
     InputNotificationFunction notification() const noexcept { return notification_; }
+    const CompiledNode *compiled_node() const noexcept { return compiled_node_; }
 
   private:
     ReferenceInputSubscriber subscription_;
     std::size_t notification_data_;
     InputNotificationFunction notification_;
+    const CompiledNode *compiled_node_;
 };
 
 struct ReferenceInputNotificationHeader {
@@ -85,7 +89,7 @@ void notify_mixed_reference_inputs(OutputChangeContext &context, const TimeSerie
                                    const void *value, OutputChange change, std::span<const std::byte> records);
 
 static_assert(sizeof(ReferenceInputSubscriber) == 2 * sizeof(void *));
-static_assert(sizeof(ReferenceInputNotificationSubscriber) == 4 * sizeof(void *));
+static_assert(sizeof(ReferenceInputNotificationSubscriber) == 5 * sizeof(void *));
 
 } // namespace details
 } // namespace hg

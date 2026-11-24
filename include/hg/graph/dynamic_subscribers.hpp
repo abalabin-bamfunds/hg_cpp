@@ -51,14 +51,17 @@ struct DynamicNodeSubscriberEqual {
 
 struct DynamicInputSubscriber {
     DynamicInputSubscriber(RuntimeGraph &target_graph, std::uint32_t input_offset, std::size_t data,
-                           std::uint32_t node_index, InputNotificationFunction function) noexcept
-        : graph{&target_graph}, function{function}, data{data}, input_offset{input_offset}, node_index{node_index} {}
+                           std::uint32_t node_index, InputNotificationFunction function,
+                           const CompiledNode *compiled_node) noexcept
+        : graph{&target_graph}, function{function}, data{data}, input_offset{input_offset}, node_index{node_index},
+          compiled_node{compiled_node} {}
 
     RuntimeGraph *graph;
     InputNotificationFunction function;
     std::size_t data;
     std::uint32_t input_offset;
     std::uint32_t node_index;
+    const CompiledNode *compiled_node;
 };
 
 struct RuntimeObserver {
@@ -101,7 +104,7 @@ struct DynamicSubscribers {
 
     std::size_t add(RuntimeGraph &graph, std::uint32_t input_offset, std::size_t data, std::uint32_t node_index,
                     bool active, bool required, InputNotificationFunction input_function = nullptr,
-                    bool controlled_activity = false) {
+                    bool controlled_activity = false, const CompiledNode *compiled_node = nullptr) {
         auto added = std::size_t{};
         auto node_subscriber_added = false;
         auto rollback_node_subscriber = util::scope_exit{[&]() noexcept {
@@ -116,7 +119,8 @@ struct DynamicSubscribers {
             added += node_subscriber_added;
         }
         if (input_function != nullptr) {
-            input_subscribers().records.emplace_back(graph, input_offset, data, node_index, input_function);
+            input_subscribers().records.emplace_back(graph, input_offset, data, node_index, input_function,
+                                                     compiled_node);
             ++added;
         }
         rollback_node_subscriber.release();
@@ -240,7 +244,7 @@ struct DynamicSubscribers {
     std::size_t retained_uses_{};
 };
 
-static_assert(sizeof(DynamicInputSubscriber) == 4 * sizeof(void *));
+static_assert(sizeof(DynamicInputSubscriber) == 5 * sizeof(void *));
 static_assert(sizeof(RuntimeObserver) == 3 * sizeof(void *));
 
 } // namespace details

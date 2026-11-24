@@ -264,10 +264,10 @@ void ReferenceProvider::unlink_representation(ReferenceRepresentation &represent
 void ReferenceProvider::add_root_subscriber(RuntimeGraph &graph, std::uint32_t input_offset,
                                             std::size_t notification_data, std::uint32_t node_index, bool active,
                                             bool required, InputNotificationFunction notification,
-                                            bool controlled_activity) {
+                                            bool controlled_activity, const CompiledNode *compiled_node) {
     auto &subscribers = DynamicSubscribers::ensure(subscriber_groups_.front(), memory_);
     subscribers.add(graph, input_offset, notification_data, node_index, active, required, notification,
-                    controlled_activity);
+                    controlled_activity, compiled_node);
 }
 
 void ReferenceProvider::add_root_observer(RuntimeGraph &graph, void *receiver, RuntimeObserverFunction function) {
@@ -385,10 +385,11 @@ void ReferenceProvider::release_representation(ReferenceRepresentation &represen
 std::size_t ReferenceProvider::add_subscriber(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
                                               std::uint32_t input_offset, std::size_t notification_data,
                                               std::uint32_t node_index, bool active, bool required,
-                                              InputNotificationFunction notification, bool controlled_activity) {
+                                              InputNotificationFunction notification, bool controlled_activity,
+                                              const CompiledNode *compiled_node) {
     auto &subscribers = require_subscribers(subscriptions);
     return subscribers.add(graph, input_offset, notification_data, node_index, active, required, notification,
-                           controlled_activity);
+                           controlled_activity, compiled_node);
 }
 
 std::size_t ReferenceProvider::add_observer(ReferenceSubscriptionDetail &subscriptions, RuntimeGraph &graph,
@@ -660,11 +661,11 @@ const TimeSeriesRuntimeType &ReferenceProvider::representation_runtime_type(cons
 void ReferenceProvider::add_subscriber(Reference reference, RuntimeGraph &graph, std::uint32_t input_offset,
                                        std::size_t notification_data, std::uint32_t node_index, bool active,
                                        bool required, InputNotificationFunction notification,
-                                       bool controlled_activity) {
+                                       bool controlled_activity, const CompiledNode *compiled_node) {
     if (auto *root = reference.get<RootReference>()) {
         if (auto *provider = root->provider()) {
             provider->add_root_subscriber(graph, input_offset, notification_data, node_index, active, required,
-                                          notification, controlled_activity);
+                                          notification, controlled_activity, compiled_node);
             return;
         }
 
@@ -679,14 +680,15 @@ void ReferenceProvider::add_subscriber(Reference reference, RuntimeGraph &graph,
         }
 
         root->promote_subscribers().add(graph, input_offset, notification_data, node_index, active, required,
-                                        notification, controlled_activity);
+                                        notification, controlled_activity, compiled_node);
         return;
     }
     auto *provider = get(reference);
     retain(reference);
     auto rollback_retention = util::scope_exit{[&]() noexcept { release(reference); }};
     const auto added = provider->add_subscriber(subscriptions(reference), graph, input_offset, notification_data,
-                                                node_index, active, required, notification, controlled_activity);
+                                                node_index, active, required, notification, controlled_activity,
+                                                compiled_node);
     if (added != 0) {
         rollback_retention.release();
     }

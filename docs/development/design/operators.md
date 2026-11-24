@@ -352,8 +352,8 @@ template uses it to demand state and dynamic-reference input types.
 
 The view presents one flat argument sequence. Fixed arguments come first and
 captured variadic arguments follow. Forwarding a variadic wiring record produces
-the same sequence as supplying its arguments directly. An absent fixed scalar
-keeps its position. An absent captured scalar is omitted with its pack entry.
+the same sequence as supplying its arguments directly. An explicitly supplied
+absent scalar keeps its position or name in both fixed and captured arguments.
 
 Callable node and graph declarations use a resolver named for its variable:
 

@@ -31,6 +31,7 @@ void append_wiring_arguments(std::vector<WiringArgument> &result, WiringArgument
         throw WiringError{"wiring argument expansion requires a TSB"};
     }
 
+    const auto *record = variadic_wiring_record(expansion.bundle);
     result.reserve(result.size() + type->item_count());
     for (auto index = std::size_t{}; index < type->item_count(); ++index) {
         auto field = time_series_bundle_argument(expansion.bundle, index);
@@ -43,10 +44,10 @@ void append_wiring_arguments(std::vector<WiringArgument> &result, WiringArgument
             field.clear_name();
             result.push_back(std::move(field));
         }
-        if (expansion.annotations.optional && result.back().is_time_series()) {
+        if (record == nullptr && expansion.annotations.optional && result.back().is_time_series()) {
             result.back().require_optional();
         }
-        if (expansion.annotations.valid_items && result.back().is_time_series()) {
+        if (record == nullptr && expansion.annotations.valid_items && result.back().is_time_series()) {
             result.back().require_valid_items();
         }
     }

@@ -19,7 +19,7 @@ Use `[dimension:value]` for each applicable dimension:
   `scalar-collection`, `global-state`, `visitor`, `type-system`,
   `node-api`, `state`, `wiring`, `context-time-series`, `graph-compilation`, `test-graph`, `evaluation-context`,
   `evaluation-scratch`, `borrowed-input`,
-  `lifecycle`, `finalization`, `scheduling`, `timed-scheduling`, `simulation`, `realtime`, `wall-clock`, `profiling`,
+  `lifecycle`, `finalization`, `try-except`, `scheduling`, `timed-scheduling`, `simulation`, `realtime`, `wall-clock`, `profiling`,
   `input-activity`, `validity`,
   `invalidation`, `operator`, `merge`, `constant`, `graph-argument`, `map`, `switch`, `dispatch`,
   `wiring-defaults`,
@@ -501,6 +501,11 @@ graph compilation or evaluation.
   empty ticks, skipped cycles, invalidation, revalidation, and removal;
   provider scalar expectations, extension comparison handlers, and sentinel identity and argument preservation
 - start, evaluation, and stop order
+- node exception capture across callable, aggregate, and runtime-signature declarations;
+  error publication, partial output updates and removals, later recovery, and retained item references;
+  optional output invalidation, guarantee and reference-output rejection, sink nodes,
+  invocation-end callback failures and cancellation, pending evaluation, queue delivery,
+  capture-policy cache identity, repeated sinks, and fatal lifecycle and notification failures
 - rejection of user lifecycle functions with time-series-resolved plain fields;
   invalidation placeholders, revalidation, and automatic state and dynamic-input cleanup
 - one node evaluation per outer cycle
@@ -932,6 +937,8 @@ For each reusable node and graph, test:
 - state-node wiring reuse, explicit decorator opt-out, policy preservation through
   lifecycle registration, and independent outputless callbacks
 - wiring failures preserving Python exception identity, type, traceback, and context notes
+- node exception capture, diagnostic scalar conversion and ownership, later successful
+  evaluation, output invalidation, argument forwarding, and uncaptured lifecycle failures
 - runner engine selection, default and explicit start times, initial inputs and sparse output capture,
   profiling, explicit cancellation, stop-state lifetime, and GIL release while waiting
 - Python signal processing during idle realtime waits, future-start waits, and native evaluation;

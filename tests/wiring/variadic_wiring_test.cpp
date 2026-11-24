@@ -167,7 +167,7 @@ struct ScalarDependentRejectingVariadicNode {
 
     static RequirementResult require(const WiringArguments &arguments) {
         ++requirement_calls;
-        (void)arguments.scalar(0);
+        (void)arguments.scalar(arguments.size() - 1);
         return reject();
     }
 
@@ -345,7 +345,7 @@ TEST_CASE("an adapted TSL is one argument in a downstream variadic TSB",
     testing::test_wiring([&] { sender(series(), series()); });
 }
 
-TEST_CASE("named variadic arguments are validated before absent values are removed",
+TEST_CASE("absent named variadic arguments cannot conflict with a fixed parameter",
           "[feature:wiring][feature:variadic-wiring][series:tsb][schema:generic]"
           "[definition:aggregate]") {
     const auto tested = graph<NamedFixedVariadicGraph>();
@@ -794,16 +794,76 @@ TEST_CASE("a nested graph preserves positional and named packs together",
     });
 }
 
-TEST_CASE("a positional variadic graph omits absent scalars without sparse field names",
+TEST_CASE("a positional variadic graph preserves absent scalars and later indices",
           "[feature:wiring][feature:variadic-wiring][series:tsb][schema:generic][scalar:integer]"
           "[definition:function]") {
     const auto tested = graph("name"_n = "variadic", [&](wp<TSB<SCHEMA>, var_args> values) {
-        REQUIRE(values.size() == 1);
+        REQUIRE(values.size() == 2);
         CHECK(values[0].name()->text() == "0");
-        CHECK(scalar_cast<hg::i64>(values[0].scalar()).value() == 42);
+        CHECK(values[0].is_scalar());
+        CHECK_FALSE(values[0].present());
+        CHECK(values[1].name()->text() == "1");
+        CHECK(scalar_cast<hg::i64>(values[1].scalar()).value() == 42);
+        const auto &type = static_cast<const TimeSeriesBundleType &>(values.type());
+        CHECK(&type.item_type(0) == &TS<hg::i64, TimeSeriesGuarantee::final>::type());
     });
 
     testing::test_wiring([&] { tested(std::optional<int>{}, 42); });
+}
+
+TEST_CASE("forwarding a positional variadic pack preserves absent scalars",
+          "[feature:wiring][feature:variadic-wiring][series:tsb][schema:generic][scalar:integer]"
+          "[definition:function]") {
+    const auto receiver = graph("name"_n = "receiver", [](wp<TSB<SCHEMA>, var_args> values) {
+        REQUIRE(values.size() == 2);
+        CHECK_FALSE(values[0].present());
+        CHECK(scalar_cast<hg::i64>(values[1].scalar()).value() == 42);
+    });
+
+    const auto sender = graph("name"_n = "sender", [&](wp<TSB<SCHEMA>, var_args> values) {
+        receiver(values);
+    });
+
+    testing::test_wiring([&] { sender(std::optional<int>{}, 42); });
+}
+
+TEST_CASE("a positional variadic absent scalar materializes as nothing for default",
+          "[feature:wiring][feature:variadic-wiring][series:tsb][scalar:integer]"
+          "[validity:optional]") {
+    const auto tested = graph("name"_n = "variadic", [](wp<TSB<SCHEMA>, var_args> values) {
+        REQUIRE(values.size() == 2);
+        return operators::default_(operators::getattr(values, util::symbol{"0"}), hg::i64{9});
+    });
+
+    CHECK(hg::run_graph([&] { return tested(std::optional<hg::i64>{}, hg::i64{42}); }).equals<hg::i64>({9}));
+    CHECK(hg::run_graph([&] { return tested(std::optional<hg::i64>{3}, hg::i64{42}); }).equals<hg::i64>({3}));
+}
+
+TEST_CASE("a materialized variadic bundle preserves an absent field",
+          "[feature:wiring][feature:variadic-wiring][series:tsb][schema:generic]"
+          "[definition:function][validity:optional]") {
+    const auto inspect = node([](In<TSB<SCHEMA>> values) {
+        return hg::i64{values.size() == 2 && !values[0].valid() && values[1].valid()};
+    });
+
+    const auto tested = graph("name"_n = "variadic", [&](wp<TSB<SCHEMA>, var_args> values) {
+        return inspect(values);
+    });
+
+    CHECK(hg::run_graph([&] { return tested(std::optional<hg::i64>{}, hg::i64{42}); }).equals<hg::i64>({1}));
+}
+
+TEST_CASE("an absent named variadic scalar overrides a fixed parameter default",
+          "[feature:wiring][feature:variadic-wiring][feature:wiring-defaults][scalar:integer]"
+          "[validity:optional]") {
+    const auto with_default = graph({"value"_n = hg::i64{9}}, [](std::optional<hg::i64> value) {
+        return operators::const_(value.value_or(hg::i64{2})).as<TS<hg::i64, TimeSeriesGuarantee::const_>>();
+    });
+    const auto receiver = graph("name"_n = "receiver", [&](wp<TSB<SCHEMA>, var_kwargs> values) {
+        return with_default(kwargs(values));
+    });
+
+    CHECK(hg::run_graph([&] { return receiver("value"_n = std::optional<hg::i64>{}); }).equals<hg::i64>({2}));
 }
 
 TEST_CASE("an operator selects a fixed overload before a variadic overload",
@@ -1330,6 +1390,17 @@ TEST_CASE("kwargs preserves optional qualifiers from a TSB wiring record",
 
     testing::test_wiring([&] { optional_receiver(kwargs(pack())); });
     CHECK_THROWS_AS(testing::test_wiring([&] { required_receiver(kwargs(pack())); }), TypeResolutionError);
+}
+
+TEST_CASE("kwargs preserves optional qualifiers on fields in a captured TSB",
+          "[feature:wiring][feature:variadic-wiring][validity:optional][series:tsb][schema:named]") {
+    const auto source = node([](Out<TS<i64>>) {});
+    const auto required_receiver = graph("name"_n = "required_receiver", [](wp<TS<i64>, "value"_n>) {});
+    const auto sender = graph("name"_n = "sender", [&](wp<TSB<SCHEMA>, var_kwargs, optional> values) {
+        required_receiver(kwargs(values));
+    });
+
+    CHECK_THROWS_AS(testing::test_wiring([&] { sender("value"_n = opt(source())); }), WiringError);
 }
 
 TEST_CASE("a direct named free TSB pack preserves field annotations",

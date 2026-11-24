@@ -212,6 +212,7 @@ __all__ = [
     "lshift",
     "lt",
     "map",
+    "try_except",
     "merge",
     "race",
     "match_",

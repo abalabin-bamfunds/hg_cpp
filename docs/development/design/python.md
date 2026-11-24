@@ -1307,8 +1307,13 @@ C++ nodes that call Python APIs use the Python wrapper: `hg::python::node<Defini
 for aggregate declarations, `hg::python::node(callable)` for callable nodes, and
 `hg::python::node(definition)` for runtime-signature nodes. The wrapper acquires
 the GIL for evaluation, start, invalidation, stop, and finalization callbacks.
-Exceptions from evaluation, start, and invalidation propagate through graph
-execution. Since stop and finalization are `noexcept` engine callbacks,
+Exceptions from evaluation propagate through graph execution unless the node
+invocation uses [`try_except`](../../user/reference/nodes.md#captured-node-exceptions).
+Its Python binding calls the same operator and capture implementation as C++.
+`NodeError` uses the native scalar schema conversion registered to a Python
+frozen dataclass. The engine retains no Python exception object in that value.
+Exceptions from start and invalidation propagate through graph execution.
+Since stop and finalization are `noexcept` engine callbacks,
 pending Python exceptions from them are reported through `sys.unraisablehook`
 after cleanup. Runtime-signature definitions wrapped this way must not be
 declared `final`.

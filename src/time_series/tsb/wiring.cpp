@@ -60,13 +60,15 @@ class FreeTimeSeriesBundleNodeDefinition final : public NodeWiringDefinition {
         return {util::symbol{"bundle"}, std::move(parameters), type};
     }
 
-    static free_time_series_bundle_storage &storage(OutputChangeContext &context, std::size_t node_index) noexcept {
-        return *static_cast<free_time_series_bundle_storage *>(context.runtime_graph().node(node_index).output_value());
+    static free_time_series_bundle_storage &storage(OutputChangeContext &context,
+                                                   const CompiledNode &compiled_node) noexcept {
+        return *static_cast<free_time_series_bundle_storage *>(
+            context.runtime_graph().node(compiled_node).output_value());
     }
 
-    static void input_changed(OutputChangeContext &context, std::size_t node_index, std::size_t input_index,
-                              OutputChange) {
-        auto &value = storage(context, node_index);
+    static void input_changed(OutputChangeContext &context, const CompiledNode *compiled_node, std::size_t,
+                              std::size_t input_index, OutputChange) {
+        auto &value = storage(context, *compiled_node);
         if (value.change_time != context.evaluation_time()) {
             value.modified.clear();
             value.change_time = context.evaluation_time();
@@ -137,7 +139,8 @@ const TimeSeriesType &time_series_bundle_field_type(const WiringArgument &argume
         throw WiringError{"a free TSB scalar field requires a scalar type"};
     }
 
-    const auto &type = time_series_value_type(*scalar, TimeSeriesGuarantee::const_);
+    const auto guarantee = argument.present() ? TimeSeriesGuarantee::const_ : TimeSeriesGuarantee::final;
+    const auto &type = time_series_value_type(*scalar, guarantee);
     if (!argument.is_untyped_absent_scalar()) {
         (void)resolve_time_series_runtime_type(type);
     }
@@ -258,10 +261,6 @@ class TimeSeriesBundleVariadicWiringOperations final : public VariadicWiringOper
         captured.reserve(arguments.size());
 
         for (auto &argument : arguments) {
-            if (argument.is_scalar() && !argument.present() && !argument.is_untyped_absent_scalar()) {
-                continue;
-            }
-
             if (mode == VariadicMode::named && !argument.name()) {
                 throw WiringError{"a variadic TSB field requires a name"};
             }
@@ -390,7 +389,9 @@ WiringPoint materialize_time_series_bundle(std::span<const WiringArgument> field
         argument.clear_variadic_capture_mode();
         if (argument.is_scalar()) {
             if (!argument.present()) {
-                throw WiringError{"a free TSB does not provide a required field"};
+                argument = WiringArgument{operators::nothing[hg::type<TS_T> = type.item_type(index)]()};
+            } else {
+                argument = WiringArgument{static_cast<WiringPoint>(operators::const_(argument))};
             }
         } else if (!argument.is_time_series()) {
             throw WiringError{"a free TSB field requires a time series or scalar"};
@@ -404,12 +405,6 @@ WiringPoint materialize_time_series_bundle(std::span<const WiringArgument> field
             }
         }
         ordered.push_back(std::move(argument));
-    }
-
-    for (auto &argument : ordered) {
-        if (argument.is_scalar()) {
-            argument = WiringArgument{static_cast<WiringPoint>(operators::const_(argument))};
-        }
     }
 
     auto &wiring = WiringContext::current().wiring();
@@ -435,6 +430,10 @@ WiringPoint time_series_bundle_field(WiringPoint bundle, std::size_t index) {
     }
     argument.clear_name();
     argument.clear_variadic_capture_mode();
+    if (!argument.present()) {
+        const auto &type = type_cast<TimeSeriesBundleType>(bundle.type().target_type());
+        return operators::nothing[hg::type<TS_T> = type.item_type(index)]();
+    }
     return operators::const_(argument);
 }
 

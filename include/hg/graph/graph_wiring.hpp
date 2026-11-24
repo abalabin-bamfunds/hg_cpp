@@ -16,8 +16,8 @@
 #include <hg/util/linear_hash_table.hpp>
 
 #include <cstdint>
-#include <functional>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -59,9 +59,14 @@ GraphWiringStructure graph_wiring_structure(const GraphWiring &, std::span<const
 
 class GraphWiring {
   public:
+    using NodeExceptionCaptureBuilder =
+        std::function<std::optional<NodeExceptionCapture>(const ResolvedSignature &,
+                                                          const TimeSeriesRuntimeType *)>;
+
     struct NodeCallResult {
         NodeCallIdentity identity;
         std::optional<WiringPoint> output;
+        std::optional<WiringPoint> published_output;
     };
 
     enum class ServiceBindingOrdering : std::uint8_t {
@@ -148,7 +153,8 @@ class GraphWiring {
                                                     std::span<const WiringArgument> arguments,
                                                     const TypeMap *seed_type_map = nullptr);
     [[nodiscard]] NodeCallResult invoke_node(const NodeTemplate &node_template,
-                                            std::span<const WiringArgument> arguments);
+                                            std::span<const WiringArgument> arguments,
+                                            NodeExceptionCaptureBuilder exception_capture_builder = {});
     [[nodiscard]] std::optional<WiringPoint> invoke_resolved(const WiringTemplate &wiring_template,
                                                              SignatureResolution resolution,
                                                              std::span<const WiringArgument> arguments,
@@ -211,7 +217,9 @@ class GraphWiring {
                                                              std::span<const WiredInput> inputs,
                                                              std::span<const ScalarType *const> state_types,
                                                              std::span<const TimeSeriesType *const> dynamic_input_types,
-                                                             std::span<const WiringArgument> arguments);
+                                                             std::span<const WiringArgument> arguments,
+                                                             std::optional<NodeExceptionCapture> exception_capture =
+                                                                 std::nullopt);
     void cache_wired_node(std::size_t hash, std::size_t node_index);
     [[nodiscard]] WiringPoint import_context(util::symbol name, WiringPoint provider);
     [[nodiscard]] WiringPoint add_inherited_requirement(details::NestedBindingIdentity identity, util::symbol name,
@@ -260,6 +268,7 @@ class GraphWiring {
     std::vector<std::size_t> active_pending_node_calls_;
     struct NodeCallCapture {
         NodeTemplate node_template;
+        NodeExceptionCaptureBuilder exception_capture_builder;
         std::optional<std::size_t> identity;
     };
     std::vector<NodeCallCapture *> node_call_captures_;

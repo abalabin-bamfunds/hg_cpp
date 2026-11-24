@@ -10,6 +10,7 @@ import keyword
 import types
 import unicodedata
 from collections.abc import Callable, Iterable as IterableABC
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum as _PythonEnum
 from itertools import count
@@ -60,6 +61,7 @@ from ._hg import (
     _optional_type,
     _register_key_value_schema,
     _register_if_result_schema,
+    _register_node_error_schema,
     _reference_type,
     _register_delta_types,
     _register_symbol_type,
@@ -99,6 +101,7 @@ from ._hg import (
     _parsed_signature,
     _wire_graph,
     _wire_node,
+    _try_except,
     _with_time_series_guarantee,
     _clear_python_type_annotations,
     _type_scalar_type,
@@ -764,6 +767,25 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
     return cls
 
 
+@dataclass(frozen=True)
+class NodeError:
+    message: str
+    wiring_path: str
+    evaluation_time: datetime
+
+
+_register_node_error_schema(NodeError)
+
+
+def _release_node_error_schema() -> None:
+    del NodeError._native_bundle_type
+    del NodeError._native_time_series_schema
+    del NodeError._native_schema
+
+
+atexit.register(_release_node_error_schema)
+
+
 class Bundle(Generic[_SCHEMA_T]):
     """A hierarchical scalar type declared by ``@schema``."""
 
@@ -894,6 +916,25 @@ def map(function: GraphDefinition, *args: Any, **kwargs: Any) -> Any:
         function = _callable_graph(function)
     positional, named = _map_arguments(args, kwargs)
     return _map(function._native_definition, positional, named)
+
+
+def try_except(
+    node: NodeDefinition,
+    /,
+    *args: Any,
+    invalidate_output: bool = False,
+    **kwargs: Any,
+) -> Any:
+    """Capture evaluation exceptions raised by one Python node definition."""
+    if not isinstance(node, NodeDefinition):
+        raise TypeError("try_except expects a Python node definition")
+    if not isinstance(invalidate_output, bool):
+        raise TypeError("invalidate_output must be a bool")
+
+    fixed, positional, named = _bind_definition_arguments(
+        node.signature, node._fixed_parameters, args, kwargs, node._context_parameters
+    )
+    return _try_except(node._native_definition, fixed, positional, named, invalidate_output)
 
 
 _REDUCE_OMITTED = object()
@@ -2493,6 +2534,7 @@ def run_graph(
 
 
 operators.map = map
+operators.try_except = try_except
 operators.filter_by = filter_by
 operators.reduce = reduce
 operators.feedback = feedback
@@ -2532,6 +2574,7 @@ __all__ = [
     "CLEAR",
     "INVALID",
     "NodeDefinition",
+    "NodeError",
     "MultiserviceRegistration",
     "ordinary",
     "operator",
@@ -2578,5 +2621,6 @@ __all__ = [
     "symbol",
     "switch_",
     "ticks",
+    "try_except",
     "version",
 ]

@@ -11,6 +11,7 @@
 namespace hg {
 
 class EvaluationContext;
+class CompiledNode;
 class RuntimeGraph;
 class TimeSeriesRuntimeType;
 namespace details {
@@ -62,7 +63,9 @@ class OutputChangeContext {
 
 using OutputChangeHandler = void (*)(OutputChangeContext &, const TimeSeriesRuntimeType *, const void *, OutputChange,
                                      std::span<const std::byte>);
-using InputNotificationFunction = void (*)(OutputChangeContext &, std::size_t, std::size_t, OutputChange);
+// NodeTemplate callbacks receive their original compiled record; routing-only engine callbacks may receive nullptr.
+using InputNotificationFunction = void (*)(OutputChangeContext &, const CompiledNode *, std::size_t, std::size_t,
+                                           OutputChange);
 using RuntimeObserverFunction = void (*)(OutputChangeContext &, void *, OutputChange);
 
 struct InputNotification {
@@ -72,17 +75,19 @@ struct InputNotification {
 
 class InputNotificationSubscriber {
   public:
-    InputNotificationSubscriber(InputNotificationFunction function, std::size_t data, std::uint32_t node_index) noexcept
-        : function_{function}, data_{data}, node_index_{node_index} {}
+    InputNotificationSubscriber(InputNotificationFunction function, std::size_t data, std::uint32_t node_index,
+                                const CompiledNode *compiled_node) noexcept
+        : function_{function}, data_{data}, node_index_{node_index}, compiled_node_{compiled_node} {}
 
     void notify(OutputChangeContext &context, OutputChange change) const {
-        function_(context, node_index_, data_, change);
+        function_(context, compiled_node_, node_index_, data_, change);
     }
 
   private:
     InputNotificationFunction function_;
     std::size_t data_;
     std::uint32_t node_index_;
+    const CompiledNode *compiled_node_;
 };
 
 class ControlledInputSubscriber {
@@ -146,7 +151,7 @@ class OutputNotification {
 };
 
 static_assert(sizeof(OutputNotification) == 2 * sizeof(void *));
-static_assert(sizeof(InputNotificationSubscriber) == 3 * sizeof(void *));
+static_assert(sizeof(InputNotificationSubscriber) == 4 * sizeof(void *));
 static_assert(sizeof(ControlledInputSubscriber) == sizeof(void *));
 
 } // namespace hg

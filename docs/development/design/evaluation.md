@@ -45,6 +45,12 @@ the cycle. Subscribers observe its completed output after draining. No-op
 messages do not schedule the target. Resuming a paused graph does not drain
 again in the same cycle.
 
+Each queued node has a compiled payload binding containing its runtime type,
+state and value offsets, and an optional preparation callback. Queue creation,
+application, and discard use that binding. Publication uses the node's ordinary
+output binding. This is required when a wrapper publishes a bundle containing
+the queue payload.
+
 `next_scheduled_time()` returns the earlier of the next evaluation-time timer and
 the next minimum evaluation time when committed queue messages remain. A chain of
 minimum-tick timers therefore completes before queue reading resumes. Timers
@@ -215,12 +221,17 @@ before publishing any output changes it made. Each callback receives its owning
 node invocation context, including when registered through a section context.
 This applies to start functions, completed node evaluations, invoked
 invalidation functions, and each accepted queued message. Invocation scratch
-remains valid through dispatch and resets afterward. A callback exception
-fails evaluation. A node that returns
+remains valid through dispatch and resets afterward. Callback exceptions follow
+the [invocation's exception policy](#exceptions). A node that returns
 pending cannot have active invocation-end callbacks; its output changes must
 wait until it resumes and completes. Section contexts share their invocation's
 callback list and scratch. Nested node invocations use their own callback list
 and scratch.
+
+Engine code can register noncancellable, `noexcept` invocation cleanup on the
+same list. Cleanup registered before a node function runs after that function's
+callbacks. It also runs when the function or a callback throws; the scope
+cancels remaining ordinary callbacks before releasing invocation scratch.
 
 A runtime graph can declare borrowed time-series input slots.
 The caller passes a pointer to an array of `RuntimeGraphInput` records to each
@@ -540,8 +551,8 @@ The outer graph creates a context with `SystemWallClock` when it is destroyed.
 
 ## Exceptions
 
-An exception from start or evaluation stops that runtime graph. The engine
-invokes stop for every node whose start completed, runs cleanup callbacks
+An uncaught exception from start or evaluation stops that runtime graph. The
+engine invokes stop for every node whose start completed, runs cleanup callbacks
 registered for stop, discards the other pending callbacks and scheduled work,
 and propagates the exception. An exception from an inner graph therefore also
 stops the outer graph that invoked it.
@@ -549,3 +560,63 @@ stops the outer graph that invoked it.
 Output updates are not transactional. Updates made before the exception remain
 visible while the stopped graph's storage exists. A stopped runtime graph
 cannot restart.
+
+### Captured node exceptions
+
+`try_except` applies the [node exception policy](../../user/reference/nodes.md#captured-node-exceptions)
+to one node invocation. Its operator call preparation passes the node definition
+as an opaque wiring-time scalar. A registered graph overload forwards the
+argument packs to the node and configures capture. Normal graph output
+inference determines the published output type.
+
+`try_except` passes a capture builder to `GraphWiring::invoke_node`.
+`defer_node_call` calls the builder after signature resolution and output
+runtime selection, before creating the pending-output record. The builder
+validates the capture policy and supplies the published output contract.
+The normal pending-output record identifies the wrapper root.
+`NodeTemplate::bind` registers that root and its `out` field directly.
+The original node invocation returns a lazy `out` item view for its normal
+output contract check; `try_except` returns the wrapper root.
+
+Wiring retains the original resolved signature and selected output runtime
+type. Compilation uses them for callback selection, parameter metadata,
+private state, and compiled data.
+
+Compilation allocates the normal wrapper TSB and points the original output
+binding at its `out` field. It retains an original compiled-node record for the
+node callbacks and a published record for graph evaluation. Both records use
+the same private state. Only the published record has graph subscribers. A
+wrapped sink retains no implementation output; its published output is the
+diagnostic time series.
+
+Compilation selects a capturing evaluation callback on the published record.
+That callback invokes the original callback with the original record. The
+evaluator calls the selected function and publishes its output through the
+normal change-detection and notification paths. Ordinary nodes retain their
+original evaluation callback. Only captured nodes require the additional
+original compiled-node record.
+
+Input-notification records bind the original compiled-node record separately
+from the scheduled node index. Callbacks use that record to access the node's
+inputs, state, and output. Scheduling uses the index of the published record.
+
+One scope around each original invocation records the original output's
+validity before the call and updates the enclosing TSB's change tracking after
+the call. It runs on completion, pending evaluation, and exception. The original
+output views do not also update that enclosing TSB. This is required to count
+each field validity change once, including across pending evaluation and resume
+in the same outer cycle. Startup and required-input invalidation register
+invocation cleanup before calling the original function. Cleanup runs after
+invocation-end callbacks, including when dispatch throws. Queue application
+uses the original payload binding. These operations preserve the original
+output without capturing their exceptions.
+
+The capturing callback catches evaluation and invocation-end callback
+exceptions. It cancels remaining invocation-end callbacks, writes the
+diagnostic, and applies the selected output-invalidation policy. The failed
+invocation then completes normally. A pending result returns to the evaluator
+without running callbacks. The evaluator's pending-callback contract check,
+diagnostic reporting, and output notification remain outside the capture
+boundary.
+
+The wrapper uses the `TryCatchBundle` schema for typed diagnostic output access.

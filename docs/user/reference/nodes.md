@@ -132,6 +132,44 @@ keeps it; a custom invalidation callback can implement another policy. Python re
 ordinary evaluation. Optional inputs permit the ordinary callback to handle absence
 itself. See [output access](outputs.md) and [state](state.md).
 
-Exceptions propagate from construction or evaluation to the runner after graph cleanup.
+Uncaught exceptions propagate from construction or evaluation to the runner after graph cleanup.
 Stop cleanup must not throw; Python reports stop failures through the
 unraisable-exception hook. Error context identifies affected graph calls.
+
+(captured-node-exceptions)=
+## Captured exceptions
+
+Use the `try_except` operator when a node failure should produce a diagnostic
+without stopping evaluation. Python calls `hgraph.try_except(node, *args, **kwargs)`.
+C++ calls `hg::try_except(node, args...)` and includes `<hg/try_except.hpp>` or `<hg/hg.hpp>`.
+The first argument is a node definition, not a graph or another operator.
+Python requires it positionally, so a named argument such as `node=value`
+is passed to the wrapped node.
+For a node with an output, the result is a TSB
+with `out` containing its original output and `exception` containing
+`TS<NodeError>`. For a sink, the result is `TS<NodeError>` alone. The diagnostic
+contains `message`, `wiring_path`, and `evaluation_time`.
+
+The wrapper catches exceptions from evaluation and its invocation-end callbacks.
+It preserves private state and publishes output changes made before the failure,
+including collection additions, removals, and invalidation. These changes can be
+partial. It cancels invocation-end callbacks that have not run. The node author
+must keep private state usable after an exception.
+Later input changes or existing timers can invoke the node again; the wrapper
+does not retry automatically. Success leaves the last diagnostic unchanged.
+
+Set `invalidate_output=True` in Python or `"invalidate_output"_n = true` in C++
+to invalidate `out` after a caught failure.
+This name is reserved for the wrapper; other arguments are passed to the node.
+Wiring rejects this option for a sink or an output whose guarantee prohibits
+invalidation, including contained `final` or `const` items.
+The wrapper rejects a root reference output. Startup, invalidation callbacks,
+queue application, error reporting, and downstream notification remain outside
+the capture boundary.
+
+The result uses ordinary TSB validity. `exception` is invalid until a failure,
+so an `all_valid` input on the complete result waits for both fields to become
+valid. Select `out` to consume the original result independently.
+
+Python exposes `NodeError` as a frozen dataclass. Its diagnostic owns the
+exception text and retains no Python exception or traceback objects.

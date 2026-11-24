@@ -199,11 +199,14 @@ struct flat_positional_resolver_definition {
 
     static const ScalarType &resolve(VARIADIC_RESULT, const WiringArguments &arguments) {
         ++calls;
-        REQUIRE(arguments.size() == 2);
+        REQUIRE(arguments.size() == 3);
         CHECK_FALSE(arguments.present("fixed"));
         CHECK(arguments.argument_name(1).text() == "1");
+        CHECK(arguments.argument_name(2).text() == "2");
+        CHECK_FALSE(arguments.present(1));
+        CHECK(arguments.present(2));
 
-        return scalar_cast<i64>(*arguments.scalar(1)).value() == 7 ? int64_type()
+        return scalar_cast<i64>(*arguments.scalar(2)).value() == 7 ? int64_type()
                                                                                 : float_type();
     }
 

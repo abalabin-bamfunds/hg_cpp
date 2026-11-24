@@ -32,6 +32,7 @@
 #include <hg/map.hpp>
 #include <hg/mesh.hpp>
 #include <hg/switch.hpp>
+#include <hg/try_except.hpp>
 #include <hg/nested.hpp>
 #include <hg/node.hpp>
 #include <hg/operator.hpp>

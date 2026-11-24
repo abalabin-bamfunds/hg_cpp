@@ -19,6 +19,7 @@
 #include <hg/reduce.hpp>
 #include <hg/switch.hpp>
 #include <hg/time_series/time_series_type.hpp>
+#include <hg/try_except.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/util/named_argument.hpp>
@@ -395,6 +396,41 @@ nb::object wire_dispatch(const PythonGraphDefinition &contract, nb::sequence imp
     }
 }
 
+nb::object wire_try_except(const PythonNodeDefinition &definition, nb::sequence fixed,
+                           nb::sequence positional, nb::dict named, bool invalidate_output) {
+    activate_contexts();
+    auto &wiring = WiringContext::current().wiring();
+    auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
+    auto memory = allocator{temporary_memory};
+    auto arguments = wiring_arguments(definition.signature(), fixed, positional, named, memory, wiring,
+                                      definition.wiring_parameter_types());
+
+    const auto scope = PythonWiringScope::current();
+    auto *node_template = scope->node_template(definition.identity());
+    if (node_template == nullptr) {
+        const auto retained = RuntimeSignatureNodeTemplate<PythonNodeDefinition>{definition.retain_function()};
+        scope->add_node_template(definition.identity(), retained);
+        node_template = scope->node_template(definition.identity());
+    }
+    arguments.insert(arguments.begin(), WiringArgument{ScalarValue<Opaque<const NodeTemplate *>>{node_template}});
+    arguments.emplace_back(util::symbol{"invalidate_output"}, invalidate_output);
+
+    try {
+        const auto result = static_cast<const WiringTemplate &>(hg::try_except)(
+            std::span<const WiringArgument>{arguments});
+        return result ? wiring_result(*result) : nb::none();
+    } catch (const nb::python_error &) {
+        throw;
+    } catch (const WiringError &error) {
+        if (has_python_error(error)) {
+            rethrow_python_error(error);
+        }
+        throw std::invalid_argument{std::string{"cannot wire try_except: "} + error.what()};
+    } catch (const std::exception &error) {
+        throw std::invalid_argument{std::string{"cannot wire try_except: "} + error.what()};
+    }
+}
+
 } // namespace
 
 void bind_higher_order(nb::module_ &module) {
@@ -410,6 +446,7 @@ void bind_higher_order(nb::module_ &module) {
     module.def("_mesh_dependency", &wire_mesh_dependency);
     module.def("_switch", &wire_switch);
     module.def("_dispatch", &wire_dispatch);
+    module.def("_try_except", &wire_try_except);
 }
 
 } // namespace hg::python::details

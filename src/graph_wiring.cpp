@@ -13,6 +13,7 @@
 #include <hg/node/node_template.hpp>
 #include <hg/scalar/scalar.hpp>
 #include <hg/type/time_series_reference_type.hpp>
+#include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include "wiring_storage.hpp"
@@ -47,6 +48,7 @@ struct GraphWiring::PendingNodeCall {
     TypeMap type_map;
     std::vector<WiringArgument> arguments;
     const TimeSeriesRuntimeType *output_runtime_type;
+    std::optional<NodeExceptionCapture> exception_capture;
     details::ContextSnapshot context;
     const WiringPath *path;
     details::MultiservicePorts *multiservice_ports;
@@ -468,8 +470,9 @@ std::optional<WiringPoint> GraphWiring::invoke(const WiringTemplate &wiring_temp
 }
 
 GraphWiring::NodeCallResult GraphWiring::invoke_node(const NodeTemplate &node_template,
-                                                     std::span<const WiringArgument> arguments) {
-    auto capture = NodeCallCapture{node_template, std::nullopt};
+                                                     std::span<const WiringArgument> arguments,
+                                                     NodeExceptionCaptureBuilder exception_capture_builder) {
+    auto capture = NodeCallCapture{node_template, std::move(exception_capture_builder), std::nullopt};
     node_call_captures_.push_back(&capture);
     auto remove_capture = util::scope_exit{[&]() noexcept { node_call_captures_.pop_back(); }};
 
@@ -477,7 +480,9 @@ GraphWiring::NodeCallResult GraphWiring::invoke_node(const NodeTemplate &node_te
     if (!capture.identity) {
         throw WiringError{"a node invocation did not collect a node call"};
     }
-    return {NodeCallIdentity{*capture.identity}, std::move(output)};
+    const auto identity = NodeCallIdentity{*capture.identity};
+    const auto &call = *pending_node_calls_[identity.value];
+    return {identity, std::move(output), call.exception_capture ? call.pending_output : std::nullopt};
 }
 
 std::optional<WiringPoint> GraphWiring::invoke_resolved(const WiringTemplate &wiring_template,
@@ -610,13 +615,31 @@ WiringPoint GraphWiring::defer_node_call(const NodeTemplate &node_template, Reso
     }
 
     const auto identity = pending_node_calls_.size();
+    if (!node_call_captures_.empty() &&
+        node_call_captures_.back()->node_template.definition() == node_template.definition() &&
+        node_call_captures_.back()->exception_capture_builder) {
+        pending->exception_capture = node_call_captures_.back()->exception_capture_builder(
+            pending->signature, pending->output_runtime_type);
+    }
+
+    const auto *pending_output_type = pending->signature.output;
+    if (pending->exception_capture) {
+        pending_output_type = pending->exception_capture->published_type;
+    }
+
     auto result = WiringPoint{};
-    if (pending->signature.output != nullptr) {
-        auto output_record = std::make_unique<details::PendingNodeOutputWiringRecord>(
-            *pending->signature.output, identity);
+    if (pending_output_type != nullptr) {
+        auto output_record =
+            std::make_unique<details::PendingNodeOutputWiringRecord>(*pending_output_type, identity);
         pending->pending_output_record = output_record.get();
-        result = register_record(std::move(output_record));
-        pending->pending_output = result;
+        pending->pending_output = register_record(std::move(output_record));
+        if (pending->signature.output != nullptr) {
+            result = *pending->pending_output;
+            if (pending->exception_capture) {
+                result = output_item(result, pending->exception_capture->implementation_output_item,
+                                     *pending->signature.output);
+            }
+        }
     }
     pending_node_calls_.push_back(std::move(pending));
     if (!node_call_captures_.empty() &&
@@ -659,7 +682,7 @@ WiringPoint GraphWiring::resolve_pending_node_call(std::size_t identity) {
                               : WiringContext{*this, *call.path, *call.multiservice_ports, call.generated_label};
     const auto expected_output = call.signature.output;
     auto output = call.node_template.bind(*this, call.signature, call.type_map, call.arguments,
-                                          call.output_runtime_type);
+                                          call.output_runtime_type, call.exception_capture);
     if ((expected_output == nullptr) != !output.has_value()) {
         throw WiringError{"a pending node result does not match its output declaration"};
     }
@@ -672,13 +695,18 @@ WiringPoint GraphWiring::resolve_pending_node_call(std::size_t identity) {
             throw WiringError{"a pending node result has no concrete wired output"};
         }
         call.concrete_node_index = output_node_index(*output);
-        if (call.pending_output) {
-            call.pending_output_record->set_wired_output_index(output_index(*output));
-        }
-        call.output = *output;
     } else if (!call.concrete_node_index) {
         throw WiringError{"an outputless pending node did not register a concrete node"};
     }
+
+    auto completed_output = output;
+    if (call.exception_capture) {
+        completed_output = details::WiringRecord::point(*node_output_records_[*call.concrete_node_index]);
+    }
+    if (completed_output && call.pending_output_record != nullptr) {
+        call.pending_output_record->set_wired_output_index(output_index(*completed_output));
+    }
+    call.output = completed_output;
 
     call.state = PendingNodeCall::State::resolved;
     return call.output.value_or(WiringPoint{});
@@ -920,14 +948,16 @@ std::optional<WiringPoint> GraphWiring::find_wired_node(std::size_t hash, const 
                                                         std::span<const WiredInput> inputs,
                                                         std::span<const ScalarType *const> state_types,
                                                         std::span<const TimeSeriesType *const> dynamic_input_types,
-                                                        std::span<const WiringArgument> arguments) {
+                                                        std::span<const WiringArgument> arguments,
+                                                        std::optional<NodeExceptionCapture> exception_capture) {
     const auto found = wired_nodes_.find(util::linear_hash_table::hash_code(hash), [&](auto position) {
         const auto &node = nodes_[position];
         return node.node_template().definition() == node_template.definition() &&
                same_resolved_signature(node.signature(), signature) &&
                std::ranges::equal(node.inputs(), inputs) && std::ranges::equal(node.state_types(), state_types) &&
                std::ranges::equal(node.dynamic_input_types(), dynamic_input_types) &&
-               same_scalar_arguments(node.scalar_values(), arguments);
+               same_scalar_arguments(node.scalar_values(), arguments) &&
+               node.exception_capture() == exception_capture;
     });
     if (!found) {
         return std::nullopt;

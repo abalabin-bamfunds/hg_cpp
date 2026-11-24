@@ -43,6 +43,13 @@ struct NodeInvocationMetadata {
     const void *compiled_data(const CompiledNode &node) const noexcept;
 };
 
+struct QueueBinding {
+    const TimeSeriesRuntimeType *runtime_type;
+    std::uint32_t output_last_updated_offset;
+    std::uint32_t output_value_offset;
+    void (*prepare_apply)(const CompiledNode &, void *, EvaluationContext &);
+};
+
 struct StateMetadataCounts {
     std::uint16_t fields;
     std::uint16_t generic_fields;
@@ -366,10 +373,10 @@ struct DefaultInputDescriptor {
     InputNotification notification;
     std::uint32_t start_time_offset;
 
-    static void notify_value(OutputChangeContext &context, std::size_t node_index, std::size_t parameter_index,
-                             OutputChange change);
-    static void notify_startup(OutputChangeContext &context, std::size_t node_index, std::size_t parameter_index,
-                               OutputChange change);
+    static void notify_value(OutputChangeContext &context, const CompiledNode *compiled_node,
+                             std::size_t node_index, std::size_t parameter_index, OutputChange change);
+    static void notify_startup(OutputChangeContext &context, const CompiledNode *compiled_node,
+                               std::size_t node_index, std::size_t parameter_index, OutputChange change);
 };
 
 // Runtime metadata may precede the node. Parameters, optional input node indices, subscribers, and other metadata
@@ -516,6 +523,10 @@ class CompiledNode {
     const TimeSeriesRuntimeType &output_runtime_type() const noexcept {
         return static_cast<const TimeSeriesRuntimeType &>(
             runtime_type(runtime_type_metadata().dynamic_input_begin - 1));
+    }
+
+    const QueueBinding &queue_binding() const noexcept {
+        return *reinterpret_cast<const QueueBinding *>(node_invocation_metadata() + 1);
     }
 
     const TimeSeriesRuntimeType &dynamic_input_runtime_type(std::size_t index) const noexcept {

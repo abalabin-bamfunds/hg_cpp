@@ -7,6 +7,8 @@
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
+#include <hg/operators.hpp>
+#include <hg/try_except.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -401,6 +403,25 @@ TEST_CASE("a runtime-signature definition can select an output runtime type from
 
     const auto graph = [&](wp<TS<i64>> input) -> wp<TS<i64>> {
         return wp<TS<i64>>{*node(input)};
+    };
+
+    CHECK(hg::run_graph(graph, {1, 2, 3}).equals<i64>({1, 2, 3}));
+    CHECK(InstanceOutputRuntimeDefinition::selector_calls == 1);
+}
+
+TEST_CASE("try_except preserves a runtime-signature output representation",
+          "[feature:try-except][feature:node-api][series:value][declaration:runtime][definition:runtime]"
+          "[binding:representation]") {
+    InstanceOutputRuntimeDefinition::selector_calls = 0;
+
+    const auto source = hg::node(InstanceOutputRuntimeDefinition{InstanceOutputRuntimeDefinition::expected_layout});
+    const auto observe = hg::node([](In<TS<i64>> output, In<TS<NodeError>, optional> error) {
+        return *output + (error.valid() ? 100 : 0);
+    });
+    const auto graph = [&](wp<TS<i64>> input) {
+        const auto captured = try_except(source, input);
+        return observe(operators::getattr(captured, util::symbol{"out"}),
+                       operators::getattr(captured, util::symbol{"exception"}));
     };
 
     CHECK(hg::run_graph(graph, {1, 2, 3}).equals<i64>({1, 2, 3}));

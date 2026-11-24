@@ -64,14 +64,14 @@ class FreeFixedTimeSeriesListNodeDefinition final : public NodeWiringDefinition 
     }
 
     static free_fixed_time_series_list_storage &storage(OutputChangeContext &context,
-                                                        std::size_t node_index) noexcept {
+                                                        const CompiledNode &compiled_node) noexcept {
         return *static_cast<free_fixed_time_series_list_storage *>(
-            context.runtime_graph().node(node_index).output_value());
+            context.runtime_graph().node(compiled_node).output_value());
     }
 
-    static void input_changed(OutputChangeContext &context, std::size_t node_index,
+    static void input_changed(OutputChangeContext &context, const CompiledNode *compiled_node, std::size_t,
                               std::size_t input_index, OutputChange) {
-        auto &value = storage(context, node_index);
+        auto &value = storage(context, *compiled_node);
         if (value.change_time != context.evaluation_time()) {
             value.updated.clear();
             value.change_time = context.evaluation_time();

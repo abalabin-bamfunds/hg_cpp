@@ -39,7 +39,8 @@ namespace hg::details {
 void ReferenceInputSubscriber::update_input(OutputChangeContext &context, ReferenceInputSampleLookup &samples,
                                             Reference new_reference,
                                             std::size_t notification_data,
-                                            InputNotificationFunction notification) const {
+                                            InputNotificationFunction notification,
+                                            const CompiledNode *compiled_node) const {
     if (new_reference) {
         new_reference = ReferenceProvider::representation(new_reference, requested_runtime_type());
     }
@@ -80,7 +81,7 @@ void ReferenceInputSubscriber::update_input(OutputChangeContext &context, Refere
         new_subscription_added = true;
         ReferenceProvider::add_subscriber(new_reference, graph, static_cast<std::uint32_t>(input_offset()),
                                           notification_data, static_cast<std::uint32_t>(node_index()), active(),
-                                          required(), notification, controlled_activity());
+                                          required(), notification, controlled_activity(), compiled_node);
     }
 
     const auto rebind_deferred_state = input.has_deferred_state() && same_target && !target_updated &&
@@ -208,7 +209,7 @@ void ReferenceInputSubscriber::update_input(OutputChangeContext &context, Refere
             context.schedule_validity_check(graph, node_index());
         }
         if (notification != nullptr) {
-            notification(context, node_index(), notification_data, dereferenced_output_change);
+            notification(context, compiled_node, node_index(), notification_data, dereferenced_output_change);
         }
     }
 }
@@ -225,7 +226,7 @@ void notify_reference_inputs(OutputChangeContext &context, const TimeSeriesRunti
         record_bytes.size() / sizeof(ReferenceInputSubscriber)};
 
     for (const auto &subscriber : subscribers) {
-        subscriber.update_input(context, samples, reference, 0, nullptr);
+        subscriber.update_input(context, samples, reference, 0, nullptr, nullptr);
     }
 }
 
@@ -243,7 +244,8 @@ void notify_reference_inputs_with_notifications(OutputChangeContext &context,
 
     for (const auto &subscriber : subscribers) {
         subscriber.subscription().update_input(context, samples, reference,
-                                               subscriber.notification_data(), subscriber.notification());
+                                               subscriber.notification_data(), subscriber.notification(),
+                                               subscriber.compiled_node());
     }
 }
 
@@ -264,12 +266,12 @@ void notify_mixed_reference_inputs(OutputChangeContext &context, const TimeSerie
     auto samples = ReferenceInputSampleLookup{publisher_graph.allocation()};
 
     for (const auto &subscriber : subscribers) {
-        subscriber.update_input(context, samples, reference, 0, nullptr);
+        subscriber.update_input(context, samples, reference, 0, nullptr, nullptr);
     }
     for (const auto &subscriber : notifying_subscribers) {
         subscriber.subscription().update_input(context, samples, reference,
                                                subscriber.notification_data(),
-                                               subscriber.notification());
+                                               subscriber.notification(), subscriber.compiled_node());
     }
 }
 

@@ -64,14 +64,15 @@ argument.scalar();
 argument.time_series();
 ```
 
-Subscript access throws when the argument is absent. `find()` returns an optional
-result. A selected argument is itself a wiring argument, so graph code can pass
-`arguments[0]` directly to a node, graph, or operator.
+Subscript access throws when the index or name is not in the record. `find()`
+returns an optional result. A selected argument is itself a wiring argument, so
+graph code can pass `arguments[0]` directly to a node, graph, or operator.
 
 The wiring record has a complete TSB projection. A supplied time series keeps
-its type. A scalar of type `S` becomes `TS<S, const_>`. `SCHEMA` resolves to the
-schema of this normalized TSB. An absent optional scalar is omitted. Wiring
-rejects a scalar that cannot be stored in a time series.
+its type. A present scalar of type `S` becomes `TS<S, const_>`. An explicitly
+supplied absent scalar keeps its position or name and becomes an invalid
+`TS<S, final>` through `nothing`. `SCHEMA` resolves to the schema of this
+normalized TSB. Wiring rejects a scalar that cannot be stored in a time series.
 
 A `TSL<TS_T, SIZE>` parameter with `var_args` captures homogeneous time series.
 It rejects scalars and resolves `SIZE` from the capture count. An empty capture
@@ -100,9 +101,9 @@ forward its arguments.
 
 `args(bundle)` expands a TSB into positional wiring arguments in schema order.
 `kwargs(bundle)` expands it into named wiring arguments. Expanding a free TSB
-or a captured variadic pack emits its original arguments, including scalars and
-per-argument wiring annotations; it does not materialize the TSB. Expanding
-another TSB emits its time-series fields. Named fields satisfy fixed parameters
+or a captured variadic pack emits its original arguments, including absent
+scalars and per-argument wiring annotations; it does not materialize the TSB.
+Expanding another TSB emits its time-series fields. Named fields satisfy fixed parameters
 by name before remaining fields enter `var_kwargs`. Expansion happens before
 signature resolution.
 
@@ -121,9 +122,10 @@ node([](In<TSB<SCHEMA>, var_kwargs> arguments) {
 
 The node receives one TSB input and sees every field as a time series.
 Materialization creates one free TSB node for the complete pack. Time-series
-fields alias their inputs. Scalar fields materialize through `const_` and appear
-as const time series with the graph's shared start timestamp. An empty pack
-materializes as a valid empty TSB at graph start.
+fields alias their inputs. Present scalar fields materialize through `const_`
+with the graph's shared start timestamp; absent fields use `nothing`, as in the
+TSB projection above. An empty pack materializes as a valid empty TSB at graph
+start.
 
 An empty variadic TSL also becomes valid when its materialization node starts.
 

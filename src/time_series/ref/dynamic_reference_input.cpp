@@ -83,8 +83,8 @@ void DynamicReferenceInputStorage::unbind(RuntimeGraph &graph, std::size_t stora
     }
 }
 
-void DynamicReferenceInputStorage::notify(OutputChangeContext &context, std::size_t node_index,
-                                          std::size_t storage_offset, OutputChange) {
+void DynamicReferenceInputStorage::notify(OutputChangeContext &context, const CompiledNode *,
+                                          std::size_t node_index, std::size_t storage_offset, OutputChange) {
     auto &input = *static_cast<DynamicReferenceInputStorage *>(
         context.runtime_graph().storage_at(storage_offset));
     if (input.refresh(context.evaluation_time())) {

@@ -1745,7 +1745,8 @@ TEST_CASE("a dynamic input callback crosses a graph boundary immediately",
     auto &subscription = details::DynamicSubscribers::ensure(subscribers, source.allocation());
     subscription.add(
         receiver, 0, reinterpret_cast<std::size_t>(&result), 0, false, false,
-        [](OutputChangeContext &context, std::size_t, std::size_t data, OutputChange change) {
+        [](OutputChangeContext &context, const CompiledNode *, std::size_t, std::size_t data,
+           OutputChange change) {
             auto &result = *reinterpret_cast<CallbackResult *>(data);
             result.graph = &context.runtime_graph();
             result.time = context.evaluation_time();
@@ -1776,7 +1777,8 @@ TEST_CASE("reference provider identifies binding clients by callback",
     auto rebound_item = details::ItemReference{Reference{&root}, 1};
     const auto selected_reference = Reference{&selected_item};
     const auto rebound_reference = Reference{&rebound_item};
-    const auto arbitrary_notification = +[](OutputChangeContext &, std::size_t, std::size_t, OutputChange) {};
+    const auto arbitrary_notification = +[](OutputChangeContext &, const CompiledNode *, std::size_t,
+                                             std::size_t, OutputChange) {};
     const auto observer = +[](OutputChangeContext &, void *, OutputChange) {};
     auto observer_identity = int{};
 
@@ -1873,7 +1875,7 @@ void update_reference_input(const CompiledGraph &compiled, RuntimeGraph &runtime
     const auto subscriber = details::ReferenceInputSubscriber{
         static_cast<std::uint32_t>(binding.value_offset()), static_cast<std::uint32_t>(node_index), active, false,
         false, requested_runtime_type, false};
-    subscriber.update_input(context, samples, reference, 0, nullptr);
+    subscriber.update_input(context, samples, reference, 0, nullptr, nullptr);
 }
 
 struct DeepNestedDictionaryReferenceSource {
@@ -1947,7 +1949,8 @@ TEST_CASE("nested dictionary selections retain their representation while a leaf
     REQUIRE(leaf_item != nullptr);
     CHECK(leaf_item->parent() == intermediate_reference);
 
-    const auto notify = +[](OutputChangeContext &, std::size_t, std::size_t, OutputChange) {};
+    const auto notify = +[](OutputChangeContext &, const CompiledNode *, std::size_t, std::size_t,
+                            OutputChange) {};
     intermediate.binding.subscribe(runtime, 32, 32, 1, notify);
     leaf.binding.subscribe(runtime, 40, 40, 2, notify);
     intermediate.binding.unsubscribe(runtime, 32);
@@ -2074,7 +2077,8 @@ TEST_CASE("owned reference subscriber accounting distinguishes internal and exte
     CHECK(sibling_representation.is_dependent_on(owner_reference) == false);
     CHECK(owner_representation.retained_uses() == 0);
 
-    const auto input_notification = +[](OutputChangeContext &, std::size_t, std::size_t, OutputChange) {};
+    const auto input_notification = +[](OutputChangeContext &, const CompiledNode *, std::size_t, std::size_t,
+                                        OutputChange) {};
     details::ReferenceProvider::add_subscriber(child_reference, runtime, 64, 0, 2, true, false, input_notification);
     CHECK(owner_representation.retained_uses() == 1);
     details::ReferenceProvider::add_subscriber(child_reference, runtime, 64, 0, 2, true, false, input_notification);
@@ -2828,7 +2832,8 @@ TEST_CASE("blocked item reference release preserves retained keys and skips retr
     const auto blocked_client = details::tsd_item_reference_input(collection, key_two);
     const auto first_reference = first_client.binding.value();
     const auto blocked_reference = blocked_client.binding.value();
-    const auto unrelated_notification = +[](OutputChangeContext &, std::size_t, std::size_t, OutputChange) {};
+    const auto unrelated_notification = +[](OutputChangeContext &, const CompiledNode *, std::size_t,
+                                              std::size_t, OutputChange) {};
 
     first_client.binding.subscribe(runtime, 0, 0, 0, &details::DynamicReferenceInputStorage::notify);
     first_client_copy.binding.subscribe(runtime, 8, 8, 1, &details::DynamicReferenceInputStorage::notify);

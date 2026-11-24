@@ -29,9 +29,16 @@ template <typename T> void combine_pointer(std::size_t &result, const T *value) 
 std::optional<std::size_t> node_hash(const NodeTemplate &node_template, const ResolvedSignature &signature,
                                      std::span<const WiredInput> inputs, std::span<const ScalarType *const> state_types,
                                      std::span<const TimeSeriesType *const> dynamic_input_types,
-                                     std::span<const WiringArgument> arguments) {
+                                     std::span<const WiringArgument> arguments,
+                                     std::optional<NodeExceptionCapture> exception_capture) {
     auto result = std::size_t{};
     combine_pointer(result, node_template.definition());
+    if (exception_capture) {
+        combine_pointer(result, exception_capture->published_type);
+        combine_pointer(result, exception_capture->published_runtime_type);
+        combine_hash(result, exception_capture->implementation_output_item);
+        combine_hash(result, exception_capture->invalidate_output_on_exception);
+    }
     combine_pointer(result, signature.output);
     for (const auto &parameter : signature.parameters) {
         combine_pointer(result, parameter.type);
@@ -138,7 +145,8 @@ std::optional<WiringPoint> NodeWiringDefinition::wire(const WiringTemplate &call
 std::optional<WiringPoint> NodeTemplate::bind(GraphWiring &wiring, ResolvedSignature signature,
                                               const TypeMap &type_map,
                                               std::span<const WiringArgument> arguments,
-                                              const TimeSeriesRuntimeType *selected_output_runtime_type) const {
+                                              const TimeSeriesRuntimeType *selected_output_runtime_type,
+                                              std::optional<NodeExceptionCapture> exception_capture) const {
     auto inputs = std::vector<WiredInput>{};
     for (auto index = std::size_t{}; index < arguments.size(); ++index) {
         const auto &argument = arguments[index];
@@ -150,6 +158,7 @@ std::optional<WiringPoint> NodeTemplate::bind(GraphWiring &wiring, ResolvedSigna
 
     auto state_types = resolve_state_types(type_map);
     auto dynamic_inputs = dynamic_input_types(type_map);
+    const auto *implementation_output_type = signature.output;
     const auto has_output = signature.output != nullptr;
     auto resolved_arguments = std::vector<WiringArgument>{};
     auto binding_arguments = arguments;
@@ -170,12 +179,18 @@ std::optional<WiringPoint> NodeTemplate::bind(GraphWiring &wiring, ResolvedSigna
     }
 
     const auto hash = deduplicate_wiring() && has_output
-                          ? node_hash(*this, signature, inputs, state_types, dynamic_inputs, binding_arguments)
+                          ? node_hash(*this, signature, inputs, state_types, dynamic_inputs, binding_arguments,
+                                      exception_capture)
                           : std::nullopt;
     if (hash) {
         if (const auto existing =
                 wiring.find_wired_node(*hash, *this, signature, inputs, state_types, dynamic_inputs,
-                                        binding_arguments)) {
+                                        binding_arguments, exception_capture)) {
+            if (exception_capture && has_output) {
+                const auto item = wiring.find_output_item(wiring.output_index(*existing),
+                                                          exception_capture->implementation_output_item);
+                return item;
+            }
             return existing;
         }
     }
@@ -215,12 +230,27 @@ std::optional<WiringPoint> NodeTemplate::bind(GraphWiring &wiring, ResolvedSigna
                           std::move(scalar_values),
                           std::move(state_types),
                           std::move(dynamic_inputs),
-                          *WiringContext::current().path()};
+                          *WiringContext::current().path(),
+                          exception_capture};
     release_scalars.release();
 
     auto release_node_scalars = util::scope_exit{[&]() noexcept { wiring.destroy_scalars(node.scalar_values()); }};
     const auto node_index = wiring.register_node(std::move(node));
     release_node_scalars.release();
+
+    if (exception_capture) {
+        const auto published_output = wiring.register_output(
+            {node_index, WiredOutput::npos, 0, exception_capture->published_type,
+             exception_capture->published_runtime_type});
+        auto output = std::optional<WiringPoint>{};
+        if (has_output) {
+            output = wiring.register_output(
+                {node_index, wiring.output_index(published_output), exception_capture->implementation_output_item,
+                 implementation_output_type, selected_output_runtime_type});
+        }
+        wiring.register_node_output(node_index, published_output, hash);
+        return output;
+    }
 
     if (!has_output) {
         return std::nullopt;
