@@ -1,8 +1,8 @@
 #pragma once
 
 #include <hg/allocator.hpp>
+#include <hg/scalar/details/shared_storage.hpp>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
@@ -19,15 +19,6 @@ namespace details {
 
 class ScalarAllocationPool;
 
-class StringStorage;
-
-struct StringStorageFinalReleaseHook {
-    using Callback = void (*)(void *context, const StringStorage *storage) noexcept;
-
-    Callback callback;
-    void *context;
-};
-
 // Shared immutable UTF-8 bytes used by the built-in string scalar.
 class StringStorage {
   public:
@@ -42,17 +33,7 @@ class StringStorage {
     const char *data() const noexcept;
     std::size_t size() const noexcept { return length_; }
     std::size_t capacity() const noexcept { return capacity_; }
-
-    // Installs a callback record that remains owned by its extension until final release.
-    // Returns the installed record, or the record already installed by another caller.
-    StringStorageFinalReleaseHook *install_final_release_hook(StringStorageFinalReleaseHook *hook) noexcept;
-    StringStorageFinalReleaseHook *final_release_hook() const noexcept {
-        return final_release_hook_.load(std::memory_order_acquire);
-    }
-
-    // Retains this storage only while another owner still keeps it alive.
-    bool try_retain() noexcept;
-    void retain() noexcept;
+    SharedStorageLifetime &lifetime() noexcept { return lifetime_; }
     void release() noexcept;
 
   private:
@@ -69,12 +50,11 @@ class StringStorage {
     char *mutable_data() noexcept;
     void set_size(std::size_t size);
 
-    std::atomic_size_t references_{1};
+    SharedStorageLifetime lifetime_;
     std::pmr::memory_resource *memory_;
     ScalarAllocationPool *owner_;
     std::uint32_t length_;
     std::uint32_t capacity_;
-    std::atomic<StringStorageFinalReleaseHook *> final_release_hook_{};
 };
 
 } // namespace details

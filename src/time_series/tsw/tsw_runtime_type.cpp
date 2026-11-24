@@ -1,4 +1,5 @@
 #include <hg/time_series/tsw/tsw_runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 
 #include <hg/scalar/scalar.hpp>
 #include <hg/time_series/details/input_data.hpp>
@@ -6,16 +7,14 @@
 #include <hg/time_series/tsw/tsw_input.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/scope_exit.hpp>
-#include <hg/util/static_storage.hpp>
 #include "tsw_reference_sample.hpp"
 
 #include <algorithm>
 #include <cassert>
+#include <functional>
 #include <memory>
 #include <memory_resource>
-#include <ranges>
 #include <stdexcept>
-#include <vector>
 
 namespace hg {
 namespace {
@@ -495,25 +494,20 @@ void *TimeSeriesWindowRuntimeType::scalar_storage(void *slot) const noexcept {
 
 const TimeSeriesWindowRuntimeType &time_series_window_runtime_type(const TimeSeriesWindowType &type,
                                                                    const ScalarRuntimeType &item) {
-    struct Entry {
+    struct Key {
         const TimeSeriesWindowType *type;
         const ScalarRuntimeType *item;
-        std::unique_ptr<TimeSeriesWindowRuntimeType> runtime_type;
+        bool operator==(const Key &) const = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &value) const noexcept {
+            return std::hash<const TimeSeriesWindowType *>{}(value.type) ^
+                   (std::hash<const ScalarRuntimeType *>{}(value.item) << 1);
+        }
     };
 
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-    auto &cache = entries.get();
-    const auto found = std::ranges::find_if(cache, [&](const auto &entry) {
-        return entry.type == &type && entry.item == &item;
-    });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<TimeSeriesWindowRuntimeType>(type, item);
-    auto &result = *runtime_type;
-    cache.push_back({&type, &item, std::move(runtime_type)});
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<TimeSeriesWindowRuntimeType, Key, Hash>(
+        Key{&type, &item}, [&] { return std::make_unique<TimeSeriesWindowRuntimeType>(type, item); });
 }
 
 } // namespace hg

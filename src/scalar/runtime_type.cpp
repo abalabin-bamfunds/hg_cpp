@@ -15,6 +15,7 @@
 #include <hg/scalar/struct/runtime_type.hpp>
 #include <hg/scalar/tuple/runtime_type.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/util/byte_copy.hpp>
 #include <hg/util/linear_hash_table.hpp>
 #include <hg/util/occupancy_index.hpp>
@@ -23,10 +24,10 @@
 #include <hg/util/static_storage.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <memory_resource>
 #include <limits>
@@ -34,7 +35,6 @@
 #include <stdexcept>
 #include <typeindex>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -196,17 +196,17 @@ using RuntimeListStorage = scalar_list_storage;
 static_assert(util::byte_copy_initializable<RuntimeListStorage>);
 
 SharedListStorage::SharedListStorage(ScalarAllocationPool &allocation_pool) noexcept
-    : references{1}, allocation_owner{&allocation_pool} {
+    : allocation_owner{&allocation_pool} {
     allocation_pool.retain();
 }
 
 SharedListStorage::SharedListStorage(std::pmr::memory_resource &memory) noexcept
-    : references{1}, allocation_owner{&memory} {}
+    : allocation_owner{&memory} {}
 
 bool SharedListStorage::append_if_unique(const ScalarRuntimeType &item_runtime_type,
                                          const util::runtime_item_layout &layout,
                                          ScalarConstruction construction) {
-    if (references.load(std::memory_order_acquire) != 1) {
+    if (!lifetime.is_unique()) {
         return false;
     }
 
@@ -231,7 +231,7 @@ bool SharedListStorage::append_if_unique(const ScalarRuntimeType &item_runtime_t
 
 static_assert(std::is_standard_layout_v<SharedListStorage>);
 static_assert(offsetof(SharedListStorage, items) == 0);
-static_assert(sizeof(SharedListStorage) == 64);
+static_assert(sizeof(SharedListStorage) == 72);
 
 class MutableListRuntimeType final : public ScalarListRuntimeType {
   public:
@@ -479,7 +479,7 @@ void SharedListRuntimeType::do_construct_from_input(void *destination, const Sca
     if (&value.runtime_type() == this) {
         auto *stored = storage(value);
         if (stored != nullptr) {
-            stored->references.fetch_add(1, std::memory_order_relaxed);
+            stored->lifetime.retain();
         }
         store(destination, stored);
         return;
@@ -505,7 +505,7 @@ void SharedListRuntimeType::do_construct_from_input(void *destination, const Sca
 void SharedListRuntimeType::copy_construct(void *destination, const void *source, allocator &) const {
     auto *stored = storage(source);
     if (stored != nullptr) {
-        stored->references.fetch_add(1, std::memory_order_relaxed);
+        stored->lifetime.retain();
     }
     store(destination, stored);
 }
@@ -614,6 +614,14 @@ ScalarData SharedListRuntimeType::borrow_view(const void *value) const noexcept 
     return ScalarData{*this, reinterpret_cast<std::uintptr_t>(stored), ScalarDataMode::shared_view};
 }
 
+SharedStorageView SharedListRuntimeType::shared_storage(const ScalarData &value) const noexcept {
+    auto *stored = storage(value);
+    if (stored == nullptr) {
+        return {};
+    }
+    return {stored, &stored->lifetime, this, reinterpret_cast<std::uintptr_t>(stored)};
+}
+
 const void *SharedListRuntimeType::item(const void *value, std::size_t index) const noexcept {
     return storage(value)->items.items.get(static_cast<std::uint32_t>(index), item_layout());
 }
@@ -673,7 +681,7 @@ void SharedListRuntimeType::set(void *value, std::size_t index, const ScalarData
     const auto allocation_context = ScalarAllocationContext{
         memory, stored->pool(), owner == nullptr ? nullptr : owner->graph,
         owner == nullptr ? std::size_t{} : owner->node_index};
-    if (stored->references.load(std::memory_order_acquire) == 1) {
+    if (stored->lifetime.is_unique()) {
         item.assign(stored->items.items.get(static_cast<std::uint32_t>(index), item_layout()), item_runtime_type());
         return;
     }
@@ -706,7 +714,7 @@ void SharedListRuntimeType::erase(void *value, std::size_t index, allocator &mem
     const auto count = item_count(value);
     const auto position = static_cast<std::uint32_t>(index);
     const auto last = static_cast<std::uint32_t>(count - 1);
-    if (stored != nullptr && stored->references.load(std::memory_order_acquire) == 1 &&
+    if (stored != nullptr && stored->lifetime.is_unique() &&
         (position == last || item_copy_is_nothrow_)) {
         auto stored_memory = stored->memory();
         const auto *owner = current_scalar_allocation_owner();
@@ -824,7 +832,7 @@ const ScalarRuntimeType *SharedListRuntimeType::retain_shared(const ScalarData &
         data = 0;
         return this;
     }
-    stored->references.fetch_add(1, std::memory_order_relaxed);
+    stored->lifetime.retain();
     data = reinterpret_cast<std::uintptr_t>(stored);
     return this;
 }
@@ -834,7 +842,7 @@ void SharedListRuntimeType::release_shared(std::uintptr_t data) const noexcept {
 }
 
 void SharedListRuntimeType::release(SharedListStorage *stored) const noexcept {
-    if (stored == nullptr || stored->references.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    if (stored == nullptr || !stored->lifetime.release(stored)) {
         return;
     }
     auto memory = stored->memory();
@@ -1400,31 +1408,73 @@ struct ScalarRuntimeTypes {
 
     struct ComposedRuntimeType {
         const ScalarType *type;
-        bool default_runtime;
-        std::vector<Override> overrides;
-        std::unique_ptr<ScalarRuntimeType> runtime_type;
+        const ScalarRuntimeType *runtime_type;
+        bool initialized{};
     };
 
-    struct MutableDictRuntimeType {
+    struct ComposedKey {
+        const ScalarType *type;
+        const ScalarRuntimeType *runtime_type;
+
+        bool operator==(const ComposedKey &) const = default;
+    };
+
+    struct ComposedKeyHash {
+        std::size_t operator()(const ComposedKey &key) const noexcept {
+            return std::hash<const ScalarType *>{}(key.type);
+        }
+    };
+
+    struct DefaultRuntimeKey {
+        const ScalarType *type;
+
+        bool operator==(const DefaultRuntimeKey &) const = default;
+    };
+
+    struct DefaultRuntimeKeyHash {
+        std::size_t operator()(const DefaultRuntimeKey &key) const noexcept {
+            return std::hash<const ScalarType *>{}(key.type);
+        }
+    };
+
+    struct MutableDictKey {
         const ScalarType *type;
         const ScalarRuntimeType *owner;
         const ScalarRuntimeType *key;
         const ScalarRuntimeType *mapped;
-        std::unique_ptr<ComposedDictRuntimeType> runtime_type;
+
+        bool operator==(const MutableDictKey &) const = default;
     };
 
-    struct MutableSetRuntimeType {
+    struct MutableDictKeyHash {
+        std::size_t operator()(const MutableDictKey &key) const noexcept {
+            auto result = std::hash<const ScalarType *>{}(key.type);
+            result ^= std::hash<const ScalarRuntimeType *>{}(key.owner) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            result ^= std::hash<const ScalarRuntimeType *>{}(key.key) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            result ^= std::hash<const ScalarRuntimeType *>{}(key.mapped) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            return result;
+        }
+    };
+
+    struct MutableSetKey {
         const ScalarType *type;
         const ScalarRuntimeType *owner;
         const ScalarRuntimeType *item;
-        std::unique_ptr<ComposedSetRuntimeType> runtime_type;
+
+        bool operator==(const MutableSetKey &) const = default;
+    };
+
+    struct MutableSetKeyHash {
+        std::size_t operator()(const MutableSetKey &key) const noexcept {
+            auto result = std::hash<const ScalarType *>{}(key.type);
+            result ^= std::hash<const ScalarRuntimeType *>{}(key.owner) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            result ^= std::hash<const ScalarRuntimeType *>{}(key.item) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            return result;
+        }
     };
 
     std::vector<const ScalarRuntimeType *> native;
     std::vector<ComposedRuntimeType> composed;
-    std::vector<MutableSetRuntimeType> mutable_sets;
-    std::vector<MutableDictRuntimeType> mutable_dictionaries;
-    std::unordered_map<CppKey, const ScalarRuntimeType *, CppKeyHash> cpp;
 };
 
 ScalarRuntimeTypes &scalar_runtime_types() {
@@ -1466,20 +1516,23 @@ namespace details {
 const ScalarRuntimeType &get_or_create_cpp_scalar_runtime_type(
     const std::type_info &declaration, const std::type_info &descriptor, ScalarRuntimeType &(*create)(),
     void (*initialize)(ScalarRuntimeType &)) {
-    auto &cache = scalar_runtime_types().cpp;
     const auto key = ScalarRuntimeTypes::CppKey{declaration, descriptor};
-    if (const auto found = cache.find(key); found != cache.end()) {
-        return *found->second;
-    }
-
-    auto &runtime_type = create();
-    cache.emplace(key, &runtime_type);
-    register_scalar_runtime_type(runtime_type);
-    initialize(runtime_type);
-    return runtime_type;
+    return RuntimeTypeRegistry::instance()
+        .get_or_create_static<ScalarRuntimeType, ScalarRuntimeTypes::CppKey, ScalarRuntimeTypes::CppKeyHash>(
+            key, [&]() -> ScalarRuntimeType & { return create(); },
+            [&](ScalarRuntimeType &runtime_type) {
+                register_scalar_runtime_type(runtime_type);
+                initialize(runtime_type);
+            });
 }
 
 class ScalarRuntimeTypeResolver {
+  private:
+    static ScalarRuntimeTypeResolver *&current_resolver() noexcept {
+        static thread_local auto *current = static_cast<ScalarRuntimeTypeResolver *>(nullptr);
+        return current;
+    }
+
   public:
     enum class Mode : std::uint8_t { ordinary, default_runtime };
 
@@ -1505,9 +1558,9 @@ class ScalarRuntimeTypeResolver {
     }
 
     const ScalarRuntimeType &resolve(const ScalarType &type) {
-        if (mode_ == Mode::default_runtime) {
-            return resolve_default_scalar_runtime_type(type);
-        }
+        auto *previous = current_resolver();
+        current_resolver() = this;
+        const auto restore_current = util::scope_exit{[&]() noexcept { current_resolver() = previous; }};
 
         const auto supplied = std::ranges::find_if(overrides_, [&](const auto &item) { return item.type == &type; });
         if (supplied != overrides_.end()) {
@@ -1515,18 +1568,26 @@ class ScalarRuntimeTypeResolver {
             return *supplied->runtime_type;
         }
 
-        if (!has_supplied_runtime_component(type)) {
-            if (const auto *native = registered_native_runtime_type(runtime_types_, type)) {
-                return *native;
-            }
-
-            if (type.ScalarType::default_runtime_type_factory() != nullptr) {
-                return resolve_default_scalar_runtime_type(type);
-            }
+        if (const auto active = std::ranges::find_if(active_, [&](const auto &entry) { return entry.type == &type; });
+            active != active_.end()) {
+            return *active->runtime_type;
         }
 
-        if (const auto *composed = find_composed(type)) {
-            return *composed;
+        if (mode_ == Mode::default_runtime && !uses_generic_default_factory(type)) {
+            return resolve_default_scalar_runtime_type(type);
+        }
+
+        if (!has_supplied_runtime_component(type)) {
+            if (mode_ == Mode::ordinary) {
+                if (const auto *native = registered_native_runtime_type(runtime_types_, type)) {
+                    return *native;
+                }
+            }
+
+            if (type.ScalarType::default_runtime_type_factory() != nullptr &&
+                !uses_generic_default_factory(type)) {
+                return resolve_default_scalar_runtime_type(type);
+            }
         }
 
         const ScalarRuntimeType *result = nullptr;
@@ -1545,103 +1606,250 @@ class ScalarRuntimeTypeResolver {
         return *result;
     }
 
-    const ScalarListRuntimeType &resolve_composed(const ListScalarType &type) {
+    const ScalarListRuntimeType &resolve_composed(const ListScalarType &type, bool force_composed_root = false) {
         if (!type.is_resolved()) {
             throw std::invalid_argument{"an unresolved list scalar has no runtime type"};
         }
-        if (const auto *existing = find_composed(type)) {
-            return static_cast<const ScalarListRuntimeType &>(*existing);
-        }
-
-        auto runtime_type = std::make_unique<details::SharedListRuntimeType>(type);
-        auto &published = static_cast<details::SharedListRuntimeType &>(publish(std::move(runtime_type)));
-        const auto &item_runtime_type = resolve(type.item_type());
-        published.initialize_item_runtime_type(item_runtime_type);
-        return published;
+        return static_cast<const ScalarListRuntimeType &>(get_or_create_composed(
+            type, [&] { return std::make_unique<details::SharedListRuntimeType>(type); },
+            [&](ScalarRuntimeType &runtime_type) {
+                auto &published = static_cast<details::SharedListRuntimeType &>(runtime_type);
+                published.initialize_item_runtime_type(resolve(type.item_type()));
+            },
+            force_composed_root));
     }
 
     const ScalarSetRuntimeType &resolve_composed(const SetScalarType &type) {
         if (!type.is_resolved()) {
             throw std::invalid_argument{"an unresolved set scalar has no runtime type"};
         }
-        if (const auto *existing = find_composed(type)) {
-            return static_cast<const ScalarSetRuntimeType &>(*existing);
-        }
-
-        auto runtime_type = std::make_unique<details::SharedSetRuntimeType>(type);
-        auto &published = static_cast<details::SharedSetRuntimeType &>(publish(std::move(runtime_type)));
-        const auto &item_runtime_type = resolve(type.item_type());
-        published.initialize_item_runtime_type(item_runtime_type);
-        return published;
+        return static_cast<const ScalarSetRuntimeType &>(get_or_create_composed(
+            type, [&] { return std::make_unique<details::SharedSetRuntimeType>(type); },
+            [&](ScalarRuntimeType &runtime_type) {
+                auto &published = static_cast<details::SharedSetRuntimeType &>(runtime_type);
+                published.initialize_item_runtime_type(resolve(type.item_type()));
+            }));
     }
 
     const ScalarDictRuntimeType &resolve_composed(const DictScalarType &type) {
         if (!type.is_resolved()) {
             throw std::invalid_argument{"an unresolved dictionary scalar has no runtime type"};
         }
-        if (const auto *existing = find_composed(type)) {
-            return static_cast<const ScalarDictRuntimeType &>(*existing);
-        }
-
-        auto runtime_type = std::make_unique<details::SharedDictRuntimeType>(type);
-        auto &published = static_cast<details::SharedDictRuntimeType &>(publish(std::move(runtime_type)));
-        const auto &key_runtime_type = resolve(type.key_type());
-        const auto &mapped_runtime_type = resolve(type.mapped_type());
-        published.initialize_runtime_types(key_runtime_type, mapped_runtime_type);
-        return published;
+        return static_cast<const ScalarDictRuntimeType &>(get_or_create_composed(
+            type, [&] { return std::make_unique<details::SharedDictRuntimeType>(type); },
+            [&](ScalarRuntimeType &runtime_type) {
+                auto &published = static_cast<details::SharedDictRuntimeType &>(runtime_type);
+                const auto &key_runtime_type = resolve(type.key_type());
+                const auto &mapped_runtime_type = resolve(type.mapped_type());
+                published.initialize_runtime_types(key_runtime_type, mapped_runtime_type);
+            }));
     }
 
-    const HierarchicalScalarRuntimeType &resolve_composed(const HierarchicalScalarType &type) {
+    const HierarchicalScalarRuntimeType &resolve_composed(const HierarchicalScalarType &type,
+                                                          bool force_composed_root = false) {
         if (!type.is_resolved()) {
             throw std::invalid_argument{"an unresolved hierarchical scalar has no runtime type"};
         }
         const auto &resolved = static_cast<const ResolvedHierarchicalScalarType &>(type);
-        if (const auto *existing = find_composed(resolved)) {
-            return static_cast<const HierarchicalScalarRuntimeType &>(*existing);
-        }
-
-        auto runtime_type = make_composed_hierarchical_scalar_runtime_type(resolved);
-        auto *result = runtime_type.get();
-        publish(std::move(runtime_type));
-
-        auto fields = std::vector<const ScalarRuntimeType *>{};
-        fields.reserve(resolved.field_count());
-        for (const auto &field : resolved.fields()) {
-            fields.push_back(&resolve(static_cast<const ScalarType &>(*field.type)));
-        }
-        initialize_composed_hierarchical_scalar_runtime_type(*result, fields);
-        return *result;
+        return static_cast<const HierarchicalScalarRuntimeType &>(get_or_create_composed(
+            resolved, [&] { return make_composed_hierarchical_scalar_runtime_type(resolved); },
+            [&](ScalarRuntimeType &runtime_type) {
+                auto &published = static_cast<HierarchicalScalarRuntimeType &>(runtime_type);
+                auto fields = std::vector<const ScalarRuntimeType *>{};
+                fields.reserve(resolved.field_count());
+                for (const auto &field : resolved.fields()) {
+                    fields.push_back(&resolve(static_cast<const ScalarType &>(*field.type)));
+                }
+                initialize_composed_hierarchical_scalar_runtime_type(published, fields);
+            },
+            force_composed_root));
     }
 
     const ScalarTupleRuntimeType &resolve_composed(const TupleScalarType &type) {
         if (!type.is_resolved()) {
             throw std::invalid_argument{"an unresolved tuple scalar has no runtime type"};
         }
-        if (const auto *existing = find_composed(type)) {
-            return static_cast<const ScalarTupleRuntimeType &>(*existing);
-        }
-
-        auto runtime_type = make_fixed_tuple_runtime_type(type);
-        auto *result = runtime_type.get();
-        publish(std::move(runtime_type));
-
-        auto items = std::vector<const ScalarRuntimeType *>{};
-        items.reserve(type.size());
-        for (const auto *item_type : type.item_types()) {
-            items.push_back(&resolve(*item_type));
-        }
-        initialize_fixed_tuple_runtime_type(*result, items);
-        return *result;
+        return static_cast<const ScalarTupleRuntimeType &>(get_or_create_composed(
+            type, [&] { return make_fixed_tuple_runtime_type(type); },
+            [&](ScalarRuntimeType &runtime_type) {
+                auto &published = static_cast<ScalarTupleRuntimeType &>(runtime_type);
+                auto items = std::vector<const ScalarRuntimeType *>{};
+                items.reserve(type.size());
+                for (const auto *item_type : type.item_types()) {
+                    items.push_back(&resolve(*item_type));
+                }
+                initialize_fixed_tuple_runtime_type(published, items);
+            }));
     }
 
     template <typename Family>
     static const ScalarRuntimeType &resolve_default_composed(const ScalarType &type) {
+        if (auto *current = current_resolver(); current != nullptr) {
+            if (current->mode_ == Mode::default_runtime) {
+                return current->resolve(type);
+            }
+
+            auto resolver = ScalarRuntimeTypeResolver{current->runtime_types_, {}, Mode::default_runtime};
+            auto *previous = current_resolver();
+            current_resolver() = &resolver;
+            const auto restore_current = util::scope_exit{[&]() noexcept { current_resolver() = previous; }};
+            if (const auto *active = current->active_runtime_type(type); active != nullptr) {
+                auto visited = std::vector<const ScalarType *>{};
+                if (current->same_default_selection(type, visited)) {
+                    return *active;
+                }
+            }
+            return resolver.resolve(type);
+        }
+
+        return RuntimeTypeRegistry::instance()
+            .get_or_create_static<ScalarRuntimeType, ScalarRuntimeTypes::DefaultRuntimeKey,
+                                  ScalarRuntimeTypes::DefaultRuntimeKeyHash>(
+                ScalarRuntimeTypes::DefaultRuntimeKey{&type}, [&]() -> const ScalarRuntimeType & {
+                    auto &runtime_types = scalar_runtime_types();
+                    auto resolver = ScalarRuntimeTypeResolver{runtime_types, {}, Mode::default_runtime};
+                    return resolver.resolve(type);
+                });
+    }
+
+    template <typename Family>
+    static const ScalarRuntimeType &resolve_composed_default_root(const ScalarType &type) {
+        if (uses_generic_default_factory(type)) {
+            return resolve_default_scalar_runtime_type(type);
+        }
+
+        if (auto *current = current_resolver(); current != nullptr) {
+            if (current->mode_ == Mode::default_runtime) {
+                if (const auto *active = current->active_runtime_type(type);
+                    active != nullptr && current->is_composed_runtime(type, *active)) {
+                    return *active;
+                }
+                return current->resolve_composed(static_cast<const Family &>(type), true);
+            }
+
+            auto resolver = ScalarRuntimeTypeResolver{current->runtime_types_, {}, Mode::default_runtime};
+            auto *previous = current_resolver();
+            current_resolver() = &resolver;
+            const auto restore_current = util::scope_exit{[&]() noexcept { current_resolver() = previous; }};
+            if (const auto *active = current->active_runtime_type(type);
+                active != nullptr && current->is_composed_runtime(type, *active)) {
+                auto visited = std::vector<const ScalarType *>{};
+                if (current->same_default_selection(type, visited)) {
+                    return *active;
+                }
+            }
+            return resolver.resolve_composed(static_cast<const Family &>(type), true);
+        }
+
         auto &runtime_types = scalar_runtime_types();
         auto resolver = ScalarRuntimeTypeResolver{runtime_types, {}, Mode::default_runtime};
-        return resolver.resolve_composed(static_cast<const Family &>(type));
+        return resolver.resolve_composed(static_cast<const Family &>(type), true);
     }
 
   private:
+    struct ActiveRuntimeType {
+        const ScalarType *type;
+        const ScalarRuntimeType *runtime_type;
+    };
+
+    const ScalarRuntimeType *active_runtime_type(const ScalarType &type) const noexcept {
+        const auto found = std::ranges::find_if(active_, [&](const auto &entry) { return entry.type == &type; });
+        return found == active_.end() ? nullptr : found->runtime_type;
+    }
+
+    bool same_default_selection(const ScalarType &type, std::vector<const ScalarType *> &visited) const {
+        if (std::ranges::find(visited, &type) != visited.end()) {
+            return true;
+        }
+        visited.push_back(&type);
+        const auto remove_visited = util::scope_exit{[&]() noexcept { visited.pop_back(); }};
+
+        const auto supplied = std::ranges::find_if(overrides_, [&](const auto &entry) { return entry.type == &type; });
+        if (supplied != overrides_.end()) {
+            auto *default_resolver = current_resolver();
+            return default_resolver != nullptr && supplied->runtime_type == &default_resolver->resolve(type);
+        }
+
+        const ScalarRuntimeType *ordinary_runtime_type = nullptr;
+        auto ordinary_composed = has_supplied_runtime_component(type);
+        if (!ordinary_composed) {
+            ordinary_runtime_type = registered_native_runtime_type(runtime_types_, type);
+            if (ordinary_runtime_type == nullptr) {
+                const auto factory = type.ScalarType::default_runtime_type_factory();
+                if (factory != nullptr && !uses_generic_default_factory(type)) {
+                    ordinary_runtime_type = &factory(type);
+                } else {
+                    ordinary_composed = true;
+                }
+            }
+        }
+
+        const ScalarRuntimeType *default_runtime_type = nullptr;
+        auto default_composed = uses_generic_default_factory(type);
+        if (!default_composed) {
+            const auto factory = type.default_runtime_type_factory();
+            if (factory != nullptr) {
+                default_runtime_type = &factory(type);
+            } else {
+                return false;
+            }
+        }
+
+        if (ordinary_runtime_type != nullptr && default_composed &&
+            is_initialized_composed_runtime(type, *ordinary_runtime_type)) {
+            auto visited_pairs = std::vector<std::pair<const ScalarType *, const ScalarRuntimeType *>>{};
+            auto *default_resolver = current_resolver();
+            return default_resolver != nullptr &&
+                   default_resolver->matches_requested(type, *ordinary_runtime_type, visited_pairs);
+        }
+
+        if (ordinary_runtime_type != nullptr || default_runtime_type != nullptr) {
+            return ordinary_runtime_type != nullptr && ordinary_runtime_type == default_runtime_type;
+        }
+        if (!ordinary_composed || !default_composed) {
+            return false;
+        }
+
+        auto matches = false;
+        type.visit(
+            [&](const HierarchicalScalarType *hierarchical) {
+                if (!hierarchical->is_resolved()) {
+                    return;
+                }
+                const auto &resolved = static_cast<const ResolvedHierarchicalScalarType &>(*hierarchical);
+                matches = std::ranges::all_of(resolved.fields(), [&](const auto &field) {
+                    return same_default_selection(static_cast<const ScalarType &>(*field.type), visited);
+                });
+            },
+            [&](const TupleScalarType *tuple) {
+                matches = std::ranges::all_of(tuple->item_types(), [&](const auto *item) {
+                    return same_default_selection(*item, visited);
+                });
+            },
+            [&](const ListScalarType *list) { matches = same_default_selection(list->item_type(), visited); },
+            [&](const SetScalarType *set) { matches = same_default_selection(set->item_type(), visited); },
+            [&](const DictScalarType *dict) {
+                matches = same_default_selection(dict->key_type(), visited) &&
+                          same_default_selection(dict->mapped_type(), visited);
+            },
+            ddv::noop);
+        return matches;
+    }
+
+    static bool uses_generic_default_factory(const ScalarType &type) noexcept {
+        const auto factory = type.default_runtime_type_factory();
+        auto generic = false;
+        type.visit(
+            [&](const HierarchicalScalarType *) {
+                generic = factory == &resolve_default_composed<HierarchicalScalarType>;
+            },
+            [&](const TupleScalarType *) { generic = factory == &resolve_default_composed<TupleScalarType>; },
+            [&](const ListScalarType *) { generic = factory == &resolve_default_composed<ListScalarType>; },
+            [&](const SetScalarType *) { generic = factory == &resolve_default_composed<SetScalarType>; },
+            [&](const DictScalarType *) { generic = factory == &resolve_default_composed<DictScalarType>; }, ddv::noop);
+        return generic;
+    }
+
     bool has_supplied_runtime_component(const ScalarType &type) const {
         if (overrides_.empty()) {
             return false;
@@ -1686,24 +1894,137 @@ class ScalarRuntimeTypeResolver {
         return result;
     }
 
-    const ScalarRuntimeType *find_composed(const ScalarType &type) const {
-        const auto found = std::ranges::find_if(runtime_types_.composed, [&](const auto &entry) {
-            return entry.type == &type && entry.default_runtime == (mode_ == Mode::default_runtime) &&
-                   entry.overrides == overrides_;
-        });
-        return found == runtime_types_.composed.end() ? nullptr : found->runtime_type.get();
+    template <typename Factory, typename Initialize>
+    const ScalarRuntimeType &get_or_create_composed(const ScalarType &type, Factory &&factory,
+                                                    Initialize &&initialize, bool force_composed_root = false) {
+        const auto hash = std::hash<const ScalarType *>{}(&type);
+        return RuntimeTypeRegistry::instance()
+            .get_or_create_with<ScalarRuntimeType, ScalarRuntimeTypes::ComposedKey,
+                                ScalarRuntimeTypes::ComposedKeyHash>(
+                hash,
+                [&](const ScalarRuntimeTypes::ComposedKey &key) {
+                    if (key.type != &type || !is_initialized_composed_runtime(type, *key.runtime_type)) {
+                        return false;
+                    }
+
+                    auto visited = std::vector<std::pair<const ScalarType *, const ScalarRuntimeType *>>{};
+                    return matches_requested(type, *key.runtime_type, visited, force_composed_root);
+                },
+                [&](const ScalarRuntimeType &runtime_type) {
+                    return ScalarRuntimeTypes::ComposedKey{&type, &runtime_type};
+                },
+                std::forward<Factory>(factory),
+                [&](ScalarRuntimeType &runtime_type) {
+                    runtime_types_.composed.push_back({&type, &runtime_type, false});
+                    active_.push_back({&type, &runtime_type});
+                    const auto remove_active = util::scope_exit{[&]() noexcept { active_.pop_back(); }};
+                    std::invoke(std::forward<Initialize>(initialize), runtime_type);
+                    mark_initialized(runtime_type);
+                });
     }
 
-    ScalarRuntimeType &publish(std::unique_ptr<ScalarRuntimeType> runtime_type) {
-        auto &result = *runtime_type;
-        runtime_types_.composed.push_back(
-            {&result.type(), mode_ == Mode::default_runtime, overrides_, std::move(runtime_type)});
-        return result;
+    bool matches_requested(const ScalarType &type, const ScalarRuntimeType &runtime_type,
+                           std::vector<std::pair<const ScalarType *, const ScalarRuntimeType *>> &visited,
+                           bool force_composed_root = false) const {
+        const auto supplied = std::ranges::find_if(overrides_, [&](const auto &entry) { return entry.type == &type; });
+        if (supplied != overrides_.end()) {
+            validate_runtime_interface(runtime_type);
+            return supplied->runtime_type == &runtime_type;
+        }
+        if (&runtime_type.type() != &type) {
+            return false;
+        }
+
+        const auto pair = std::pair{&type, &runtime_type};
+        if (std::ranges::find(visited, pair) != visited.end()) {
+            return true;
+        }
+        visited.push_back(pair);
+        const auto remove_visited = util::scope_exit{[&]() noexcept { visited.pop_back(); }};
+
+        const auto has_supplied_component = has_supplied_runtime_component(type);
+
+        if (!has_supplied_component) {
+            if (mode_ == Mode::ordinary) {
+                if (const auto *native = registered_native_runtime_type(runtime_types_, type)) {
+                    return native == &runtime_type;
+                }
+            }
+
+            const auto factory = type.ScalarType::default_runtime_type_factory();
+            if (factory != nullptr && !uses_generic_default_factory(type) && !force_composed_root) {
+                return &factory(type) == &runtime_type;
+            }
+        }
+
+        if (!is_composed_runtime(type, runtime_type)) {
+            return false;
+        }
+
+        auto matches = false;
+        type.visit(
+            [&](const HierarchicalScalarType *hierarchical) {
+                if (!hierarchical->is_resolved()) {
+                    return;
+                }
+                const auto &candidate = static_cast<const HierarchicalScalarRuntimeType &>(runtime_type);
+                const auto &resolved = static_cast<const ResolvedHierarchicalScalarType &>(*hierarchical);
+                matches = true;
+                for (auto index = std::size_t{}; index < resolved.field_count(); ++index) {
+                    matches &= matches_requested(static_cast<const ScalarType &>(*resolved.field(index).type),
+                                                 candidate.field_runtime_type(index), visited);
+                }
+            },
+            [&](const TupleScalarType *tuple) {
+                const auto &candidate = static_cast<const ScalarTupleRuntimeType &>(runtime_type);
+                matches = tuple->size() == candidate.type().size();
+                for (auto index = std::size_t{}; matches && index < tuple->size(); ++index) {
+                    matches &= matches_requested(*tuple->item_types()[index], candidate.item_runtime_type(index),
+                                                 visited);
+                }
+            },
+            [&](const ListScalarType *list) {
+                const auto &candidate = static_cast<const ScalarListRuntimeType &>(runtime_type);
+                matches = matches_requested(list->item_type(), candidate.item_runtime_type(), visited);
+            },
+            [&](const SetScalarType *set) {
+                const auto &candidate = static_cast<const ScalarSetRuntimeType &>(runtime_type);
+                matches = matches_requested(set->item_type(), candidate.item_runtime_type(), visited);
+            },
+            [&](const DictScalarType *dict) {
+                const auto &candidate = static_cast<const ScalarDictRuntimeType &>(runtime_type);
+                matches = matches_requested(dict->key_type(), candidate.key_runtime_type(), visited) &&
+                          matches_requested(dict->mapped_type(), candidate.mapped_runtime_type(), visited);
+            },
+            ddv::noop);
+        return matches;
+    }
+
+    bool is_composed_runtime(const ScalarType &type, const ScalarRuntimeType &runtime_type) const noexcept {
+        return std::ranges::any_of(runtime_types_.composed, [&](const auto &entry) {
+            return entry.type == &type && entry.runtime_type == &runtime_type;
+        });
+    }
+
+    bool is_initialized_composed_runtime(const ScalarType &type,
+                                         const ScalarRuntimeType &runtime_type) const noexcept {
+        return std::ranges::any_of(runtime_types_.composed, [&](const auto &entry) {
+            return entry.initialized && entry.type == &type && entry.runtime_type == &runtime_type;
+        });
+    }
+
+    void mark_initialized(const ScalarRuntimeType &runtime_type) {
+        const auto found = std::ranges::find_if(runtime_types_.composed, [&](const auto &entry) {
+            return entry.runtime_type == &runtime_type;
+        });
+        assert(found != runtime_types_.composed.end());
+        found->initialized = true;
     }
 
     ScalarRuntimeTypes &runtime_types_;
     Mode mode_;
     std::vector<ScalarRuntimeTypes::Override> overrides_;
+    std::vector<ActiveRuntimeType> active_;
 };
 
 } // namespace details
@@ -1786,57 +2107,44 @@ void release_scalar_value(const ScalarData &value) noexcept {
 
 const HierarchicalScalarRuntimeType &
 resolve_composed_hierarchical_scalar_runtime_type(const ResolvedHierarchicalScalarType &type) {
-    auto &runtime_types = scalar_runtime_types();
-    auto resolver = ScalarRuntimeTypeResolver{runtime_types, {}, ScalarRuntimeTypeResolver::Mode::default_runtime};
-    const auto &result = resolver.resolve_composed(type);
-    return result;
+    return static_cast<const HierarchicalScalarRuntimeType &>(
+        ScalarRuntimeTypeResolver::resolve_composed_default_root<HierarchicalScalarType>(type));
 }
 
 const ScalarListRuntimeType &resolve_composed_list_scalar_runtime_type(const ScalarType &scalar_type) {
-    auto &runtime_types = scalar_runtime_types();
-    auto resolver = ScalarRuntimeTypeResolver{runtime_types, {}, ScalarRuntimeTypeResolver::Mode::default_runtime};
-    const auto &type = static_cast<const ListScalarType &>(scalar_type);
-    return resolver.resolve_composed(type);
+    return static_cast<const ScalarListRuntimeType &>(
+        ScalarRuntimeTypeResolver::resolve_composed_default_root<ListScalarType>(scalar_type));
 }
 
 const ScalarDictRuntimeType &resolve_mutable_dict_runtime_type(const ScalarType &scalar_type,
                                                                const ScalarRuntimeType &owner,
                                                                const ScalarRuntimeType &key,
                                                                const ScalarRuntimeType &mapped) {
-    auto &runtime_types = scalar_runtime_types();
-    const auto found = std::ranges::find_if(runtime_types.mutable_dictionaries, [&](const auto &entry) {
-        return entry.type == &scalar_type && entry.owner == &owner && entry.key == &key && entry.mapped == &mapped;
-    });
-    if (found != runtime_types.mutable_dictionaries.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<ComposedDictRuntimeType>(static_cast<const DictScalarType &>(scalar_type),
-                                                                  &owner);
-    runtime_type->initialize_runtime_types(key, mapped);
-    auto &result = *runtime_type;
-    runtime_types.mutable_dictionaries.push_back(
-        {&scalar_type, &owner, &key, &mapped, std::move(runtime_type)});
-    return result;
+    const auto cache_key = ScalarRuntimeTypes::MutableDictKey{&scalar_type, &owner, &key, &mapped};
+    return RuntimeTypeRegistry::instance()
+        .get_or_create<ComposedDictRuntimeType, ScalarRuntimeTypes::MutableDictKey,
+                       ScalarRuntimeTypes::MutableDictKeyHash>(
+            cache_key,
+            [&] {
+                return std::make_unique<ComposedDictRuntimeType>(static_cast<const DictScalarType &>(scalar_type),
+                                                                &owner);
+            },
+            [&](ComposedDictRuntimeType &runtime_type) { runtime_type.initialize_runtime_types(key, mapped); });
 }
 
 const ScalarSetRuntimeType &resolve_mutable_set_runtime_type(const ScalarType &scalar_type,
                                                              const ScalarRuntimeType &owner,
                                                              const ScalarRuntimeType &item) {
-    auto &runtime_types = scalar_runtime_types();
-    const auto found = std::ranges::find_if(runtime_types.mutable_sets, [&](const auto &entry) {
-        return entry.type == &scalar_type && entry.owner == &owner && entry.item == &item;
-    });
-    if (found != runtime_types.mutable_sets.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<ComposedSetRuntimeType>(static_cast<const SetScalarType &>(scalar_type),
-                                                                 &owner);
-    runtime_type->initialize_item_runtime_type(item);
-    auto &result = *runtime_type;
-    runtime_types.mutable_sets.push_back({&scalar_type, &owner, &item, std::move(runtime_type)});
-    return result;
+    const auto cache_key = ScalarRuntimeTypes::MutableSetKey{&scalar_type, &owner, &item};
+    return RuntimeTypeRegistry::instance()
+        .get_or_create<ComposedSetRuntimeType, ScalarRuntimeTypes::MutableSetKey,
+                       ScalarRuntimeTypes::MutableSetKeyHash>(
+            cache_key,
+            [&] {
+                return std::make_unique<ComposedSetRuntimeType>(static_cast<const SetScalarType &>(scalar_type),
+                                                               &owner);
+            },
+            [&](ComposedSetRuntimeType &runtime_type) { runtime_type.initialize_item_runtime_type(item); });
 }
 
 } // namespace details

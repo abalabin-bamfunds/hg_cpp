@@ -360,10 +360,10 @@ release. Otherwise, construction allocates directly through the supplied
 allocator, using `allocator{}` when none is supplied. It creates no private pool.
 The recorded resource follows the [ownership contract](#ownership).
 
-Runtime mutation methods append in place when storage has one owner and construct
-replacement storage when it is shared. They allocate through the recorded
-resource. Final release visits items only when their runtime type requires
-destruction.
+Runtime mutation methods append in place when storage has one strong owner and
+no weak observer. Otherwise, they construct replacement storage. They allocate
+through the recorded resource. Final release visits items only when their runtime
+type requires destruction.
 
 `ScalarListRuntimeType::construct_items_with` constructs a List of a known size
 using `ScalarFieldConstruction` in index order. Every item is required. A missing
@@ -471,6 +471,10 @@ Its view and an owning `ScalarValue<Bundle<SCHEMA>>` retain the actual runtime
 type. Borrowing copies no fields. Composed bundle ownership retains the existing
 shared handle.
 
+`HierarchicalScalarRuntimeType::field_runtime_type(index)` returns the selected
+runtime type for a declared field without constructing a value. It is available
+after descriptor initialization, including for absent optional fields.
+
 For example, a node can forward a bundle with a captured schema:
 
 ```cpp
@@ -539,6 +543,32 @@ present fields and releases the owner.
 
 Construction outside an allocation context requires an explicit allocator.
 The allocator's memory resource must outlive every value constructed from it.
+
+## Shared scalar storage lifetime
+
+String, composed hierarchical, and shared List, Set, Dict, and fixed Tuple storage
+use a common lifetime record for strong reference counting and final-release
+notification. Each storage owner still destroys its contents and deallocates its
+own memory. The lifetime record contains no Python state.
+
+An integration can associate external data with a storage identity and install
+a final-release hook. The hook registers a weak observation: it prevents in-place
+mutation without retaining storage. `is_unique()` requires one strong reference
+and no installed hook. Copy on write constructs unobserved replacement storage.
+Copy-on-write operations keep the original storage alive until they finish using
+arguments borrowed from its items.
+
+The hook runs after the strong reference count reaches zero and before storage
+is destroyed. `try_retain()` succeeds only while the count is nonzero.
+Integrations that keep non-owning identities must synchronize lookup and
+final-release removal so the storage cannot be deallocated during a retention
+attempt. A weak observation cannot be accessed after its final-release callback.
+
+The scalar runtime exposes the identity and lifetime record for participating
+storage. A successful retention can be adopted by an owning scalar value
+without copying its fields. Storage without this shared lifetime contract does
+not participate. The Python [conversion cache](python.md) uses this contract to
+retain converted Python objects without retaining native storage.
 
 ## Scalar providers
 

@@ -1,18 +1,17 @@
 #include <hg/time_series/tsl/tsl_runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/details/contained_time_series_layout.hpp>
 
 #include "../fixed/fixed_reference_representation.hpp"
-#include <hg/util/static_storage.hpp>
 #include <hg/time_series/tsl/tsl_free_runtime_type.hpp>
 #include <hg/time_series/tsl/tsl_input.hpp>
 #include <hg/time_series/tsl/tsl_output.hpp>
 #include "tsl_reference_sample.hpp"
 #include "tsl_reference_representation.hpp"
 
+#include <functional>
 #include <memory>
-#include <ranges>
 #include <stdexcept>
-#include <vector>
 
 namespace hg::details {
 
@@ -248,24 +247,20 @@ item_id_t OwnedSparseTimeSeriesListRuntimeType::next_item_id(const TimeSeriesSta
 
 const SparseTimeSeriesListRuntimeType &sparse_time_series_list_runtime_type(const TimeSeriesListType &type,
                                                                            const TimeSeriesRuntimeType &item) {
-    struct Entry {
+    struct Key {
         const TimeSeriesListType *type;
         const TimeSeriesRuntimeType *item;
-        std::unique_ptr<OwnedSparseTimeSeriesListRuntimeType> runtime_type;
+        bool operator==(const Key &) const = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &value) const noexcept {
+            return std::hash<const TimeSeriesListType *>{}(value.type) ^
+                   (std::hash<const TimeSeriesRuntimeType *>{}(value.item) << 1);
+        }
     };
 
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-    auto &cache = entries.get();
-    const auto found = std::ranges::find_if(cache, [&](const auto &entry) {
-        return entry.type == &type && entry.item == &item;
-    });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-    auto runtime_type = std::make_unique<OwnedSparseTimeSeriesListRuntimeType>(type, item);
-    auto &result = *runtime_type;
-    cache.push_back({&type, &item, std::move(runtime_type)});
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<OwnedSparseTimeSeriesListRuntimeType, Key, Hash>(
+        Key{&type, &item}, [&] { return std::make_unique<OwnedSparseTimeSeriesListRuntimeType>(type, item); });
 }
 
 ReferenceSampleFactory OwnedSparseTimeSeriesListRuntimeType::reference_sample_factory() const noexcept {
@@ -436,41 +431,28 @@ void FreeFixedTimeSeriesListRuntimeType::destroy_value(void *value, allocator &m
 }
 
 const TimeSeriesRuntimeType &free_fixed_time_series_list_runtime_type(const TimeSeriesListType &type) {
-    static auto runtime_types =
-        util::static_storage<std::vector<std::unique_ptr<FreeFixedTimeSeriesListRuntimeType>>>{};
-
-    auto &cache = runtime_types.get();
-    const auto existing = std::ranges::find_if(
-        cache, [&](const auto &candidate) { return &candidate->type() == &type; });
-    if (existing != cache.end()) {
-        return **existing;
-    }
-
-    cache.push_back(std::make_unique<FreeFixedTimeSeriesListRuntimeType>(type));
-    return *cache.back();
+    return RuntimeTypeRegistry::instance().get_or_create<FreeFixedTimeSeriesListRuntimeType,
+                                                          const TimeSeriesListType *,
+                                                          std::hash<const TimeSeriesListType *>>(
+        &type, [&] { return std::make_unique<FreeFixedTimeSeriesListRuntimeType>(type); });
 }
 
 const TimeSeriesRuntimeType &
 fixed_time_series_list_runtime_type(const TimeSeriesListType &type, const TimeSeriesRuntimeType &item) {
-    struct Entry {
+    struct Key {
         const TimeSeriesListType *type;
         const TimeSeriesRuntimeType *item;
-        std::unique_ptr<FixedTimeSeriesListRuntimeType> runtime_type;
+        bool operator==(const Key &) const = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &value) const noexcept {
+            return std::hash<const TimeSeriesListType *>{}(value.type) ^
+                   (std::hash<const TimeSeriesRuntimeType *>{}(value.item) << 1);
+        }
     };
 
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-
-    auto &cache = entries.get();
-    const auto found =
-        std::ranges::find_if(cache, [&](const auto &entry) { return entry.type == &type && entry.item == &item; });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<FixedTimeSeriesListRuntimeType>(type, item);
-    auto &result = *runtime_type;
-    cache.push_back({&type, &item, std::move(runtime_type)});
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<FixedTimeSeriesListRuntimeType, Key, Hash>(
+        Key{&type, &item}, [&] { return std::make_unique<FixedTimeSeriesListRuntimeType>(type, item); });
 }
 
 } // namespace hg::details

@@ -402,7 +402,7 @@ TEST_CASE("failed typed scalar list construction releases copied items and stora
 TEST_CASE("a scalar list uses its supplied allocator without creating an allocation pool",
           "[value][scalar][list][scalar:list][storage][feature:scalar-storage][storage:variable]") {
     using ListType = List<i64>;
-    static_assert(sizeof(details::SharedListStorage) == 64);
+    static_assert(sizeof(details::SharedListStorage) == 72);
 
     auto resource = counting_memory_resource{};
     auto memory = allocator{resource};

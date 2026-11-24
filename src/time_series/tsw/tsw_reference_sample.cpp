@@ -1,15 +1,15 @@
 #include "tsw_reference_sample.hpp"
 
 #include <hg/scalar/runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/tsw/tsw_type.hpp>
-#include <hg/util/static_storage.hpp>
 
 #include <cassert>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <ranges>
 #include <stdexcept>
-#include <vector>
 
 namespace hg::details {
 namespace {
@@ -150,22 +150,10 @@ void SampledTimeSeriesWindow::release() noexcept {
 
 const SampledTimeSeriesWindowRuntimeType &
 SampledTimeSeriesWindowRuntimeType::for_type(const TimeSeriesWindowType &type) {
-    struct Entry {
-        const TimeSeriesWindowType *type;
-        std::unique_ptr<SampledTimeSeriesWindowRuntimeType> runtime_type;
-    };
-
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-    auto &cache = entries.get();
-    const auto found = std::ranges::find(cache, &type, &Entry::type);
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<SampledTimeSeriesWindowRuntimeType>(type);
-    auto &result = *runtime_type;
-    cache.push_back({&type, std::move(runtime_type)});
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<SampledTimeSeriesWindowRuntimeType,
+                                                          const TimeSeriesWindowType *,
+                                                          std::hash<const TimeSeriesWindowType *>>(
+        &type, [&] { return std::make_unique<SampledTimeSeriesWindowRuntimeType>(type); });
 }
 
 std::size_t SampledTimeSeriesWindowRuntimeType::observation_count(const void *value) const noexcept {

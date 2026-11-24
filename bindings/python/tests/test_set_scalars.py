@@ -130,6 +130,8 @@ def test_convert_between_frozenset_scalar_and_tss():
 
 
 def test_nested_frozensets_and_bundle_fields_roundtrip():
+    from hgraph import operators as op
+
     @hg.schema
     class Record:
         groups: frozenset[frozenset[int]]
@@ -147,7 +149,9 @@ def test_nested_frozensets_and_bundle_fields_roundtrip():
     @hg.compute_node
     def inspect(value: hg.TS[hg.Bundle[Record]]) -> hg.TS[int]:
         observed = value.value
-        assert type(observed.groups) is frozenset
+        assert observed is record
+        assert observed.groups is record.groups
+        assert type(observed.groups) is set
         assert type(next(iter(observed.groups))) is frozenset
         assert observed.lookup[frozenset({"key"})] == (frozenset({"value"}), frozenset())
         return sum(len(group) for group in observed.groups)
@@ -157,6 +161,15 @@ def test_nested_frozensets_and_bundle_fields_roundtrip():
         return inspect(source())
 
     assert hg.run_graph(graph) == [3]
+
+    @hg.graph
+    def project_groups() -> hg.TS[frozenset[frozenset[int]]]:
+        return op.getattr(source(), hg.symbol("groups"))
+
+    groups = hg.run_graph(project_groups)
+    assert type(groups[0]) is frozenset
+    assert groups == [frozenset(record.groups)]
+    assert all(type(group) is frozenset for group in groups[0])
 
 
 def test_frozenset_values_can_contain_python_object_scalars():

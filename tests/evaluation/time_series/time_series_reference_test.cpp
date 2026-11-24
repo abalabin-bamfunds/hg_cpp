@@ -3665,6 +3665,29 @@ TEST_CASE("sampled set and dictionary descriptors stay stable through repeated s
     verify_stable_descriptor(cpp_time_series_runtime_type<TSD<i64, TS<i64>>>(), &dictionary_storage);
 }
 
+TEST_CASE("sparse TSL representation keys use the routed output runtime",
+          "[evaluation][reference][tsl][feature:reference][representation:covariant]") {
+    const auto &source_type = static_cast<const TimeSeriesListType &>(TSL<TS<i64>>::type());
+    const auto &source_item = resolve_time_series_runtime_type(TS<i64>::type());
+    const auto &source = details::sparse_time_series_list_runtime_type(source_type, source_item);
+    const auto &reference_type = static_cast<const TimeSeriesReferenceType &>(REF<TS<i64>>::type());
+    const auto &ordinary_reference = resolve_time_series_runtime_type(reference_type);
+    const auto &routed_reference = details::routed_time_series_reference_runtime_type(reference_type);
+    const auto &requested_type = static_cast<const TimeSeriesListType &>(TSL<REF<TS<i64>>>::type());
+    const auto &requested_ordinary = details::sparse_time_series_list_runtime_type(requested_type,
+                                                                                    ordinary_reference);
+    const auto &requested_routed = details::sparse_time_series_list_runtime_type(requested_type, routed_reference);
+
+    const auto &ordinary_representation =
+        details::ReferenceProvider::representation_runtime_type(source, requested_ordinary);
+    const auto &routed_representation =
+        details::ReferenceProvider::representation_runtime_type(source, requested_routed);
+
+    CHECK(&ordinary_representation == &routed_representation);
+    CHECK(&static_cast<const details::SparseTimeSeriesListRuntimeType &>(ordinary_representation).item_runtime_type(0) ==
+          &routed_reference);
+}
+
 TEST_CASE("sampled sparse TSL descriptors ignore source item layouts",
           "[evaluation][reference][sampling][tsl][feature:reference][representation:covariant]") {
     using Value = test_scalar_provider::value;

@@ -1,18 +1,15 @@
 #include "tsd_reference_representation.hpp"
 
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/ref/ref_provider.hpp>
 #include <hg/time_series/ref/ref_runtime_type.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
-#include <hg/util/static_storage.hpp>
-
 #include <algorithm>
 #include <exception>
+#include <functional>
 #include <memory>
-#include <mutex>
-#include <ranges>
 #include <stdexcept>
-#include <vector>
 
 namespace hg::details {
 namespace {
@@ -294,29 +291,16 @@ TimeSeriesDictionaryRepresentation::TimeSeriesDictionaryRepresentation(
 
 const TimeSeriesDictionaryRuntimeType &time_series_dictionary_representation_runtime_type(
     const TimeSeriesDictionaryType &type) {
-    struct Entry {
-        const TimeSeriesDictionaryType *type;
-        std::unique_ptr<TimeSeriesDictionaryRuntimeType> runtime_type;
-    };
-
-    static auto mutex = util::static_storage<std::mutex>{};
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-
-    const auto lock = std::lock_guard{mutex.get()};
-    auto &cache = entries.get();
-    const auto found = std::ranges::find_if(cache, [&](const auto &entry) { return entry.type == &type; });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-
-    const auto *reference_type = type_cast<TimeSeriesReferenceType>(&type.value_type());
-    const auto &item = reference_type == nullptr ? resolve_time_series_runtime_type(type.value_type())
-                                                 : routed_time_series_reference_runtime_type(*reference_type);
-    auto runtime_type = std::make_unique<TimeSeriesDictionaryRepresentationRuntimeType>(
-        type, resolve_scalar_runtime_type(type.key_type(), {}), item);
-    auto &result = *runtime_type;
-    cache.push_back({&type, std::move(runtime_type)});
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<TimeSeriesDictionaryRepresentationRuntimeType,
+                                                          const TimeSeriesDictionaryType *,
+                                                          std::hash<const TimeSeriesDictionaryType *>>(
+        &type, [&] {
+            const auto *reference_type = type_cast<TimeSeriesReferenceType>(&type.value_type());
+            const auto &item = reference_type == nullptr ? resolve_time_series_runtime_type(type.value_type())
+                                                         : routed_time_series_reference_runtime_type(*reference_type);
+            return std::make_unique<TimeSeriesDictionaryRepresentationRuntimeType>(
+                type, resolve_scalar_runtime_type(type.key_type(), {}), item);
+        });
 }
 
 const ReferenceRepresentationFactory *TimeSeriesDictionaryRuntimeType::reference_representation_factory()

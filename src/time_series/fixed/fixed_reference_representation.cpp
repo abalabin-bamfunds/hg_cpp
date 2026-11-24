@@ -8,19 +8,18 @@
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/util/index.hpp>
 #include <hg/util/occupancy_index.hpp>
 #include <hg/util/scope_exit.hpp>
 #include <hg/util/sparse_bunch.hpp>
-#include <hg/util/static_storage.hpp>
 
 #include <algorithm>
 #include <exception>
+#include <functional>
 #include <memory>
-#include <mutex>
-#include <ranges>
 #include <stdexcept>
 #include <vector>
 
@@ -33,6 +32,8 @@ struct Field {
     FieldMode mode;
     std::size_t state_index;
     const TimeSeriesRuntimeType *runtime_type;
+
+    bool operator==(const Field &) const = default;
 };
 
 class FixedCollectionRepresentation;
@@ -91,18 +92,6 @@ class FixedCollectionRepresentationRuntimeType final : public TimeSeriesRuntimeT
     void destroy_value(void *, allocator &) const noexcept override { std::terminate(); }
 
     const Field &field(item_id_t id) const noexcept { return fields_[id]; }
-
-    bool matches(const std::vector<Field> &fields) const noexcept {
-        if (fields_.size() != fields.size()) {
-            return false;
-        }
-        for (auto id = std::size_t{}; id < fields.size(); ++id) {
-            if (fields_[id].mode != fields[id].mode || fields_[id].runtime_type != fields[id].runtime_type) {
-                return false;
-            }
-        }
-        return true;
-    }
 
     const ReferenceRepresentationFactory *reference_representation_factory() const noexcept override {
         return fixed_collection_reference_representation_factory();
@@ -710,24 +699,30 @@ const TimeSeriesRuntimeType &representation_runtime_type(const TimeSeriesRuntime
         }
     }
 
-    struct Entry {
+    struct Key {
         const TimeSeriesType *type;
-        std::unique_ptr<FixedCollectionRepresentationRuntimeType> runtime_type;
+        std::vector<Field> fields;
+        bool operator==(const Key &) const = default;
     };
-    static auto mutex = util::static_storage<std::mutex>{};
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-    const auto lock = std::lock_guard{mutex.get()};
-    auto &cache = entries.get();
-    const auto found = std::ranges::find_if(cache, [&](const auto &entry) {
-        return entry.type == &requested.type() && entry.runtime_type->matches(fields);
-    });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-    auto runtime_type = std::make_unique<FixedCollectionRepresentationRuntimeType>(requested.type(), std::move(fields));
-    auto &result = *runtime_type;
-    cache.push_back({&requested.type(), std::move(runtime_type)});
-    return result;
+    struct Hash {
+        std::size_t operator()(const Key &key) const noexcept {
+            auto result = std::hash<const TimeSeriesType *>{}(key.type);
+            for (const auto &field : key.fields) {
+                result ^= std::hash<std::size_t>{}(std::to_underlying(field.mode)) + 0x9e3779b9 + (result << 6) +
+                          (result >> 2);
+                result ^= std::hash<std::size_t>{}(field.state_index) + 0x9e3779b9 + (result << 6) + (result >> 2);
+                result ^= std::hash<const TimeSeriesRuntimeType *>{}(field.runtime_type) + 0x9e3779b9 +
+                          (result << 6) + (result >> 2);
+            }
+            return result;
+        }
+    };
+
+    auto key = Key{&requested.type(), fields};
+    return RuntimeTypeRegistry::instance().get_or_create<FixedCollectionRepresentationRuntimeType, Key, Hash>(
+        std::move(key), [&] {
+            return std::make_unique<FixedCollectionRepresentationRuntimeType>(requested.type(), std::move(fields));
+        });
 }
 
 ReferenceRepresentation *create_representation(ReferenceProvider &provider, Reference base_reference,

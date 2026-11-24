@@ -31,6 +31,8 @@ class HierarchicalScalarRuntimeType : public ScalarRuntimeType {
 
     virtual void construct_fields_with(void *destination, allocator &memory,
                                        ScalarFieldConstruction construction) const = 0;
+    // Returns the runtime representation selected for a declared field.
+    virtual const ScalarRuntimeType &field_runtime_type(std::size_t index) const = 0;
     virtual details::ScalarData field(const details::ScalarData &value, std::size_t index) const = 0;
     virtual bool field_present(const details::ScalarData &value, std::size_t index) const = 0;
 };

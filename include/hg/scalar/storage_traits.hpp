@@ -167,7 +167,7 @@ template <> struct scalar_storage_traits<string> {
 
     static void copy_construct(stored_type *destination, const stored_type &source, allocator &) noexcept {
         if (source != nullptr) {
-            source->retain();
+            source->lifetime().retain();
         }
         std::construct_at(destination, source);
     }

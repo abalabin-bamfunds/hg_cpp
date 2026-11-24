@@ -360,11 +360,16 @@ def test_symbol_is_a_value_type():
     value = hg.symbol("price")
 
     assert isinstance(value, str)
+    assert hg.Symbol(value) is value
+    assert hg.symbol("price") is value
+    assert hg.Symbol(123) == "123"
     assert value == hg.Symbol("price")
     assert "price" == value
     assert not (value != "price")
     assert not ("price" != value)
     assert hash(value) == hash(hg.symbol("price"))
+    with pytest.raises(UnicodeEncodeError):
+        hg.Symbol("\ud800")
     assert type(str(value)) is str
     assert str(value) == "price"
     assert repr(value) == "symbol('price')"
@@ -374,6 +379,43 @@ def test_symbol_is_a_value_type():
     values = {value: 1}
     assert values["price"] == 1
     assert values[hg.Symbol("price")] == 1
+
+
+def test_native_symbol_conversion_uses_python_symbol_ids():
+    from hgraph._hg_test_extension import native_null_symbol, native_symbol
+
+    texts = [f"native-id-table-{index}" for index in range(64)] + ["native-id-table-café\x00市場"]
+    values = [native_symbol(text) for text in texts]
+
+    assert all(type(value) is hg.Symbol and str(value) == text for value, text in zip(values, texts))
+    assert len({value._symbol_id for value in values}) == len(values)
+    for value, text in zip(values, texts):
+        assert native_symbol(text) is value
+        assert hg.symbol(text) is value
+        assert hg.Symbol(value) is value
+
+    null_symbol = native_null_symbol()
+    empty_symbol = native_symbol("")
+    assert null_symbol is hg.Symbol()
+    assert null_symbol._symbol_id == 0xFFFFFFFF
+    assert empty_symbol is hg.symbol("")
+    assert empty_symbol._symbol_id != null_symbol._symbol_id
+    assert empty_symbol is not null_symbol
+
+
+def test_symbol_rejects_noncanonical_and_out_of_range_ids():
+    symbol = hg.symbol("canonical-symbol-id")
+
+    @hg.graph
+    def identity(value: hg.TS[hg.Symbol]) -> hg.TS[hg.Symbol]:
+        return value
+
+    for invalid_id in (symbol._symbol_id, 0xFFFFFFFE, 0xFFFFFFFF):
+        forged = str.__new__(hg.Symbol, "forged")
+        object.__setattr__(forged, "_symbol_id", invalid_id)
+        object.__setattr__(forged, "_is_null", invalid_id == 0xFFFFFFFF)
+        with pytest.raises(ValueError, match="invalid symbol id"):
+            hg.run_graph(identity, [forged])
 
 
 def test_null_symbol_is_distinct_from_empty_symbol():
@@ -500,10 +542,11 @@ def test_symbol_cannot_be_subclassed():
             pass
 
     symbol = hg.symbol("fixed")
-    with pytest.raises(AttributeError, match="immutable"):
-        symbol._is_null = True
-    with pytest.raises(AttributeError, match="immutable"):
-        del symbol._is_null
+    for attribute in ("_is_null", "_symbol_id"):
+        with pytest.raises(AttributeError, match="identity is immutable"):
+            setattr(symbol, attribute, True)
+        with pytest.raises(AttributeError, match="identity is immutable"):
+            delattr(symbol, attribute)
 
 
 def test_python_string_and_symbol_scalar_arguments():
@@ -579,6 +622,26 @@ def test_python_string_time_series_round_trip_preserves_identity():
     result = hg.run_graph(graph, [text])
 
     assert result[0] is text
+
+
+def test_python_string_identity_cache_distinguishes_equal_objects():
+    first = "equal text " + str(1)
+    second = "equal text " + str(1)
+    assert first == second
+    assert first is not second
+
+    @hg.compute_node
+    def identity(value: hg.TS[str]) -> hg.TS[str]:
+        return value.value
+
+    @hg.graph
+    def graph(value: hg.TS[str]) -> hg.TS[str]:
+        return identity(value)
+
+    result = hg.run_graph(graph, [first, second])
+
+    assert result[0] is first
+    assert result[1] is second
 
 
 def test_python_string_cache_releases_values_with_hg_storage():

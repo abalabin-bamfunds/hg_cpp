@@ -6,7 +6,6 @@
 #include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -45,6 +44,7 @@ class FixedTupleRuntimeType final : public ScalarTupleRuntimeType {
     };
 
     details::ScalarData borrow_shared(const void *storage) const noexcept override;
+    details::SharedStorageView shared_storage(const details::ScalarData &value) const noexcept override;
     const ScalarRuntimeType *retain_shared(const details::ScalarData &, std::uintptr_t &) const noexcept override;
     void release_shared(std::uintptr_t data) const noexcept override;
     void construct_initial_value(void *destination) const noexcept override;
@@ -77,9 +77,9 @@ class FixedTupleRuntimeType final : public ScalarTupleRuntimeType {
 };
 
 struct FixedTupleRuntimeType::Storage {
-    explicit Storage(details::ScalarAllocationPool &allocation_pool) noexcept : references{1}, pool{&allocation_pool} {}
+    explicit Storage(details::ScalarAllocationPool &allocation_pool) noexcept : pool{&allocation_pool} {}
 
-    std::atomic_size_t references;
+    details::SharedStorageLifetime lifetime;
     details::ScalarAllocationPool *pool;
 };
 
@@ -257,20 +257,28 @@ details::ScalarData FixedTupleRuntimeType::borrow_shared(const void *value) cons
     return details::ScalarData{*this, reinterpret_cast<std::uintptr_t>(stored), details::ScalarDataMode::shared_view};
 }
 
+details::SharedStorageView FixedTupleRuntimeType::shared_storage(const details::ScalarData &value) const noexcept {
+    auto *stored = storage(value);
+    if (stored == nullptr) {
+        return {};
+    }
+    return {stored, &stored->lifetime, this, reinterpret_cast<std::uintptr_t>(stored)};
+}
+
 const ScalarRuntimeType *FixedTupleRuntimeType::retain_shared(const details::ScalarData &value,
                                                               std::uintptr_t &data) const noexcept {
     auto *stored = storage(value);
     if (stored == nullptr) {
         return nullptr;
     }
-    stored->references.fetch_add(1, std::memory_order_relaxed);
+    stored->lifetime.retain();
     data = reinterpret_cast<std::uintptr_t>(stored);
     return this;
 }
 
 void FixedTupleRuntimeType::release_shared(std::uintptr_t data) const noexcept {
     auto *stored = reinterpret_cast<Storage *>(data);
-    if (stored == nullptr || stored->references.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    if (stored == nullptr || !stored->lifetime.release(stored)) {
         return;
     }
     destroy_storage(*stored);
@@ -285,7 +293,7 @@ void FixedTupleRuntimeType::do_construct_from_input(void *destination, const det
     if (&value.runtime_type() == this) {
         auto *stored = storage(value);
         if (stored != nullptr) {
-            stored->references.fetch_add(1, std::memory_order_relaxed);
+            stored->lifetime.retain();
         }
         store_handle(destination, stored);
         return;
@@ -298,7 +306,7 @@ void FixedTupleRuntimeType::do_construct_from_input(void *destination, const det
 void FixedTupleRuntimeType::copy_construct(void *destination, const void *source, allocator &) const {
     auto *stored = stored_handle(source);
     if (stored != nullptr) {
-        stored->references.fetch_add(1, std::memory_order_relaxed);
+        stored->lifetime.retain();
     }
     store_handle(destination, stored);
 }

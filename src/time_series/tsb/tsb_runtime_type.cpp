@@ -1,9 +1,9 @@
 #include <hg/time_series/tsb/tsb_free_runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/tsb/tsb_input.hpp>
 #include <hg/time_series/tsb/tsb_output.hpp>
 #include <hg/time_series/tsb/tsb_runtime_type.hpp>
 #include "../fixed/fixed_reference_representation.hpp"
-#include <hg/util/static_storage.hpp>
 
 #include <memory>
 #include <ranges>
@@ -72,38 +72,50 @@ bool free_bundle_valid(const free_time_series_bundle_storage &storage) noexcept 
 const TimeSeriesRuntimeType &
 time_series_bundle_runtime_type(const TimeSeriesBundleType &type,
                                 std::span<const TimeSeriesRuntimeType *const> items) {
-    struct Entry {
+    struct Lookup {
+        const TimeSeriesBundleType *type;
+        std::span<const TimeSeriesRuntimeType *const> items;
+    };
+    struct Key {
         const TimeSeriesBundleType *type;
         std::vector<const TimeSeriesRuntimeType *> items;
-        std::unique_ptr<RuntimeTimeSeriesBundleRuntimeType> runtime_type;
+
+        explicit Key(Lookup lookup) : type{lookup.type}, items{lookup.items.begin(), lookup.items.end()} {}
+
+        bool operator==(const Key &) const = default;
+
+        bool operator==(const Lookup &lookup) const {
+            return type == lookup.type && std::ranges::equal(items, lookup.items);
+        }
+    };
+    struct Hash {
+        std::size_t operator()(const Key &key) const noexcept {
+            return hash(key.type, std::span<const TimeSeriesRuntimeType *const>{key.items});
+        }
+
+        std::size_t operator()(const Lookup &lookup) const noexcept { return hash(lookup.type, lookup.items); }
+
+      private:
+        static std::size_t hash(const TimeSeriesBundleType *type,
+                                std::span<const TimeSeriesRuntimeType *const> items) noexcept {
+            auto result = std::hash<const TimeSeriesBundleType *>{}(type);
+            for (const auto *item : items) {
+                result ^= std::hash<const TimeSeriesRuntimeType *>{}(item) + 0x9e3779b9 + (result << 6) + (result >> 2);
+            }
+            return result;
+        }
     };
 
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-
-    auto &cache = entries.get();
-    const auto found = std::ranges::find_if(
-        cache, [&](const auto &entry) { return entry.type == &type && std::ranges::equal(entry.items, items); });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<RuntimeTimeSeriesBundleRuntimeType>(type, items);
-    auto &result = *runtime_type;
-    cache.push_back({&type, {items.begin(), items.end()}, std::move(runtime_type)});
-    return result;
+    const auto lookup = Lookup{&type, items};
+    return RuntimeTypeRegistry::instance().get_or_create<RuntimeTimeSeriesBundleRuntimeType, Key, Hash>(
+        lookup, [&] { return std::make_unique<RuntimeTimeSeriesBundleRuntimeType>(type, items); });
 }
 
 const TimeSeriesRuntimeType &free_time_series_bundle_runtime_type(const TimeSeriesBundleType &type) {
-    static auto runtime_types = util::static_storage<std::vector<std::unique_ptr<FreeTimeSeriesBundleRuntimeType>>>{};
-
-    auto &cache = runtime_types.get();
-    const auto existing =
-        std::ranges::find_if(cache, [&](const auto &candidate) { return &candidate->type() == &type; });
-    if (existing != cache.end()) {
-        return **existing;
-    }
-    cache.push_back(std::make_unique<FreeTimeSeriesBundleRuntimeType>(type));
-    return *cache.back();
+    return RuntimeTypeRegistry::instance().get_or_create<FreeTimeSeriesBundleRuntimeType,
+                                                          const TimeSeriesBundleType *,
+                                                          std::hash<const TimeSeriesBundleType *>>(
+        &type, [&] { return std::make_unique<FreeTimeSeriesBundleRuntimeType>(type); });
 }
 
 } // namespace hg::details

@@ -148,6 +148,13 @@ that supports byte-copy initialization.
 The process owns registered and composed runtime types. Graph compilation
 reuses them across graphs.
 
+`RuntimeTypeRegistry` provides canonical lookup and ownership for runtime
+descriptors. It shares the keyed lookup and publication algorithm with dynamic
+semantic type registration. Runtime factories identify the semantic type,
+implementation, and selected component runtime types. Normalize components
+before lookup. Resolution mode and unused supplied runtime types do not
+distinguish identical representations.
+
 Engine-created C++ scalar runtime descriptors are canonical across shared
 libraries, keyed by C++ declaration and runtime descriptor type. Distinct
 physical representations of one semantic type retain separate descriptors.

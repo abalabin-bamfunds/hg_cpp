@@ -16,7 +16,7 @@ using namespace hg;
 
 namespace {
 
-void count_final_release(void *context, const details::StringStorage *) noexcept {
+void count_final_release(void *context, const void *) noexcept {
     ++*static_cast<int *>(context);
 }
 
@@ -47,14 +47,14 @@ TEST_CASE("a stored string view retains its canonical storage",
 TEST_CASE("a string storage hook runs after its last retained value",
           "[feature:scalar-storage][scalar:string][storage:variable]") {
     auto release_count = 0;
-    auto hook = details::StringStorageFinalReleaseHook{count_final_release, &release_count};
+    auto hook = details::SharedStorageFinalReleaseHook{count_final_release, &release_count};
 
     {
         auto value = ScalarValue<string>{"shared string"};
         auto *storage = details::StringStorage::from(details::scalar_data(value.view()));
         REQUIRE(storage != nullptr);
-        CHECK(storage->install_final_release_hook(&hook) == &hook);
-        CHECK(storage->final_release_hook() == &hook);
+        CHECK(storage->lifetime().install_final_release_hook(&hook) == &hook);
+        CHECK(storage->lifetime().install_final_release_hook(&hook) == &hook);
 
         {
             auto copy = ScalarValue<string>{value.view()};
@@ -64,6 +64,24 @@ TEST_CASE("a string storage hook runs after its last retained value",
     }
 
     CHECK(release_count == 1);
+}
+
+TEST_CASE("shared storage rejects retention after final release and preserves its first hook",
+          "[feature:scalar-storage][storage:shared]") {
+    auto release_count = 0;
+    auto other_release_count = 0;
+    auto hook = details::SharedStorageFinalReleaseHook{count_final_release, &release_count};
+    auto other_hook = details::SharedStorageFinalReleaseHook{count_final_release, &other_release_count};
+    auto lifetime = details::SharedStorageLifetime{};
+
+    CHECK(lifetime.install_final_release_hook(&hook) == &hook);
+    CHECK(lifetime.install_final_release_hook(&other_hook) == &hook);
+    CHECK(lifetime.try_retain());
+    CHECK_FALSE(lifetime.release(&lifetime));
+    CHECK(lifetime.release(&lifetime));
+    CHECK_FALSE(lifetime.try_retain());
+    CHECK(release_count == 1);
+    CHECK(other_release_count == 0);
 }
 
 TEST_CASE("a string builder grows and appends a view of its own value", "[coverage-exempt]") {

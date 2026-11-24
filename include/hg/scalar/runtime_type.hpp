@@ -3,6 +3,7 @@
 #include <hg/allocator.hpp>
 #include <hg/export.hpp>
 #include <hg/scalar/construction.hpp>
+#include <hg/scalar/details/shared_storage.hpp>
 #include <hg/runtime_type.hpp>
 #include <hg/type/scalar_type.hpp>
 
@@ -63,6 +64,8 @@ class ScalarRuntimeType : public RuntimeType {
     retain_shared(const ScalarData &, std::uintptr_t &) const noexcept {
         return nullptr;
     }
+    // Observes shared storage without changing its lifetime. The view is valid while the source owner lives.
+    virtual details::SharedStorageView shared_storage(const ScalarData &) const noexcept { return {}; }
     virtual void release_shared(std::uintptr_t) const noexcept { std::terminate(); }
 
     std::size_t size() const noexcept { return storage_size(); }

@@ -107,40 +107,9 @@ std::string_view StringStorage::value() const noexcept { return {data(), length_
 
 const char *StringStorage::data() const noexcept { return reinterpret_cast<const char *>(this + 1); }
 
-StringStorageFinalReleaseHook *
-StringStorage::install_final_release_hook(StringStorageFinalReleaseHook *hook) noexcept {
-    auto *installed = static_cast<StringStorageFinalReleaseHook *>(nullptr);
-    if (final_release_hook_.compare_exchange_strong(installed, hook, std::memory_order_release,
-                                                     std::memory_order_acquire)) {
-        return hook;
-    }
-    return installed;
-}
-
-bool StringStorage::try_retain() noexcept {
-    auto count = references_.load(std::memory_order_acquire);
-    while (count != 0) {
-        if (references_.compare_exchange_weak(count, count + 1, std::memory_order_acquire,
-                                              std::memory_order_relaxed)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void StringStorage::retain() noexcept {
-    if (references_.fetch_add(1, std::memory_order_relaxed) == 0) {
-        std::terminate();
-    }
-}
-
 void StringStorage::release() noexcept {
-    if (references_.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    if (!lifetime_.release(this)) {
         return;
-    }
-
-    if (const auto *hook = final_release_hook_.load(std::memory_order_acquire); hook != nullptr) {
-        hook->callback(hook->context, this);
     }
     deallocate(this);
 }
@@ -296,10 +265,22 @@ const ScalarRuntimeType *CppScalarRuntimeType<string>::retain_shared(const Scala
 
     auto *storage = StringStorage::from(source);
     if (storage != nullptr) {
-        storage->retain();
+        storage->lifetime().retain();
     }
     data = reinterpret_cast<std::uintptr_t>(storage);
     return this;
+}
+
+SharedStorageView CppScalarRuntimeType<string>::shared_storage(const ScalarData &source) const noexcept {
+    if (&source.runtime_type() != this) {
+        return {};
+    }
+
+    auto *storage = StringStorage::from(source);
+    if (storage == nullptr) {
+        return {};
+    }
+    return {storage, &storage->lifetime(), this, reinterpret_cast<std::uintptr_t>(storage)};
 }
 
 void CppScalarRuntimeType<string>::release_shared(std::uintptr_t data) const noexcept {
@@ -319,7 +300,7 @@ void CppScalarRuntimeType<string>::do_construct_from_input(void *destination, co
     auto *storage = StringStorage::from(source);
     if (storage != nullptr || (&source.runtime_type() == this && source.mode() != ScalarDataMode::source_view)) {
         if (storage != nullptr) {
-            storage->retain();
+            storage->lifetime().retain();
         }
         std::construct_at(static_cast<StringStorage **>(destination), storage);
         return;
@@ -332,7 +313,7 @@ void CppScalarRuntimeType<string>::do_construct_from_input(void *destination, co
 void CppScalarRuntimeType<string>::do_assign_from_input(void *destination, const ScalarData &source) const {
     auto *replacement = StringStorage::from(source);
     if (replacement != nullptr) {
-        replacement->retain();
+        replacement->lifetime().retain();
     } else if (&source.runtime_type() != this || source.mode() == ScalarDataMode::source_view) {
         replacement = StringStorage::copy(scalar_data_value<string>(source));
     }

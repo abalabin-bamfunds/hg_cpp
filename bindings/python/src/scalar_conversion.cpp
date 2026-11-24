@@ -23,7 +23,9 @@
 #include <hg/scalar/tuple/runtime_type.hpp>
 #include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/type/type_registry.hpp>
+#include <hg/util/hash_dictionary.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <hg/python/chrono.hpp>
@@ -31,7 +33,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -43,8 +47,10 @@
 namespace hg::python {
 namespace {
 
-using details::StringStorage;
-using details::StringStorageFinalReleaseHook;
+using details::SharedStorageFinalReleaseHook;
+using details::SharedStorageView;
+using PythonSchemaFieldConstructor = void (*)(nanobind::handle, const ScalarRuntimeType &, void *, allocator &,
+                                               const PythonScalarConversions &);
 
 struct BytesExporter {
     ScalarValue<bytes> value;
@@ -288,36 +294,13 @@ class PythonObjectScalarRuntimeType final : public ScalarRuntimeType {
     const PythonObjectScalarType &object_type_;
 };
 
-class PythonObjectRuntimeTypes {
-  public:
-    const PythonObjectScalarRuntimeType &get(const PythonObjectScalarType &type) {
-        if (const auto found = by_type_.find(&type); found != by_type_.end()) {
-            return *found->second;
-        }
-
-        auto runtime_type = std::make_unique<PythonObjectScalarRuntimeType>(type);
-        auto *result = runtime_type.get();
-        runtime_types_.push_back(std::move(runtime_type));
-
-        by_type_.emplace(&type, result);
-
-        register_scalar_runtime_type(*result);
-        return *result;
-    }
-
-  private:
-    std::unordered_map<const PythonObjectScalarType *, const PythonObjectScalarRuntimeType *> by_type_;
-    std::vector<std::unique_ptr<PythonObjectScalarRuntimeType>> runtime_types_;
-};
-
-PythonObjectRuntimeTypes &python_object_runtime_types() {
-    // Scalar runtime registration stores process-lifetime pointers to these runtime types.
-    static auto *runtime_types = new PythonObjectRuntimeTypes{};
-    return *runtime_types;
-}
-
 const ScalarRuntimeType &python_object_runtime_type_for_type(const ScalarType &type) {
-    return python_object_runtime_types().get(static_cast<const PythonObjectScalarType &>(type));
+    const auto &object_type = static_cast<const PythonObjectScalarType &>(type);
+    return RuntimeTypeRegistry::instance()
+        .get_or_create<PythonObjectScalarRuntimeType, const PythonObjectScalarType *,
+                       std::hash<const PythonObjectScalarType *>>(
+            &object_type, [&] { return std::make_unique<PythonObjectScalarRuntimeType>(object_type); },
+            [](PythonObjectScalarRuntimeType &runtime_type) { register_scalar_runtime_type(runtime_type); });
 }
 
 nanobind::object to_python_python_object(Scalar<> value, const PythonScalarConversions &) {
@@ -334,93 +317,164 @@ template <typename T, typename Source> ScalarValue<> make_scalar(Source &&value,
     return ScalarValue<>{typed_value, memory};
 }
 
-class StringIdentityCache {
+struct ScalarIdentityKey {
+    PyObject *python_object;
+    const ScalarRuntimeType *runtime_type;
+
+    bool operator==(const ScalarIdentityKey &) const noexcept = default;
+};
+
+struct ScalarIdentityKeyHash {
+    std::size_t operator()(const ScalarIdentityKey &key) const noexcept {
+        auto result = std::hash<PyObject *>{}(key.python_object);
+        result ^= std::hash<const ScalarRuntimeType *>{}(key.runtime_type) + 0x9e3779b9 + (result << 6) +
+                  (result >> 2);
+        return result;
+    }
+};
+
+class ScalarIdentityCache {
   public:
-    StringIdentityCache() : hook_{&StringIdentityCache::release_storage, this} {}
+    ScalarIdentityCache() : hook_{&ScalarIdentityCache::release_storage, this} {}
 
-    StringStorage *retain_python_string(PyObject *python_string) {
-        const std::lock_guard lock{mutex_};
-        const auto found = by_python_string_.find(python_string);
-        if (found == by_python_string_.end()) {
-            return nullptr;
+    std::optional<ScalarValue<>> retain_python_value(nanobind::handle python_object,
+        const ScalarRuntimeType &runtime_type) {
+        const auto key = ScalarIdentityKey{python_object.ptr(), &runtime_type};
+        auto *released_python_object = static_cast<PyObject *>(nullptr);
+        {
+            const std::lock_guard lock{mutex_};
+            const auto *identity = by_python_object_.find(key);
+            if (identity == nullptr) {
+                return std::nullopt;
+            }
+
+            auto *entry = by_storage_.find(*identity);
+            if (entry->storage.lifetime->try_retain()) {
+                return ScalarValue<>::from_retained_shared(entry->storage);
+            }
+
+            released_python_object = std::exchange(entry->python_object, nullptr);
+            by_storage_.erase(*identity, memory_.memory_resource());
+            by_python_object_.erase(key, memory_.memory_resource());
         }
-
-        auto *storage = found->second;
-        if (storage->try_retain()) {
-            return storage;
-        }
-
-        by_python_string_.erase(found);
-        return nullptr;
+        Object::release_reference(released_python_object);
+        return std::nullopt;
     }
 
-    Object python_string(const StringStorage *storage) {
+    // The caller must hold the GIL while acquiring a Python reference.
+    nanobind::object python_object(const SharedStorageView &storage) {
         const std::lock_guard lock{mutex_};
-        const auto found = by_storage_.find(storage);
-        return found == by_storage_.end() ? Object{} : found->second;
+        const auto *found = by_storage_.find(storage.identity);
+        return found == nullptr ? nanobind::object{} : nanobind::borrow<nanobind::object>(found->python_object);
     }
 
-    nanobind::object remember(StringStorage *storage, nanobind::handle python_string) {
-        if (storage->install_final_release_hook(&hook_) != &hook_) {
+    // The caller must hold the GIL while acquiring Python references.
+    nanobind::object remember(const SharedStorageView &storage, nanobind::handle python_object) {
+        if (!storage) {
             return {};
         }
 
-        auto retained_python_string = Object{python_string};
-        auto selected_python_string = Object{};
-        {
-            const std::lock_guard lock{mutex_};
-            const auto [stored, inserted] = by_storage_.try_emplace(storage, std::move(retained_python_string));
-            selected_python_string = stored->second;
-            if (inserted) {
-                by_python_string_.insert_or_assign(python_string.ptr(), storage);
-            }
+        const auto key = ScalarIdentityKey{python_object.ptr(), storage.runtime_type};
+        const std::lock_guard lock{mutex_};
+        if (const auto *found = by_storage_.find(storage.identity); found != nullptr) {
+            return nanobind::borrow<nanobind::object>(found->python_object);
         }
 
-        return nanobind::borrow<nanobind::object>(selected_python_string.get());
+        const auto inserted_python_entry =
+            by_python_object_.try_emplace(key, memory_.memory_resource(), storage.identity).second;
+        auto rollback_python_entry = util::scope_exit{[&]() noexcept {
+            if (inserted_python_entry) {
+                by_python_object_.erase(key, memory_.memory_resource());
+            }
+        }};
+        auto *stored = by_storage_.try_emplace(storage.identity, memory_.memory_resource(), Entry{storage, {}}).first;
+        auto rollback_storage_entry = util::scope_exit{[&]() noexcept {
+            by_storage_.erase(storage.identity, memory_.memory_resource());
+        }};
+        if (storage.lifetime->install_final_release_hook(&hook_) != &hook_) {
+            return {};
+        }
+
+        Py_INCREF(python_object.ptr());
+        stored->python_object = python_object.ptr();
+        rollback_python_entry.release();
+        rollback_storage_entry.release();
+        return nanobind::borrow<nanobind::object>(stored->python_object);
+    }
+
+    void remember(const ScalarValue<> &value, nanobind::handle python_object) {
+        const auto storage = value.runtime_type().shared_storage(details::scalar_data(value));
+        if (storage) {
+            (void)remember(storage, python_object);
+        }
+    }
+
+    template <typename T, typename Materialize>
+    nanobind::object materialize(const Scalar<T> &value, Materialize &&materialize) {
+        const auto storage = value.runtime_type().shared_storage(details::scalar_data(value));
+        if (!storage) {
+            return std::forward<Materialize>(materialize)();
+        }
+        if (auto cached = python_object(storage); cached) {
+            return cached;
+        }
+        if (!storage.lifetime->try_retain()) {
+            return std::forward<Materialize>(materialize)();
+        }
+        auto release_storage = util::scope_exit{[&]() noexcept {
+            storage.runtime_type->release_shared(storage.data);
+        }};
+
+        auto result = std::forward<Materialize>(materialize)();
+        if (auto cached = remember(storage, result); cached) {
+            return cached;
+        }
+        return result;
     }
 
   private:
-    static void release_storage(void *context, const StringStorage *storage) noexcept {
-        static_cast<StringIdentityCache *>(context)->release(storage);
+    struct Entry {
+        SharedStorageView storage;
+        // Owns one Python reference; final release may run without the GIL.
+        PyObject *python_object;
+    };
+
+    static void release_storage(void *context, const void *storage) noexcept {
+        static_cast<ScalarIdentityCache *>(context)->release(storage);
     }
 
-    void release(const StringStorage *storage) noexcept {
-        auto released_python_string = Object{};
+    void release(const void *storage) noexcept {
+        auto *released_python_object = static_cast<PyObject *>(nullptr);
         {
             const std::lock_guard lock{mutex_};
-            const auto found = by_storage_.find(storage);
-            if (found == by_storage_.end()) {
+            auto *found = by_storage_.find(storage);
+            if (found == nullptr) {
                 return;
             }
 
-            auto *python_string = found->second.get().ptr();
-            released_python_string = std::move(found->second);
-            by_storage_.erase(found);
+            const auto key = ScalarIdentityKey{found->python_object, found->storage.runtime_type};
+            released_python_object = std::exchange(found->python_object, nullptr);
+            by_storage_.erase(storage, memory_.memory_resource());
 
-            const auto reverse = by_python_string_.find(python_string);
-            if (reverse != by_python_string_.end() && reverse->second == storage) {
-                by_python_string_.erase(reverse);
+            const auto *reverse = by_python_object_.find(key);
+            if (reverse != nullptr && *reverse == storage) {
+                by_python_object_.erase(key, memory_.memory_resource());
             }
         }
+        Object::release_reference(released_python_object);
     }
 
+    allocator memory_{*std::pmr::new_delete_resource()};
     std::mutex mutex_;
-    std::unordered_map<const StringStorage *, Object> by_storage_;
-    std::unordered_map<PyObject *, StringStorage *> by_python_string_;
-    StringStorageFinalReleaseHook hook_;
+    util::hash_dictionary<const void *, Entry> by_storage_;
+    util::hash_dictionary<ScalarIdentityKey, const void *, ScalarIdentityKeyHash> by_python_object_;
+    SharedStorageFinalReleaseHook hook_;
 };
 
-StringIdentityCache &string_identity_cache() {
-    // StringStorage hooks may outlive PythonScalarConversions, so their cache context must remain valid.
-    static auto *cache = new StringIdentityCache{};
+ScalarIdentityCache &scalar_identity_cache() {
+    // Shared native storage hooks may outlive PythonScalarConversions, so the cache must remain valid.
+    static auto *cache = new ScalarIdentityCache{};
     return *cache;
-}
-
-ScalarValue<> scalar_from_string_storage(StringStorage *storage) {
-    auto release_storage = util::scope_exit{[storage]() noexcept { storage->release(); }};
-    auto *handle = storage;
-    const auto value = Scalar<string>::from(cpp_scalar_runtime_type<string>(), &handle);
-    return ScalarValue<>{ScalarValue<string>{value}};
 }
 
 ScalarValue<> from_python_bytes(nanobind::handle value, allocator &, const PythonScalarConversions &) {
@@ -477,23 +531,23 @@ nanobind::object decode_string(std::string_view text) {
     return result;
 }
 
-ScalarValue<> from_python_bool(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
+bool read_python_bool(nanobind::handle value, const PythonScalarConversions &) {
     if (!PyBool_Check(value.ptr())) {
         PyErr_SetString(PyExc_TypeError, "expected bool");
         nanobind::raise_python_error();
     }
-    return make_scalar<bool>(value.ptr() == Py_True, memory);
+    return value.ptr() == Py_True;
 }
 
-ScalarValue<> from_python_byte(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
+byte read_python_byte(nanobind::handle value, const PythonScalarConversions &) {
     const auto converted = nanobind::cast<int>(value);
     if (converted < 0 || converted > 255) {
         throw std::out_of_range{"a Python integer for hgraph.byte must be in [0, 255]"};
     }
-    return make_scalar<byte>(static_cast<byte>(converted), memory);
+    return static_cast<byte>(converted);
 }
 
-ScalarValue<> from_python_i64(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
+i64 read_python_i64(nanobind::handle value, const PythonScalarConversions &) {
     if (!PyLong_Check(value.ptr())) {
         PyErr_SetString(PyExc_TypeError, "expected an integer for hgraph.i64");
         nanobind::raise_python_error();
@@ -503,27 +557,60 @@ ScalarValue<> from_python_i64(nanobind::handle value, allocator &memory, const P
     if (converted == -1 && PyErr_Occurred() != nullptr) {
         nanobind::raise_python_error();
     }
-    return make_scalar<i64>(static_cast<i64>(converted), memory);
+    return static_cast<i64>(converted);
 }
 
-ScalarValue<> from_python_double(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
-    return make_scalar<double>(nanobind::cast<double>(value), memory);
+double read_python_double(nanobind::handle value, const PythonScalarConversions &) {
+    return nanobind::cast<double>(value);
 }
 
-ScalarValue<> from_python_date_time(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
+date_time_t read_python_date_time(nanobind::handle value, const PythonScalarConversions &) {
     auto converted = EvaluationTime{};
     if (read_evaluation_time(value, converted, true) != TimestampReadResult::converted) {
         nanobind::raise_python_error();
     }
-    return make_scalar<date_time_t>(converted, memory);
+    return converted;
 }
 
-ScalarValue<> from_python_timedelta(nanobind::handle value, allocator &memory, const PythonScalarConversions &) {
+timedelta_t read_python_timedelta(nanobind::handle value, const PythonScalarConversions &) {
     auto converted = std::chrono::microseconds{};
     if (read_timedelta(value, converted, true) != TimestampReadResult::converted) {
         nanobind::raise_python_error();
     }
-    return make_scalar<timedelta_t>(timedelta_t{converted.count()}, memory);
+    return timedelta_t{converted.count()};
+}
+
+symbol read_python_symbol(nanobind::handle value, const PythonScalarConversions &conversions) {
+    if (!PyUnicode_Check(value.ptr())) {
+        PyErr_SetString(PyExc_TypeError, "expected text for a HG symbol");
+        nanobind::raise_python_error();
+    }
+
+    const auto &python_type = conversions.type_from_python(value.type());
+    if (&python_type == &symbol_type()) {
+        return conversions.symbol_from_python(value);
+    }
+
+    Py_ssize_t length{};
+    const auto *text = PyUnicode_AsUTF8AndSize(value.ptr(), &length);
+    if (text == nullptr) {
+        nanobind::raise_python_error();
+    }
+    return symbol{std::string_view{text, static_cast<std::size_t>(length)}};
+}
+
+template <typename T, T (*read)(nanobind::handle, const PythonScalarConversions &)>
+void construct_python_schema_field(nanobind::handle value, const ScalarRuntimeType &runtime_type,
+                                   void *destination, allocator &memory,
+                                   const PythonScalarConversions &conversions) {
+    const auto converted = read(value, conversions);
+    runtime_type.construct_from_value(destination, &converted, memory);
+}
+
+template <typename T, T (*read)(nanobind::handle, const PythonScalarConversions &)>
+ScalarValue<> from_python_primitive(nanobind::handle value, allocator &memory,
+                                    const PythonScalarConversions &conversions) {
+    return make_scalar<T>(read(value, conversions), memory);
 }
 
 ScalarValue<> from_python_string(nanobind::handle value, allocator &, const PythonScalarConversions &conversions) {
@@ -538,45 +625,47 @@ ScalarValue<> from_python_string(nanobind::handle value, allocator &, const Pyth
         }
     }
 
+    const auto &runtime_type = cpp_scalar_runtime_type<string>();
+    auto cached = scalar_identity_cache().retain_python_value(string_value, runtime_type);
+    if (cached) {
+        return std::move(*cached);
+    }
+
     Py_ssize_t length{};
     const auto *bytes = PyUnicode_AsUTF8AndSize(string_value.ptr(), &length);
     if (bytes == nullptr) {
         nanobind::raise_python_error();
     }
 
-    auto &cache = string_identity_cache();
-    if (auto *storage = cache.retain_python_string(string_value.ptr()); storage != nullptr) {
-        return scalar_from_string_storage(storage);
-    }
-
     // Wiring may retain shared string storage after the conversion allocator expires.
     auto result = ScalarValue<>{ScalarValue<string>{std::string_view{bytes, static_cast<std::size_t>(length)}}};
-    if (auto *storage = StringStorage::from(details::scalar_data(result)); storage != nullptr) {
-        cache.remember(storage, string_value);
-    }
+    scalar_identity_cache().remember(result, string_value);
     return result;
 }
 
-ScalarValue<> from_python_symbol(nanobind::handle value, allocator &memory,
-                                 const PythonScalarConversions &conversions) {
-    if (!PyUnicode_Check(value.ptr())) {
-        PyErr_SetString(PyExc_TypeError, "expected text for a HG symbol");
-        nanobind::raise_python_error();
+PythonSchemaFieldConstructor schema_field_constructor(PythonToScalar conversion) noexcept {
+    if (conversion == &from_python_primitive<bool, &read_python_bool>) {
+        return &construct_python_schema_field<bool, &read_python_bool>;
     }
-
-    const auto &python_type = conversions.type_from_python(value.type());
-    const auto is_null = &python_type == &symbol_type() &&
-                         nanobind::cast<bool>(nanobind::borrow<nanobind::object>(value).attr("_is_null"));
-    if (is_null) {
-        return make_scalar<symbol>(symbol{}, memory);
+    if (conversion == &from_python_primitive<byte, &read_python_byte>) {
+        return &construct_python_schema_field<byte, &read_python_byte>;
     }
-
-    Py_ssize_t length{};
-    const auto *text = PyUnicode_AsUTF8AndSize(value.ptr(), &length);
-    if (text == nullptr) {
-        nanobind::raise_python_error();
+    if (conversion == &from_python_primitive<i64, &read_python_i64>) {
+        return &construct_python_schema_field<i64, &read_python_i64>;
     }
-    return make_scalar<symbol>(symbol{std::string_view{text, static_cast<std::size_t>(length)}}, memory);
+    if (conversion == &from_python_primitive<double, &read_python_double>) {
+        return &construct_python_schema_field<double, &read_python_double>;
+    }
+    if (conversion == &from_python_primitive<date_time_t, &read_python_date_time>) {
+        return &construct_python_schema_field<date_time_t, &read_python_date_time>;
+    }
+    if (conversion == &from_python_primitive<timedelta_t, &read_python_timedelta>) {
+        return &construct_python_schema_field<timedelta_t, &read_python_timedelta>;
+    }
+    if (conversion == &from_python_primitive<symbol, &read_python_symbol>) {
+        return &construct_python_schema_field<symbol, &read_python_symbol>;
+    }
+    return nullptr;
 }
 
 ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle value, allocator &,
@@ -586,12 +675,16 @@ ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle valu
         nanobind::raise_python_error();
     }
 
+    const auto &runtime_type = static_cast<const ScalarDictRuntimeType &>(resolve_default_scalar_runtime_type(type));
+    if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
+        return std::move(*cached);
+    }
+
     auto items = nanobind::steal<nanobind::object>(PyMapping_Items(value.ptr()));
     if (!items) {
         nanobind::raise_python_error();
     }
 
-    const auto &runtime_type = static_cast<const ScalarDictRuntimeType &>(resolve_default_scalar_runtime_type(type));
     struct Construction {
         nanobind::handle items;
         const DictScalarType *type;
@@ -622,12 +715,16 @@ ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle valu
         nanobind::raise_python_error();
     }
 
+    const auto &runtime_type = static_cast<const ScalarListRuntimeType &>(resolve_default_scalar_runtime_type(type));
+    if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
+        return std::move(*cached);
+    }
+
     const auto size = PySequence_Size(value.ptr());
     if (size < 0) {
         nanobind::raise_python_error();
     }
 
-    const auto &runtime_type = static_cast<const ScalarListRuntimeType &>(resolve_default_scalar_runtime_type(type));
     struct Construction {
         nanobind::handle value;
         const PythonScalarConversions *conversions;
@@ -663,6 +760,10 @@ ScalarValue<> from_python_set(const SetScalarType &type, nanobind::handle value,
     }
 
     const auto &runtime_type = static_cast<const ScalarSetRuntimeType &>(resolve_default_scalar_runtime_type(type));
+    if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
+        return std::move(*cached);
+    }
+
     struct Construction {
         nanobind::handle value;
         const PythonScalarConversions *conversions;
@@ -704,6 +805,9 @@ ScalarValue<> from_python_tuple(const TupleScalarType &type, nanobind::handle va
     }
 
     const auto &runtime_type = static_cast<const ScalarTupleRuntimeType &>(resolve_default_scalar_runtime_type(type));
+    if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
+        return std::move(*cached);
+    }
     struct Construction {
         nanobind::handle value;
         const PythonScalarConversions *conversions;
@@ -730,54 +834,62 @@ ScalarValue<> from_python_tuple(const TupleScalarType &type, nanobind::handle va
 }
 
 nanobind::object to_python_list(const Scalar<List<SCALAR>> &value, const PythonScalarConversions &conversions) {
-    auto result = nanobind::tuple_builder{value.size()};
-    const auto item_to_python = conversions.to_python_handler(value.runtime_type().item_runtime_type());
-    for (auto index = std::size_t{}; index < value.size(); ++index) {
-        const auto item = value[index];
-        result.put(item_to_python(Scalar<>::from(item), conversions));
-    }
-    return result.commit();
+    return scalar_identity_cache().materialize(value, [&] {
+        auto result = nanobind::tuple_builder{value.size()};
+        const auto item_to_python = conversions.to_python_handler(value.runtime_type().item_runtime_type());
+        for (auto index = std::size_t{}; index < value.size(); ++index) {
+            const auto item = value[index];
+            result.put(item_to_python(Scalar<>::from(item), conversions));
+        }
+        return result.commit();
+    });
 }
 
 nanobind::object to_python_tuple(const Scalar<TUPLE> &value, const PythonScalarConversions &conversions) {
-    auto result = nanobind::tuple_builder{value.size()};
-    for (auto index = std::size_t{}; index < value.size(); ++index) {
-        const auto item = value[index];
-        result.put(conversions.to_python(Scalar<>::from(item)));
-    }
-    return result.commit();
+    return scalar_identity_cache().materialize(value, [&] {
+        auto result = nanobind::tuple_builder{value.size()};
+        for (auto index = std::size_t{}; index < value.size(); ++index) {
+            const auto item = value[index];
+            result.put(conversions.to_python(Scalar<>::from(item)));
+        }
+        return result.commit();
+    });
 }
 
 nanobind::object to_python_set(const Scalar<Set<SCALAR>> &value, const PythonScalarConversions &conversions) {
-    auto result = nanobind::steal<nanobind::object>(PyFrozenSet_New(nullptr));
-    if (!result) {
-        nanobind::raise_python_error();
-    }
-
-    const auto item_to_python = conversions.to_python_handler(value.runtime_type().item_runtime_type());
-    value.for_each([&](Scalar<SCALAR> item) {
-        const auto converted = item_to_python(Scalar<>::from(item), conversions);
-        if (PySet_Add(result.ptr(), converted.ptr()) < 0) {
+    return scalar_identity_cache().materialize(value, [&] {
+        auto result = nanobind::steal<nanobind::object>(PyFrozenSet_New(nullptr));
+        if (!result) {
             nanobind::raise_python_error();
         }
+
+        const auto item_to_python = conversions.to_python_handler(value.runtime_type().item_runtime_type());
+        value.for_each([&](Scalar<SCALAR> item) {
+            const auto converted = item_to_python(Scalar<>::from(item), conversions);
+            if (PySet_Add(result.ptr(), converted.ptr()) < 0) {
+                nanobind::raise_python_error();
+            }
+        });
+        return result;
     });
-    return result;
 }
 
 nanobind::object to_python_dict(const Scalar<Dict<SCALAR, SCALAR>> &value,
                                const PythonScalarConversions &conversions) {
-    auto result = nanobind::dict{};
-    const auto &runtime_type = value.runtime_type();
-    const auto key_to_python = conversions.to_python_handler(runtime_type.key_runtime_type());
-    const auto mapped_to_python = conversions.to_python_handler(runtime_type.mapped_runtime_type());
-    value.for_each([&](Scalar<SCALAR> key, Scalar<SCALAR> item) {
-        const auto converted_key = key_to_python(Scalar<>::from(key), conversions);
-        const auto converted_value = mapped_to_python(Scalar<>::from(item), conversions);
-        if (PyDict_SetItem(result.ptr(), converted_key.ptr(), converted_value.ptr()) < 0) {
-            nanobind::raise_python_error();
-        }
+    return scalar_identity_cache().materialize(value, [&] {
+        auto result = nanobind::dict{};
+        const auto &runtime_type = value.runtime_type();
+        const auto key_to_python = conversions.to_python_handler(runtime_type.key_runtime_type());
+        const auto mapped_to_python = conversions.to_python_handler(runtime_type.mapped_runtime_type());
+        value.for_each([&](Scalar<SCALAR> key, Scalar<SCALAR> item) {
+            const auto converted_key = key_to_python(Scalar<>::from(key), conversions);
+            const auto converted_value = mapped_to_python(Scalar<>::from(item), conversions);
+            if (PyDict_SetItem(result.ptr(), converted_key.ptr(), converted_value.ptr()) < 0) {
+                nanobind::raise_python_error();
+            }
+        });
+        return result;
     });
-    return result;
 }
 
 nanobind::object to_python_struct(const Scalar<STRUCT> &value, const PythonScalarConversions &conversions) {
@@ -794,7 +906,23 @@ nanobind::object to_python_struct(const Scalar<STRUCT> &value, const PythonScala
     return result;
 }
 
+struct PythonSchemaField {
+    Object name;
+    std::string_view text;
+    const ScalarType *type;
+    bool optional;
+    PythonToScalar conversion;
+    PythonSchemaFieldConstructor construct;
+};
+
+struct PythonSchemaMetadata {
+    std::vector<PythonSchemaField> fields;
+    const HierarchicalScalarRuntimeType *runtime_type{};
+};
+
 nanobind::object to_python_hierarchical(const Scalar<HIERARCHICAL> &value,
+                                       std::span<const PythonSchemaField> schema_fields,
+                                       bool frozen_dataclass,
                                        const PythonScalarConversions &conversions) {
     auto python_type = conversions.python_schema_class(value.type().schema());
     auto result = nanobind::object{};
@@ -812,72 +940,69 @@ nanobind::object to_python_hierarchical(const Scalar<HIERARCHICAL> &value,
     }
 
     for (auto index = std::size_t{}; index < value.field_count(); ++index) {
-        const auto name = value.field_name(index);
-        const auto key = nanobind::str{name.data(), name.size()};
+        const auto key = schema_fields[index].name.get();
         auto field = nanobind::object{nanobind::none()};
         if (value.present(index)) {
             const auto item = value[index];
             field = conversions.to_python(Scalar<>::from(item));
         }
         if (python_type) {
-            if (PyObject_SetAttr(result.ptr(), key.ptr(), field.ptr()) < 0) {
+            const auto set_attribute = frozen_dataclass ? PyObject_GenericSetAttr : PyObject_SetAttr;
+            if (set_attribute(result.ptr(), key.ptr(), field.ptr()) < 0) {
                 nanobind::raise_python_error();
             }
         } else if (PyDict_SetItem(result.ptr(), key.ptr(), field.ptr()) < 0) {
             nanobind::raise_python_error();
         }
     }
+
     return result;
 }
 
-ScalarValue<> from_python_hierarchical(const ScalarType &expected, nanobind::handle value,
-                                      const PythonScalarConversions &conversions) {
-    const auto &actual = conversions.type_from_python(value.type());
-    if (!expected.accepts(actual)) {
-        PyErr_SetString(PyExc_TypeError, "Python schema value is not compatible with the annotated bundle type");
-        nanobind::raise_python_error();
-    }
-
-    const auto *actual_type = type_cast<HierarchicalScalarType>(&actual);
-    if (actual_type == nullptr) {
-        throw std::invalid_argument{"Python schema value has no registered hierarchical scalar schema"};
-    }
-    const auto &actual_schema = static_cast<const Schema &>(actual_type->schema_type());
+ScalarValue<> from_python_hierarchical(const Schema &schema, std::span<const PythonSchemaField> schema_fields,
+                                      nanobind::handle value, const PythonScalarConversions &conversions) {
 
     struct Construction {
         nanobind::handle value;
-        const Schema *schema;
+        std::span<const PythonSchemaField> schema_fields;
         const PythonScalarConversions *conversions;
-    } construction{value, &actual_schema, &conversions};
+    } construction{value, schema_fields, &conversions};
     const auto construct_field = [](void *context, std::size_t index, const ScalarRuntimeType &runtime_type,
                                     void *destination, allocator &memory) {
         const auto &input = *static_cast<const Construction *>(context);
-        const auto &field = input.schema->field(index);
-        auto field_value = nanobind::getattr(input.value, field.name.text().data());
+        const auto &field = input.schema_fields[index];
+        auto field_value = nanobind::steal<nanobind::object>(
+            PyObject_GetAttr(input.value.ptr(), field.name.get().ptr()));
+        if (!field_value) {
+            nanobind::raise_python_error();
+        }
         if (field_value.is_none()) {
             if (!field.optional) {
-                PyErr_Format(PyExc_TypeError, "required schema field '%s' cannot be None", field.name.text().data());
+                PyErr_Format(PyExc_TypeError, "required schema field '%s' cannot be None", field.text.data());
                 nanobind::raise_python_error();
             }
             return false;
         }
 
-        const auto *field_type = type_cast<ScalarType>(field.type);
-        if (field_type == nullptr) {
-            throw std::invalid_argument{"Python bundle schemas require scalar fields"};
+        if (field.construct != nullptr) {
+            field.construct(field_value, runtime_type, destination, memory, *input.conversions);
+            return true;
         }
-        auto converted = input.conversions->from_python(*field_type, field_value, memory);
+
+        auto converted = field.conversion != nullptr
+                             ? field.conversion(field_value, memory, *input.conversions)
+                             : input.conversions->from_python(*field.type, field_value, memory);
         runtime_type.construct_from_input(destination, details::scalar_data(converted), memory);
         return true;
     };
     const auto fields = ScalarFieldConstruction{&construction, +construct_field};
 
     if (details::current_scalar_allocation_pool() != nullptr) {
-        return ScalarValue<>{details::HierarchicalScalarValueFactory::make(actual_schema, fields)};
+        return ScalarValue<>{details::HierarchicalScalarValueFactory::make(schema, fields)};
     }
 
     auto shared_memory = details::scalar_value_allocator(nullptr);
-    return ScalarValue<>{details::HierarchicalScalarValueFactory::make(actual_schema, fields, &shared_memory)};
+    return ScalarValue<>{details::HierarchicalScalarValueFactory::make(schema, fields, &shared_memory)};
 }
 
 nanobind::object to_python_byte(Scalar<> value, const PythonScalarConversions &) {
@@ -913,55 +1038,11 @@ nanobind::object to_python_timedelta(Scalar<> value, const PythonScalarConversio
 
 nanobind::object to_python_string(Scalar<> value, const PythonScalarConversions &) {
     const auto text = unchecked_scalar_cast<string>(value).value();
-    auto *storage = StringStorage::from(details::scalar_data(value));
-    if (storage == nullptr || !storage->try_retain()) {
-        return decode_string(text);
-    }
-
-    auto release_storage = util::scope_exit{[storage]() noexcept { storage->release(); }};
-    auto &cache = string_identity_cache();
-    auto cached_python_string = cache.python_string(storage);
-    if (cached_python_string) {
-        return nanobind::borrow<nanobind::object>(cached_python_string.get());
-    }
-
-    auto decoded = decode_string(text);
-    auto retained_python_string = cache.remember(storage, decoded);
-    return retained_python_string ? std::move(retained_python_string) : std::move(decoded);
+    return scalar_identity_cache().materialize(value, [&] { return decode_string(text); });
 }
 
 nanobind::object to_python_symbol(Scalar<> value, const PythonScalarConversions &conversions) {
     return conversions.symbol_to_python(unchecked_scalar_cast<symbol>(value).value());
-}
-
-nanobind::object to_python_structural(Scalar<> value, const PythonScalarConversions &conversions) {
-    auto result = value.visit(
-        [&conversions](const Scalar<List<SCALAR>> *scalar) -> nanobind::object {
-            return to_python_list(*scalar, conversions);
-        },
-        [&conversions](const Scalar<TUPLE> *scalar) -> nanobind::object {
-            return to_python_tuple(*scalar, conversions);
-        },
-        [&conversions](const Scalar<Set<SCALAR>> *scalar) -> nanobind::object {
-            return to_python_set(*scalar, conversions);
-        },
-        [&conversions](const Scalar<Dict<SCALAR, SCALAR>> *scalar) -> nanobind::object {
-            return to_python_dict(*scalar, conversions);
-        },
-        [&conversions](const Scalar<STRUCT> *scalar) -> nanobind::object {
-            return to_python_struct(*scalar, conversions);
-        },
-        [&conversions](const Scalar<HIERARCHICAL> *scalar) -> nanobind::object {
-            return to_python_hierarchical(*scalar, conversions);
-        },
-        [](const Scalar<> *) -> nanobind::object {
-            throw std::invalid_argument{"no Python conversion is registered for this scalar runtime type"};
-        },
-        ddv::noop);
-    if (!result) {
-        throw std::invalid_argument{"no Python conversion is registered for this scalar value"};
-    }
-    return std::move(*result);
 }
 
 nanobind::object to_python_view_default(Scalar<> value, const PythonScalarConversions &conversions,
@@ -991,6 +1072,33 @@ nanobind::object to_python_bytes(Scalar<> value, const PythonScalarConversions &
     return nanobind::steal<nanobind::object>(result);
 }
 
+bool is_frozen_dataclass(nanobind::handle python_type) {
+    auto parameters = nanobind::steal<nanobind::object>(
+        PyObject_GetAttrString(python_type.ptr(), "__dataclass_params__"));
+    if (!parameters) {
+        if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+            PyErr_Clear();
+            return false;
+        }
+        nanobind::raise_python_error();
+    }
+
+    auto frozen = nanobind::steal<nanobind::object>(PyObject_GetAttrString(parameters.ptr(), "frozen"));
+    if (!frozen) {
+        if (PyErr_ExceptionMatches(PyExc_AttributeError)) {
+            PyErr_Clear();
+            return false;
+        }
+        nanobind::raise_python_error();
+    }
+
+    const auto result = PyObject_IsTrue(frozen.ptr());
+    if (result < 0) {
+        nanobind::raise_python_error();
+    }
+    return result != 0;
+}
+
 } // namespace
 
 void bind_bytes_exporter(nanobind::module_ &module) {
@@ -998,6 +1106,11 @@ void bind_bytes_exporter(nanobind::module_ &module) {
 }
 
 struct NB_HIDDEN PythonScalarConversions::Impl {
+    struct PythonSymbol {
+        symbol native_value;
+        PyObject *python_object{};
+    };
+
     struct PythonType {
         Object type;
         const ScalarType *scalar_type;
@@ -1008,6 +1121,12 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
         Object python_type;
         const Schema *scalar_schema;
         const Schema *time_series_schema;
+        bool frozen_dataclass;
+    };
+
+    struct PythonSchemaClass {
+        Object python_type;
+        bool frozen_dataclass;
     };
 
     ScalarDispatch<PythonToScalar> from_python;
@@ -1016,9 +1135,175 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
     std::unordered_map<PyObject *, PythonType> python_types;
     std::unordered_map<const ScalarType *, const PythonObjectScalarRuntimeType *> python_object_types;
     std::unordered_map<const ScalarType *, Object> python_object_classes;
-    std::unordered_map<const ScalarType *, Object> python_schemas;
+    std::unordered_map<const ScalarType *, PythonSchemaClass> python_schemas;
+    std::unordered_map<const Schema *, PythonSchemaMetadata> python_schema_fields;
     std::unordered_map<std::uint64_t, PythonSchemaTemplate> python_schema_templates;
     Object symbol_python_type;
+    Object symbol_id_attribute;
+    Object symbol_null_attribute;
+    std::vector<PythonSymbol> symbols_by_id;
+    PyObject *null_symbol{};
+
+    ~Impl() {
+        for (const auto &entry : symbols_by_id) {
+            if (entry.python_object != nullptr) {
+                Object::release_reference(entry.python_object);
+            }
+        }
+        if (null_symbol != nullptr) {
+            Object::release_reference(null_symbol);
+        }
+    }
+
+    nanobind::object make_symbol(nanobind::handle value) {
+        if (value.is_none()) {
+            return symbol_to_python(symbol{});
+        }
+        if (symbol_python_type && value.type().ptr() == symbol_python_type.get().ptr()) {
+            return symbol_to_python(symbol_from_python(value));
+        }
+
+        auto text = nanobind::steal<nanobind::object>(PyObject_Str(value.ptr()));
+        if (!text) {
+            nanobind::raise_python_error();
+        }
+
+        Py_ssize_t length{};
+        const auto *utf8 = PyUnicode_AsUTF8AndSize(text.ptr(), &length);
+        if (utf8 == nullptr) {
+            nanobind::raise_python_error();
+        }
+        return symbol_to_python(symbol{std::string_view{utf8, static_cast<std::size_t>(length)}});
+    }
+
+    nanobind::object symbol_to_python(symbol value) {
+        if (!symbol_python_type) {
+            throw std::logic_error{"hgraph.Symbol must be registered before converting a symbol"};
+        }
+
+        if (value.has_value()) {
+            const auto id = value.id();
+            if (id >= symbols_by_id.size()) {
+                symbols_by_id.resize(static_cast<std::size_t>(id) + 1);
+            }
+
+            if (const auto python_object = symbols_by_id[id].python_object; python_object != nullptr) {
+                return nanobind::borrow<nanobind::object>(nanobind::handle{python_object});
+            }
+
+            auto result = new_python_symbol(value);
+            auto &entry = symbols_by_id[id];
+            if (entry.python_object == nullptr) {
+                entry.native_value = value;
+                entry.python_object = result.release().ptr();
+            }
+            return nanobind::borrow<nanobind::object>(nanobind::handle{entry.python_object});
+        }
+
+        if (null_symbol != nullptr) {
+            return nanobind::borrow<nanobind::object>(nanobind::handle{null_symbol});
+        }
+
+        auto result = new_python_symbol(value);
+        if (null_symbol == nullptr) {
+            null_symbol = result.release().ptr();
+        }
+        return nanobind::borrow<nanobind::object>(nanobind::handle{null_symbol});
+    }
+
+    symbol symbol_from_python(nanobind::handle value) const {
+        if (!symbol_python_type || value.type().ptr() != symbol_python_type.get().ptr()) {
+            throw std::invalid_argument{"expected the registered hgraph.Symbol type"};
+        }
+
+        auto id_object = nanobind::steal<nanobind::object>(
+            PyObject_GetAttr(value.ptr(), symbol_id_attribute.get().ptr()));
+        if (!id_object) {
+            nanobind::raise_python_error();
+        }
+        const auto id = PyLong_AsUnsignedLong(id_object.ptr());
+        if (id == static_cast<unsigned long>(-1) && PyErr_Occurred() != nullptr) {
+            nanobind::raise_python_error();
+        }
+        if (id > std::numeric_limits<std::uint32_t>::max()) {
+            throw std::invalid_argument{"hgraph.Symbol has an invalid symbol id"};
+        }
+
+        const auto native_id = static_cast<std::uint32_t>(id);
+        if (native_id == std::numeric_limits<std::uint32_t>::max()) {
+            if (null_symbol != value.ptr()) {
+                throw std::invalid_argument{"hgraph.Symbol has an invalid symbol id"};
+            }
+            return {};
+        }
+        if (native_id >= symbols_by_id.size()) {
+            throw std::invalid_argument{"hgraph.Symbol has an invalid symbol id"};
+        }
+
+        const auto &entry = symbols_by_id[native_id];
+        if (entry.python_object != value.ptr()) {
+            throw std::invalid_argument{"hgraph.Symbol has an invalid symbol id"};
+        }
+        return entry.native_value;
+    }
+
+    nanobind::object new_python_symbol(symbol value) const {
+        auto symbol_class = nanobind::borrow<nanobind::object>(symbol_python_type.get());
+        auto string_type = nanobind::module_::import_("builtins").attr("str");
+        auto text = decode_string(value.text());
+        auto result = string_type.attr("__new__")(symbol_class, text);
+        const auto id_value = nanobind::int_{value.id()};
+        const auto null_value = nanobind::bool_{!value.has_value()};
+        if (PyObject_GenericSetAttr(result.ptr(), symbol_id_attribute.get().ptr(), id_value.ptr()) < 0 ||
+            PyObject_GenericSetAttr(result.ptr(), symbol_null_attribute.get().ptr(), null_value.ptr()) < 0) {
+            nanobind::raise_python_error();
+        }
+        return result;
+    }
+
+    PythonSchemaMetadata &schema_metadata(const Schema &schema) {
+        if (const auto found = python_schema_fields.find(&schema); found != python_schema_fields.end()) {
+            return found->second;
+        }
+
+        auto fields = std::vector<PythonSchemaField>{};
+        fields.reserve(schema.field_count());
+        for (const auto &field : schema.fields()) {
+            const auto *field_type = type_cast<ScalarType>(field.type);
+            if (field_type == nullptr) {
+                throw std::invalid_argument{"Python bundle schemas require scalar fields"};
+            }
+
+            auto conversion = static_cast<PythonToScalar>(nullptr);
+            if (type_cast<HierarchicalScalarType>(field_type) == nullptr &&
+                !python_object_types.contains(field_type)) {
+                if (const auto *registered = from_python.find(*field_type)) {
+                    conversion = *registered;
+                }
+            }
+
+            const auto name = field.name.text();
+            auto python_name = nanobind::str{name.data(), name.size()};
+            fields.push_back(PythonSchemaField{Object{python_name}, name, field_type, field.optional, conversion,
+                                               schema_field_constructor(conversion)});
+        }
+        return python_schema_fields.emplace(&schema, PythonSchemaMetadata{std::move(fields)}).first->second;
+    }
+
+    bool frozen_dataclass(const Schema &schema) const noexcept {
+        const auto &scalar_type = hierarchical_scalar_type(schema);
+        if (const auto found = python_schemas.find(&scalar_type); found != python_schemas.end()) {
+            return found->second.frozen_dataclass;
+        }
+
+        const auto *identity = std::get_if<TemplateSchemaIdentity>(&schema.identity());
+        const auto *declaration = identity == nullptr ? nullptr : std::get_if<RuntimeSchemaId>(&identity->primary);
+        if (declaration == nullptr) {
+            return false;
+        }
+        const auto family = python_schema_templates.find(declaration->value());
+        return family != python_schema_templates.end() && family->second.frozen_dataclass;
+    }
 
     bool is_python_schema(const ScalarType &type) const noexcept {
         if (python_schemas.contains(&type)) {
@@ -1034,24 +1319,61 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
         const auto *declaration = identity == nullptr ? nullptr : std::get_if<RuntimeSchemaId>(&identity->primary);
         return declaration != nullptr && python_schema_templates.contains(declaration->value());
     }
+
+    static nanobind::object to_python_structural(Scalar<> value, const PythonScalarConversions &conversions) {
+        auto result = value.visit(
+            [&conversions](const Scalar<List<SCALAR>> *scalar) -> nanobind::object {
+                return to_python_list(*scalar, conversions);
+            },
+            [&conversions](const Scalar<TUPLE> *scalar) -> nanobind::object {
+                return to_python_tuple(*scalar, conversions);
+            },
+            [&conversions](const Scalar<Set<SCALAR>> *scalar) -> nanobind::object {
+                return to_python_set(*scalar, conversions);
+            },
+            [&conversions](const Scalar<Dict<SCALAR, SCALAR>> *scalar) -> nanobind::object {
+                return to_python_dict(*scalar, conversions);
+            },
+            [&conversions](const Scalar<STRUCT> *scalar) -> nanobind::object {
+                return to_python_struct(*scalar, conversions);
+            },
+            [&conversions](const Scalar<HIERARCHICAL> *scalar) -> nanobind::object {
+                const auto &schema = scalar->type().schema();
+                return scalar_identity_cache().materialize(*scalar, [&] {
+                    return to_python_hierarchical(*scalar, conversions.impl_->schema_metadata(schema).fields,
+                                                  conversions.impl_->frozen_dataclass(schema), conversions);
+                });
+            },
+            [](const Scalar<> *) -> nanobind::object {
+                throw std::invalid_argument{"no Python conversion is registered for this scalar runtime type"};
+            },
+            ddv::noop);
+        if (!result) {
+            throw std::invalid_argument{"no Python conversion is registered for this scalar value"};
+        }
+        return std::move(*result);
+    }
 };
 
 PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl>()} {
+    impl_->symbol_id_attribute = Object{nanobind::str{"_symbol_id"}};
+    impl_->symbol_null_attribute = Object{nanobind::str{"_is_null"}};
+
     const auto add_from_python = [this](const ScalarType &type, PythonToScalar conversion) {
         if (!impl_->from_python.add(type, conversion)) {
             throw std::logic_error{"a built-in Python scalar conversion was registered twice"};
         }
     };
 
-    add_from_python(byte_type(), &from_python_byte);
-    add_from_python(bool_type(), &from_python_bool);
-    add_from_python(int64_type(), &from_python_i64);
-    add_from_python(double_type(), &from_python_double);
-    add_from_python(evaluation_time_type(), &from_python_date_time);
-    add_from_python(timedelta_type(), &from_python_timedelta);
+    add_from_python(byte_type(), &from_python_primitive<byte, &read_python_byte>);
+    add_from_python(bool_type(), &from_python_primitive<bool, &read_python_bool>);
+    add_from_python(int64_type(), &from_python_primitive<i64, &read_python_i64>);
+    add_from_python(double_type(), &from_python_primitive<double, &read_python_double>);
+    add_from_python(evaluation_time_type(), &from_python_primitive<date_time_t, &read_python_date_time>);
+    add_from_python(timedelta_type(), &from_python_primitive<timedelta_t, &read_python_timedelta>);
     add_from_python(string_type(), &from_python_string);
     add_from_python(bytes_type(), &from_python_bytes);
-    add_from_python(symbol_type(), &from_python_symbol);
+    add_from_python(symbol_type(), &from_python_primitive<symbol, &read_python_symbol>);
 
     const auto add_to_python = [this](const ScalarType &type, ScalarToPython conversion) {
         if (!impl_->to_python.add(type, conversion)) {
@@ -1150,8 +1472,9 @@ const ScalarType &PythonScalarConversions::add_python_schema(nanobind::handle py
         return scalar_type;
     }
 
+    const auto frozen_dataclass = is_frozen_dataclass(python_type);
     impl_->python_types.emplace(type_key, Impl::PythonType{Object{python_type}, &scalar_type, true});
-    impl_->python_schemas.emplace(&scalar_type, Object{python_type});
+    impl_->python_schemas.emplace(&scalar_type, Impl::PythonSchemaClass{Object{python_type}, frozen_dataclass});
     return scalar_type;
 }
 
@@ -1174,7 +1497,9 @@ void PythonScalarConversions::add_python_schema_template(nanobind::handle python
     }
 
     const auto [entry, inserted] = impl_->python_schema_templates.try_emplace(
-        declaration_id->value(), Impl::PythonSchemaTemplate{Object{python_type}, &scalar_schema, &time_series_schema});
+        declaration_id->value(),
+        Impl::PythonSchemaTemplate{Object{python_type}, &scalar_schema, &time_series_schema,
+                                   is_frozen_dataclass(python_type)});
     if (!inserted && (entry->second.python_type.get().ptr() != python_type.ptr() ||
                       entry->second.scalar_schema != &scalar_schema ||
                       entry->second.time_series_schema != &time_series_schema)) {
@@ -1191,7 +1516,7 @@ nanobind::object PythonScalarConversions::python_schema_class(const hg::Schema &
 
     const auto &scalar_type = hierarchical_scalar_type(schema);
     if (const auto found = impl_->python_schemas.find(&scalar_type); found != impl_->python_schemas.end()) {
-        return nanobind::borrow<nanobind::object>(found->second.get());
+        return nanobind::borrow<nanobind::object>(found->second.python_type.get());
     }
 
     const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&schema.identity());
@@ -1266,7 +1591,8 @@ const ScalarType &PythonScalarConversions::add_python_type(nanobind::handle pyth
     auto scalar_type = std::make_unique<PythonObjectScalarType>(std::move(bases), !hash.is_none());
     scalar_type->set_default_runtime_type_factory(&python_object_runtime_type_for_type);
     const auto &registered_type = TypeRegistry::instance().register_owned(std::move(scalar_type));
-    const auto &runtime_type = python_object_runtime_types().get(static_cast<const PythonObjectScalarType &>(registered_type));
+    const auto &runtime_type = static_cast<const PythonObjectScalarRuntimeType &>(
+        python_object_runtime_type_for_type(registered_type));
     impl_->python_object_types.emplace(&registered_type, &runtime_type);
     if (!impl_->to_python.add(runtime_type, &to_python_python_object)) {
         throw std::logic_error{"a Python object runtime type was registered twice"};
@@ -1280,39 +1606,23 @@ ScalarToPython PythonScalarConversions::to_python_handler(const ScalarRuntimeTyp
     if (const auto *conversion = impl_->to_python.find(runtime_type)) {
         return *conversion;
     }
-    return &to_python_structural;
+    return &Impl::to_python_structural;
 }
 
 nanobind::object PythonScalarConversions::to_python(Scalar<> value) const {
     return to_python_handler(value.runtime_type())(value, *this);
 }
 
+nanobind::object PythonScalarConversions::make_symbol(nanobind::handle value) const {
+    return impl_->make_symbol(value);
+}
+
+util::symbol PythonScalarConversions::symbol_from_python(nanobind::handle value) const {
+    return impl_->symbol_from_python(value);
+}
+
 nanobind::object PythonScalarConversions::symbol_to_python(util::symbol value) const {
-    if (!impl_->symbol_python_type) {
-        throw std::logic_error{"hgraph.Symbol must be registered before converting a symbol"};
-    }
-
-    auto symbol_class = nanobind::borrow<nanobind::object>(impl_->symbol_python_type.get());
-    auto cache = nanobind::borrow<nanobind::object>(symbol_class.attr("_instances"));
-    const auto text = value.text();
-    auto key = nanobind::object{};
-    if (value.has_value()) {
-        key = nanobind::steal<nanobind::object>(
-            PyBytes_FromStringAndSize(text.data(), static_cast<Py_ssize_t>(text.size())));
-        if (!key) {
-            nanobind::raise_python_error();
-        }
-    } else {
-        key = nanobind::none();
-    }
-
-    auto cached = cache.attr("get")(key);
-    if (!cached.is_none()) {
-        return cached;
-    }
-
-    auto result = value.has_value() ? symbol_class(decode_string(text)) : symbol_class();
-    return result;
+    return impl_->symbol_to_python(value);
 }
 
 nanobind::object PythonScalarConversions::to_python_view(
@@ -1375,7 +1685,31 @@ ScalarValue<> PythonScalarConversions::from_python(nanobind::handle value, alloc
 ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanobind::handle value,
                                                    allocator &memory) const {
     if (impl_->is_python_schema(type)) {
-        return from_python_hierarchical(type, value, *this);
+        const auto &actual = type_from_python(value.type());
+        if (!type.accepts(actual)) {
+            PyErr_SetString(PyExc_TypeError, "Python schema value is not compatible with the annotated bundle type");
+            nanobind::raise_python_error();
+        }
+
+        const auto *actual_type = type_cast<HierarchicalScalarType>(&actual);
+        if (actual_type == nullptr) {
+            throw std::invalid_argument{"Python schema value has no registered hierarchical scalar schema"};
+        }
+        const auto &schema = static_cast<const Schema &>(actual_type->schema_type());
+        auto &metadata = impl_->schema_metadata(schema);
+        if (metadata.runtime_type == nullptr) {
+            metadata.runtime_type = &static_cast<const HierarchicalScalarRuntimeType &>(
+                resolve_default_scalar_runtime_type(actual));
+        }
+        const auto &runtime_type = *metadata.runtime_type;
+        auto cached = scalar_identity_cache().retain_python_value(value, runtime_type);
+        if (cached) {
+            return std::move(*cached);
+        }
+
+        auto converted = from_python_hierarchical(schema, metadata.fields, value, *this);
+        scalar_identity_cache().remember(converted, value);
+        return converted;
     }
 
     if (const auto found = impl_->python_object_types.find(&type); found != impl_->python_object_types.end()) {

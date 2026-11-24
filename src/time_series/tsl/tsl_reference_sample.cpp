@@ -1,13 +1,13 @@
 #include "tsl_reference_sample.hpp"
 
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
-#include <hg/util/static_storage.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <ranges>
-#include <vector>
 
 namespace hg::details {
 namespace {
@@ -25,22 +25,10 @@ class SampledSparseTimeSeriesListRuntimeType final : public SparseTimeSeriesList
           item_{&resolve_time_series_runtime_type(type.item_type())} {}
 
     static const SampledSparseTimeSeriesListRuntimeType &for_type(const TimeSeriesListType &type) {
-        struct Entry {
-            const TimeSeriesListType *type;
-            std::unique_ptr<SampledSparseTimeSeriesListRuntimeType> runtime_type;
-        };
-
-        static auto entries = util::static_storage<std::vector<Entry>>{};
-        auto &cache = entries.get();
-        const auto found = std::ranges::find(cache, &type, &Entry::type);
-        if (found != cache.end()) {
-            return *found->runtime_type;
-        }
-
-        auto runtime_type = std::make_unique<SampledSparseTimeSeriesListRuntimeType>(type);
-        auto &result = *runtime_type;
-        cache.push_back({&type, std::move(runtime_type)});
-        return result;
+        return RuntimeTypeRegistry::instance().get_or_create<SampledSparseTimeSeriesListRuntimeType,
+                                                              const TimeSeriesListType *,
+                                                              std::hash<const TimeSeriesListType *>>(
+            &type, [&] { return std::make_unique<SampledSparseTimeSeriesListRuntimeType>(type); });
     }
 
     const TimeSeriesRuntimeType &item_runtime_type(item_id_t id) const override {

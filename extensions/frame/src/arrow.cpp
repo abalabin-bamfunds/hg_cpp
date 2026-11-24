@@ -1,11 +1,8 @@
 #include <hg/frame/arrow.hpp>
+#include <hg/runtime_type_registry.hpp>
 
-#include <hg/util/static_storage.hpp>
-
-#include <mutex>
 #include <stdexcept>
 #include <typeindex>
-#include <unordered_map>
 
 namespace hg::frame::arrow_details {
 namespace {
@@ -89,19 +86,6 @@ class RuntimeSchemaFrameScalarRuntime final : public FrameScalarRuntimeType {
     }
 };
 
-struct RuntimeCaches {
-    std::mutex runtimes_mutex;
-    std::unordered_map<std::type_index, std::unique_ptr<ScalarRuntimeType>> runtimes;
-    std::mutex runtime_schema_mutex;
-    std::unordered_map<const FrameType *,
-                       std::unique_ptr<RuntimeSchemaFrameScalarRuntime>> runtime_schema_runtimes;
-};
-
-RuntimeCaches &runtime_caches() {
-    static hg::util::static_storage<RuntimeCaches> caches;
-    return caches.get();
-}
-
 } // namespace
 
 void register_arrow_column_literal_runtime(const ScalarRuntimeType &runtime) {
@@ -110,20 +94,13 @@ void register_arrow_column_literal_runtime(const ScalarRuntimeType &runtime) {
 
 const ScalarRuntimeType &canonical_scalar_runtime(const ScalarType &type, const std::type_info &identity,
                                                   scalar_runtime_factory factory) {
-    auto &caches = runtime_caches();
-    const auto lock = std::lock_guard{caches.runtimes_mutex};
     const auto key = std::type_index{identity};
-    if (const auto entry = caches.runtimes.find(key); entry != caches.runtimes.end()) {
-        if (&entry->second->type() != &type)
-            throw std::logic_error{"conflicting Arrow scalar runtime identity"};
-        return *entry->second;
-    }
-
-    auto runtime = factory();
-    if (&runtime->type() != &type)
+    const auto &runtime = RuntimeTypeRegistry::instance()
+                             .get_or_create<ScalarRuntimeType, std::type_index, std::hash<std::type_index>>(
+                                 key, factory);
+    if (&runtime.type() != &type)
         throw std::logic_error{"Arrow scalar runtime has a non-canonical scalar type"};
-    const auto entry = caches.runtimes.emplace(key, std::move(runtime)).first;
-    return *entry->second;
+    return runtime;
 }
 
 const ScalarRuntimeType &runtime_schema_frame_scalar_runtime(const FrameType &type) {
@@ -131,19 +108,13 @@ const ScalarRuntimeType &runtime_schema_frame_scalar_runtime(const FrameType &ty
         throw std::invalid_argument{"Arrow frame runtime requires a resolved frame type"};
     static_cast<void>(frame_snapshot_runtime_type(type));
 
-    auto &caches = runtime_caches();
-    const auto lock = std::lock_guard{caches.runtime_schema_mutex};
-    if (const auto entry = caches.runtime_schema_runtimes.find(std::addressof(type));
-        entry != caches.runtime_schema_runtimes.end())
-        return *entry->second;
-
-    auto runtime = std::make_unique<RuntimeSchemaFrameScalarRuntime>(type);
-    const auto entry = caches.runtime_schema_runtimes.emplace(std::addressof(type), std::move(runtime)).first;
-    auto rollback = util::scope_exit{[&]() noexcept { caches.runtime_schema_runtimes.erase(entry); }};
-    hg::frame::details::register_literal_runtime(
-        *entry->second, ScalarLiteralOperations{&construct_arrow_frame_literal});
-    rollback.release();
-    return *entry->second;
+    return RuntimeTypeRegistry::instance()
+        .get_or_create<ScalarRuntimeType, const FrameType *, std::hash<const FrameType *>>(
+            std::addressof(type), [&] { return std::make_unique<RuntimeSchemaFrameScalarRuntime>(type); },
+            [](ScalarRuntimeType &runtime) {
+                hg::frame::details::register_literal_runtime(
+                    runtime, ScalarLiteralOperations{&construct_arrow_frame_literal});
+            });
 }
 
 } // namespace hg::frame::arrow_details

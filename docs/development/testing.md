@@ -278,6 +278,9 @@ graph compilation or evaluation.
 - canonical scalar conversion
 - borrowed and owning scalar lifetime, including owning copies retained across
   successful and failed time series scalar replacement
+- shared scalar storage retention, final-release notification, hook ownership,
+  weak observation preventing in-place mutation, and failed retention after the
+  strong reference count reaches zero
 - consuming scalar transfer, compatible allocator resources, representation
   conversion, and assignment failure cleanup
 - typed and erased scalar access, casts, equality, and hashing
@@ -849,6 +852,14 @@ For each reusable node and graph, test:
   existing-attribute precedence, missing attributes, and saved-callable lifetime
 - native schema export preserving declaration identity for TSB annotations and
   scalar Bundle conversion, including time-series-only schemas
+- bidirectional string, schema, and shared collection conversion caching: Python
+  identity reuse, native reverse reuse, representation compatibility, derived and
+  nested schemas, weak observation and copy on write, final-release cleanup with
+  and without the GIL, conversion failure, normalized collection snapshots, and
+  frozen dataclass reconstruction
+- identifier-indexed Python symbol conversion: canonical identity, null and empty
+  text, native-first construction, table growth, stored-identifier validation,
+  plain string conversion, and native schema field access
 - Python generic schemas using type parameters and `typing.Generic`, cached
   specialization classes, native scalar and TSB resolution, request/reply
   services, and class preservation after inferred specialization

@@ -1,5 +1,6 @@
 #include <hg/scalar/set/details/shared_runtime_type.hpp>
 #include <hg/scalar/data.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include <cassert>
 #include <stdexcept>
@@ -8,12 +9,12 @@
 namespace hg::details {
 
 SharedSetStorage::SharedSetStorage(ScalarAllocationPool &allocation_pool) noexcept
-    : references{1}, allocation_owner{&allocation_pool} {
+    : allocation_owner{&allocation_pool} {
     allocation_pool.retain();
 }
 
 SharedSetStorage::SharedSetStorage(std::pmr::memory_resource &memory) noexcept
-    : references{1}, allocation_owner{&memory} {}
+    : allocation_owner{&memory} {}
 
 static_assert(std::is_standard_layout_v<SharedSetStorage>);
 static_assert(offsetof(SharedSetStorage, items) == 0);
@@ -48,7 +49,7 @@ void SharedSetRuntimeType::do_construct_from_input(void *destination, const Scal
     if (&value.runtime_type() == this) {
         auto *stored = storage(value);
         if (stored != nullptr) {
-            stored->references.fetch_add(1, std::memory_order_relaxed);
+            stored->lifetime.retain();
         }
         store(destination, stored);
         return;
@@ -84,7 +85,7 @@ void SharedSetRuntimeType::do_construct_from_input(void *destination, const Scal
 void SharedSetRuntimeType::copy_construct(void *destination, const void *source, allocator &) const {
     auto *stored = storage(source);
     if (stored != nullptr) {
-        stored->references.fetch_add(1, std::memory_order_relaxed);
+        stored->lifetime.retain();
     }
     store(destination, stored);
 }
@@ -182,6 +183,14 @@ ScalarData SharedSetRuntimeType::borrow_view(const void *value) const noexcept {
     return ScalarData{*this, reinterpret_cast<std::uintptr_t>(stored), ScalarDataMode::shared_view};
 }
 
+SharedStorageView SharedSetRuntimeType::shared_storage(const ScalarData &value) const noexcept {
+    auto *stored = storage(value);
+    if (stored == nullptr) {
+        return {};
+    }
+    return {stored, &stored->lifetime, this, reinterpret_cast<std::uintptr_t>(stored)};
+}
+
 bool SharedSetRuntimeType::contains(const void *value, const ScalarData &item) const {
     const auto *stored = storage(value);
     return stored != nullptr && mutable_runtime_type_->contains(&stored->items, item);
@@ -195,6 +204,14 @@ void SharedSetRuntimeType::for_each(const void *value, void *context, ItemFuncti
 }
 
 bool SharedSetRuntimeType::insert(void *value, const ScalarData &item, allocator &memory) const {
+    auto *previous = storage(value);
+    if (previous != nullptr && !previous->lifetime.is_unique()) {
+        previous->lifetime.retain();
+    } else {
+        previous = nullptr;
+    }
+    auto release_previous = util::scope_exit{[&]() noexcept { release(previous); }};
+
     auto *stored = make_unique(value, memory);
     auto stored_memory = stored->memory();
     const auto *owner = current_scalar_allocation_owner();
@@ -205,6 +222,14 @@ bool SharedSetRuntimeType::insert(void *value, const ScalarData &item, allocator
 }
 
 bool SharedSetRuntimeType::insert_with(void *value, allocator &memory, ScalarConstruction construction) const {
+    auto *previous = storage(value);
+    if (previous != nullptr && !previous->lifetime.is_unique()) {
+        previous->lifetime.retain();
+    } else {
+        previous = nullptr;
+    }
+    auto release_previous = util::scope_exit{[&]() noexcept { release(previous); }};
+
     auto *stored = make_unique(value, memory);
     auto stored_memory = stored->memory();
     const auto *owner = current_scalar_allocation_owner();
@@ -215,11 +240,18 @@ bool SharedSetRuntimeType::insert_with(void *value, allocator &memory, ScalarCon
 }
 
 bool SharedSetRuntimeType::erase(void *value, const ScalarData &item, allocator &memory) const {
-    auto *stored = storage(value);
-    if (stored == nullptr) {
+    auto *previous = storage(value);
+    if (previous == nullptr) {
         return false;
     }
-    stored = make_unique(value, memory);
+    if (!previous->lifetime.is_unique()) {
+        previous->lifetime.retain();
+    } else {
+        previous = nullptr;
+    }
+    auto release_previous = util::scope_exit{[&]() noexcept { release(previous); }};
+
+    auto *stored = make_unique(value, memory);
     auto stored_memory = stored->memory();
     const auto *owner = current_scalar_allocation_owner();
     const auto allocation_context = ScalarAllocationContext{
@@ -233,7 +265,7 @@ void SharedSetRuntimeType::clear(void *value, allocator &) const noexcept {
     if (stored == nullptr) {
         return;
     }
-    if (stored->references.load(std::memory_order_acquire) != 1) {
+    if (!stored->lifetime.is_unique()) {
         store(value, nullptr);
         release(stored);
         return;
@@ -250,7 +282,7 @@ const ScalarRuntimeType *SharedSetRuntimeType::retain_shared(const ScalarData &v
                                                             std::uintptr_t &data) const noexcept {
     auto *stored = storage(value);
     if (stored != nullptr) {
-        stored->references.fetch_add(1, std::memory_order_relaxed);
+        stored->lifetime.retain();
     }
     data = reinterpret_cast<std::uintptr_t>(stored);
     return this;
@@ -323,7 +355,7 @@ SharedSetStorage *SharedSetRuntimeType::make_unique(void *value, allocator &memo
         store(value, stored);
         return stored;
     }
-    if (stored->references.load(std::memory_order_acquire) == 1) {
+    if (stored->lifetime.is_unique()) {
         return stored;
     }
 
@@ -357,7 +389,7 @@ void SharedSetRuntimeType::replace(void *value, SharedSetStorage *replacement) c
 }
 
 void SharedSetRuntimeType::release(SharedSetStorage *stored) const noexcept {
-    if (stored == nullptr || stored->references.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    if (stored == nullptr || !stored->lifetime.release(stored)) {
         return;
     }
     auto memory = stored->memory();

@@ -543,6 +543,14 @@ collections or mutually recursive declarations. Conversion back to Python
 allocates the declared class and assigns its schema fields without calling its
 custom `__init__` method.
 
+Authors must treat Python schema instances and their field values as immutable
+when using them as graph scalars. String and schema conversion reuse Python objects and
+native storage through the conversion cache described below. A native bundle
+can therefore return the original published Python instance. Attribute hooks
+run when conversion accesses fields; reading a cached instance does not repeat
+conversion. Standard `dataclass(frozen=True)` schema declarations are supported;
+native reconstruction initializes their fields without ordinary assignment.
+
 ## Python nodes
 
 `@source_node` declares a source whose decorated function is its evaluation
@@ -736,9 +744,47 @@ storage is released. `hgraph.Symbol` values infer the engine symbol type, while 
 `str` values infer the engine string type. `hgraph.symbol` is an alias for the
 `hgraph.Symbol` constructor. A `Symbol` supplied to a `str`-typed input is
 normalized to ordinary Python text; a plain `str` supplied to a `Symbol`-typed
-input is interned as a non-null symbol. The Python class reuses objects
-produced from the same interned engine symbol while retaining the class-level
-cache.
+input is interned as a non-null symbol.
+
+Each `Symbol` stores its immutable native symbol identifier. The Python binding
+owns a table indexed by that identifier containing the native symbol and its
+canonical Python object. Conversion in either direction uses this table without
+encoding text, hashing text, or acquiring the native interning mutex. Python
+construction from text interns it before selecting the canonical object.
+The null symbol uses a separate entry because its identifier is `UINT32_MAX`.
+The GIL protects table access. See the
+[symbol identity decision](../decisions/0114-python-symbol-identity.md).
+
+String, schema, List, Set, Dict, and fixed Tuple conversion share a bidirectional
+identity cache owned by the Python binding. Native storage identity selects a
+retained Python object; Python object identity and the actual native runtime type
+select native storage. A hit retains live native storage without converting its
+fields or items.
+The first Python-to-native conversion still validates the supplied values.
+Returning the original schema instance preserves its Python field objects;
+native field access uses the converted fields. For example, a Python `set`
+supplied for a `frozenset` field remains a `set` on the original instance,
+while native field projection returns a `frozenset`.
+
+The cache holds a native weak observation that prevents in-place mutation
+without retaining native storage. Native mutation uses copy on write while the
+observation exists. Final strong release removes both mappings and releases the
+Python reference through the normal deferred-release mechanism when the GIL is
+absent. Copies that share native storage share its cache entry. Equal values with
+distinct storage have independent entries. Inline values and unique mutable
+collection storage do not use this cache.
+See [shared scalar storage lifetime](scalar-api.md#shared-scalar-storage-lifetime).
+
+Collection cache entries retain normalized Python materializations: tuples for
+Lists and fixed Tuples, frozensets for Sets, and dictionaries for Dicts. Converting
+one of these objects back to its native runtime type reuses live storage.
+Assignment to a different runtime type still performs the normal scalar
+representation conversion.
+Authors must treat cached collection materializations and their items as
+immutable. Copy a dictionary before editing it for a new output.
+Uncached Python collection inputs construct snapshots and are not registered by
+their original identity. This preserves normalization of nested mutable inputs.
+The callback-scoped dictionary view follows its existing lifetime contract.
 
 `tuple[T, ...]` declares the homogeneous scalar list `hg::List<T>`.
 `typing.Tuple[T, ...]` declares the same type. The item annotation can contain

@@ -1,20 +1,19 @@
 #include "fixed_reference_sample.hpp"
 
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/ref/ref_runtime_type.hpp>
 #include <hg/time_series/tsb/tsb_runtime_type.hpp>
 #include <hg/time_series/tsl/tsl_runtime_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/util/scope_exit.hpp>
-#include <hg/util/static_storage.hpp>
 
 #include <cassert>
 #include <exception>
 #include <memory>
-#include <mutex>
 #include <ranges>
+#include <functional>
 #include <stdexcept>
-#include <vector>
 
 namespace hg::details {
 namespace {
@@ -36,31 +35,10 @@ class SampledFixedCollectionRuntimeType final : public TimeSeriesRuntimeType {
     }
 
     static const SampledFixedCollectionRuntimeType &for_type(const TimeSeriesType &type) {
-        struct Entry {
-            const TimeSeriesType *type;
-            std::unique_ptr<SampledFixedCollectionRuntimeType> runtime_type;
-        };
-
-        static auto mutex = util::static_storage<std::mutex>{};
-        static auto entries = util::static_storage<std::vector<Entry>>{};
-
-        auto &cache = entries.get();
-        {
-            const auto lock = std::lock_guard{mutex.get()};
-            const auto found = std::ranges::find(cache, &type, &Entry::type);
-            if (found != cache.end()) {
-                return *found->runtime_type;
-            }
-        }
-
-        auto runtime_type = std::make_unique<SampledFixedCollectionRuntimeType>(type);
-        const auto lock = std::lock_guard{mutex.get()};
-        const auto found = std::ranges::find(cache, &type, &Entry::type);
-        if (found != cache.end()) {
-            return *found->runtime_type;
-        }
-        cache.push_back({&type, std::move(runtime_type)});
-        return *cache.back().runtime_type;
+        return RuntimeTypeRegistry::instance().get_or_create<SampledFixedCollectionRuntimeType,
+                                                              const TimeSeriesType *,
+                                                              std::hash<const TimeSeriesType *>>(
+            &type, [&] { return std::make_unique<SampledFixedCollectionRuntimeType>(type); });
     }
 
     const TimeSeriesRuntimeType &item_runtime_type(item_id_t id) const override {

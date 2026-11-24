@@ -8,7 +8,6 @@
 #include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +30,7 @@ class ComposedHierarchicalScalarRuntimeType final : public HierarchicalScalarRun
     void initialize(std::span<const ScalarRuntimeType *const> fields);
     void construct_fields_with(void *destination, allocator &memory,
                                ScalarFieldConstruction construction) const override;
+    const ScalarRuntimeType &field_runtime_type(std::size_t index) const override;
     details::ScalarData field(const details::ScalarData &value, std::size_t index) const override;
     bool field_present(const details::ScalarData &value, std::size_t index) const override;
     bool accepts_input(const ScalarRuntimeType &source) const noexcept override;
@@ -59,6 +59,7 @@ class ComposedHierarchicalScalarRuntimeType final : public HierarchicalScalarRun
     details::ScalarData borrow_shared(const void *storage) const noexcept override;
     const ScalarRuntimeType *retain_shared(const details::ScalarData &value,
                                            std::uintptr_t &data) const noexcept override;
+    details::SharedStorageView shared_storage(const details::ScalarData &value) const noexcept override;
     void release_shared(std::uintptr_t data) const noexcept override;
     void construct_initial_value(void *destination) const noexcept override;
     void do_construct_from_input(void *destination, const details::ScalarData &value,
@@ -95,9 +96,9 @@ class ComposedHierarchicalScalarRuntimeType final : public HierarchicalScalarRun
 struct ComposedHierarchicalScalarRuntimeType::Storage {
     Storage(details::ScalarAllocationPool &allocation_owner,
             const ComposedHierarchicalScalarRuntimeType &actual_runtime_type) noexcept
-        : references{1}, owner{&allocation_owner}, runtime_type{&actual_runtime_type} {}
+        : owner{&allocation_owner}, runtime_type{&actual_runtime_type} {}
 
-    std::atomic_size_t references;
+    details::SharedStorageLifetime lifetime;
     details::ScalarAllocationPool *owner;
     const ComposedHierarchicalScalarRuntimeType *runtime_type;
 };
@@ -136,6 +137,13 @@ void ComposedHierarchicalScalarRuntimeType::initialize(std::span<const ScalarRun
 
     allocation_alignment_ = alignment;
     allocation_size_ = align_up(offset, alignment);
+}
+
+const ScalarRuntimeType &ComposedHierarchicalScalarRuntimeType::field_runtime_type(std::size_t index) const {
+    if (index >= fields_.size()) {
+        throw std::out_of_range{"hierarchical scalar field runtime type"};
+    }
+    return *fields_[index].runtime_type;
 }
 
 details::ScalarData ComposedHierarchicalScalarRuntimeType::field(const details::ScalarData &value,
@@ -281,14 +289,23 @@ const ScalarRuntimeType *ComposedHierarchicalScalarRuntimeType::retain_shared(co
         return nullptr;
     }
 
-    stored->references.fetch_add(1, std::memory_order_relaxed);
+    stored->lifetime.retain();
     data = reinterpret_cast<std::uintptr_t>(stored);
     return stored->runtime_type;
 }
 
+details::SharedStorageView
+ComposedHierarchicalScalarRuntimeType::shared_storage(const details::ScalarData &value) const noexcept {
+    auto *stored = storage(value);
+    if (stored == nullptr) {
+        return {};
+    }
+    return {stored, &stored->lifetime, stored->runtime_type, reinterpret_cast<std::uintptr_t>(stored)};
+}
+
 void ComposedHierarchicalScalarRuntimeType::release_shared(std::uintptr_t data) const noexcept {
     auto *stored = reinterpret_cast<Storage *>(data);
-    if (stored == nullptr || stored->references.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    if (stored == nullptr || !stored->lifetime.release(stored)) {
         return;
     }
 
@@ -305,14 +322,14 @@ void ComposedHierarchicalScalarRuntimeType::do_construct_from_input(
     if (stored == nullptr) {
         throw std::invalid_argument{"cannot copy an empty hierarchical scalar"};
     }
-    stored->references.fetch_add(1, std::memory_order_relaxed);
+    stored->lifetime.retain();
     store_handle(destination, stored);
 }
 
 void ComposedHierarchicalScalarRuntimeType::copy_construct(void *destination, const void *source, allocator &) const {
     auto *stored = stored_handle(source);
     if (stored != nullptr) {
-        stored->references.fetch_add(1, std::memory_order_relaxed);
+        stored->lifetime.retain();
     }
     store_handle(destination, stored);
 }
@@ -321,7 +338,7 @@ void ComposedHierarchicalScalarRuntimeType::do_assign_from_input(
     void *destination, const details::ScalarData &value) const {
     auto *replacement = storage(value);
     if (replacement != nullptr) {
-        replacement->references.fetch_add(1, std::memory_order_relaxed);
+        replacement->lifetime.retain();
     }
 
     auto *previous = stored_handle(destination);

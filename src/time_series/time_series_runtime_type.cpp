@@ -1,4 +1,5 @@
 #include <hg/time_series/time_series_runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 
 #include <hg/scalar/runtime_type.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
@@ -351,16 +352,10 @@ const TimeSeriesRuntimeType &time_series_value_runtime_type(const TimeSeriesType
         throw std::invalid_argument{"a value runtime type requires a time series value type"};
     }
 
-    static auto runtime_types = util::static_storage<
-        std::unordered_map<ValueRuntimeTypeKey, std::unique_ptr<ValueRuntimeType>, ValueRuntimeTypeKeyHash>>{};
-
     const auto key = ValueRuntimeTypeKey{&type, &scalar_runtime_type};
-    auto [entry, inserted] = runtime_types.get().try_emplace(key);
-    if (inserted) {
-        entry->second = std::make_unique<ValueRuntimeType>(type, scalar_runtime_type);
-    }
-
-    return *entry->second;
+    return RuntimeTypeRegistry::instance().get_or_create<ValueRuntimeType, ValueRuntimeTypeKey,
+                                                         ValueRuntimeTypeKeyHash>(
+        key, [&] { return std::make_unique<ValueRuntimeType>(type, scalar_runtime_type); });
 }
 
 const TimeSeriesRuntimeType &

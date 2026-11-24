@@ -1,11 +1,11 @@
 #include <hg/frame/frame.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/util/static_storage.hpp>
 #include <hg/frame/tsc.hpp>
 #include <hg/time_series/ref/ref_input.hpp>
 #include <hg/frame/literal.hpp>
 #include "format.hpp"
 #include <hg/type/type_registry.hpp>
-#include <hg/util/scope_exit.hpp>
 #include "tick_codec.hpp"
 #include "queue_operations.hpp"
 
@@ -101,11 +101,7 @@ std::vector<std::size_t> frame_key_fields(const hg::Schema &schema) {
 }
 
 struct FrameRuntimeCache {
-    std::mutex series_mutex;
     std::mutex layout_mutex;
-    std::unordered_map<const TimeSeriesType *, std::unique_ptr<TimeSeriesRuntimeType>> series_runtimes;
-    std::unordered_map<const FrameSeriesRuntimeType *, std::unique_ptr<ScalarRuntimeType>> series_scalar_runtimes;
-    std::unordered_map<const ScalarType *, std::unique_ptr<ScalarRuntimeType>> snapshot_runtimes;
     std::unordered_map<const SchemaType *, std::unique_ptr<details::NativeFrameLayout>> layouts;
 };
 
@@ -656,22 +652,16 @@ namespace details {
 
 const TimeSeriesRuntimeType &canonical_frame_series_runtime_type(const TimeSeriesType &type,
                                                                  frame_series_runtime_factory factory) {
-    auto &cache = frame_runtime_cache();
-    const auto lock = std::lock_guard{cache.series_mutex};
-    const auto *key = std::addressof(type);
-    if (const auto entry = cache.series_runtimes.find(key); entry != cache.series_runtimes.end()) {
-        if (&entry->second->type() != &type)
-            throw std::logic_error{"frame runtime requested for a non-canonical schema type"};
-        return *entry->second;
-    }
-
-    auto runtime = factory(type);
-    const auto *result = runtime.get();
-    const auto entry = cache.series_runtimes.emplace(key, std::move(runtime)).first;
-    auto rollback = util::scope_exit{[&]() noexcept { cache.series_runtimes.erase(entry); }};
-    register_frame_series_literal_runtime(*result);
-    rollback.release();
-    return *result;
+    const auto &runtime = RuntimeTypeRegistry::instance()
+                              .get_or_create<TimeSeriesRuntimeType, const TimeSeriesType *,
+                                             std::hash<const TimeSeriesType *>>(
+                                  std::addressof(type), [&] { return factory(type); },
+                                  [](TimeSeriesRuntimeType &runtime_type) {
+                                      register_frame_series_literal_runtime(runtime_type);
+                                  });
+    if (std::addressof(runtime.type()) != std::addressof(type))
+        throw std::logic_error{"frame runtime requested for a non-canonical schema type"};
+    return runtime;
 }
 
 } // namespace details
@@ -683,35 +673,20 @@ const ScalarRuntimeType &frame_series_scalar_runtime_type(const FrameSeriesRunti
 
     if (const auto *cached = runtime.cached_scalar_runtime_type(); cached != nullptr)
         return *cached;
-    auto &cache = frame_runtime_cache();
-    const auto lock = std::lock_guard{cache.series_mutex};
-    const auto *key = std::addressof(runtime);
-    if (const auto found = cache.series_scalar_runtimes.find(key); found != cache.series_scalar_runtimes.end()) {
-        runtime.cache_scalar_runtime_type(*found->second);
-        return *found->second;
-    }
-    auto scalar_runtime = std::make_unique<details::FrameSeriesScalarRuntimeType>(runtime, snapshot_type);
-    const auto *result = scalar_runtime.get();
-    cache.series_scalar_runtimes.emplace(key, std::move(scalar_runtime));
-    runtime.cache_scalar_runtime_type(*result);
-    return *result;
+    return RuntimeTypeRegistry::instance()
+        .get_or_create<ScalarRuntimeType, const FrameSeriesRuntimeType *, std::hash<const FrameSeriesRuntimeType *>>(
+            std::addressof(runtime),
+            [&] { return std::make_unique<details::FrameSeriesScalarRuntimeType>(runtime, snapshot_type); },
+            [&](ScalarRuntimeType &scalar_runtime) { runtime.cache_scalar_runtime_type(scalar_runtime); });
 }
 
 const ScalarRuntimeType &frame_snapshot_runtime_type(const FrameType &type) {
     if (!type.is_resolved())
         throw std::invalid_argument{"frame snapshot runtime requires a resolved frame scalar type"};
-    auto &cache = frame_runtime_cache();
-    const auto lock = std::lock_guard{cache.series_mutex};
-    const auto *key = std::addressof(type);
-    if (const auto found = cache.snapshot_runtimes.find(key); found != cache.snapshot_runtimes.end())
-        return *found->second;
-    auto scalar_runtime = std::make_unique<details::FrameSnapshotRuntimeType>(type);
-    const auto *result = scalar_runtime.get();
-    const auto entry = cache.snapshot_runtimes.emplace(key, std::move(scalar_runtime)).first;
-    auto rollback = util::scope_exit{[&]() noexcept { cache.snapshot_runtimes.erase(entry); }};
-    register_scalar_runtime_type(*result);
-    rollback.release();
-    return *result;
+    return RuntimeTypeRegistry::instance()
+        .get_or_create<ScalarRuntimeType, const ScalarType *, std::hash<const ScalarType *>>(
+            std::addressof(type), [&] { return std::make_unique<details::FrameSnapshotRuntimeType>(type); },
+            [](ScalarRuntimeType &runtime_type) { register_scalar_runtime_type(runtime_type); });
 }
 
 const ScalarRuntimeType &FrameScalarRuntimeType::runtime_type_for_copy(const ScalarData &source) const {

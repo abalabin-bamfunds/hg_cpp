@@ -2,6 +2,9 @@
 
 Status: accepted
 
+The cache ownership and lookup decision below is superseded by
+[Python symbol identity](0114-python-symbol-identity.md).
+
 ## Context
 
 Python `str` values and engine symbols both contain text, but scalar inference

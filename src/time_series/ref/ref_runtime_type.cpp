@@ -1,14 +1,14 @@
 #include <hg/time_series/ref/ref_runtime_type.hpp>
 
+#include <hg/runtime_type_registry.hpp>
+
 #include <hg/time_series/ref/ref_storage.hpp>
 #include <hg/time_series/details/output_state.hpp>
 #include <hg/time_series/ref/ref_input.hpp>
 #include <hg/time_series/ref/ref_output.hpp>
 #include <hg/node/details/output_factory.hpp>
-#include <hg/util/static_storage.hpp>
-
+#include <functional>
 #include <memory>
-#include <unordered_map>
 
 namespace hg {
 
@@ -44,30 +44,17 @@ void TimeSeriesReferenceRuntimeType::invalidate_output(const OutputState &output
 }
 
 const TimeSeriesRuntimeType &time_series_reference_runtime_type(const TimeSeriesReferenceType &type) {
-    static auto runtime_types = util::static_storage<
-        std::unordered_map<const TimeSeriesReferenceType *, std::unique_ptr<TimeSeriesReferenceRuntimeType>>>{};
-
-    auto [entry, inserted] = runtime_types.get().try_emplace(&type);
-    if (inserted) {
-        entry->second = std::make_unique<TimeSeriesReferenceRuntimeType>(type);
-    }
-    return *entry->second;
+    return RuntimeTypeRegistry::instance().get_or_create<TimeSeriesReferenceRuntimeType,
+                                                          const TimeSeriesReferenceType *,
+                                                          std::hash<const TimeSeriesReferenceType *>>(
+        &type, [&] { return std::make_unique<TimeSeriesReferenceRuntimeType>(type); });
 }
 
 const TimeSeriesRuntimeType &details::routed_time_series_reference_runtime_type(const TimeSeriesReferenceType &type) {
-    static auto runtime_types = util::static_storage<
-        std::unordered_map<const TimeSeriesReferenceType *, std::unique_ptr<TimeSeriesRuntimeType>>>{};
-
-    auto &cache = runtime_types.get();
-    const auto entry = cache.find(&type);
-    if (entry != cache.end()) {
-        return *entry->second;
-    }
-
-    auto runtime_type = std::make_unique<details::RoutedTimeSeriesReferenceRuntimeType>(type);
-    auto &result = *runtime_type;
-    cache.emplace(&type, std::move(runtime_type));
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<details::RoutedTimeSeriesReferenceRuntimeType,
+                                                          const TimeSeriesReferenceType *,
+                                                          std::hash<const TimeSeriesReferenceType *>>(
+        &type, [&] { return std::make_unique<details::RoutedTimeSeriesReferenceRuntimeType>(type); });
 }
 
 } // namespace hg

@@ -1,12 +1,14 @@
 #pragma once
 
 #include <hg/export.hpp>
+#include <hg/type/details/keyed_registry_cache.hpp>
 #include <hg/type/type.hpp>
 #include <hg/util/symbol.hpp>
 
 #include <concepts>
 #include <functional>
 #include <memory>
+#include <memory_resource>
 #include <stdexcept>
 #include <typeindex>
 #include <type_traits>
@@ -36,22 +38,22 @@ class HG_EXPORT TypeRegistry {
       public:
         template <typename Factory>
         const Descriptor &get_or_create(TypeRegistry &registry, Key key, Factory &&factory) {
-            if (const auto found = descriptors_.find(key); found != descriptors_.end()) {
-                return *found->second;
-            }
-
-            auto candidate = std::unique_ptr<Descriptor>{std::invoke(std::forward<Factory>(factory))};
-            if (candidate == nullptr) {
-                throw std::invalid_argument{"a type registry factory returned no descriptor"};
-            }
-
-            const auto &descriptor = registry.register_owned(std::move(candidate));
-            descriptors_.try_emplace(std::move(key), &descriptor);
-            return descriptor;
+            return descriptors_.get_or_create(
+                std::move(key),
+                [&] {
+                    auto candidate = std::unique_ptr<Descriptor>{std::invoke(std::forward<Factory>(factory))};
+                    if (candidate == nullptr) {
+                        throw std::invalid_argument{"a type registry factory returned no descriptor"};
+                    }
+                    return candidate;
+                },
+                [&registry](std::unique_ptr<Descriptor> descriptor) -> const Descriptor & {
+                    return registry.register_owned(std::move(descriptor));
+                });
         }
 
       private:
-        std::unordered_map<Key, const Descriptor *, Hash> descriptors_;
+        type_details::KeyedRegistryCache<Key, Descriptor, Hash> descriptors_{*std::pmr::get_default_resource()};
     };
 
   public:

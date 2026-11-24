@@ -1,12 +1,11 @@
 #include <hg/frame/frame.hpp>
 #include <hg/frame/tsc.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/ref/ref_input_sample.hpp>
 #include <hg/util/scope_exit.hpp>
-#include <hg/util/static_storage.hpp>
 
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <stdexcept>
 #include <variant>
 #include <vector>
@@ -320,22 +319,23 @@ class SampledFrameRuntimeType final : public FrameSeriesRuntimeType {
     }
 
     static const SampledFrameRuntimeType &for_type(const TimeSeriesType &type, const SchemaType &actual_schema) {
-        struct Entry {
+        struct Key {
             const TimeSeriesType *type;
             const SchemaType *actual_schema;
-            std::unique_ptr<SampledFrameRuntimeType> runtime_type;
+
+            bool operator==(const Key &) const = default;
         };
-        static auto entries = util::static_storage<std::vector<Entry>>{};
-        auto &cache = entries.get();
-        const auto matches = [&](const Entry &entry) {
-            return entry.type == &type && entry.actual_schema == std::addressof(actual_schema);
+        struct Hash {
+            std::size_t operator()(const Key &key) const noexcept {
+                auto result = std::hash<const TimeSeriesType *>{}(key.type);
+                return result ^ (std::hash<const SchemaType *>{}(key.actual_schema) + 0x9e3779b9 + (result << 6) +
+                                (result >> 2));
+            }
         };
-        const auto found = std::ranges::find_if(cache, matches);
-        if (found != cache.end())
-            return *found->runtime_type;
-        cache.push_back({std::addressof(type), std::addressof(actual_schema),
-                         std::make_unique<SampledFrameRuntimeType>(type, actual_schema)});
-        return *cache.back().runtime_type;
+
+        const auto key = Key{std::addressof(type), std::addressof(actual_schema)};
+        return RuntimeTypeRegistry::instance().get_or_create<SampledFrameRuntimeType, Key, Hash>(
+            key, [&] { return std::make_unique<SampledFrameRuntimeType>(type, actual_schema); });
     }
 
     const TimeSeriesRuntimeType &item_runtime_type(item_id_t id) const override {

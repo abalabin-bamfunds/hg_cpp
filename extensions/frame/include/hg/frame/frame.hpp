@@ -27,6 +27,7 @@
 #include <hg/type/type_map.hpp>
 #include <hg/type/schema_metadata_values.hpp>
 #include <hg/node/output_declaration_traits.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/schema/reflection.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/scalar/list/scalar.hpp>
@@ -3988,38 +3989,31 @@ const TimeSeriesRuntimeType &frame_view_time_series_runtime_type(const TimeSerie
 
 namespace details {
 
-struct FrameViewRuntimeCache {
-    std::mutex mutex;
-    std::unordered_map<const TimeSeriesType *,
-                       std::vector<std::unique_ptr<RuntimeSchemaFrameViewSeriesRuntimeType>>> runtimes;
-};
-
-inline FrameViewRuntimeCache &frame_view_runtime_cache() {
-    static hg::util::static_storage<FrameViewRuntimeCache> cache;
-    return cache.get();
-}
-
 inline const TimeSeriesRuntimeType &canonical_frame_view_runtime_type(
     const TimeSeriesType &type, std::vector<std::size_t> computed_fields) {
-    auto &cache = frame_view_runtime_cache();
-    auto *runtime = static_cast<const RuntimeSchemaFrameViewSeriesRuntimeType *>(nullptr);
-    {
-        const auto lock = std::lock_guard{cache.mutex};
-        auto &candidates = cache.runtimes[std::addressof(type)];
-        for (const auto &candidate : candidates) {
-            if (candidate->computed_fields() == computed_fields) {
-                runtime = candidate.get();
-                break;
+    struct Key {
+        const TimeSeriesType *type;
+        std::vector<std::size_t> computed_fields;
+
+        bool operator==(const Key &) const = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &key) const noexcept {
+            auto result = std::hash<const TimeSeriesType *>{}(key.type);
+            for (const auto field : key.computed_fields) {
+                result ^= std::hash<std::size_t>{}(field) + 0x9e3779b9 + (result << 6) + (result >> 2);
             }
+            return result;
         }
-        if (runtime == nullptr) {
-            candidates.push_back(
-                std::make_unique<RuntimeSchemaFrameViewSeriesRuntimeType>(type, std::move(computed_fields)));
-            runtime = candidates.back().get();
-        }
-    }
-    frame_series_scalar_runtime_type(*runtime);
-    return *runtime;
+    };
+
+    auto key = Key{std::addressof(type), std::move(computed_fields)};
+    const auto &runtime = RuntimeTypeRegistry::instance().get_or_create<RuntimeSchemaFrameViewSeriesRuntimeType, Key,
+                                                                        Hash>(
+        std::move(key),
+        [&] { return std::make_unique<RuntimeSchemaFrameViewSeriesRuntimeType>(type, key.computed_fields); });
+    frame_series_scalar_runtime_type(runtime);
+    return runtime;
 }
 
 } // namespace details

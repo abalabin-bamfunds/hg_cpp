@@ -1,11 +1,9 @@
 #include <hg/time_series/tsd/tsd_runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/tsd/tsd_input.hpp>
 #include <hg/time_series/tsd/tsd_output.hpp>
-#include <hg/util/static_storage.hpp>
 
 #include <memory>
-#include <ranges>
-#include <vector>
 
 namespace hg::details {
 
@@ -57,26 +55,22 @@ void TimeSeriesDictionaryRuntimeType::copy(const TimeSeriesInputData &input, Out
 const TimeSeriesRuntimeType &
 time_series_dictionary_runtime_type(const TimeSeriesDictionaryType &type, const ScalarRuntimeType &key,
                                     const TimeSeriesRuntimeType &item) {
-    struct Entry {
+    struct Key {
         const TimeSeriesDictionaryType *type;
         const ScalarRuntimeType *key;
         const TimeSeriesRuntimeType *item;
-        std::unique_ptr<TimeSeriesDictionaryRuntimeType> runtime_type;
+        bool operator==(const Key &) const = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &value) const noexcept {
+            return std::hash<const TimeSeriesDictionaryType *>{}(value.type) ^
+                   (std::hash<const ScalarRuntimeType *>{}(value.key) << 1) ^
+                   (std::hash<const TimeSeriesRuntimeType *>{}(value.item) << 2);
+        }
     };
 
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-
-    auto &cache = entries.get();
-    const auto found = std::ranges::find_if(
-        cache, [&](const auto &entry) { return entry.type == &type && entry.key == &key && entry.item == &item; });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<TimeSeriesDictionaryRuntimeType>(type, key, item);
-    auto &result = *runtime_type;
-    cache.push_back({&type, &key, &item, std::move(runtime_type)});
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<TimeSeriesDictionaryRuntimeType, Key, Hash>(
+        Key{&type, &key, &item}, [&] { return std::make_unique<TimeSeriesDictionaryRuntimeType>(type, key, item); });
 }
 
 } // namespace hg::details

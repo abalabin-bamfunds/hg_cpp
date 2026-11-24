@@ -1539,6 +1539,7 @@ void bind_core(nb::module_ &module) {
     module.def("_register_symbol_type", [](nb::handle python_type) {
         return scalar_conversions().add_python_type(python_type, symbol_type());
     });
+    module.def("_make_symbol", [](nb::handle value) { return scalar_conversions().make_symbol(value); }, "value"_a.none());
 
     details::bind_operators(module);
     const auto add_operator = details::PythonOperator{operators::add};

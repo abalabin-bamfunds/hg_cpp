@@ -416,6 +416,19 @@ nanobind::object extension_scalar_to_python(hg::Scalar<>, const hg::python::Pyth
     return nanobind::str{"extension scalar conversion"};
 }
 
+template <typename T> bool python_collection_reuses_storage(nanobind::handle input) {
+    auto memory = hg::allocator{};
+    auto &conversions = hg::python::scalar_conversions();
+    const auto &type = hg::cpp_scalar_type<T>();
+    auto original = conversions.from_python(type, input, memory);
+    auto normalized = conversions.to_python(original.view());
+    auto round_trip = conversions.from_python(type, normalized, memory);
+    const auto original_storage = original.runtime_type().shared_storage(hg::details::scalar_data(original));
+    const auto round_trip_storage =
+        round_trip.runtime_type().shared_storage(hg::details::scalar_data(round_trip));
+    return original_storage.identity == round_trip_storage.identity;
+}
+
 } // namespace
 
 NB_MODULE(_hg_test_extension, module) {
@@ -546,6 +559,19 @@ NB_MODULE(_hg_test_extension, module) {
     module.def("python_type_supports_value_covariance", [](nanobind::handle python_type) {
         return hg::python::scalar_conversions().type_from_python(python_type).supports_value_covariance();
     });
+    module.def("native_symbol", [](const std::string &text) {
+        return hg::python::scalar_conversions().symbol_to_python(hg::symbol{text});
+    });
+    module.def("native_null_symbol", [] { return hg::python::scalar_conversions().symbol_to_python(hg::symbol{}); });
+    module.def("python_list_reuses_storage", [](nanobind::handle value) {
+        return python_collection_reuses_storage<hg::List<hg::i64>>(value);
+    });
+    module.def("python_set_reuses_storage", [](nanobind::handle value) {
+        return python_collection_reuses_storage<hg::Set<hg::i64>>(value);
+    });
+    module.def("python_tuple_reuses_storage", [](nanobind::handle value) {
+        return python_collection_reuses_storage<hg::Tuple<hg::i64, hg::i64>>(value);
+    });
     module.def("copy_release_python_scalar_without_gil", [](nanobind::handle value) {
         auto memory = hg::allocator{};
         auto original = std::optional<hg::ScalarValue<>>{};
@@ -559,6 +585,58 @@ NB_MODULE(_hg_test_extension, module) {
         }
         hg::python::Object::drain_deferred_releases();
         return true;
+    });
+    module.def("python_dict_reuses_storage", [](nanobind::handle value) {
+        return python_collection_reuses_storage<hg::Dict<hg::i64, hg::i64>>(value);
+    });
+    module.def("copy_release_python_dict_without_gil", [](nanobind::handle value) {
+        auto memory = hg::allocator{};
+        const auto &type = hg::cpp_scalar_type<hg::Dict<hg::i64, hg::i64>>();
+        auto &conversions = hg::python::scalar_conversions();
+        auto original = std::optional<hg::ScalarValue<>>{};
+        original.emplace(conversions.from_python(type, value, memory));
+        auto materialized = conversions.to_python(original->view());
+        const auto references_before_release = Py_REFCNT(materialized.ptr());
+        {
+            auto release_gil = nanobind::gil_scoped_release{};
+            {
+                auto copy = hg::ScalarValue<>{original->view()};
+                original.reset();
+            }
+        }
+        hg::python::Object::drain_deferred_releases();
+        return Py_REFCNT(materialized.ptr()) == references_before_release - 1;
+    });
+    module.def("normalize_nested_dict_snapshot", [](nanobind::handle value) {
+        auto memory = hg::allocator{};
+        const auto &type = hg::cpp_scalar_type<hg::Dict<hg::i64, hg::List<hg::i64>>>();
+        auto &conversions = hg::python::scalar_conversions();
+        auto converted = conversions.from_python(type, value, memory);
+        return conversions.to_python(converted.view());
+    });
+    module.def("read_python_schema_fields", [](nanobind::handle value) {
+        auto &conversions = hg::python::scalar_conversions();
+        auto memory = hg::allocator{};
+        auto converted = conversions.from_python(value, memory);
+        auto converted_view = converted.view();
+        auto bundle = hg::Scalar<hg::HIERARCHICAL>::from(converted_view);
+        auto fields = nanobind::dict{};
+        for (auto index = std::size_t{}; index < bundle.field_count(); ++index) {
+            const auto field_name = bundle.field_name(index);
+            auto key = nanobind::steal<nanobind::object>(
+                PyUnicode_FromStringAndSize(field_name.data(), static_cast<Py_ssize_t>(field_name.size())));
+            if (!key) {
+                nanobind::raise_python_error();
+            }
+            if (!bundle.present(index)) {
+                fields[key] = nanobind::none();
+                continue;
+            }
+            const auto field = bundle[index];
+            const auto scalar_field = hg::Scalar<>::from(field);
+            fields[key] = conversions.to_python(scalar_field);
+        }
+        return fields;
     });
     module.def("runtime_conversion_overrides_type_conversion", [] {
         auto conversions = hg::python::PythonScalarConversions{};

@@ -1,16 +1,15 @@
 #include "tss_reference_sample.hpp"
 
 #include <hg/util/index.hpp>
-#include <hg/util/static_storage.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/util/scope_exit.hpp>
 #include <hg/scalar/runtime_type.hpp>
 
 #include <cassert>
 #include <exception>
+#include <functional>
 #include <memory>
-#include <mutex>
 #include <ranges>
-#include <vector>
 
 namespace hg::details {
 namespace {
@@ -158,31 +157,9 @@ SampledSetRuntimeType::SampledSetRuntimeType(const TimeSeriesSetType &type)
                                sizeof(SampledSet), alignof(SampledSet), false, true} {}
 
 const SampledSetRuntimeType &SampledSetRuntimeType::for_type(const TimeSeriesSetType &type) {
-    struct Entry {
-        const TimeSeriesSetType *type;
-        std::unique_ptr<SampledSetRuntimeType> runtime_type;
-    };
-
-    static auto mutex = util::static_storage<std::mutex>{};
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-
-    auto &cache = entries.get();
-    {
-        const auto lock = std::lock_guard{mutex.get()};
-        const auto existing = std::ranges::find(cache, &type, &Entry::type);
-        if (existing != cache.end()) {
-            return *existing->runtime_type;
-        }
-    }
-
-    auto runtime_type = std::make_unique<SampledSetRuntimeType>(type);
-    const auto lock = std::lock_guard{mutex.get()};
-    const auto existing = std::ranges::find(cache, &type, &Entry::type);
-    if (existing != cache.end()) {
-        return *existing->runtime_type;
-    }
-    cache.push_back({&type, std::move(runtime_type)});
-    return *cache.back().runtime_type;
+    return RuntimeTypeRegistry::instance().get_or_create<SampledSetRuntimeType, const TimeSeriesSetType *,
+                                                          std::hash<const TimeSeriesSetType *>>(
+        &type, [&] { return std::make_unique<SampledSetRuntimeType>(type); });
 }
 
 bool SampledSetRuntimeType::changed(const TimeSeriesState &last_updated, const SampledSet &sample, Range range,

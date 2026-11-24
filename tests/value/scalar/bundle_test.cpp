@@ -5,9 +5,16 @@
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/runtime_graph.hpp>
 #include <hg/scalar/bundle/value.hpp>
+#include <hg/scalar/cpp_runtime_type.hpp>
+#include <hg/scalar/dict/runtime_type.hpp>
+#include <hg/scalar/dict/scalar_type.hpp>
+#include <hg/scalar/list/runtime_type.hpp>
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/runtime_type.hpp>
+#include <hg/scalar/set/scalar_type.hpp>
+#include <hg/scalar/tuple/scalar_type.hpp>
+#include <hg/type/schema.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -90,6 +97,7 @@ template <template <typename, auto...> typename Field> struct RecursiveCollectio
     Field<List<Bundle<RecursiveCollectionValue>>, optional> children;
 };
 
+
 struct Finalizable {
     Finalizable(int &count, bool count_destruction = false) noexcept
         : count{&count}, count_destruction{count_destruction} {}
@@ -139,6 +147,10 @@ class AlternateHierarchicalRuntimeType final : public HierarchicalScalarRuntimeT
 
     void construct_fields_with(void *, allocator &, ScalarFieldConstruction) const override {
         throw std::logic_error{"alternate hierarchical runtime does not support field construction"};
+    }
+
+    const ScalarRuntimeType &field_runtime_type(std::size_t index) const override {
+        return resolve_default_scalar_runtime_type(static_cast<const ScalarType &>(*type().field(index).type));
     }
 
     details::ScalarData field(const details::ScalarData &, std::size_t) const override { std::terminate(); }
@@ -874,4 +886,97 @@ TEST_CASE("an erased recursive list runtime initializes from a published shell",
 
     CHECK(&runtime.type() == &type);
     CHECK(&runtime.item_runtime_type().type() == &bundle_type);
+}
+
+TEST_CASE("recursive scalar runtime identity follows child representations",
+          "[value][feature:scalar-storage][scalar:list][scalar:hierarchical]") {
+    const auto &integer = cpp_scalar_runtime_type<i64>();
+    const auto &boolean = cpp_scalar_runtime_type<bool>();
+    const auto available = std::array<const ScalarRuntimeType *, 1>{&integer};
+    const auto unrelated = std::array<const ScalarRuntimeType *, 2>{&integer, &boolean};
+    const auto names = std::array{util::symbol{"RecursiveRegistryProbe0"}, util::symbol{"RecursiveRegistryProbe1"},
+                                  util::symbol{"RecursiveRegistryProbe2"}};
+
+    for (auto order = std::size_t{}; order < names.size(); ++order) {
+        auto registration = SchemaRegistration{};
+        auto &schema = registration.reserve_schema(names[order], new_runtime_schema_id(), nullptr);
+        const auto &bundle_type = details::canonical_hierarchical_scalar_type(schema);
+        const auto &list_type = list_scalar_type(bundle_type);
+        const auto fields = std::array{SchemaField{util::symbol{"value"}, &integer.type(), false},
+                                       SchemaField{util::symbol{"children"}, &list_type, true}};
+        schema.finalize(fields);
+        registration.commit();
+
+        if (order == 0) {
+            (void)resolve_default_scalar_runtime_type(bundle_type);
+        } else if (order == 1) {
+            (void)resolve_default_scalar_runtime_type(list_type);
+        } else {
+            (void)resolve_scalar_runtime_type(bundle_type, available);
+        }
+
+        const auto &bundle = resolve_default_scalar_runtime_type(bundle_type);
+        const auto &list = resolve_default_scalar_runtime_type(list_type);
+        const auto &ordinary = resolve_scalar_runtime_type(bundle_type, available);
+        const auto &with_unrelated_override = resolve_scalar_runtime_type(bundle_type, unrelated);
+        const auto supplied_bundle = std::array<const ScalarRuntimeType *, 1>{&bundle};
+        const auto supplied_list = std::array<const ScalarRuntimeType *, 1>{&list};
+        const auto &list_with_bundle = resolve_scalar_runtime_type(list_type, supplied_bundle);
+        const auto &bundle_with_list = resolve_scalar_runtime_type(bundle_type, supplied_list);
+
+        CHECK(&bundle == &ordinary);
+        CHECK(&bundle == &with_unrelated_override);
+        CHECK(&list == &list_with_bundle);
+        CHECK(&bundle == &bundle_with_list);
+        CHECK(&static_cast<const ScalarListRuntimeType &>(list).item_runtime_type() == &bundle);
+    }
+}
+
+TEST_CASE("an override selects generic runtime representations through a scalar dictionary",
+          "[value][feature:scalar-storage][scalar:dict][scalar:list]") {
+    const auto &integer = cpp_scalar_runtime_type<i64>();
+    const auto &typed_list = cpp_scalar_runtime_type<List<i64>>();
+    const auto &type = cpp_scalar_type<Dict<i64, List<i64>>>();
+    const auto &default_runtime =
+        static_cast<const ScalarDictRuntimeType &>(resolve_default_scalar_runtime_type(type));
+    const auto available = std::array<const ScalarRuntimeType *, 1>{&integer};
+    const auto &overridden_runtime =
+        static_cast<const ScalarDictRuntimeType &>(resolve_scalar_runtime_type(type, available));
+
+    CHECK(&default_runtime.mapped_runtime_type() == &typed_list);
+    CHECK(&overridden_runtime != &default_runtime);
+    CHECK(&overridden_runtime.mapped_runtime_type() != &typed_list);
+}
+
+TEST_CASE("composed scalar identities use their selected child runtimes",
+          "[value][feature:scalar-storage][scalar:list][scalar:set][scalar:dict][scalar:tuple]"
+          "[scalar:hierarchical]") {
+    const auto &integer = cpp_scalar_runtime_type<i64>();
+    const auto &boolean = cpp_scalar_runtime_type<bool>();
+    const auto inner_fields = std::array{
+        SchemaField{util::symbol{"composed_runtime_identity_marker"}, &integer.type(), false}};
+    const auto &inner_type = list_scalar_type(hierarchical_scalar_type(anonymous_schema(inner_fields)));
+    const auto &inner_runtime = resolve_default_scalar_runtime_type(inner_type);
+    const auto ordinary_overrides = std::array<const ScalarRuntimeType *, 2>{&integer, &inner_runtime};
+    const auto unrelated_override = std::array<const ScalarRuntimeType *, 1>{&boolean};
+    const auto supplied_child = std::array<const ScalarRuntimeType *, 1>{&inner_runtime};
+    const auto tuple_items = std::array<const ScalarType *, 2>{&inner_type, &integer.type()};
+    const auto &tuple_type = tuple_scalar_type(tuple_items);
+    const auto fields = std::array{SchemaField{util::symbol{"items"}, &inner_type, false},
+                                   SchemaField{util::symbol{"count"}, &integer.type(), false}};
+    const auto &hierarchical_type = hierarchical_scalar_type(anonymous_schema(fields));
+    const auto types = std::array<const ScalarType *, 5>{
+        &list_scalar_type(inner_type), &set_scalar_type(inner_type),
+        &dict_scalar_type(integer.type(), inner_type), &tuple_type, &hierarchical_type};
+
+    for (const auto *type : types) {
+        const auto &default_runtime = resolve_default_scalar_runtime_type(*type);
+        const auto &ordinary_runtime = resolve_scalar_runtime_type(*type, ordinary_overrides);
+        const auto &unrelated_runtime = resolve_scalar_runtime_type(*type, unrelated_override);
+        const auto &child_runtime = resolve_scalar_runtime_type(*type, supplied_child);
+
+        CHECK(&ordinary_runtime == &default_runtime);
+        CHECK(&unrelated_runtime == &default_runtime);
+        CHECK(&child_runtime == &default_runtime);
+    }
 }

@@ -56,6 +56,8 @@ class HG_PYTHON_API PythonScalarConversions {
     // Selects an exact runtime handler before a semantic-type handler. Other values use structural conversion.
     ScalarToPython to_python_handler(const ScalarRuntimeType &runtime_type) const noexcept;
     nanobind::object to_python(Scalar<> value) const;
+    nanobind::object make_symbol(nanobind::handle value) const;
+    util::symbol symbol_from_python(nanobind::handle value) const;
     nanobind::object symbol_to_python(util::symbol value) const;
     // Produces a direct node argument. A borrowed result must use the supplied callback lifetime.
     nanobind::object to_python_view(Scalar<> value, const std::shared_ptr<CallbackLifetime> &lifetime,

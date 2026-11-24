@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import atexit
 import inspect
+import keyword
 import types
+import unicodedata
 from collections.abc import Callable, Iterable as IterableABC
 from datetime import datetime, timedelta
 from functools import update_wrapper
@@ -54,6 +56,7 @@ from ._hg import (
     _reference_type,
     _register_delta_types,
     _register_symbol_type,
+    _make_symbol,
     _run_graph,
     _scalar_type,
     _scalar_variable_type,
@@ -93,34 +96,22 @@ from ._hg import (
 class Symbol(str):
     """An interned engine symbol represented as Python text."""
 
-    __slots__ = ("_is_null",)
-
-    _instances: dict[bytes | None, Symbol] = {}
+    __slots__ = ("_symbol_id", "_is_null")
 
     def __new__(cls, value: str | None = None):
-        is_null = value is None or (isinstance(value, Symbol) and value._is_null)
-        text = "" if is_null else str(value)
-        key = None if is_null else text.encode("utf-8")
-        cached = cls._instances.get(key)
-        if cached is not None:
-            return cached
-
-        result = super().__new__(cls, text)
-        object.__setattr__(result, "_is_null", is_null)
-        cls._instances[key] = result
-        return result
+        return _make_symbol(value)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         raise TypeError("hgraph.Symbol cannot be subclassed")
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name == "_is_null":
-            raise AttributeError("hgraph.Symbol null state is immutable")
+        if name in {"_symbol_id", "_is_null"}:
+            raise AttributeError("hgraph.Symbol identity is immutable")
         object.__setattr__(self, name, value)
 
     def __delattr__(self, name: str) -> None:
-        if name == "_is_null":
-            raise AttributeError("hgraph.Symbol null state is immutable")
+        if name in {"_symbol_id", "_is_null"}:
+            raise AttributeError("hgraph.Symbol identity is immutable")
         object.__delattr__(self, name)
 
     def __str__(self) -> str:
@@ -464,29 +455,74 @@ class TSD(TimeSeries, Generic[_SCALAR_T, _TIME_SERIES_T]):
 
 
 def _schema_constructor(field_names: tuple[str, ...], optional_fields: dict[str, bool]):
-    def initialize(self: Any, *args: Any, **kwargs: Any) -> None:
-        if len(args) > len(field_names):
-            raise TypeError(f"expected at most {len(field_names)} positional values, received {len(args)}")
+    if any(
+        not name.isidentifier()
+        or keyword.iskeyword(name)
+        or name == "self"
+        or name == "__debug__"
+        or unicodedata.normalize("NFKC", name) != name
+        for name in field_names
+    ):
 
-        values = dict(zip(field_names, args))
-        for name, value in kwargs.items():
-            if name not in optional_fields:
-                raise TypeError(f"unexpected schema field {name!r}")
-            if name in values:
-                raise TypeError(f"schema field {name!r} received more than once")
-            values[name] = value
+        def initialize(self: Any, *args: Any, **kwargs: Any) -> None:
+            if len(args) > len(field_names):
+                raise TypeError(f"expected at most {len(field_names)} positional values, received {len(args)}")
 
+            values = dict(zip(field_names, args))
+            for name, value in kwargs.items():
+                if name not in optional_fields:
+                    raise TypeError(f"unexpected schema field {name!r}")
+                if name in values:
+                    raise TypeError(f"schema field {name!r} received more than once")
+                values[name] = value
+
+            for name in field_names:
+                if name in values:
+                    continue
+                if optional_fields[name]:
+                    values[name] = None
+                    continue
+                raise TypeError(f"missing required schema field {name!r}")
+
+            for name in field_names:
+                setattr(self, name, values[name])
+    else:
+        missing_name = "_schema_missing"
+        while missing_name in field_names:
+            missing_name += "_"
+        type_error_name = "_schema_TypeError"
+        while type_error_name in field_names:
+            type_error_name += "_"
+
+        parameters = ["self"]
+        required_defaults = []
+        optional_seen = False
         for name in field_names:
-            if name in values:
-                continue
             if optional_fields[name]:
-                values[name] = None
-                continue
-            raise TypeError(f"missing required schema field {name!r}")
+                optional_seen = True
+                parameters.append(f"{name}=None")
+            elif optional_seen:
+                parameters.append(f"{name}={missing_name}")
+                required_defaults.append(name)
+            else:
+                parameters.append(name)
 
-        for name in field_names:
-            setattr(self, name, values[name])
-
+        lines = [f"def initialize({', '.join(parameters)}):"]
+        for name in required_defaults:
+            lines.extend(
+                (
+                    f"    if {name} is {missing_name}:",
+                    f"        raise {type_error_name}({f'missing required schema field {name!r}'!r})",
+                )
+            )
+        if field_names:
+            lines.extend(f"    self.{name} = {name}" for name in field_names)
+        else:
+            lines.append("    pass")
+        namespace = {"__name__": __name__, missing_name: object(), type_error_name: TypeError}
+        exec("\n".join(lines), namespace)
+        initialize = namespace["initialize"]
+    initialize.__qualname__ = f"{_schema_constructor.__qualname__}.<locals>.initialize"
     return initialize
 
 

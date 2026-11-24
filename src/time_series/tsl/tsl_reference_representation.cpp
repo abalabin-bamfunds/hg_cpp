@@ -5,15 +5,16 @@
 #include <hg/allocator.hpp>
 #include <hg/graph/runtime_graph.hpp>
 #include <hg/time_series/ref/ref_runtime_type.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/tsl/tsl_runtime_type.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
 #include <hg/util/occupancy_index.hpp>
 #include <hg/util/scope_exit.hpp>
 #include <hg/util/sparse_bunch.hpp>
-#include <hg/util/static_storage.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <ranges>
 #include <stdexcept>
@@ -895,25 +896,29 @@ const TimeSeriesRuntimeType &representation_runtime_type(const TimeSeriesRuntime
         output_item = &routed_time_series_reference_runtime_type(reference_type);
     }
 
-    struct Entry {
+    struct Key {
         const TimeSeriesType *type;
-        const TimeSeriesRuntimeType *requested_item;
+        const TimeSeriesRuntimeType *output_item;
         ItemMode mode;
-        std::unique_ptr<SparseTslRepresentationRuntimeType> runtime_type;
+        bool operator==(const Key &) const = default;
     };
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-    auto &cache = entries.get();
-    const auto found = std::ranges::find_if(cache, [&](const auto &entry) {
-        return entry.type == &requested.type() && entry.requested_item == &requested_item && entry.mode == mode;
-    });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-    auto runtime_type = std::make_unique<SparseTslRepresentationRuntimeType>(
-        static_cast<const TimeSeriesListType &>(requested.type()), *output_item, mode);
-    auto &result = *runtime_type;
-    cache.push_back({&requested.type(), &requested_item, mode, std::move(runtime_type)});
-    return result;
+    struct Hash {
+        std::size_t operator()(const Key &key) const noexcept {
+            auto result = std::hash<const TimeSeriesType *>{}(key.type);
+            result ^= std::hash<const TimeSeriesRuntimeType *>{}(key.output_item) + 0x9e3779b9 + (result << 6) +
+                      (result >> 2);
+            result ^= std::hash<std::underlying_type_t<ItemMode>>{}(std::to_underlying(key.mode)) + 0x9e3779b9 +
+                      (result << 6) + (result >> 2);
+            return result;
+        }
+    };
+
+    const auto key = Key{&requested.type(), output_item, mode};
+    return RuntimeTypeRegistry::instance().get_or_create<SparseTslRepresentationRuntimeType, Key, Hash>(
+        key, [&] {
+            return std::make_unique<SparseTslRepresentationRuntimeType>(
+                static_cast<const TimeSeriesListType &>(*key.type), *key.output_item, key.mode);
+        });
 }
 
 ReferenceRepresentation *create_representation(ReferenceProvider &provider, Reference base_reference,

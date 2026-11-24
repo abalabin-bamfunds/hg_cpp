@@ -170,6 +170,7 @@ template <> class CppScalarRuntimeType<string> final : public CppScalarRuntimeTy
   private:
     ScalarData borrow_shared(const void *storage) const noexcept override;
     const ScalarRuntimeType *retain_shared(const ScalarData &value, std::uintptr_t &data) const noexcept override;
+    SharedStorageView shared_storage(const ScalarData &value) const noexcept override;
     void release_shared(std::uintptr_t data) const noexcept override;
     void read_value(ScalarDataMode mode, std::uintptr_t data, void *destination) const override;
     void do_construct_from_input(void *destination, const ScalarData &value, allocator &memory) const override;

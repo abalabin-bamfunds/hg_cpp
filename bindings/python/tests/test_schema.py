@@ -1,10 +1,77 @@
 import gc
 import weakref
+from dataclasses import FrozenInstanceError, dataclass
+from datetime import datetime, timedelta
 from typing import Generic, Optional, TypeVar
 
 import pytest
 
 import hgraph as hg
+
+
+def test_schema_constructor_validates_optional_before_required_before_assignment():
+    assignments = []
+
+    @hg.schema
+    class Entry:
+        optional: Optional[int]
+        required: str
+
+        def __setattr__(self, name, value):
+            assignments.append((name, value))
+            object.__setattr__(self, name, value)
+
+    positional = Entry(3, "first")
+    assert (positional.optional, positional.required) == (3, "first")
+    assert assignments == [("optional", 3), ("required", "first")]
+
+    assignments.clear()
+    keyword = Entry(required="second")
+    assert (keyword.optional, keyword.required) == (None, "second")
+    assert assignments == [("optional", None), ("required", "second")]
+
+    assignments.clear()
+    target = object.__new__(Entry)
+    with pytest.raises(TypeError, match="missing required schema field 'required'"):
+        Entry.__init__(target, optional=4)
+    assert assignments == []
+
+    with pytest.raises(TypeError):
+        Entry(1, "two", "three")
+    with pytest.raises(TypeError):
+        Entry(unknown=1)
+    with pytest.raises(TypeError):
+        Entry(1, optional=2, required="third")
+
+
+def test_schema_constructor_supports_non_parameter_field_names():
+    field_names = ("not-an-identifier", "class", "K", "K", "__debug__")
+    annotations = dict.fromkeys(field_names, int)
+    Entry = hg.schema(type("Entry", (), {"__annotations__": annotations}))
+
+    entry = Entry(**dict(zip(field_names, range(1, len(field_names) + 1))))
+
+    assert getattr(entry, "not-an-identifier") == 1
+    assert getattr(entry, "class") == 2
+    assert getattr(entry, "K") == 3
+    assert getattr(entry, "K") == 4
+    assert getattr(entry, "__debug__") == 5
+
+
+def test_schema_constructor_handles_empty_schema_and_type_error_field():
+    @hg.schema
+    class Empty:
+        pass
+
+    @hg.schema
+    class Entry:
+        optional: Optional[int]
+        TypeError: int
+
+    assert isinstance(Empty(), Empty)
+    with pytest.raises(TypeError, match="missing required schema field 'TypeError'"):
+        Entry()
+    assert Entry(TypeError=3).TypeError == 3
 
 
 def test_generic_schema_bundle_and_tsb_use_the_same_cached_specialization():
@@ -427,64 +494,241 @@ def test_required_recursive_schema_field_is_rejected():
     assert hg.run_graph(graph) == [1]
 
 
-def test_python_schema_conversion_does_not_call_custom_constructor():
+def test_native_schema_conversion_skips_custom_construction_and_uses_setattr():
+    from hgraph import operators as op
+
+    assignments = []
+
     @hg.schema
     class Entry:
         value: int
+
+        def __new__(cls, *args, **kwargs):
+            raise AssertionError("schema read-back called the custom __new__")
 
         def __init__(self, value: int):
-            self.value = value * 10
+            raise AssertionError("schema read-back called the custom __init__")
 
-    entry = Entry(3)
-
-    @hg.source_node
-    def source() -> hg.TS[hg.Bundle[Entry]]:
-        return entry
+        def __setattr__(self, name, value):
+            if name == "value":
+                assignments.append(name)
+            object.__setattr__(self, name, value)
 
     @hg.compute_node
     def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[int]:
-        observed = value.value
-        assert type(observed) is Entry
-        return observed.value
+        return value.value.value
 
     @hg.graph
-    def graph() -> hg.TS[int]:
-        return read(source())
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        fields = op.combine[hg.TSB[Entry]](value=value * 10)
+        return read(op.convert[hg.TS[hg.Bundle[Entry]]](fields))
 
-    assert hg.run_graph(graph) == [30]
+    result = hg.run_graph(graph, [3])
+
+    assert result == [30]
+    assert assignments == ["value"]
 
 
-def test_python_schema_conversion_does_not_call_custom_new():
+def test_nested_schema_conversion_reuses_the_same_python_instance():
+    field_reads = []
+
     @hg.schema
     class Entry:
         value: int
 
+        def __getattribute__(self, name):
+            if name == "value":
+                field_reads.append(name)
+            return object.__getattribute__(self, name)
+
+    @hg.schema
+    class Pair:
+        first: Entry
+        second: Entry
+
     entry = Entry(3)
-    calls = 0
+    pair = Pair(entry, entry)
 
-    def fail_new(cls):
-        nonlocal calls
-        calls += 1
-        raise AssertionError("schema read-back called the custom __new__")
+    @hg.compute_node
+    def source(value: hg.TS[int]) -> hg.TS[hg.Bundle[Pair]]:
+        return pair
 
-    Entry.__new__ = staticmethod(fail_new)
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[hg.Bundle[Pair]]:
+        return source(value)
+
+    result = hg.run_graph(graph, [1, 2, 3])
+
+    assert len(result) == 3
+    assert all(observed is pair for observed in result)
+    assert field_reads == ["value"]
+
+
+def test_schema_identity_cache_keeps_derived_runtime_and_rejects_incompatible_values():
+    @hg.schema
+    class Base:
+        base: int
+
+    @hg.schema
+    class Derived(Base):
+        extra: int
+
+    @hg.schema
+    class Other:
+        value: int
+
+    value = Derived(base=3, extra=4)
+
+    @hg.graph
+    def identity(value: hg.TS[hg.Bundle[Base]]) -> hg.TS[hg.Bundle[Base]]:
+        return value
+
+    with pytest.raises(TypeError, match="not compatible with the annotated bundle type"):
+        hg.run_graph(identity, [Other(5)])
+
+    result = hg.run_graph(identity, [value])
+
+    assert type(result[0]) is Derived
+    assert result[0] is value
+
+
+def test_native_schema_conversion_reconstructs_frozen_dataclasses():
+    from hgraph import operators as op
+
+    @hg.schema
+    @dataclass(frozen=True)
+    class Entry:
+        value: int
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[int]:
+        observed = value.value
+        assert observed is value.value
+        with pytest.raises(FrozenInstanceError):
+            observed.value = 4
+        return observed.value
+
+    @hg.graph
+    def graph(value: hg.TS[int]) -> hg.TS[int]:
+        fields = op.combine[hg.TSB[Entry]](value=value)
+        return read(op.convert[hg.TS[hg.Bundle[Entry]]](fields))
+
+    result = hg.run_graph(graph, [3])
+
+    assert result == [3]
+
+
+def test_schema_identity_cache_releases_python_objects_with_native_storage():
+    from hgraph._hg_test_extension import copy_release_python_scalar_without_gil
+
+    @hg.schema
+    class Entry:
+        value: int
+
+    value = Entry(3)
+    value_reference = weakref.ref(value)
+
+    assert copy_release_python_scalar_without_gil(value)
+    del value
+    gc.collect()
+
+    assert value_reference() is None
+
+
+def test_python_schema_cache_returns_the_original_without_calling_setters():
+    writes = []
+
+    @hg.schema
+    class Entry:
+        value: int
+
+        def __setattr__(self, name, value):
+            if name == "value":
+                writes.append(name)
+            object.__setattr__(self, name, value)
+
+    entry = Entry(3)
 
     @hg.source_node
     def source() -> hg.TS[hg.Bundle[Entry]]:
         return entry
 
     @hg.compute_node
-    def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[int]:
-        observed = value.value
-        assert type(observed) is Entry
-        return observed.value
+    def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[hg.Bundle[Entry]]:
+        return value.value
 
     @hg.graph
-    def graph() -> hg.TS[int]:
+    def graph() -> hg.TS[hg.Bundle[Entry]]:
         return read(source())
 
-    assert hg.run_graph(graph) == [3]
-    assert calls == 0
+    result = hg.run_graph(graph)
+    assert result[0] is entry
+    writes.clear()
+
+    result = hg.run_graph(graph)
+    assert result[0] is entry
+    assert writes == []
+
+
+def test_python_schema_conversion_rejects_invalid_fields_on_cache_miss():
+    @hg.schema
+    class Entry:
+        value: int
+
+    def graph_for(entry):
+        @hg.source_node
+        def source() -> hg.TS[hg.Bundle[Entry]]:
+            return entry
+
+        @hg.compute_node
+        def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[int]:
+            return value.value.value
+
+        @hg.graph
+        def graph() -> hg.TS[int]:
+            return read(source())
+
+        return graph
+
+    with pytest.raises(TypeError, match="required schema field 'value' cannot be None"):
+        hg.run_graph(graph_for(Entry(None)))
+
+    with pytest.raises(TypeError, match="expected an integer for hgraph.i64"):
+        hg.run_graph(graph_for(Entry(object())))
+
+
+def test_python_schema_primitive_fields_are_constructed_in_native_storage():
+    from hgraph._hg_test_extension import read_python_schema_fields
+
+    @hg.schema
+    class Entry:
+        enabled: bool
+        count: int
+        ratio: float
+        instant: datetime
+        elapsed: timedelta
+        name: hg.symbol
+        optional: Optional[int]
+
+    entry = Entry(
+        enabled=True,
+        count=42,
+        ratio=2.5,
+        instant=datetime(2026, 11, 12, 8, 30, 15, 123456),
+        elapsed=timedelta(days=2, seconds=3, microseconds=4),
+        name=hg.symbol("native"),
+        optional=None,
+    )
+
+    assert read_python_schema_fields(entry) == {
+        "enabled": True,
+        "count": 42,
+        "ratio": 2.5,
+        "instant": entry.instant,
+        "elapsed": entry.elapsed,
+        "name": entry.name,
+        "optional": None,
+    }
 
 
 def test_python_schema_conversion_cleans_up_after_field_conversion_failure():

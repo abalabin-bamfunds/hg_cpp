@@ -1,4 +1,5 @@
 #include <hg/global_state.hpp>
+#include "../shared_storage_test.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -69,4 +70,49 @@ TEST_CASE("mutable global list storage does not change source or copied values",
         CHECK(snapshot[0].value() == 1);
         CHECK(snapshot[1].value() == 2);
     });
+}
+
+TEST_CASE("a weakly observed scalar list copies before mutation",
+          "[feature:scalar-storage][scalar:list][storage:variable]") {
+    auto probe = test::SharedStorageReleaseProbe{};
+    auto value = ScalarValue<List<i64>>{std::array<i64, 2>{1, 2}};
+    const auto &runtime = static_cast<const ScalarListRuntimeType &>(value.runtime_type());
+    auto memory = allocator{};
+    auto expected_releases = std::size_t{};
+
+    const auto mutate = [&](auto operation) {
+        const auto before = runtime.shared_storage(details::scalar_data(value));
+        REQUIRE(before);
+        CHECK(before.lifetime->is_unique());
+        REQUIRE(before.lifetime->install_final_release_hook(&probe.hook) == &probe.hook);
+        CHECK_FALSE(before.lifetime->is_unique());
+
+        operation(const_cast<void *>(details::scalar_data(value).data()));
+
+        const auto after = runtime.shared_storage(details::scalar_data(value));
+        CHECK(after.identity != before.identity);
+        ++expected_releases;
+        CHECK(probe.release_count == expected_releases);
+    };
+
+    const auto appended = ScalarValue<i64>{3};
+    mutate([&](void *storage) { runtime.append(storage, appended, memory); });
+    REQUIRE(value.view().size() == 3);
+    CHECK(value.view()[0].value() == 1);
+    CHECK(value.view()[1].value() == 2);
+    CHECK(value.view()[2].value() == 3);
+
+    const auto replacement = ScalarValue<i64>{4};
+    mutate([&](void *storage) { runtime.set(storage, 1, replacement); });
+    CHECK(value.view()[1].value() == 4);
+
+    mutate([&](void *storage) { runtime.erase(storage, 0, memory); });
+    REQUIRE(value.view().size() == 2);
+    CHECK(value.view()[0].value() == 4);
+    CHECK(value.view()[1].value() == 3);
+
+    mutate([&](void *storage) { runtime.clear(storage, memory); });
+    CHECK(value.view().empty());
+
+    CHECK_FALSE(runtime.shared_storage(details::scalar_data(value)));
 }

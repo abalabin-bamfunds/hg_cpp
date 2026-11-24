@@ -63,6 +63,14 @@ and inheritance determine compatibility, not matching text names alone. Schemas 
 single inheritance. Python optional direct self-fields support recursive scalar bundles;
 mutually recursive declarations and recursive collections are unsupported.
 
+Treat Python schema instances and their field values as immutable when using
+them as scalar values. Conversion can return the original Python instance and
+reuse native storage when that instance is published again. Original instance
+fields retain their supplied Python objects; native field projections return
+converted values. Standard
+`dataclass(frozen=True)` classes can be decorated with `@schema` to reject
+ordinary attribute assignment.
+
 Schema declarations also have qualified names. C++ derives
 the name from the qualified schema declaration and normalises known scalar
 template arguments. Python uses the class's module and qualified name. A native

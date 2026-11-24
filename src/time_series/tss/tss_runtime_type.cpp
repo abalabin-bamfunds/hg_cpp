@@ -1,11 +1,7 @@
 #include <hg/time_series/tss/tss_runtime_type.hpp>
-#include <hg/util/static_storage.hpp>
+#include <hg/runtime_type_registry.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
 #include <hg/time_series/tss/tss_output.hpp>
-
-#include <memory>
-#include <ranges>
-#include <vector>
 
 namespace hg::details {
 
@@ -121,25 +117,20 @@ item_id_t TimeSeriesSetRuntimeType::set_next_item_id(const TimeSeriesState &last
 
 const TimeSeriesRuntimeType &time_series_set_runtime_type(const TimeSeriesSetType &type,
                                                           const ScalarRuntimeType &key) {
-    struct Entry {
+    struct Key {
         const TimeSeriesSetType *type;
         const ScalarRuntimeType *key;
-        std::unique_ptr<TimeSeriesSetRuntimeType> runtime_type;
+        bool operator==(const Key &) const = default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &value) const noexcept {
+            return std::hash<const TimeSeriesSetType *>{}(value.type) ^
+                   (std::hash<const ScalarRuntimeType *>{}(value.key) << 1);
+        }
     };
 
-    static auto entries = util::static_storage<std::vector<Entry>>{};
-
-    auto &cache = entries.get();
-    const auto found =
-        std::ranges::find_if(cache, [&](const auto &entry) { return entry.type == &type && entry.key == &key; });
-    if (found != cache.end()) {
-        return *found->runtime_type;
-    }
-
-    auto runtime_type = std::make_unique<TimeSeriesSetRuntimeType>(type, key);
-    auto &result = *runtime_type;
-    cache.push_back({&type, &key, std::move(runtime_type)});
-    return result;
+    return RuntimeTypeRegistry::instance().get_or_create<TimeSeriesSetRuntimeType, Key, Hash>(
+        Key{&type, &key}, [&] { return std::make_unique<TimeSeriesSetRuntimeType>(type, key); });
 }
 
 } // namespace hg::details

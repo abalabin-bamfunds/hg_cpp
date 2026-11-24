@@ -39,6 +39,14 @@ target_include_directories(hg_scalar_literal_tests PRIVATE "${CMAKE_CURRENT_SOUR
 target_link_libraries(hg_scalar_literal_tests PRIVATE hg::hg Catch2::Catch2WithMain)
 catch_discover_tests(hg_scalar_literal_tests DISCOVERY_MODE PRE_TEST TEST_PREFIX "scalar_literal::")
 
+add_executable(hg_scalar_runtime_registry_tests
+    value/scalar/runtime_type_registry_test.cpp
+    value/scalar/test_scalar_provider.cpp)
+target_include_directories(hg_scalar_runtime_registry_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/value/scalar")
+target_link_libraries(hg_scalar_runtime_registry_tests PRIVATE hg::hg Catch2::Catch2WithMain)
+catch_discover_tests(hg_scalar_runtime_registry_tests DISCOVERY_MODE PRE_TEST
+                     TEST_PREFIX "scalar_runtime_registry::")
+
 # Exercise scalar, collection, and bundle updates through Out::apply.
 add_executable(
     hg_time_series_literal_tests
@@ -90,6 +98,7 @@ add_executable(
     evaluation/time_series/constant_test.cpp
     evaluation/time_series/default_test.cpp
     evaluation/time_series/time_series_dict_test.cpp
+    evaluation/time_series/tsd_preserved_regressions_test.cpp
     evaluation/time_series/valid_items_tsd_test.cpp
     evaluation/time_series/time_series_dict_getitem_test.cpp
     evaluation/time_series/time_series_reference_test.cpp
@@ -321,7 +330,7 @@ target_link_libraries(hg_logging_initialization_tests PRIVATE hg::library Catch2
 catch_discover_tests(hg_logging_initialization_tests DISCOVERY_MODE PRE_TEST)
 
 foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_scalar_literal_tests
-                    hg_time_series_literal_tests hg_logging_initialization_tests)
+                    hg_scalar_runtime_registry_tests hg_time_series_literal_tests hg_logging_initialization_tests)
     if(MSVC)
         target_compile_options(${test_target} PRIVATE /bigobj)
         target_compile_definitions(${test_target} PRIVATE CATCH_CONFIG_NO_CPP17_STRING_VIEW)
@@ -336,7 +345,7 @@ foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_s
 endforeach()
 
 foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_scalar_literal_tests
-                    hg_time_series_literal_tests hg_logging_initialization_tests)
+                    hg_scalar_runtime_registry_tests hg_time_series_literal_tests hg_logging_initialization_tests)
     if(WIN32)
         # Ninja needs DLL dependencies to refresh staged copies when import libraries are unchanged.
         set_property(TARGET ${test_target} APPEND PROPERTY LINK_DEPENDS "$<TARGET_RUNTIME_DLLS:${test_target}>")
@@ -379,12 +388,18 @@ if(Python3_Interpreter_FOUND)
             --check
         COMMAND
             "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/test_coverage.py"
+            "$<TARGET_FILE:hg_scalar_runtime_registry_tests>"
+            --dimensions "${PROJECT_SOURCE_DIR}/docs/development/testing.md"
+            --output "${PROJECT_BINARY_DIR}/scalar-runtime-registry-test-coverage.md"
+            --check
+        COMMAND
+            "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/test_coverage.py"
             "$<TARGET_FILE:hg_time_series_literal_tests>"
             --dimensions "${PROJECT_SOURCE_DIR}/docs/development/testing.md"
             --output "${PROJECT_BINARY_DIR}/time-series-literal-test-coverage.md"
             --check
         DEPENDS hg_tests hg_library_tests hg_declaration_identity_tests hg_scalar_literal_tests
-                hg_time_series_literal_tests
+                hg_scalar_runtime_registry_tests hg_time_series_literal_tests
         VERBATIM
     )
 endif()

@@ -2,13 +2,13 @@
 
 #include <hg/scalar/details/allocation_context.hpp>
 #include <hg/scalar/details/allocation_pool.hpp>
+#include <hg/scalar/details/shared_storage.hpp>
 #include <hg/scalar/set/details/storage.hpp>
 #include <hg/scalar/set/runtime_type.hpp>
 #include <hg/util/runtime_bunch.hpp>
 #include <hg/util/scope_exit.hpp>
 #include <hg/util/tagged_ptr.hpp>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -33,7 +33,7 @@ struct SharedSetStorage {
     ScalarAllocationPool *pool() const noexcept { return allocation_owner.get<ScalarAllocationPool>(); }
 
     scalar_set_storage items;
-    std::atomic_size_t references;
+    SharedStorageLifetime lifetime;
     util::variant_ptr<ScalarAllocationPool, std::pmr::memory_resource> allocation_owner;
 };
 
@@ -47,6 +47,7 @@ class SharedSetRuntimeType : public ScalarSetRuntimeType {
     const ScalarRuntimeType &runtime_type_for_mutation() const override;
     const void *view_storage(const ScalarData &value) const noexcept override;
     ScalarData borrow_view(const void *value) const noexcept override;
+    SharedStorageView shared_storage(const ScalarData &value) const noexcept override;
 
     void construct_initial_value(void *destination) const noexcept override;
     void construct_from_value(void *destination, const void *value, allocator &memory) const override;

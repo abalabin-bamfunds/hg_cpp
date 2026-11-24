@@ -1,5 +1,6 @@
 #include <hg/scalar/dict/details/shared_runtime_type.hpp>
 #include <hg/scalar/data.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include <cassert>
 #include <stdexcept>
@@ -8,12 +9,12 @@
 namespace hg::details {
 
 SharedDictStorage::SharedDictStorage(ScalarAllocationPool &allocation_pool) noexcept
-    : references{1}, allocation_owner{&allocation_pool} {
+    : allocation_owner{&allocation_pool} {
     allocation_pool.retain();
 }
 
 SharedDictStorage::SharedDictStorage(std::pmr::memory_resource &memory) noexcept
-    : references{1}, allocation_owner{&memory} {}
+    : allocation_owner{&memory} {}
 
 static_assert(std::is_standard_layout_v<SharedDictStorage>);
 static_assert(offsetof(SharedDictStorage, items) == 0);
@@ -51,7 +52,7 @@ void SharedDictRuntimeType::do_construct_from_input(void *destination, const Sca
     if (&value.runtime_type() == this) {
         auto *stored = storage(value);
         if (stored != nullptr) {
-            stored->references.fetch_add(1, std::memory_order_relaxed);
+            stored->lifetime.retain();
         }
         store(destination, stored);
         return;
@@ -88,7 +89,7 @@ void SharedDictRuntimeType::do_construct_from_input(void *destination, const Sca
 void SharedDictRuntimeType::copy_construct(void *destination, const void *source, allocator &) const {
     auto *stored = storage(source);
     if (stored != nullptr) {
-        stored->references.fetch_add(1, std::memory_order_relaxed);
+        stored->lifetime.retain();
     }
     store(destination, stored);
 }
@@ -186,6 +187,14 @@ ScalarData SharedDictRuntimeType::borrow_view(const void *value) const noexcept 
     return ScalarData{*this, reinterpret_cast<std::uintptr_t>(stored), ScalarDataMode::shared_view};
 }
 
+SharedStorageView SharedDictRuntimeType::shared_storage(const ScalarData &value) const noexcept {
+    auto *stored = storage(value);
+    if (stored == nullptr) {
+        return {};
+    }
+    return {stored, &stored->lifetime, this, reinterpret_cast<std::uintptr_t>(stored)};
+}
+
 bool SharedDictRuntimeType::contains(const void *value, const ScalarData &key) const {
     const auto *stored = storage(value);
     return stored != nullptr && storage_runtime_type_->contains(&stored->items, key);
@@ -228,6 +237,14 @@ std::unique_ptr<ScalarDictRuntimeType::Cursor> SharedDictRuntimeType::make_curso
 
 void SharedDictRuntimeType::insert_or_assign(void *value, const ScalarData &key, const ScalarData &mapped,
                                              allocator &memory) const {
+    auto *previous = storage(value);
+    if (previous != nullptr && !previous->lifetime.is_unique()) {
+        previous->lifetime.retain();
+    } else {
+        previous = nullptr;
+    }
+    auto release_previous = util::scope_exit{[&]() noexcept { release(previous); }};
+
     auto *stored = make_unique(value, memory);
     auto stored_memory = stored->memory();
     const auto *owner = current_scalar_allocation_owner();
@@ -239,6 +256,14 @@ void SharedDictRuntimeType::insert_or_assign(void *value, const ScalarData &key,
 
 bool SharedDictRuntimeType::try_emplace_with(void *value, allocator &memory, ScalarConstruction key,
                                              ScalarConstruction mapped) const {
+    auto *previous = storage(value);
+    if (previous != nullptr && !previous->lifetime.is_unique()) {
+        previous->lifetime.retain();
+    } else {
+        previous = nullptr;
+    }
+    auto release_previous = util::scope_exit{[&]() noexcept { release(previous); }};
+
     auto *stored = make_unique(value, memory);
     auto stored_memory = stored->memory();
     const auto *owner = current_scalar_allocation_owner();
@@ -249,11 +274,18 @@ bool SharedDictRuntimeType::try_emplace_with(void *value, allocator &memory, Sca
 }
 
 bool SharedDictRuntimeType::erase(void *value, const ScalarData &key, allocator &memory) const {
-    auto *stored = storage(value);
-    if (stored == nullptr) {
+    auto *previous = storage(value);
+    if (previous == nullptr) {
         return false;
     }
-    stored = make_unique(value, memory);
+    if (!previous->lifetime.is_unique()) {
+        previous->lifetime.retain();
+    } else {
+        previous = nullptr;
+    }
+    auto release_previous = util::scope_exit{[&]() noexcept { release(previous); }};
+
+    auto *stored = make_unique(value, memory);
     auto stored_memory = stored->memory();
     const auto *owner = current_scalar_allocation_owner();
     const auto allocation_context = ScalarAllocationContext{
@@ -267,7 +299,7 @@ void SharedDictRuntimeType::clear(void *value, allocator &) const noexcept {
     if (stored == nullptr) {
         return;
     }
-    if (stored->references.load(std::memory_order_acquire) != 1) {
+    if (!stored->lifetime.is_unique()) {
         store(value, nullptr);
         release(stored);
         return;
@@ -284,7 +316,7 @@ const ScalarRuntimeType *SharedDictRuntimeType::retain_shared(const ScalarData &
                                                              std::uintptr_t &data) const noexcept {
     auto *stored = storage(value);
     if (stored != nullptr) {
-        stored->references.fetch_add(1, std::memory_order_relaxed);
+        stored->lifetime.retain();
     }
     data = reinterpret_cast<std::uintptr_t>(stored);
     return this;
@@ -362,7 +394,7 @@ SharedDictStorage *SharedDictRuntimeType::make_unique(void *value, allocator &me
         store(value, stored);
         return stored;
     }
-    if (stored->references.load(std::memory_order_acquire) == 1) {
+    if (stored->lifetime.is_unique()) {
         return stored;
     }
 
@@ -396,7 +428,7 @@ void SharedDictRuntimeType::replace(void *value, SharedDictStorage *replacement)
 }
 
 void SharedDictRuntimeType::release(SharedDictStorage *stored) const noexcept {
-    if (stored == nullptr || stored->references.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    if (stored == nullptr || !stored->lifetime.release(stored)) {
         return;
     }
     auto memory = stored->memory();

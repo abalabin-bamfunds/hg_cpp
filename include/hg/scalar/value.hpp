@@ -183,6 +183,12 @@ template <typename T> class ScalarValue {
 
 template <> class ScalarValue<> {
   public:
+    // Takes ownership of one reference already acquired for a shared runtime value.
+    [[nodiscard]] static ScalarValue from_retained_shared(details::SharedStorageView storage) noexcept {
+        return ScalarValue{
+            details::OwnedScalarData{storage.runtime_type, storage.data, ScalarDataMode::shared_value}};
+    }
+
     [[nodiscard]] static ScalarValue from_construction(const ScalarRuntimeType &runtime_type,
                                                        ScalarConstruction construction) {
         return ScalarValue{details::allocate_scalar_value(runtime_type, nullptr, [&](void *destination,
