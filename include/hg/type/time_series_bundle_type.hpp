@@ -56,5 +56,8 @@ class GenericTimeSeriesBundleType final : public TimeSeriesBundleType {
 };
 
 const TimeSeriesBundleType &time_series_bundle_type(const Schema &schema, TimeSeriesGuarantee guarantee);
+const TimeSeriesBundleType &time_series_bundle_type(const SchemaType &schema, GuaranteeParameter guarantee);
+const GenericTimeSeriesBundleType &generic_time_series_bundle_type(const SchemaType &schema,
+                                                                   GuaranteeParameter guarantee);
 
 } // namespace hg

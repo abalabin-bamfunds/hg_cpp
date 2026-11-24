@@ -238,12 +238,14 @@ struct emit_overloads {
         void evaluate(EvaluationContext *context) const {
             auto memory = context->runtime_graph().allocation();
             if (value.valid() && value.modified()) {
-                value.for_each_updated([&](item_id_t index) {
+                auto append_item = [&](item_id_t index) {
                     const auto item = value[index];
                     if (item.valid()) {
                         emit_overloads::append(*pending, memory, item.value_view(), memory);
                     }
-                });
+                };
+                value.for_each_added(append_item);
+                value.for_each_updated(append_item);
             }
             if (*pending != nullptr) {
                 (*pending)->publish(*context, [&](ScalarValue<> &item) { output.set_value(std::move(item)); });

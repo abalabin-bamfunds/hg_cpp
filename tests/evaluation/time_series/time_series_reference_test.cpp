@@ -11,7 +11,10 @@
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsb/tsb_input.hpp>
 #include <hg/time_series/tsb/tsb_runtime_type.hpp>
+#include <hg/time_series/details/contained_time_series_layout.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
+#include <hg/time_series/tsl/tsl_runtime_type.hpp>
+#include <hg/time_series/tsl/tsl_storage.hpp>
 #include <hg/time_series/tss/tss_runtime_type.hpp>
 #include <hg/time_series/tss/tss_storage.hpp>
 #include <hg/time_series/tsd/tsd_input.hpp>
@@ -30,7 +33,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <vector>
@@ -219,6 +224,32 @@ template <template <typename, auto...> typename Field> struct CollectionIdentity
 template <template <typename, auto...> typename Field> struct CollectionIdentityRequestedBundle {
     Field<TS<test_scalar_provider::value>> direct;
     Field<REF<TS<i64>>> adapted;
+};
+
+struct invalidating_sparse_reference_target {
+    static constexpr bool uses_timed_scheduling = true;
+
+    Out<TSL<TS<i64>>> output;
+
+    void start(EvaluationContext *context) const {
+        output[100].set(10);
+        context->schedule_at(context->evaluation_time() + std::chrono::microseconds{1});
+    }
+
+    void evaluate() const { output.invalidate(); }
+};
+
+struct switching_sparse_reference_condition {
+    static constexpr bool uses_timed_scheduling = true;
+
+    Out<TS<bool>> output;
+
+    void start(EvaluationContext *context) const {
+        output.set(false);
+        context->schedule_at(context->evaluation_time() + std::chrono::microseconds{1});
+    }
+
+    void evaluate() const { output.set(true); }
 };
 
 struct WideKeyDictionarySource {
@@ -540,6 +571,293 @@ TEST_CASE("a dereferenced list uses the requested runtime type when guarantees d
     const auto &target_list_type = dynamic_cast<const TimeSeriesListType &>(*target_type);
     CHECK(target_list_type.item_type().guarantee().value() == TimeSeriesGuarantee::final);
     CHECK(received_type == &TSL<TS<i64>, 2>::type());
+}
+
+TEST_CASE("a sparse list item reference observes insertion and removal after selection",
+          "[evaluation][reference][tsl][feature:reference][series:sparse-tsl]"
+          "[transition:addition][transition:removal][transition:resurrection]"
+          "[binding:reference-to-value]") {
+    auto observed = std::vector<std::optional<i64>>{};
+    const auto update = node([](In<TS<i64>> action, Out<TSL<TS<i64>>> output) {
+        if (*action == 0) {
+            output.clear();
+        } else if (*action == 1) {
+            output[100].set(10);
+        } else if (*action == 2) {
+            (void)output.erase(100);
+        } else {
+            output[100].set(20);
+        }
+    });
+    struct Select {
+        In<REF<TSL<TS<i64>>>> collection;
+        In<REF<TS<i64>>, dynamic_binding, optional> item;
+        Out<REF<TS<i64>>> output;
+
+        void evaluate() const {
+            item.bind(collection[100]);
+            output.copy(item);
+        }
+    };
+    const auto select = node<Select>();
+    const auto observe = node([&](In<TS<i64>, optional> input) {
+        observed.push_back(input.valid() ? std::optional<i64>{*input} : std::nullopt);
+    });
+    const auto graph = [&](wp<TS<i64>> action) {
+        const auto collection = update(action).as<REF<TSL<TS<i64>>>>();
+        observe(select(collection).as<TS<i64>>());
+    };
+
+    (void)run_graph(graph, std::array<i64, 4>{0, 1, 2, 3});
+
+    CHECK(observed == std::vector<std::optional<i64>>{10, std::nullopt, 20});
+}
+
+TEST_CASE("a sparse list reference samples pre-cycle membership when its previous target invalidates",
+          "[evaluation][reference][tsl][feature:sampling][series:sparse-tsl]"
+          "[transition:addition][transition:invalidation][transition:removal]"
+          "[binding:reference-to-value]") {
+    const auto select = node([](In<TS<bool>> use_second, In<REF<TSL<TS<i64>>>, passive> first,
+                                In<REF<TSL<TS<i64>>>, passive> second, Out<REF<TSL<TS<i64>>>> output) {
+        output.copy(*use_second ? second : first);
+    });
+    const auto observe = node([](In<TSL<TS<i64>>, optional> input, Out<TS<i64>> output) {
+        auto added = item_id_t{};
+        auto removed = item_id_t{};
+        input.for_each_added([&](item_id_t id) { added += id; });
+        input.for_each_removed([&](item_id_t id) { removed += id; });
+        output.set(static_cast<i64>(added * 1000 + removed));
+    });
+    const auto previous = node<invalidating_sparse_reference_target>();
+    const auto current = node([](Out<TSL<TS<i64>>>) {});
+    const auto condition = node<switching_sparse_reference_condition>();
+    const auto graph = [&] {
+        return observe(select(condition(), previous(), current()));
+    };
+
+    CHECK(hg::run_graph(graph).equals<i64>({100000, 100}));
+}
+
+TEST_CASE("a sparse list reference samples membership and common-item validity transitions",
+          "[evaluation][reference][tsl][feature:sampling][series:sparse-tsl]"
+          "[transition:addition][transition:update][transition:invalidation][transition:revalidation]"
+          "[transition:removal][binding:reference-to-value]") {
+    const auto select = node([](In<TS<bool>> use_second, In<REF<TSL<TS<i64>>>, passive> first,
+                                In<REF<TSL<TS<i64>>>, passive> second, Out<REF<TSL<TS<i64>>>> output) {
+        output.copy(*use_second ? second : first);
+    });
+    const auto observe = node([](In<TSL<TS<i64>>> input, Out<TS<i64>> output) {
+        auto added = item_id_t{};
+        auto updated = item_id_t{};
+        auto removed = item_id_t{};
+        input.for_each_added([&](item_id_t id) { added += id; });
+        input.for_each_updated([&](item_id_t id) { updated += id; });
+        input.for_each_removed([&](item_id_t id) { removed += id; });
+
+        const auto was_invalidated = input[5].became_invalid();
+        const auto became_valid = input[20].became_valid();
+        const auto flags = static_cast<i64>(was_invalidated) | (static_cast<i64>(became_valid) << 1);
+        output.set(static_cast<i64>(added) * 1'000'000 + static_cast<i64>(updated) * 10'000 +
+                   static_cast<i64>(removed) * 100 + flags);
+    });
+    const auto graph = [&](wp<TSL<TS<i64>>> previous, wp<TSL<TS<i64>>> current, wp<TS<bool>> use_second) {
+        return observe(select(use_second, previous, current));
+    };
+
+    CHECK(hg::run_graph(
+              graph,
+              input<TSL<TS<i64>>>({{{5, 5}, {100, 100}}, {{30, 30}, {100, literal::REMOVE}}}),
+              input<TSL<TS<i64>>>({literal::SKIP, {{5, literal::INVALID}, {20, 20}}}),
+              input<TS<bool>>({false, true}))
+              .equals<i64>({105'000'000, 20'060'003}));
+}
+
+TEST_CASE("a sparse list reference samples a common invalid item becoming valid",
+          "[evaluation][reference][tsl][feature:sampling][series:sparse-tsl]"
+          "[transition:update][transition:revalidation][binding:reference-to-value]") {
+    struct Snapshot {
+        std::vector<item_id_t> added;
+        std::vector<item_id_t> updated;
+        bool became_valid;
+        bool modified;
+
+        bool operator==(const Snapshot &) const = default;
+    };
+    auto snapshots = std::vector<Snapshot>{};
+    const auto select = node([](In<TS<bool>> use_second, In<REF<TSL<TS<i64>>>, passive> first,
+                                In<REF<TSL<TS<i64>>>, passive> second, Out<REF<TSL<TS<i64>>>> output) {
+        output.copy(*use_second ? second : first);
+    });
+    const auto observe = node([&](In<TSL<TS<i64>>> input, Out<TS<i64>> output) {
+        auto snapshot = Snapshot{};
+        input.for_each_added([&](item_id_t id) { snapshot.added.push_back(id); });
+        input.for_each_updated([&](item_id_t id) { snapshot.updated.push_back(id); });
+        const auto child = input[5];
+        snapshot.became_valid = child.became_valid();
+        snapshot.modified = child.modified();
+        snapshots.push_back(snapshot);
+        const auto added = std::accumulate(snapshot.added.begin(), snapshot.added.end(), item_id_t{});
+        const auto updated = std::accumulate(snapshot.updated.begin(), snapshot.updated.end(), item_id_t{});
+        const auto flags = static_cast<i64>(snapshot.became_valid) | (static_cast<i64>(snapshot.modified) << 1);
+        output.set(static_cast<i64>(added) * 100 + static_cast<i64>(updated) * 10 + flags);
+    });
+    const auto graph = [&](wp<TSL<TS<i64>>> previous, wp<TSL<TS<i64>>> current, wp<TS<bool>> use_second) {
+        return observe(select(use_second, previous, current));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSL<TS<i64>>>({{{5, literal::INVALID}}}),
+                        input<TSL<TS<i64>>>({literal::SKIP, {{5, 10}}}), input<TS<bool>>({false, true}))
+              .equals<i64>({502, 53}));
+    CHECK(snapshots == std::vector<Snapshot>{{{5}, {}, false, true}, {{}, {5}, true, true}});
+}
+
+TEST_CASE("a sparse list reference recursively samples nested dictionary changes",
+          "[evaluation][reference][tsl][feature:sampling][series:sparse-tsl][series:tsd]"
+          "[transition:addition][transition:removal][shape:nested][binding:reference-to-value]") {
+    const auto select =
+        node([](In<TS<bool>> use_second, In<REF<TSL<TSD<i64, TS<i64>>>>, passive> first,
+                In<REF<TSL<TSD<i64, TS<i64>>>>, passive> second,
+                Out<REF<TSL<TSD<i64, TS<i64>>>>> output) {
+            output.copy(*use_second ? second : first);
+        });
+    const auto observe = node([](In<TSL<TSD<i64, TS<i64>>>> input, Out<TS<i64>> output) {
+        auto added = i64{};
+        auto removed = i64{};
+        input[5].for_each_added([&](const auto &key) { added += *key; });
+        input[5].for_each_removed([&](const auto &key) { removed += *key; });
+        output.set(added * 100 + removed);
+    });
+    const auto graph = [&](wp<TSL<TSD<i64, TS<i64>>>> previous,
+                           wp<TSL<TSD<i64, TS<i64>>>> current, wp<TS<bool>> use_second) {
+        return observe(select(use_second, previous, current));
+    };
+
+    CHECK(hg::run_graph(
+              graph, input<TSL<TSD<i64, TS<i64>>>>({{{5, {{1, 10}}}}}),
+              input<TSL<TSD<i64, TS<i64>>>>({literal::SKIP, {{5, {{2, 20}}}},
+                                             {{5, {{2, literal::REMOVE}, {3, 30}}}}}),
+              input<TS<bool>>({false, true, true}))
+              .equals<i64>({100, 201, 302}));
+}
+
+TEST_CASE("a dereferenced sparse list publishes insertion, removal, and reinsertion",
+          "[evaluation][reference][tsl][series:sparse-tsl][feature:reference]"
+          "[transition:addition][transition:removal][transition:resurrection]"
+          "[binding:value-to-reference][binding:reference-to-value]") {
+    const auto make_list = node([](In<TS<i64>> action, In<REF<TS<i64>>> item,
+                                   Out<TSL<REF<TS<i64>>>> output) {
+        if (*action == 1) {
+            (void)output.erase(5);
+        } else {
+            output[5].copy(item);
+        }
+    });
+    const auto observe = node([](In<TSL<TS<i64>>> input, Out<TS<i64>> output) {
+        auto added = false;
+        auto removed = false;
+        auto removed_value = i64{};
+        input.for_each_added([&](item_id_t id) { added = added || id == 5; });
+        input.for_each_removed([&](item_id_t id) { removed = removed || id == 5; });
+        input.for_each_removed_value([&](const auto &item) {
+            if (item.valid()) {
+                removed_value += *item;
+            }
+        });
+        const auto item = input[5];
+        output.set(static_cast<i64>(added) * 1000 + static_cast<i64>(removed) * 100 +
+                   removed_value + (item.valid() ? *item : 0));
+    });
+    const auto graph = [&](wp<TS<i64>> action, wp<TS<i64>> value) {
+        return observe(make_list(action, value.as<REF<TS<i64>>>()));
+    };
+
+    CHECK(hg::run_graph(graph, input<TS<i64>>({0, 1, 2}), input<TS<i64>>({10, 20, 30}))
+              .equals<i64>({1010, 120, 1030}));
+}
+
+TEST_CASE("a sparse-list item reference follows removal and reinsertion",
+          "[evaluation][reference][tsl][series:sparse-tsl][feature:reference]"
+          "[transition:addition][transition:removal][transition:resurrection]"
+          "[binding:value-to-reference][binding:reference-to-value]") {
+    const auto select_item = node([](In<TSL<REF<TS<i64>>>> collection, Out<REF<TS<i64>>> output) {
+        output.copy(collection[100]);
+    });
+    auto observed = std::vector<std::optional<i64>>{};
+    auto absent_items_valid = std::vector<bool>{};
+    const auto update = node([](In<TS<i64>> action, Out<TSL<TS<i64>>> output) {
+        if (*action == 1) {
+            (void)output.erase(100);
+        } else {
+            output[100].set(*action == 0 ? 10 : 20);
+        }
+    });
+    const auto observe = node([&](In<TS<i64>, optional> input, In<TSL<REF<TS<i64>>>> collection) {
+        observed.push_back(input.valid() ? std::optional<i64>{*input} : std::nullopt);
+        absent_items_valid.push_back(collection[99].valid());
+    });
+    const auto graph = [&](wp<TS<i64>> action) {
+        const auto collection = update(action);
+        observe(select_item(collection), collection);
+    };
+
+    (void)hg::run_graph(graph, input<TS<i64>>({0, 1, 2}));
+
+    REQUIRE(observed.size() == 3);
+    CHECK(observed[0].has_value());
+    CHECK(observed[0].value_or(-1) == 10);
+    CHECK_FALSE(observed[1].has_value());
+    CHECK(observed[1].value_or(-1) == -1);
+    CHECK(observed[2].has_value());
+    CHECK(observed[2].value_or(-1) == 20);
+    CHECK(absent_items_valid == std::vector<bool>{false, false, false});
+}
+
+TEST_CASE("a nested sparse list adapts references and publishes empty and invalid members",
+          "[evaluation][reference][tsl][series:sparse-tsl][shape:nested][feature:reference]"
+          "[transition:addition][transition:removal][transition:resurrection]"
+          "[validity:optional][binding:reference-to-value]") {
+    const auto make_list = node([](In<TS<i64>> action, In<REF<TS<i64>>> item,
+                                   Out<TSL<TSL<REF<TS<i64>>>>> output) {
+        if (*action == 0) {
+            output[5][2].copy(item);
+        } else if (*action == 1) {
+            output[20].invalidate();
+            output[30].clear();
+        } else if (*action == 2) {
+            (void)output.erase(20);
+            (void)output.erase(30);
+        } else if (*action == 3) {
+            (void)output.erase(5);
+        } else {
+            output[5][2].copy(item);
+        }
+    });
+    const auto observe = node([](In<TSL<TSL<TS<i64>>>> input, Out<TS<i64>> output) {
+        auto added = item_id_t{};
+        auto removed = item_id_t{};
+        input.for_each_added([&](item_id_t id) { added += id; });
+        input.for_each_removed([&](item_id_t id) { removed += id; });
+        const auto value = input.contains(5) && input[5].contains(2) ? *input[5][2] : 0;
+        output.set(static_cast<i64>(added) * 100'000 + static_cast<i64>(removed) * 100 + value);
+    });
+    const auto source = node<sampled_right_source>();
+    const auto graph = [&](wp<TS<i64>> action) { return observe(make_list(action, source())); };
+
+    CHECK(hg::run_graph(graph, input<TS<i64>>({0, 1, 2, 3, 4}))
+              .equals<i64>({500'020, 5'000'020, 5'020, 500, 500'020}));
+}
+
+TEST_CASE("a sparse list reference rejects reserved and out-of-range item IDs",
+          "[evaluation][reference][tsl][series:sparse-tsl][feature:getitem][transition:invalidation]") {
+    const auto make_list = node([](Out<TSL<TS<i64>>> output) { output[100].set(10); });
+    const auto inspect = node([](In<REF<TSL<TS<i64>>>> collection, Out<TS<bool>> output) {
+        const auto reserved = collection[key_set_item_id];
+        const auto out_of_range = collection[std::numeric_limits<std::size_t>::max()];
+        output.set(!reserved.valid() && !out_of_range.valid());
+    });
+    const auto graph = [&] { return inspect(make_list().as<REF<TSL<TS<i64>>>>()); };
+
+    CHECK(hg::run_graph(graph).equals({true}));
 }
 
 TEST_CASE("a materialized free TSL samples retargeted ordinary references",
@@ -2822,6 +3140,76 @@ TEST_CASE("sampled set and dictionary descriptors stay stable through repeated s
 
     auto dictionary_storage = details::time_series_dict_storage{};
     verify_stable_descriptor(cpp_time_series_runtime_type<TSD<i64, TS<i64>>>(), &dictionary_storage);
+}
+
+TEST_CASE("sampled sparse TSL descriptors ignore source item layouts",
+          "[evaluation][reference][sampling][tsl][feature:reference][representation:covariant]") {
+    using Value = test_scalar_provider::value;
+
+    const auto &type = static_cast<const TimeSeriesListType &>(TSL<TS<Value>>::type());
+    const auto &canonical_item = resolve_time_series_runtime_type(TS<Value>::type());
+    const auto &wide_item = time_series_value_runtime_type(TS<Value>::type(), wide_provider_key_runtime());
+    CHECK(&wide_item != &canonical_item);
+    const auto &canonical_list = details::sparse_time_series_list_runtime_type(type, canonical_item);
+    const auto &wide_list = details::sparse_time_series_list_runtime_type(type, wide_item);
+    const auto &reference_list_type = static_cast<const TimeSeriesListType &>(TSL<REF<TS<Value>>>::type());
+    const auto &reference_item = resolve_time_series_runtime_type(REF<TS<Value>>::type());
+    const auto &requested_ref_list = details::sparse_time_series_list_runtime_type(reference_list_type, reference_item);
+    const auto &canonical_representation = details::ReferenceProvider::representation_runtime_type(
+        canonical_list, requested_ref_list);
+    const auto &wide_representation =
+        details::ReferenceProvider::representation_runtime_type(wide_list, requested_ref_list);
+    CHECK(&canonical_representation == &wide_representation);
+    const auto canonical_layout = details::contained_time_series_layout(canonical_item);
+    const auto canonical_offset = details::contained_time_series_value_offset(canonical_item);
+    const auto wide_layout = details::contained_time_series_layout(wide_item);
+    const auto wide_offset = details::contained_time_series_value_offset(wide_item);
+
+    auto source_memory = allocator{};
+    auto canonical_storage = details::sparse_time_series_list_storage{};
+    auto wide_storage = details::sparse_time_series_list_storage{};
+    const auto release_storage = util::scope_exit{[&]() noexcept {
+        canonical_storage.release(canonical_item, canonical_layout, canonical_offset, source_memory);
+        wide_storage.release(wide_item, wide_layout, wide_offset, source_memory);
+    }};
+    const auto first_time = MIN_DT + std::chrono::microseconds{1};
+    const auto second_time = first_time + std::chrono::microseconds{1};
+    const auto third_time = second_time + std::chrono::microseconds{1};
+    const auto add_item = [&](auto &storage, const TimeSeriesRuntimeType &item_runtime_type,
+                              const util::runtime_item_layout &layout, std::size_t value_offset,
+                              EvaluationTime time) {
+        storage.ensure_item(5, item_runtime_type, layout, value_offset, time, source_memory);
+        storage.item_last_updated(5, layout).publish(time);
+        storage.valid = true;
+    };
+    add_item(canonical_storage, canonical_item, canonical_layout, canonical_offset, first_time);
+    add_item(wide_storage, wide_item, wide_layout, wide_offset, second_time);
+    CHECK(&canonical_list.item(&canonical_storage, 5).runtime_type == &canonical_item);
+    CHECK(&wide_list.item(&wide_storage, 5).runtime_type == &wide_item);
+
+    auto sample_memory = allocator{};
+    auto first_sample = details::SampledReferenceChange::create(
+        cpp_time_series_runtime_type<TSL<TS<Value>>>(),
+        {TimeSeriesState{first_time}, &canonical_storage, &canonical_list},
+        {TimeSeriesState{second_time}, &wide_storage, &wide_list}, second_time, sample_memory);
+    auto second_sample = details::SampledReferenceChange::create(
+        cpp_time_series_runtime_type<TSL<TS<Value>>>(),
+        {TimeSeriesState{second_time}, &wide_storage, &wide_list},
+        {TimeSeriesState{third_time}, &canonical_storage, &canonical_list}, third_time, sample_memory);
+    const auto release_samples = util::scope_exit{[&]() noexcept {
+        if (first_sample) {
+            first_sample.release();
+        }
+        if (second_sample) {
+            second_sample.release();
+        }
+    }};
+
+    REQUIRE(first_sample);
+    REQUIRE(second_sample);
+    CHECK(&first_sample.input().runtime_type == &second_sample.input().runtime_type);
+    CHECK(&first_sample.input().runtime_type.item_runtime_type(5) == &canonical_item);
+    CHECK(&second_sample.input().runtime_type.item_runtime_type(5) == &canonical_item);
 }
 
 TEST_CASE("a reference stored in a fixed collection item updates its consumer",

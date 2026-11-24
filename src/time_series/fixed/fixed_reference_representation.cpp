@@ -1,4 +1,5 @@
 #include "fixed_reference_representation.hpp"
+#include "../ref/collection_item_state.hpp"
 
 #include <hg/allocator.hpp>
 #include <hg/graph/runtime_graph.hpp>
@@ -33,22 +34,6 @@ struct Field {
 };
 
 class FixedCollectionRepresentation;
-
-struct DereferencedItem {
-    Reference reference;
-    TimeSeriesState last_updated;
-    TimeSeriesState output_last_updated;
-    const void *storage{};
-    const TimeSeriesRuntimeType *runtime_type{};
-    SampledReferenceChange sample;
-};
-
-struct AdaptedItem {
-    ItemReference source;
-    Reference representation;
-};
-
-static_assert(sizeof(AdaptedItem) == 4 * sizeof(void *));
 
 class FixedCollectionRepresentationRuntimeType final : public TimeSeriesRuntimeType {
   public:
@@ -144,12 +129,12 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 const auto &field = runtime_type_->field(id);
                 if (field.mode == FieldMode::dereferenced && field.state_index < dereferenced_items_.size()) {
                     auto &item = dereferenced_items_[field.state_index];
-                    unsubscribe(item.reference, id);
-                    item.sample.release();
+                    item.detach(*provider_, this, id, &notify_target_callback);
+                    item.clear_sample();
                 } else if (field.mode == FieldMode::adapted && field.state_index < adapted_items_.size()) {
                     auto &item = adapted_items_[field.state_index];
-                    unsubscribe(item.representation, id);
-                    if (!provider.release_item_reference(item.source)) {
+                    item.detach(provider, this, id, &notify_target_callback);
+                    if (!item.release(provider)) {
                         std::terminate();
                     }
                 }
@@ -213,10 +198,15 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                                                  : source_item.last_updated.became_invalid()
                                                        ? OutputChange::invalidation
                                                        : OutputChange::update;
-                    notify_adapted_source(context, id, item_change);
+                    adapted_items_[field.state_index].notify_source(context, item_change);
                     continue;
                 }
-                changed |= rebind(id, field, base, context.evaluation_time());
+                auto &target = dereferenced_items_[field.state_index];
+                track_sample(target.rebind(*provider_, this, id, *field.runtime_type, base,
+                                           context.evaluation_time(), &notify_target_callback,
+                                           &publish_item_changes_callback));
+                modified_.set(id, provider_->allocation());
+                changed = true;
             }
             if (changed) {
                 publish(context, context.evaluation_time());
@@ -235,25 +225,23 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             const auto &field = runtime_type_->field(id);
             if (field.mode == FieldMode::dereferenced) {
                 auto &item = dereferenced_items_[field.state_index];
-                unsubscribe(item.reference, id);
-                item.reference = {};
+                item.detach(*provider_, this, id, &notify_target_callback);
                 continue;
             }
             if (field.mode != FieldMode::adapted) {
                 continue;
             }
             auto &item = adapted_items_[field.state_index];
-            unsubscribe(item.representation, id);
-            item.representation = {};
+            item.detach(*provider_, this, id, &notify_target_callback);
         }
     }
 
     void destroy(allocator &memory) noexcept override {
         for (auto &item : dereferenced_items_) {
-            item.sample.release();
+            item.clear_sample();
         }
         for (auto &item : adapted_items_) {
-            if (!provider_->release_item_reference(item.source)) {
+            if (!item.release(*provider_)) {
                 std::terminate();
             }
         }
@@ -279,25 +267,14 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             return {*field.runtime_type, routed_reference_state_, &routed_items_[field.state_index]};
         }
         if (field.mode == FieldMode::adapted) {
-            const auto target = ResolvedTimeSeries::resolve(adapted_items_[field.state_index].representation);
+            const auto target = ResolvedTimeSeries::resolve(adapted_items_[field.state_index].representation());
             if (target.runtime_type == nullptr) {
                 return {*field.runtime_type, initial_time_series_state, nullptr};
             }
             return {*target.runtime_type, target.last_updated, target.storage};
         }
 
-        const auto &dereferenced = dereferenced_items_[field.state_index];
-        if (dereferenced.sample) {
-            return dereferenced.sample.input();
-        }
-        if (!dereferenced.output_last_updated.valid() || !dereferenced.reference) {
-            return {*field.runtime_type, dereferenced.output_last_updated, nullptr};
-        }
-        const auto target = ResolvedTimeSeries::resolve(dereferenced.reference);
-        if (target.runtime_type == nullptr) {
-            return {*field.runtime_type, dereferenced.output_last_updated, nullptr};
-        }
-        return {*target.runtime_type, dereferenced.output_last_updated, target.storage};
+        return dereferenced_items_[field.state_index].input(*field.runtime_type);
     }
 
     bool item_updated(const TimeSeriesState &last_updated, item_id_t id) const noexcept {
@@ -383,138 +360,26 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             }
             if (field.mode == FieldMode::adapted) {
                 adapted_items_.emplace_back();
-                adapted_items_.back().source = ItemReference{base_reference(), id};
-                bind(adapted_items_.back(), id, field);
+                auto &item = adapted_items_.back();
+                item.set_source(ItemReference{base_reference(), id});
+                item.bind(*provider_, this, id, *field.runtime_type, &notify_target_callback,
+                          &publish_item_changes_callback);
                 continue;
             }
             if (field.mode == FieldMode::dereferenced) {
                 dereferenced_items_.emplace_back();
-                bind(dereferenced_items_.back(), id, field, base, MIN_DT);
+                dereferenced_items_.back().bind(*provider_, this, id, *field.runtime_type, base, MIN_DT,
+                                                &notify_target_callback, &publish_item_changes_callback);
             }
         }
     }
 
-    bool rebind(item_id_t id, const Field &field, const ResolvedTimeSeries &base, EvaluationTime evaluation_time) {
-        auto &target = dereferenced_items_[field.state_index];
-        const auto previous_reference = target.reference;
-        const auto previous = snapshot(target);
-        auto new_reference = Reference{};
-        const auto source_item = base.runtime_type->item(base.storage, id);
-        if (source_item.last_updated.valid() && source_item.value != nullptr) {
-            new_reference = source_item.runtime_type.reference(source_item.value);
-        }
-        if (new_reference) {
-            new_reference = ReferenceProvider::representation(new_reference, *field.runtime_type);
-        }
-        if (new_reference == previous_reference) {
-            refresh_snapshot(target);
-            update_output_state(target, target.last_updated.valid(), evaluation_time);
-            modified_.set(id, provider_->allocation());
-            return true;
-        }
-
-        unsubscribe(target.reference, id);
-        target.reference = new_reference;
-        if (new_reference) {
-            ReferenceProvider::add_item_notification(new_reference, provider_->owner(), this, id,
-                                                     &notify_target_callback, &publish_item_changes_callback);
-        }
-        const auto current = new_reference ? ResolvedTimeSeries::resolve(new_reference) : ResolvedTimeSeries{};
-        replace_sample(target, *field.runtime_type, previous, current, evaluation_time);
-        refresh_snapshot(target);
-        update_output_state(target, current.valid(), evaluation_time);
-        modified_.set(id, provider_->allocation());
-        return true;
-    }
-
-    void bind(DereferencedItem &target, item_id_t id, const Field &field, const ResolvedTimeSeries &base,
-              EvaluationTime evaluation_time) {
-        unsubscribe(target.reference, id);
-        target.reference = {};
-        auto reference = Reference{};
-        if (base.storage != nullptr) {
-            const auto source_item = base.runtime_type->item(base.storage, id);
-            if (source_item.last_updated.valid() && source_item.value != nullptr) {
-                reference = source_item.runtime_type.reference(source_item.value);
-            }
-        }
-        if (reference) {
-            reference = ReferenceProvider::representation(reference, *field.runtime_type);
-        }
-        target.reference = reference;
-        if (reference) {
-            ReferenceProvider::add_item_notification(reference, provider_->owner(), this, id,
-                                                     &notify_target_callback, &publish_item_changes_callback);
-        }
-        refresh_snapshot(target);
-        const auto current = target.reference ? ResolvedTimeSeries::resolve(target.reference) : ResolvedTimeSeries{};
-        if (evaluation_time == MIN_DT) {
-            target.output_last_updated = current.runtime_type == nullptr ? initial_time_series_state
-                                                                         : current.last_updated;
-        } else {
-            update_output_state(target, current.valid(), evaluation_time);
-        }
-    }
-
-    void bind(AdaptedItem &target, item_id_t id, const Field &field) {
-        unsubscribe(target.representation, id);
-        auto reference = ReferenceProvider::representation(Reference{&target.source}, *field.runtime_type);
-        target.representation = reference;
-        ReferenceProvider::add_item_notification(reference, provider_->owner(), this, id,
-                                                 &notify_target_callback, &publish_item_changes_callback);
-    }
-
-    static ResolvedTimeSeries snapshot(const DereferencedItem &item) noexcept {
-        return {item.last_updated, item.storage, item.runtime_type};
-    }
-
-    static void refresh_snapshot(DereferencedItem &item) noexcept {
-        if (!item.reference) {
-            item.last_updated = initial_time_series_state;
-            item.storage = nullptr;
-            item.runtime_type = nullptr;
+    void track_sample(bool has_sample) {
+        if (!has_sample || sample_cleanup_registered_) {
             return;
         }
-        const auto target = ResolvedTimeSeries::resolve(item.reference);
-        if (target.runtime_type != nullptr) {
-            item.last_updated = target.last_updated;
-            item.storage = target.storage;
-            item.runtime_type = target.runtime_type;
-            return;
-        }
-        item.last_updated = initial_time_series_state;
-        item.storage = nullptr;
-        item.runtime_type = nullptr;
-    }
-
-    void replace_sample(DereferencedItem &item, const TimeSeriesRuntimeType &runtime_type,
-                        ResolvedTimeSeries previous,
-                        ResolvedTimeSeries current,
-                        EvaluationTime evaluation_time) {
-        auto replacement = SampledReferenceChange{};
-        if (item.sample) {
-            previous = item.sample.previous();
-        }
-        if (!previous.valid() && !current.valid()) {
-            item.sample.release();
-            item.sample = {};
-            return;
-        }
-        replacement = SampledReferenceChange::create(runtime_type, previous, current, evaluation_time,
-                                                     provider_->allocation());
-        item.sample.release();
-        item.sample = {};
-        if (replacement) {
-            item.sample = replacement;
-            if (!sample_cleanup_registered_) {
-                provider_->add_cycle_callback(this, &clear_samples_callback);
-                sample_cleanup_registered_ = true;
-            }
-        }
-    }
-
-    static void update_output_state(DereferencedItem &item, bool valid, EvaluationTime evaluation_time) noexcept {
-        item.output_last_updated.update_collection_validity(evaluation_time, valid);
+        provider_->add_cycle_callback(this, &clear_samples_callback);
+        sample_cleanup_registered_ = true;
     }
 
     void notify_target(OutputChangeContext &context, item_id_t id, OutputChange change) {
@@ -528,15 +393,8 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             return;
         }
         auto &target = dereferenced_items_[field.state_index];
-        const auto previous = snapshot(target);
-        const auto current = target.reference ? ResolvedTimeSeries::resolve(target.reference) : ResolvedTimeSeries{};
-        if (change == OutputChange::invalidation) {
-            replace_sample(target, *field.runtime_type, previous, {}, context.evaluation_time());
-        } else if (change == OutputChange::revalidation) {
-            replace_sample(target, *field.runtime_type, {}, current, context.evaluation_time());
-        }
-        refresh_snapshot(target);
-        update_output_state(target, current.valid(), context.evaluation_time());
+        track_sample(target.target_changed(*field.runtime_type, change, context.evaluation_time(),
+                                           provider_->allocation()));
         modified_.set(id, provider_->allocation());
     }
 
@@ -587,21 +445,13 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 changed = true;
                 if (field.mode == FieldMode::dereferenced) {
                     auto &target = dereferenced_items_[field.state_index];
-                    const auto previous = snapshot(target);
-                    replace_sample(target, *field.runtime_type, previous, {}, context.evaluation_time());
-                    if (target.output_last_updated.valid()) {
-                        target.output_last_updated.invalidate(context.evaluation_time());
-                    }
+                    track_sample(target.invalidate(*provider_, this, id, *field.runtime_type,
+                                                   context.evaluation_time(), &notify_target_callback,
+                                                   &publish_item_changes_callback));
                     modified_.set(id, provider_->allocation());
-                    unsubscribe(target.reference, id);
-                    target.reference = {};
-                    target.last_updated = initial_time_series_state;
-                    target.storage = nullptr;
-                    target.runtime_type = nullptr;
                 } else {
                     auto &target = adapted_items_[field.state_index];
-                    notify_adapted_source(context, id, OutputChange::invalidation);
-                    unsubscribe(target.representation, id);
+                    target.invalidate_source(*provider_, this, id, context, &notify_target_callback);
                 }
             }
         }
@@ -633,22 +483,18 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 changed = true;
             } else if (field.mode == FieldMode::dereferenced) {
                 auto &target = dereferenced_items_[field.state_index];
-                auto previous_last_updated = target.last_updated;
-                auto previous = snapshot(target);
-                previous.last_updated = previous_last_updated;
-                bind(target, id, field, base, context.evaluation_time());
-                const auto current = target.reference ? ResolvedTimeSeries::resolve(target.reference)
-                                                      : ResolvedTimeSeries{};
-                replace_sample(target, *field.runtime_type, previous, current, context.evaluation_time());
+                track_sample(target.revalidate(*provider_, this, id, *field.runtime_type, base,
+                                               context.evaluation_time(), &notify_target_callback,
+                                               &publish_item_changes_callback));
                 modified_.set(id, provider_->allocation());
                 changed = true;
             } else {
                 auto &target = adapted_items_[field.state_index];
-                bind(target, id, field);
+                target.bind(*provider_, this, id, *field.runtime_type, &notify_target_callback,
+                            &publish_item_changes_callback);
                 const auto source_item = base.runtime_type->item(base.storage, id);
-                notify_adapted_source(context, id, source_item.last_updated.valid()
-                                                       ? OutputChange::revalidation
-                                                       : OutputChange::invalidation);
+                target.notify_source(context, source_item.last_updated.valid() ? OutputChange::revalidation
+                                                                               : OutputChange::invalidation);
                 modified_.set(id, provider_->allocation());
                 changed = true;
             }
@@ -666,18 +512,6 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
         change_time_ = evaluation_time;
     }
 
-    void unsubscribe(Reference reference, item_id_t id) noexcept {
-        if (reference) {
-            ReferenceProvider::remove_item_notification(reference, provider_->owner(), this, id,
-                                                        &notify_target_callback);
-        }
-    }
-
-    void notify_adapted_source(OutputChangeContext &context, item_id_t id, OutputChange change) {
-        const auto &field = runtime_type_->field(id);
-        ReferenceProvider::notify(Reference{&adapted_items_[field.state_index].source}, context, change);
-    }
-
     static void notify_target_callback(OutputChangeContext &context, void *representation, item_id_t id,
                                        OutputChange change) {
         static_cast<FixedCollectionRepresentation *>(representation)->notify_target(context, id, change);
@@ -692,8 +526,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
     static void clear_samples_callback(void *representation, EvaluationContext &) noexcept {
         auto &self = *static_cast<FixedCollectionRepresentation *>(representation);
         for (auto &item : self.dereferenced_items_) {
-            item.sample.release();
-            item.sample = {};
+            item.clear_sample();
         }
         self.sample_cleanup_registered_ = false;
     }

@@ -44,6 +44,8 @@ class SizeParameter {
         return std::get<const SizeVariable *>(value_)->resolve(type_map);
     }
 
+    bool operator==(const SizeParameter &) const noexcept = default;
+
   private:
     std::variant<std::size_t, const SizeVariable *> value_{std::dynamic_extent};
 };

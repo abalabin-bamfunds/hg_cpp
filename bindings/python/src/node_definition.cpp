@@ -15,6 +15,7 @@
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_dict_type.hpp>
+#include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_set_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/util/scope_exit.hpp>
@@ -90,11 +91,23 @@ void apply_list_delta(Out<TSL<TS_T, SIZE>> &output, nanobind::handle delta, allo
     if (!items) {
         nanobind::raise_python_error();
     }
+    const auto sparse = type_cast<TimeSeriesListType>(output.runtime_type().type()).item_count() ==
+                        std::dynamic_extent;
     for (const auto entry : nanobind::borrow<nanobind::iterable>(items)) {
         const auto pair = nanobind::cast<nanobind::tuple>(entry);
         const auto index = nanobind::cast<std::size_t>(pair[0]);
-        if (index >= output.size()) {
+        if (sparse && (!std::in_range<item_id_t>(index) || index == key_set_item_id)) {
+            throw std::out_of_range{"a sparse TSL output delta index is out of range"};
+        }
+        if (!sparse && index >= output.size()) {
             throw std::out_of_range{"a TSL output delta index is out of range"};
+        }
+        if (details::is_remove(pair[1])) {
+            if (!sparse) {
+                throw std::invalid_argument{"REMOVE requires a sparse TSL"};
+            }
+            (void)output.erase(index);
+            continue;
         }
         auto item = output[index];
         apply_time_series_delta(std::move(item), pair[1], memory);

@@ -361,9 +361,10 @@ struct queue_apply_result {
 };
 
 template <typename Variable>
-queue_apply_result apply_queue_literal(const Out<Variable> &output, const literal::TimeSeriesLiteral &value) {
+queue_apply_result apply_queue_literal(const Out<Variable> &output, const literal::TimeSeriesLiteral &value,
+                                       QueueMode mode = QueueMode::standard) {
     const auto buffer = hg::util::buffer::concurrent_chain(512, 4);
-    auto writer = hg::details::QueueMessageWriter{buffer, 1, output.runtime_type()};
+    auto writer = hg::details::QueueMessageWriter{buffer, 1, output.runtime_type(), {}, mode};
     if (!writer.write(value)) {
         return {false, 0, 0};
     }
@@ -373,7 +374,7 @@ queue_apply_result apply_queue_literal(const Out<Variable> &output, const litera
     const auto body = message_reader.current_buffer().chunk(0, frame.size - sizeof(frame));
     auto tick_reader = hg::util::buffer_reader{body};
     const auto pending_before = tick_reader.readable().size();
-    const auto applied = hg::details::QueueTickApply{tick_reader, QueueMode::standard}.apply(output.output_state());
+    const auto applied = hg::details::QueueTickApply{tick_reader, mode}.apply(output.output_state());
     if (applied) {
         tick_reader.consume(tick_reader.readable().size());
         return {true, pending_before, 0};
@@ -802,6 +803,141 @@ TEST_CASE("standard queue TSD invalidation conflicts with a same-cycle empty pub
     CHECK(later_invalidation_admitted);
     CHECK(same_cycle_empty_revalidation_waited);
     CHECK(repeated_invalidation_admitted);
+}
+
+TEST_CASE("queue messages apply sparse TSL membership deltas",
+          "[evaluation][feature:time-series-storage][series:sparse-tsl][queue][validity]"
+          "[transition:addition][transition:update][transition:removal][transition:invalidation]"
+          "[transition:revalidation]") {
+    auto all_messages_applied = true;
+    const auto update = hg::node<TS_T>([&](In<TS<i64>> command, Out<TS_T> output) {
+        const auto apply = [&](const literal::TimeSeriesLiteral &value) {
+            all_messages_applied = apply_queue_literal(output, value).applied && all_messages_applied;
+        };
+        if (*command == 0) {
+            apply({{100, 10}, {5, literal::INVALID}});
+        } else if (*command == 1) {
+            apply({{100, 20}, {5, literal::REMOVE}});
+        } else if (*command == 2) {
+            apply(literal::INVALID);
+        } else {
+            apply({});
+        }
+    });
+    const auto observe = hg::node([](In<TSL<TS<i64>>, optional> input, Out<TS<i64>> output) {
+        if (!input.valid()) {
+            output.set(-1);
+            return;
+        }
+        auto sum = i64{};
+        input.for_each_value([&](const auto &item) {
+            if (item.valid()) {
+                sum += *item;
+            }
+        });
+        output.set(static_cast<i64>(input.size()) * 100 + sum);
+    });
+    const auto graph = [&](hg::wp<TS<i64>> command) {
+        return observe(update[hg::type<TSL<TS<i64>>>](command));
+    };
+
+    CHECK(hg::run_graph(graph, std::array<i64, 4>{0, 1, 2, 3}).equals({210, 120, -1, 0}));
+    CHECK(all_messages_applied);
+}
+
+TEST_CASE("sparse queue admission tracks invalid members and same-cycle membership changes",
+          "[evaluation][feature:time-series-storage][series:sparse-tsl][queue][validity]"
+          "[transition:addition][transition:update][transition:removal]") {
+    auto first_invalid_member_applied = false;
+    auto repeated_invalid_member_applied = false;
+    auto same_cycle_readdition_pending = false;
+    auto same_cycle_update_removal_pending = false;
+    const auto update = hg::node<TS_T>([&](In<TS<i64>> command, Out<TS_T> output) {
+        auto list = output.as<TSL<TS<i64>>>();
+        if (*command == 0) {
+            first_invalid_member_applied = apply_queue_literal(output, {{100, literal::INVALID}}).applied;
+            repeated_invalid_member_applied = apply_queue_literal(output, {{100, literal::INVALID}}).applied;
+            return;
+        }
+        if (*command == 1) {
+            (void)list.erase(100);
+            const auto result = apply_queue_literal(output, {{100, 10}});
+            same_cycle_readdition_pending = !result.applied && result.pending_before == result.pending_after;
+            return;
+        }
+
+        list[100].set(20);
+        const auto result = apply_queue_literal(output, {{100, literal::REMOVE}});
+        same_cycle_update_removal_pending = !result.applied && result.pending_before == result.pending_after;
+    });
+    const auto graph = [&](hg::wp<TS<i64>> command) { return update[hg::type<TSL<TS<i64>>>](command); };
+
+    (void)hg::run_graph(graph, std::array<i64, 3>{0, 1, 2});
+
+    CHECK(first_invalid_member_applied);
+    CHECK(repeated_invalid_member_applied);
+    CHECK(same_cycle_readdition_pending);
+    CHECK(same_cycle_update_removal_pending);
+}
+
+TEST_CASE("sparse queue admission preserves invalidation and revalidation conflicts",
+          "[evaluation][feature:time-series-storage][series:sparse-tsl][queue][validity]"
+          "[transition:invalidation][transition:revalidation]") {
+    auto same_cycle_invalidation_pending = false;
+    auto later_invalidation_applied = false;
+    auto same_cycle_revalidation_pending = false;
+    auto repeated_invalidation_applied = false;
+    const auto update = hg::node<TS_T>([&](In<TS<i64>> command, Out<TS_T> output) {
+        if (*command == 0) {
+            output.as<TSL<TS<i64>>>().clear();
+            const auto result = apply_queue_literal(output, literal::INVALID);
+            same_cycle_invalidation_pending = !result.applied && result.pending_before == result.pending_after;
+            return;
+        }
+        const auto invalidation = apply_queue_literal(output, literal::INVALID);
+        if (*command == 1) {
+            later_invalidation_applied = invalidation.applied;
+            const auto revalidation = apply_queue_literal(output, {});
+            same_cycle_revalidation_pending = !revalidation.applied &&
+                                              revalidation.pending_before == revalidation.pending_after;
+            return;
+        }
+        repeated_invalidation_applied = invalidation.applied;
+    });
+    const auto graph = [&](hg::wp<TS<i64>> command) { return update[hg::type<TSL<TS<i64>>>](command); };
+
+    (void)hg::run_graph(graph, std::array<i64, 3>{0, 1, 2});
+
+    CHECK(same_cycle_invalidation_pending);
+    CHECK(later_invalidation_applied);
+    CHECK(same_cycle_revalidation_pending);
+    CHECK(repeated_invalidation_applied);
+}
+
+TEST_CASE("eliding queue messages replay sparse TSL additions and removals",
+          "[evaluation][feature:time-series-storage][series:sparse-tsl][queue][transition:addition]"
+          "[transition:removal]") {
+    const auto update = hg::node<TS_T>([](In<TS<i64>> command, Out<TS_T> output) {
+        if (*command == 0) {
+            (void)apply_queue_literal(output, {{100, 10}}, QueueMode::elide);
+        } else {
+            (void)apply_queue_literal(output, {{100, literal::REMOVE}}, QueueMode::elide);
+        }
+    });
+    const auto observe = hg::node([](In<TSL<TS<i64>>, optional> input, Out<TS<i64>> output) {
+        auto sum = i64{};
+        input.for_each_value([&](const auto &item) {
+            if (item.valid()) {
+                sum += *item;
+            }
+        });
+        output.set(sum);
+    });
+    const auto graph = [&](hg::wp<TS<i64>> command) {
+        return observe(update[hg::type<TSL<TS<i64>>>](command));
+    };
+
+    CHECK(hg::run_graph(graph, std::array<i64, 2>{0, 1}).equals({10, 0}));
 }
 
 TEST_CASE("a pending TSD message retries with its encoded owning key",

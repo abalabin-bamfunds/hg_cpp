@@ -32,6 +32,39 @@ class ResolvedTimeSeriesSetType final : public TimeSeriesSetType {
     [[nodiscard]] const Type &resolve(const TypeMap &) const override { return *this; }
 };
 
+struct TimeSeriesSetTypeKey {
+    const ScalarType *item;
+    TimeSeriesGuarantee guarantee;
+
+    bool operator==(const TimeSeriesSetTypeKey &) const = default;
+};
+
+struct TimeSeriesSetTypeKeyHash {
+    std::size_t operator()(const TimeSeriesSetTypeKey &key) const noexcept {
+        const auto item = std::hash<const ScalarType *>{}(key.item);
+        const auto guarantee = std::hash<int>{}(static_cast<int>(key.guarantee));
+        return item ^ (guarantee << 1U);
+    }
+};
+
+struct GenericTimeSeriesSetTypeKey {
+    const ScalarType *item;
+    const GuaranteeVariable *guarantee_variable;
+    std::optional<TimeSeriesGuarantee> guarantee_value;
+
+    bool operator==(const GenericTimeSeriesSetTypeKey &) const = default;
+};
+
+struct GenericTimeSeriesSetTypeKeyHash {
+    std::size_t operator()(const GenericTimeSeriesSetTypeKey &key) const noexcept {
+        auto result = std::hash<const ScalarType *>{}(key.item);
+        result ^= std::hash<const GuaranteeVariable *>{}(key.guarantee_variable) + (result << 6U) + (result >> 2U);
+        result ^= std::hash<int>{}(static_cast<int>(key.guarantee_value.value_or(TimeSeriesGuarantee::ordinary))) +
+                  (result << 6U) + (result >> 2U);
+        return result;
+    }
+};
+
 } // namespace
 
 void TimeSeriesSetType::format_name(std::string &result) const {
@@ -54,7 +87,7 @@ const TimeSeriesType &TimeSeriesSetType::with_guarantee(TimeSeriesGuarantee guar
 
 bool TimeSeriesSetType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *set = type_cast<TimeSeriesSetType>(&supplied);
-    if (set == nullptr || !set->is_resolved()) {
+    if (set == nullptr || !set->guarantee().value()) {
         return false;
     }
 
@@ -81,18 +114,29 @@ const Type &GenericTimeSeriesSetType::resolve(const TypeMap &type_map) const {
                                   "time series set item type does not support hashing"};
     }
 
-    return time_series_set_type(*scalar, guarantee().resolve(type_map));
+    const auto resolved_guarantee = guarantee().resolve(type_map);
+    return time_series_set_type(*scalar, GuaranteeParameter{resolved_guarantee});
+}
+
+const GenericTimeSeriesSetType &generic_time_series_set_type(const ScalarType &item_type,
+                                                             GuaranteeParameter guarantee) {
+    const auto key = GenericTimeSeriesSetTypeKey{&item_type, guarantee.variable(), guarantee.value()};
+    return TypeRegistry::instance().get_or_create<GenericTimeSeriesSetType, GenericTimeSeriesSetTypeKeyHash>(
+        key, [&] { return std::make_unique<GenericTimeSeriesSetType>(item_type, guarantee); });
+}
+
+const TimeSeriesSetType &time_series_set_type(const ScalarType &item_type, GuaranteeParameter guarantee) {
+    if (item_type.is_resolved() && guarantee.value()) {
+        return time_series_set_type(item_type, *guarantee.value());
+    }
+    return generic_time_series_set_type(item_type, guarantee);
 }
 
 const TimeSeriesSetType &time_series_set_type(const ScalarType &item_type, TimeSeriesGuarantee guarantee) {
-    struct Key {
-        const ScalarType *item;
-        TimeSeriesGuarantee guarantee;
-
-        bool operator==(const Key &) const = default;
-    };
-
-    static auto types = util::static_storage<std::vector<std::pair<Key, const ResolvedTimeSeriesSetType *>>>{};
+    if (!item_type.is_resolved()) {
+        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSS"},
+                                  "time series set item type is unresolved"};
+    }
 
     if (!item_type.supports_hash()) {
         throw std::invalid_argument{"time series set item type does not support hashing"};
@@ -101,17 +145,9 @@ const TimeSeriesSetType &time_series_set_type(const ScalarType &item_type, TimeS
         registration->require_hash(item_type, details::HashRequirement::time_series_set_item);
     }
 
-    auto &cache = types.get();
-    const auto key = Key{&item_type, guarantee};
-    const auto found = std::ranges::find(cache, key, &std::remove_reference_t<decltype(cache)>::value_type::first);
-    if (found != cache.end()) {
-        return *found->second;
-    }
-
-    const auto &type = TypeRegistry::instance().register_owned(
-        std::make_unique<ResolvedTimeSeriesSetType>(item_type, guarantee));
-    cache.emplace_back(key, &type);
-    return type;
+    return TypeRegistry::instance().get_or_create<ResolvedTimeSeriesSetType, TimeSeriesSetTypeKeyHash>(
+        TimeSeriesSetTypeKey{&item_type, guarantee},
+        [&] { return std::make_unique<ResolvedTimeSeriesSetType>(item_type, guarantee); });
 }
 
 } // namespace hg

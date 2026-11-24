@@ -20,9 +20,10 @@ hg::TS<float, hg::TimeSeriesGuarantee::final>
 The [validity design](time-series-validity.md) defines invalidation and
 revalidation for these types.
 
-TSS and TSD validity starts with their first tick. Invalidation removes their
-current collection value and reports member removals. TSD item validity remains
-independent. Sampling an invalid reference target reports the same removals.
+TSS, sparse TSL, and TSD validity starts with their first tick. Invalidation
+removes their current collection value and reports member removals. Child
+validity remains independent of membership. Sampling an invalid reference
+target reports the same removals.
 
 ## Type summary
 
@@ -32,11 +33,23 @@ independent. Sampling an invalid reference target reports the same removals.
 | Time series reference | `REF<TS_T>` | None |
 | Time series set | `TSS<T>` | Added and removed items |
 | Time series list (fixed size) | `TSL<TS_T, Size>` | Updated items |
+| Time series list (sparse) | `TSL<TS_T>` | Added, updated, modified, and removed items |
 | Time series bundle | `TSB<Schema>` | Updated items |
 | Time series dictionary | `TSD<K, TS_T>` | Added, updated, modified, and removed items |
 
-`TSL<TS_T>` declares the semantic type for a variable-size sparse list. Its
-runtime storage and node views are not implemented.
+`TSL<TS_T>` has a variable set of occupied indices. `size()` counts occupied
+indices, not the highest index plus one. A fixed list and a sparse list have
+distinct semantic types; a generic size parameter can match either form.
+Reading a missing sparse index returns an invalid item view without inserting
+it. Output indexing creates the item; `erase(index)` removes it. Invalidating
+a child preserves its occupied index. Sparse lists use the same nested item
+types as fixed lists.
+
+Sparse-list input traversal exposes child values and their added, updated,
+modified, and removed selections. Index and index-value traversal supports
+nodes that maintain state by storage item ID. Indices address output mutations
+and literal deltas; they do not imply ordering or a sequence length. Removed
+items follow the [outer-cycle lifetime](time-series-references.md#outer-cycle-boundary).
 
 ## Layout
 
@@ -55,9 +68,10 @@ It is valid only for the node callback; its change state describes that invocati
 `Out<>` is a one-word view of an internal mutation record. Reference resolution
 supplies the current target runtime type because the target layout can change.
 
-Owned fixed TSL and TSB storage counts valid immediate children. Item mutations
-update this count, making collection validity and full-schema `all_valid()`
-checks constant-time. A narrowed TSB input checks only its declared fields.
+Owned TSL and TSB storage counts valid immediate children. Item mutations update
+this count, making full-schema `all_valid()` checks constant-time. Fixed TSL and
+TSB also use the count to derive collection validity. A narrowed TSB input checks
+only its declared fields.
 
 `In<>` and `Out<>` visitors select value, reference, list, bundle, set,
 dictionary, or erased extension access. The selected view is valid for the
@@ -70,8 +84,9 @@ Collection storage uses the resolved runtime type of each contained time
 series. Runtime-defined collection types therefore support the same contained
 time series as C++-defined collection types.
 
-Collection runtime types identify items with 32-bit item IDs. TSL and TSB use
-the item position. TSD uses its stable sparse-storage position and reserves
+Collection runtime types identify items with 32-bit item IDs. Fixed TSL and TSB
+use the item position. Sparse TSL uses the occupied slot index and reserves
+`UINT32_MAX`. TSD uses its stable sparse-storage position and reserves
 `key_set_item_id` for its key set. Item enumeration returns current collection
 items. `try_item_layout(id)` returns a child's layout when the parent stores it
 in packed output storage. It returns no value for child storage that is indirect
@@ -107,10 +122,11 @@ owned by the record until replay or discard.
 Each record begins with a one-byte header that identifies the update and its
 validity. Invalidation has no payload. A valid collection record contains
 entries followed by a standalone `end` header. The first valid tick of an empty
-TSS or TSD has a valid root header and an empty collection body. Replay marks an
-invalid output valid for this event; it leaves an already-valid output unchanged.
+TSS, sparse TSL, or TSD has a valid root header and an empty collection body.
+Replay marks an invalid output valid for this event; it leaves an already-valid
+output unchanged.
 
-The built-in writer supports value, fixed-list, bundle, set, and dictionary time
+The built-in writer supports value, list, bundle, set, and dictionary time
 series, including invalidation. It does not serialize reference bindings.
 Provider-defined time series register `TimeSeriesTickOperations` with
 `TimeSeriesDispatch<TimeSeriesTickOperations>::instance()`, declared in
@@ -305,9 +321,9 @@ the frame. Call `discard(type, mode)` for frames that will not be applied;
 the mode selects the scalar payload type. Releasing the reader does
 not destroy unread payloads.
 
-Queue message serialization supports `TS`, fixed-size `TSL`, `TSB`, `TSS`,
-`TSD`, and registered provider time series literals. It rejects references
-and sparse `TSL`. Providers register exact-runtime queue operations and semantic
+Queue message serialization supports `TS`, `TSL`, `TSB`, `TSS`,
+`TSD`, and registered provider time series literals. It rejects references.
+Providers register exact-runtime queue operations and semantic
 discard operations through the [provider queue contract](time-series-providers.md#queue-messages).
 Custom scalar encodings require a projection handler on the
 selected write registration and semantic read and discard handlers. Projection
@@ -322,7 +338,7 @@ the reader position, output, and encoded objects stay unchanged. Fixed-list and
 bundle items are checked independently.
 Eliding mode applies successive changes in order.
 
-Batch mode requires `TS<List<T>>` leaves, directly or inside fixed-size `TSL`,
+Batch mode requires `TS<List<T>>` leaves, directly or inside `TSL`,
 `TSB`, and `TSD` outputs. Each written leaf contains one `T`, using the existing
 tick grammar with the list's element encoding. The first value for a leaf in
 an outer cycle replaces its previous list with a one-element list. Later values
@@ -331,8 +347,8 @@ retains its previous list. Subscribers observe the completed lists through
 [ordinary queue publication](evaluation.md#queue-input).
 
 An effective invalidation and accumulated values for the same time series use
-separate cycles. TSD item updates and removals use the same per-key separation
-as standard mode below. A conflicting message remains pending in its entirety
+separate cycles. Sparse TSL and TSD item updates and removals use the same
+per-item separation as standard mode below. A conflicting message remains pending in its entirety
 and stops queue reading.
 
 ```cpp
@@ -346,11 +362,11 @@ const auto events = hg::queue<hg::TS<hg::List<hg::i64>>>(
 
 The first outer cycle publishes the list `[1, 2]`.
 
-TSD keys are independent in standard mode. Across messages, an effective item
-update and removal of the same key use separate cycles. A removed key cannot
-be recreated by a later message in the same cycle. Removing an absent key is a
-no-op when the TSD is already valid. Updates to distinct time series under one
-key remain independent.
+Sparse TSL slots and TSD keys are independent in standard mode. Across messages,
+an effective item update and removal of the same item use separate cycles. A
+removed item cannot be recreated by a later message in the same cycle. Removing
+an absent item is a no-op when the collection is already valid. Updates to
+distinct time series within one item remain independent.
 
 In standard and batch modes, admission checks the complete message against
 changes already applied in the cycle. Accepted messages replay all entries in

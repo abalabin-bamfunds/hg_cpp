@@ -1,6 +1,6 @@
 import gc
 import weakref
-from typing import TypeVar
+from typing import Generic, TypeVar
 
 import pytest
 
@@ -73,6 +73,103 @@ def test_native_service_export_checks_signature_family_and_identity():
             export_native_service(service)
     with pytest.raises(ValueError, match="service family"):
         export_native_service(wrong_family)
+
+
+def test_native_generic_service_matches_and_runs_with_one_shared_type_variable():
+    from hgraph._hg_test_extension import export_native_generic_service
+
+    PAYLOAD = TypeVar("PAYLOAD")
+
+    @hg.service
+    def echo(value: hg.TS[PAYLOAD]) -> hg.TS[PAYLOAD]:
+        pass
+
+    export_native_generic_service(echo)
+
+    @hg.graph
+    def implementation(value: hg.TSD[int, hg.TS[PAYLOAD]]) -> hg.TSD[int, hg.TS[PAYLOAD]]:
+        return value
+
+    @hg.graph
+    def client(value: hg.TS[int]) -> hg.TS[int]:
+        return echo(value)
+
+    catalogue = hg.ServiceCatalogue()
+    catalogue.register_impl(echo, implementation)
+
+    assert hg.run_graph(client, [3, 5, 8], catalogue=catalogue) == [3, 5, 8]
+
+
+def test_native_generic_service_rejects_independent_request_and_reply_types():
+    from hgraph._hg_test_extension import export_native_generic_service
+
+    REQUEST = TypeVar("REQUEST")
+    REPLY = TypeVar("REPLY")
+
+    @hg.service
+    def independent(value: hg.TS[REQUEST]) -> hg.TS[REPLY]:
+        pass
+
+    with pytest.raises(ValueError, match="service signature"):
+        export_native_generic_service(independent)
+
+
+def test_native_generic_tsb_service_matches_and_runs_with_native_schema():
+    from hgraph._hg_test_extension import (
+        export_native_generic_tsb_schema,
+        export_native_generic_tsb_service,
+        native_generic_tsb_consumer,
+    )
+
+    PAYLOAD = TypeVar("PAYLOAD")
+
+    class NativePayload(Generic[PAYLOAD]):
+        pass
+
+    export_native_generic_tsb_schema(NativePayload)
+
+    @hg.service
+    def echo(value: hg.TSB[NativePayload[PAYLOAD]]) -> hg.TSB[NativePayload[PAYLOAD]]:
+        pass
+
+    export_native_generic_tsb_service(echo)
+
+    @hg.graph
+    def implementation(
+        value: hg.TSD[int, hg.TSB[NativePayload[PAYLOAD]]],
+    ) -> hg.TSD[int, hg.TSB[NativePayload[PAYLOAD]]]:
+        return value
+
+    @hg.compute_node
+    def make(value: hg.TS[int]) -> hg.TSB[NativePayload[int]]:
+        return {"payload": value.value, "value": value.value}
+
+    @hg.graph
+    def client(value: hg.TS[int]) -> hg.TS[int]:
+        return native_generic_tsb_consumer(echo(make(value)))
+
+    catalogue = hg.ServiceCatalogue()
+    catalogue.register_impl(echo, implementation)
+
+    assert hg.run_graph(client, [17], catalogue=catalogue) == [17]
+
+
+def test_native_generic_tsb_service_rejects_a_different_schema_identity():
+    from hgraph._hg_test_extension import export_native_generic_tsb_service
+
+    PAYLOAD = TypeVar("PAYLOAD")
+
+    @hg.schema
+    class OtherPayload(Generic[PAYLOAD]):
+        payload: PAYLOAD
+        value: int
+
+    @hg.service
+    def wrong_schema(value: hg.TSB[OtherPayload[PAYLOAD]]) -> hg.TSB[OtherPayload[PAYLOAD]]:
+        pass
+
+    with pytest.raises(ValueError, match="service signature"):
+        export_native_generic_tsb_service(wrong_schema)
 
 
 def test_reference_service_selects_implementation_by_scalar_filter():

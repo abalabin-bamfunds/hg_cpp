@@ -79,6 +79,12 @@ void validate_registered_runtime_type(const TimeSeriesRuntimeType &runtime_type)
             valid = dictionary != nullptr && &dictionary->key_runtime_type().type() == &type->key_type() &&
                     &dictionary->item_runtime_type().type() == &type->value_type();
         },
+        [&](const TimeSeriesListType *type) {
+            if (type->item_count() == std::dynamic_extent) {
+                const auto *list = dynamic_cast<const details::SparseTimeSeriesListRuntimeType *>(&runtime_type);
+                valid = list != nullptr && &list->item_runtime_type(0).type() == &type->item_type();
+            }
+        },
         ddv::noop);
     if (!valid) {
         throw std::invalid_argument{"the runtime type does not support its builtin time series semantic type"};
@@ -399,13 +405,13 @@ resolve_time_series_runtime_type(const TimeSeriesType &type,
             result = &time_series_reference_runtime_type(*reference);
         },
         [&](const TimeSeriesListType *list) {
-            if (list->item_count() == std::dynamic_extent) {
-                throw std::invalid_argument{"variable-size time series lists are not implemented"};
-            }
-
             const auto &item =
                 resolve_time_series_runtime_type(list->item_type(), available_time_series, scalar_runtime_types);
-            result = &details::fixed_time_series_list_runtime_type(*list, item);
+            if (list->item_count() == std::dynamic_extent) {
+                result = &details::sparse_time_series_list_runtime_type(*list, item);
+            } else {
+                result = &details::fixed_time_series_list_runtime_type(*list, item);
+            }
         },
         [&](const TimeSeriesSetType *set) {
             const auto &key = resolve_scalar_runtime_type(set->item_type(), scalar_runtime_types);

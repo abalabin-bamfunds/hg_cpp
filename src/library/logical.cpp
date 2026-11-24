@@ -8,6 +8,7 @@
 #include <hg/scalar/set/scalar.hpp>
 #include <hg/overload.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
+#include <hg/util/occupancy_index.hpp>
 
 namespace hg::operators::details {
 
@@ -51,20 +52,21 @@ struct boolean_reduction_overloads {
                     return;
                 }
             }
-            const auto size = values.size();
-            for (auto index = std::size_t{}; index < size; ++index) {
-                const auto item = values[index];
+            auto result = true;
+            for (auto id = values.next_item_id(0); id != util::occupancy_index::npos;
+                 id = values.next_item_id(id + 1)) {
+                const auto item = values[id];
                 if constexpr (Validity == optional) {
                     if (!item.valid()) {
                         continue;
                     }
                 }
                 if (!item.value()) {
-                    output.set(false);
-                    return;
+                    result = false;
+                    break;
                 }
             }
-            output.set(true);
+            output.set(result);
         }
     };
 
@@ -171,20 +173,21 @@ struct boolean_reduction_overloads {
                     return;
                 }
             }
-            const auto size = values.size();
-            for (auto index = std::size_t{}; index < size; ++index) {
-                const auto item = values[index];
+            auto result = false;
+            for (auto id = values.next_item_id(0); id != util::occupancy_index::npos;
+                 id = values.next_item_id(id + 1)) {
+                const auto item = values[id];
                 if constexpr (Validity == optional) {
                     if (!item.valid()) {
                         continue;
                     }
                 }
                 if (item.value()) {
-                    output.set(true);
-                    return;
+                    result = true;
+                    break;
                 }
             }
-            output.set(false);
+            output.set(result);
         }
     };
 

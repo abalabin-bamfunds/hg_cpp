@@ -222,7 +222,18 @@ struct conversion_overloads {
         }
 
         static RequirementResult require(const WiringArguments &arguments) {
-            return require_convert_result(arguments);
+            const auto result = require_convert_result(arguments);
+            if (!result.accepted()) {
+                return result;
+            }
+
+            const auto *requested = requested_result(arguments);
+            const auto *list =
+                requested == nullptr ? nullptr : type_cast<TimeSeriesListType>(&requested->target_type());
+            if (list == nullptr || list->item_count() == std::dynamic_extent) {
+                return reject("convert requires a fixed TSL result");
+            }
+            return accept;
         }
 
         void evaluate() const {
@@ -244,7 +255,17 @@ struct conversion_overloads {
         Out<TS<List<SCALAR>, G>> output;
 
         static RequirementResult require(const WiringArguments &arguments) {
-            return require_convert_result(arguments);
+            const auto result = require_convert_result(arguments);
+            if (!result.accepted()) {
+                return result;
+            }
+
+            const auto &source = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
+            const auto *list = type_cast<TimeSeriesListType>(&source.target_type());
+            if (list == nullptr || list->item_count() == std::dynamic_extent) {
+                return reject("convert requires a fixed TSL input");
+            }
+            return accept;
         }
 
         void evaluate() const {

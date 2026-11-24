@@ -17,31 +17,13 @@ template <typename Item, auto Size, auto... Properties> struct time_series_type_
 
     template <typename Scope, std::size_t Index, TimeSeriesTypeRole Role>
     static const TimeSeriesType &get(GuaranteeParameter guarantee) {
-        using Declaration = time_series_declaration_identity<time_series_type_traits, Scope, Index, Role>;
-        if constexpr (!size_variable_declaration<decltype(Size)>) {
-            static_assert(Size != std::dynamic_extent, "variable-size time series lists are not implemented");
-        }
         const auto &item = time_series_type_for<Scope, Index, Role, Item>(guarantee);
         const auto size = size_parameter<Size>();
 
         if constexpr (Role == TimeSeriesTypeRole::input) {
-            static const auto &type = TypeRegistry::instance().get_or_create_static<
-                Declaration, GenericTimeSeriesListType>([&]() -> const auto & {
-                    static const auto type = util::static_storage<GenericTimeSeriesListType>{item, size, guarantee};
-                    return type.get();
-                });
-            return type;
+            return generic_time_series_list_type(item, size, guarantee);
         }
-        if (!item.is_resolved() || !size.is_resolved() || !guarantee.is_resolved()) {
-            static const auto &type = TypeRegistry::instance().get_or_create_static<
-                Declaration, GenericTimeSeriesListType>([&]() -> const auto & {
-                    static const auto type = util::static_storage<GenericTimeSeriesListType>{item, size, guarantee};
-                    return type.get();
-                });
-            return type;
-        }
-
-        return time_series_list_type(item, *size.value(), *guarantee.value());
+        return time_series_list_type(item, size, guarantee);
     }
 };
 

@@ -56,5 +56,15 @@ class GenericTimeSeriesDictionaryType final : public TimeSeriesDictionaryType {
 const TimeSeriesDictionaryType &time_series_dictionary_type(const ScalarType &key_type,
                                                             const TimeSeriesType &value_type,
                                                             TimeSeriesGuarantee guarantee);
+const TimeSeriesDictionaryType &time_series_dictionary_type(const ScalarType &key_type,
+                                                            const TimeSeriesType &value_type,
+                                                            GuaranteeParameter guarantee);
+const TimeSeriesDictionaryType &time_series_dictionary_type(const ScalarType &key_type,
+                                                            const TimeSeriesType &value_type,
+                                                            const TimeSeriesType &key_set_type,
+                                                            GuaranteeParameter guarantee);
+const GenericTimeSeriesDictionaryType &generic_time_series_dictionary_type(
+    const ScalarType &key_type, const TimeSeriesType &value_type, const TimeSeriesType &key_set_type,
+    GuaranteeParameter guarantee);
 
 } // namespace hg

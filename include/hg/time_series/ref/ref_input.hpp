@@ -25,6 +25,7 @@
 
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace hg {
 
@@ -200,6 +201,10 @@ class In<REF<Target, TimeSeriesProperties...>, Properties...>
         using Result = typename details::tsl_item_reference_type<T>::type;
         const auto &reference_type = type_cast<TimeSeriesReferenceType>(runtime_type().type());
         const auto &tsl_type = type_cast<TimeSeriesListType>(reference_type.target_type());
+        if (!std::in_range<item_id_t>(index) || index == key_set_item_id) {
+            const auto &result_runtime_type = details::fixed_item_reference_runtime_type(tsl_type.item_type());
+            return In<Result>{initial_time_series_state, nullptr, result_runtime_type};
+        }
         if (!valid()) {
             const auto &result_runtime_type = details::fixed_item_reference_runtime_type(tsl_type.item_type());
             return In<Result>{initial_time_series_state, nullptr, result_runtime_type};

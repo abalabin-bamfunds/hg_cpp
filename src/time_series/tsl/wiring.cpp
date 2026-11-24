@@ -14,6 +14,7 @@
 #include <hg/graph/wiring_error.hpp>
 #include <hg/operators.hpp>
 #include <hg/node/node_template.hpp>
+#include <hg/time_series/item_id.hpp>
 #include <hg/time_series/tsl/tsl_free_runtime_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_reference_type.hpp>
@@ -25,6 +26,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hg::details {
@@ -377,7 +379,9 @@ WiringPoint time_series_list_item(WiringPoint list, std::size_t index) {
     if (semantic_type == nullptr) {
         throw WiringError{"TSL item selection requires a TSL"};
     }
-    if (index >= semantic_type->item_count()) {
+    const auto sparse = semantic_type->item_count() == std::dynamic_extent;
+    if ((!sparse && index >= semantic_type->item_count()) ||
+        (sparse && (!std::in_range<item_id_t>(index) || index == key_set_item_id))) {
         throw WiringError{"time series list index is out of range"};
     }
 
@@ -385,7 +389,7 @@ WiringPoint time_series_list_item(WiringPoint list, std::size_t index) {
         return argument->time_series();
     }
 
-    if (list.record()->input_binding(*semantic_type)) {
+    if (sparse || list.record()->input_binding(*semantic_type)) {
         const auto &reference_type = time_series_reference_type(*semantic_type, TimeSeriesGuarantee::const_);
         const auto reference = list.record()->wiring().materialize(list, reference_type);
         return static_cast<WiringPoint>(operators::getitem(reference, static_cast<std::int64_t>(index)));

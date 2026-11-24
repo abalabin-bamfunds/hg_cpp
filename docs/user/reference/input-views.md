@@ -35,11 +35,32 @@ current membership and values.
 | Type | Python access | C++ access |
 | --- | --- | --- |
 | Fixed TSL | `input[index]`, child iteration, `keys/values/items` | `input[index]`, child access and traversal |
+| Sparse TSL | Value and change traversal, indexed access | `for_each_value`, value change traversal, indexed access |
 | TSB | `input.field`, `input[name]`, `keys/values/items` | `input->field`, named child access |
 | TSD | Mapping access, `key_set`, key/value/item traversal | `input[key]`, `contains`, `key_set`, `for_each_key_value` |
 | TSS | Set-like `value`, `added()`, `removed()`, `was_added/was_removed` | Current membership and added/removed traversal |
 
 Python fixed TSL and TSB expose `modified_*()` and `valid_*()` traversals.
+
+Sparse TSL traversal visits occupied child time series. C++ provides
+`for_each_value`, `for_each_added_value`, `for_each_updated_value`,
+`for_each_modified_value`, and `for_each_removed_value`. Added values are new
+members; updated values are existing members whose child changed; modified
+values combine additions and updates. Removed values remain readable during
+the current outer cycle.
+
+Python provides `values()`, `added_values()`, `updated_values()`,
+`modified_values()`, and `removed_values()` as child-view traversals.
+The corresponding `keys()` and `items()` selections expose slot indices.
+Sparse `.value` is an index-to-value mapping; `.delta_value` uses `REMOVE`
+for removed slots and `INVALID` for invalid child updates.
+
+Use index traversal and indexed access when a node maintains state for each
+item. Indices address slots; they do not imply preceding members or a sequence
+length. `size()` counts occupied slots. Output indexing creates a slot and
+`erase(index)` removes it without shifting other slots. Literal deltas use
+these same indices. An invalid child remains a member; a missing input index
+returns an invalid child view without inserting it.
 
 ### Dictionary change selections
 

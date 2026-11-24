@@ -18,6 +18,8 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -35,6 +37,344 @@ TEST_CASE("a node can select an item from a free fixed time series list",
     const auto result = hg::run_graph(graph, {1, 2}, {10, 20});
 
     CHECK(result.equals({10, 20}));
+}
+
+TEST_CASE("a sparse time series list exposes membership changes and retained removed values",
+          "[evaluation][tsl][series:sparse-tsl][feature:collection-change][transition:addition]"
+          "[transition:update][transition:removal][transition:resurrection]") {
+    struct Observation {
+        i64 size;
+        i64 sum;
+        i64 added;
+        i64 updated;
+        i64 modified;
+        i64 removed;
+        i64 removed_sum;
+        i64 id_value_count;
+        i64 added_id_values;
+        i64 updated_id_values;
+        i64 modified_id_values;
+        i64 removed_id_values;
+        i64 removed_indexed_sum;
+        bool contains_invalid_child;
+        bool invalid_child_valid;
+        bool missing_child_valid;
+
+        bool operator==(const Observation &) const = default;
+    };
+
+    const auto observe = node([](In<TSL<TS<i64>>> input) {
+        auto sum = i64{};
+        auto added = i64{};
+        auto updated = i64{};
+        auto modified = i64{};
+        auto removed = i64{};
+        auto removed_sum = i64{};
+        auto id_value_count = i64{};
+        auto added_id_values = i64{};
+        auto updated_id_values = i64{};
+        auto modified_id_values = i64{};
+        auto removed_id_values = i64{};
+        auto removed_indexed_sum = i64{};
+        input.for_each_value([&](const auto &item) {
+            if (item.valid()) {
+                sum += *item;
+            }
+        });
+        input.for_each_id_value([&](item_id_t, const auto &) { ++id_value_count; });
+        input.for_each_added_value([&](const auto &) { ++added; });
+        input.for_each_updated_value([&](const auto &) { ++updated; });
+        input.for_each_modified_value([&](const auto &) { ++modified; });
+        input.for_each_removed_value([&](const auto &item) {
+            ++removed;
+            if (item.valid()) {
+                removed_sum += *item;
+            }
+        });
+        input.for_each_added_id_value([&](item_id_t, const auto &) { ++added_id_values; });
+        input.for_each_updated_id_value([&](item_id_t, const auto &) { ++updated_id_values; });
+        input.for_each_modified_id_value([&](item_id_t, const auto &) { ++modified_id_values; });
+        input.for_each_removed_id_value([&](item_id_t id, const auto &item) {
+            ++removed_id_values;
+            if (item.valid()) {
+                removed_indexed_sum += static_cast<i64>(id) + *item;
+            }
+        });
+        const auto invalid_child = input[1];
+        const auto missing_child = input[99];
+        return Observation{static_cast<i64>(input.size()), sum, added, updated, modified, removed, removed_sum, id_value_count,
+                           added_id_values, updated_id_values, modified_id_values, removed_id_values,
+                           removed_indexed_sum, input.contains(1), invalid_child.valid(), missing_child.valid()};
+    });
+    const auto graph = [&](wp<TSL<TS<i64>>> input) { return observe(input); };
+
+    const auto actual = hg::run_graph(graph,
+                                      {{{1, 10}, {5, 50}}, {{1, literal::INVALID}, {2, 20}, {5, literal::REMOVE}},
+                                       {{5, 55}}});
+
+    CHECK(actual.equals<Observation>({Observation{2, 60, 2, 0, 2, 0, 0, 2, 2, 0, 2, 0, 0,
+                                                  true, true, false},
+                                      Observation{2, 20, 1, 1, 2, 1, 50, 2, 1, 1, 2, 1, 55,
+                                                  true, false, false},
+                                      Observation{3, 75, 1, 0, 1, 0, 0, 3, 1, 0, 1, 0, 0,
+                                                  true, false, false}}));
+}
+
+TEST_CASE("a sparse list validates only occupied children and rejects reserved IDs",
+          "[evaluation][tsl][series:sparse-tsl][feature:validity][transition:addition]"
+          "[transition:update][scalar:integer]") {
+    struct Observation {
+        i64 size;
+        bool all_valid;
+        bool contains_missing;
+        bool missing_valid;
+
+        bool operator==(const Observation &) const = default;
+    };
+
+    auto output_rejected_reserved_id = false;
+    auto output_rejected_out_of_range_id = false;
+    const auto update = node([&](In<TS<i64>> action, Out<TSL<TS<i64>>> output) {
+        try {
+            (void)output[key_set_item_id];
+        } catch (const std::out_of_range &) {
+            output_rejected_reserved_id = true;
+        }
+        try {
+            (void)output[std::numeric_limits<std::size_t>::max()];
+        } catch (const std::out_of_range &) {
+            output_rejected_out_of_range_id = true;
+        }
+
+        if (*action == 0) {
+            output[100].set(10);
+        } else if (*action == 1) {
+            output[7].invalidate();
+        } else {
+            output[7].set(70);
+        }
+    });
+    const auto observe = node([](In<TSL<TS<i64>>> input) {
+        const auto missing = input[5];
+        return Observation{static_cast<i64>(input.size()), input.all_valid(), input.contains(5), missing.valid()};
+    });
+    const auto graph = [&](wp<TS<i64>> action) { return observe(update(action)); };
+
+    const auto actual = hg::run_graph(graph, {0, 1, 2});
+
+    CHECK(actual.equals<Observation>({Observation{1, true, false, false}, Observation{2, false, false, false},
+                                      Observation{2, true, false, false}}));
+    CHECK(output_rejected_reserved_id);
+    CHECK(output_rejected_out_of_range_id);
+}
+
+TEST_CASE("a generic output visitor can erase a sparse list item",
+          "[evaluation][tsl][series:sparse-tsl][feature:collection-change][transition:removal]"
+          "[feature:visitor][declaration:generic]") {
+    const auto erase = node([](In<TSL<TS<i64>>> input, Out<TSL<TS<i64>>> output) {
+        output.copy(input);
+        output.visit([](auto *typed_output) {
+            if constexpr (requires { typed_output->erase(std::size_t{}); }) {
+                (void)typed_output->erase(5);
+            }
+        });
+    });
+    const auto observe = node([](In<TSL<TS<i64>>> input) { return input.contains(5); });
+    const auto graph = [&](wp<TSL<TS<i64>>> input) { return observe(erase(input)); };
+
+    CHECK(hg::run_graph(graph, {{{5, 50}}}).equals({false}));
+}
+
+TEST_CASE("a sparse list item can be erased and readded in one evaluation",
+          "[evaluation][tsl][series:sparse-tsl][feature:collection-change][transition:addition][transition:removal]"
+          "[transition:resurrection]") {
+    struct Observation {
+        i64 value;
+        i64 added;
+        bool updated;
+
+        bool operator==(const Observation &) const = default;
+    };
+
+    const auto update = node([](In<TS<i64>> trigger, Out<TSL<TS<i64>>> output) {
+        if (*trigger == 0) {
+            output[5].set(10);
+            (void)output.erase(5);
+            output[5].set(15);
+            return;
+        }
+        output[5].set(*trigger);
+    });
+    const auto observe = node([](In<TSL<TS<i64>>> input) {
+        auto added = i64{};
+        input.for_each_added([&](item_id_t) { ++added; });
+        return Observation{*input[5], added, input.item_updated(5)};
+    });
+    const auto graph = [&](wp<TS<i64>> trigger) { return observe(update(trigger)); };
+
+    CHECK(hg::run_graph(graph, {0, 20}).equals<Observation>({Observation{15, 1, false}, Observation{20, 0, true}}));
+}
+
+TEST_CASE("a sparse list can be valid while empty and revalidate after root invalidation",
+          "[evaluation][tsl][series:sparse-tsl][feature:validity][transition:start][transition:invalidation]"
+          "[transition:revalidation]") {
+    struct Observation {
+        bool valid;
+        i64 size;
+        bool contains_item;
+        bool item_valid;
+
+        bool operator==(const Observation &) const = default;
+    };
+
+    const auto update = node([](In<TS<i64>> action, Out<TSL<TS<i64>>> output) {
+        if (*action == 0) {
+            output.clear();
+        } else if (*action == 1) {
+            output[3].set(10);
+        } else if (*action == 2) {
+            output.invalidate();
+        } else {
+            output.clear();
+        }
+    });
+    const auto observe = node([](In<TSL<TS<i64>>, optional> input) {
+        return Observation{input.valid(), static_cast<i64>(input.size()), input.contains(3), input[3].valid()};
+    });
+    const auto graph = [&](wp<TS<i64>> action) { return observe(update(action)); };
+
+    CHECK(hg::run_graph(graph, {0, 1, 2, 3})
+              .equals<Observation>({Observation{true, 0, false, false}, Observation{true, 1, true, true},
+                                    Observation{false, 0, false, false}, Observation{true, 0, false, false}}));
+}
+
+TEST_CASE("nested sparse lists retain independent membership and removals",
+          "[evaluation][tsl][series:sparse-tsl][feature:collection-change][shape:nested]"
+          "[transition:addition][transition:update][transition:removal]") {
+    struct Observation {
+        i64 outer_size;
+        i64 outer_added;
+        i64 outer_updated;
+        i64 inner_removed;
+        i64 current_sum;
+        i64 removed_sum;
+
+        bool operator==(const Observation &) const = default;
+    };
+
+    const auto observe = node([](In<TSL<TSL<TS<i64>>>> input) {
+        auto outer_added = i64{};
+        auto outer_updated = i64{};
+        auto inner_removed = i64{};
+        auto current_sum = i64{};
+        auto removed_sum = i64{};
+        input.for_each_added([&](item_id_t) { ++outer_added; });
+        input.for_each_updated([&](item_id_t) { ++outer_updated; });
+        input.for_each_value([&](const auto &inner) {
+            inner.for_each_value([&](const auto &item) {
+                if (item.valid()) {
+                    current_sum += *item;
+                }
+            });
+            inner.for_each_removed_value([&](const auto &item) {
+                ++inner_removed;
+                if (item.valid()) {
+                    removed_sum += *item;
+                }
+            });
+        });
+        return Observation{static_cast<i64>(input.size()), outer_added, outer_updated, inner_removed, current_sum,
+                           removed_sum};
+    });
+    const auto graph = [&](wp<TSL<TSL<TS<i64>>>> input) { return observe(input); };
+
+    const auto actual = hg::run_graph(graph, {{{1, {{5, 50}}}, {7, {{2, 20}}}},
+                                              {{1, {{5, 55}}}, {7, {{2, literal::REMOVE}}}, {9, {{3, 30}}}}});
+
+    CHECK(actual.equals<Observation>({Observation{2, 2, 0, 0, 70, 0}, Observation{3, 1, 2, 1, 85, 20}}));
+}
+
+TEST_CASE("sparse list full copy preserves membership changes from copy_tick",
+          "[evaluation][tsl][series:sparse-tsl][feature:time-series-view][feature:collection-change]"
+          "[transition:addition][transition:update][transition:removal]") {
+    struct Observation {
+        bool same_membership;
+        bool same_values;
+        bool same_child_identity;
+        bool retained_item_updated;
+        bool item_two_added;
+        bool item_five_removed;
+
+        bool operator==(const Observation &) const = default;
+    };
+
+    const auto full_copy = node([](In<TSL<TS<i64>>> input, Out<TSL<TS<i64>>> output) { output.copy(input); });
+    const auto tick_copy = node([](In<TSL<TS<i64>>> input, Out<TSL<TS<i64>>> output) { output.copy_tick(input); });
+    auto full_item_identity = std::uintptr_t{};
+    auto tick_item_identity = std::uintptr_t{};
+    const auto observe = node([&](In<TSL<TS<i64>>> full, In<TSL<TS<i64>>> tick) {
+        auto sum = [](const auto &input) {
+            auto value = i64{};
+            input.for_each_value([&](const auto &item) {
+                if (item.valid()) {
+                    value += *item;
+                }
+            });
+            return value;
+        };
+        auto full_added_two = false;
+        full.for_each_added([&](item_id_t id) { full_added_two = full_added_two || id == 2; });
+        auto tick_added_two = false;
+        tick.for_each_added([&](item_id_t id) { tick_added_two = tick_added_two || id == 2; });
+        auto full_removed_five = false;
+        full.for_each_removed([&](item_id_t id) { full_removed_five = full_removed_five || id == 5; });
+        auto tick_removed_five = false;
+        tick.for_each_removed([&](item_id_t id) { tick_removed_five = tick_removed_five || id == 5; });
+        const auto full_item = full.runtime_type().item(full.data(), 1);
+        const auto tick_item = tick.runtime_type().item(tick.data(), 1);
+        const auto current_full_identity = reinterpret_cast<std::uintptr_t>(full_item.value);
+        const auto current_tick_identity = reinterpret_cast<std::uintptr_t>(tick_item.value);
+        const auto same_identity =
+            (full_item_identity == 0 || full_item_identity == current_full_identity) &&
+            (tick_item_identity == 0 || tick_item_identity == current_tick_identity);
+        full_item_identity = current_full_identity;
+        tick_item_identity = current_tick_identity;
+        return Observation{full.size() == tick.size() && full.contains(1) == tick.contains(1) &&
+                               full.contains(2) == tick.contains(2) && full.contains(5) == tick.contains(5),
+                           sum(full) == sum(tick),
+                           same_identity,
+                           full.item_updated(1) && tick.item_updated(1),
+                           full_added_two && tick_added_two,
+                           full_removed_five && tick_removed_five};
+    });
+    const auto graph = [&](wp<TSL<TS<i64>>> input) { return observe(full_copy(input), tick_copy(input)); };
+
+    const auto actual = hg::run_graph(graph, {{{1, 10}, {5, 50}}, {{1, 15}, {2, 20}, {5, literal::REMOVE}}});
+
+    CHECK(actual.equals<Observation>({Observation{true, true, true, false, false, false},
+                                      Observation{true, true, true, true, true, true}}));
+}
+
+TEST_CASE("a generic visitor rejects sparse structural mutation on a fixed list",
+          "[evaluation][tsl][series:fixed-tsl][feature:visitor][declaration:generic]") {
+    auto rejected = false;
+    const auto copy = node([&](In<TSL<TS<i64>, 1>> input, Out<TSL<TS<i64>, 1>> output) {
+        output.copy(input);
+        output.visit([&](auto *typed_output) {
+            if constexpr (requires { typed_output->erase(std::size_t{}); }) {
+                try {
+                    (void)typed_output->erase(0);
+                } catch (const std::logic_error &) {
+                    rejected = true;
+                }
+            }
+        });
+    });
+    const auto graph = [&](wp<TSL<TS<i64>, 1>> input) { return copy(input); };
+
+    (void)hg::run_graph(graph, {{{0, 10}}});
+
+    CHECK(rejected);
 }
 
 TEST_CASE("a fixed time series list publishes changed items",

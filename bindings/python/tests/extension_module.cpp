@@ -104,6 +104,12 @@ const auto native_python_service =
     hg::service<auto(hg::TS<hg::i64> value) -> hg::TS<hg::i64>>{"native_python_service", {"value"}};
 const auto alternate_native_python_service =
     hg::service<auto(hg::TS<hg::i64> value) -> hg::TS<hg::i64>>{"alternate_native_python_service", {"value"}};
+const auto native_generic_python_service =
+    hg::service<auto(hg::TS<hg::SCALAR> value) -> hg::TS<hg::SCALAR>>{"native_generic_python_service", {"value"}};
+const auto native_generic_tsb_python_service = hg::service<
+    auto(hg::TSB<NativeGenericTsbSchemaFamily<hg::SCALAR>::template schema> value) ->
+        hg::TSB<NativeGenericTsbSchemaFamily<hg::SCALAR>::template schema>>{"native_generic_tsb_python_service",
+                                                                           {"value"}};
 
 std::array<std::atomic<int>, 4> native_node_lifecycle{};
 std::array<std::atomic<std::uint64_t>, 2> native_interruption_lifecycle{};
@@ -474,6 +480,12 @@ NB_MODULE(_hg_test_extension, module) {
     });
     module.def("export_alternate_native_service", [](nanobind::handle python_service) {
         hg::python::export_service(python_service, alternate_native_python_service);
+    });
+    module.def("export_native_generic_service", [](nanobind::handle python_service) {
+        hg::python::export_service(python_service, native_generic_python_service);
+    });
+    module.def("export_native_generic_tsb_service", [](nanobind::handle python_service) {
+        hg::python::export_service(python_service, native_generic_tsb_python_service);
     });
     hg::python::export_operator(module, "const_", hg::operators::const_);
     hg::python::export_operator(module, "discard", discard_operator());

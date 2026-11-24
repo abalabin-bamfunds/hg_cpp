@@ -6,6 +6,7 @@
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/time_series/details/scalar_literal.hpp>
 #include <hg/time_series/queue_operations.hpp>
+#include <hg/time_series/tsl/tsl_runtime_type.hpp>
 #include <hg/time_series/tsd/tsd_runtime_type.hpp>
 #include <hg/time_series/tss/tss_runtime_type.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
@@ -19,6 +20,7 @@
 #include <array>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 namespace hg {
 
@@ -315,9 +317,7 @@ class QueueMessageCodec {
             },
             [&](const TimeSeriesListType *list_type) {
                 const auto values = sequence(literal, "a TSL update requires a sequence");
-                if (list_type->item_count() == std::dynamic_extent) {
-                    throw std::invalid_argument{"queue messages require a fixed-size TSL"};
-                }
+                const auto sparse = list_type->item_count() == std::dynamic_extent;
                 const auto index_at = [&](std::size_t position) {
                     const auto entry = scalar_literal::pair(values[position],
                                                            "a TSL update entry requires an index and a value");
@@ -325,7 +325,8 @@ class QueueMessageCodec {
                 };
                 for (auto position = std::size_t{}; position < values.size(); ++position) {
                     const auto index = index_at(position);
-                    if (index >= list_type->item_count() || index > UINT32_MAX) {
+                    if (!std::in_range<item_id_t>(index) || index == key_set_item_id ||
+                        (!sparse && index >= list_type->item_count())) {
                         throw std::invalid_argument{"a TSL update index is out of range"};
                     }
                     for (auto previous = std::size_t{}; previous < position; ++previous) {
@@ -340,8 +341,25 @@ class QueueMessageCodec {
                                                            "a TSL update entry requires an index and a value");
                     const auto index = index_at(position);
                     const auto child = entry.second;
-                    write_indexed_child(runtime_type.item_layout(static_cast<item_id_t>(index)).runtime_type, *child,
-                                        static_cast<item_id_t>(index));
+                    const auto id = static_cast<item_id_t>(index);
+                    const auto value_marker = marker(*child);
+                    if (value_marker == LiteralMarker::skip) {
+                        continue;
+                    }
+                    if (value_marker == LiteralMarker::removed) {
+                        throw std::invalid_argument{"REMOVED is only valid as a TSS item"};
+                    }
+                    if (value_marker == LiteralMarker::remove) {
+                        if (!sparse) {
+                            throw std::invalid_argument{"REMOVE requires a sparse TSL"};
+                        }
+                        write_header({TickOperation::remove});
+                        write_raw(id);
+                        continue;
+                    }
+                    const auto &item_runtime_type = sparse ? runtime_type.item_runtime_type(id)
+                                                           : runtime_type.item_layout(id).runtime_type;
+                    write_indexed_child(item_runtime_type, *child, id);
                 }
                 write_header({TickOperation::end});
             },
@@ -475,9 +493,6 @@ void validate_queue_output_type(const TimeSeriesType &type, QueueMode mode) {
                 }
             },
             [&](const TimeSeriesListType *list) {
-                if (mode == QueueMode::batch && list->item_count() == std::dynamic_extent) {
-                    throw std::invalid_argument{"batch queues require a fixed-size TSL"};
-                }
                 self(self, list->item_type());
             },
             [&](const TimeSeriesBundleType *bundle) {
@@ -584,13 +599,24 @@ void TimeSeriesTickDiscard::apply_payload(const TimeSeriesType &type) {
             discard_scalar(value_type->value_type());
         },
         [&](const TimeSeriesListType *list_type) {
+            const auto sparse = list_type->item_count() == std::dynamic_extent;
             for (;;) {
                 const auto item_header = TickHeader::read(*reader_);
                 if (item_header.operation == TickOperation::end) {
                     break;
                 }
-                if (item_header.operation != TickOperation::tick) {
+                if (item_header.operation == TickOperation::remove) {
+                    if (!sparse) {
+                        throw std::logic_error{"a fixed list tick cannot remove an item"};
+                    }
+                    (void)reader_->read_raw<item_id_t>();
+                    continue;
+                }
+                if (item_header.operation != TickOperation::tick && item_header.operation != TickOperation::add) {
                     throw std::logic_error{"invalid list tick entry"};
+                }
+                if (item_header.operation == TickOperation::add && !sparse) {
+                    throw std::logic_error{"a fixed list tick cannot add an item"};
                 }
                 const auto item_id = reader_->read_raw<item_id_t>();
                 discard_child(list_type->item_type(item_id), item_header);
@@ -722,7 +748,7 @@ class QueueTickInspect {
             return inspect_value(runtime_type, last_updated, value, header);
         }
         if (type_cast<TimeSeriesListType>(&type) != nullptr || type_cast<TimeSeriesBundleType>(&type) != nullptr) {
-            return inspect_items(runtime_type, value, header);
+            return inspect_items(runtime_type, last_updated, value, header);
         }
         if (const auto *set = type_cast<TimeSeriesSetType>(&type)) {
             return inspect_set(*set, runtime_type, last_updated, value, header);
@@ -774,9 +800,18 @@ class QueueTickInspect {
         return changes_value && last_updated.time() == evaluation_time_;
     }
 
-    bool inspect_items(const TimeSeriesRuntimeType &runtime_type, const void *value, TickHeader header) {
+    bool inspect_items(const TimeSeriesRuntimeType &runtime_type, const TimeSeriesState &last_updated,
+                       const void *value, TickHeader header) {
+        const auto *list_type = type_cast<TimeSeriesListType>(&runtime_type.type());
+        const auto sparse = list_type != nullptr && list_type->item_count() == std::dynamic_extent;
         if (!header.valid) {
+            if (sparse) {
+                return last_updated.valid() && last_updated.time() == evaluation_time_;
+            }
             return inspect_invalidation(runtime_type, value);
+        }
+        if (sparse && !last_updated.valid() && last_updated.time() == evaluation_time_) {
+            return true;
         }
 
         for (;;) {
@@ -784,12 +819,41 @@ class QueueTickInspect {
             if (item_header.operation == TickOperation::end) {
                 return false;
             }
-            if (item_header.operation != TickOperation::tick) {
+            if (item_header.operation == TickOperation::remove) {
+                if (!sparse) {
+                    throw std::logic_error{"a fixed list tick cannot remove an item"};
+                }
+                const auto id = reader_.read_raw<item_id_t>();
+                if (value != nullptr) {
+                    const auto &sparse_runtime = static_cast<const SparseTimeSeriesListRuntimeType &>(runtime_type);
+                    if (sparse_runtime.contains_item_id(value, id) && last_updated.valid() &&
+                        last_updated.time() == evaluation_time_ && runtime_type.item_updated(last_updated, value, id)) {
+                        return true;
+                    }
+                }
+                continue;
+            }
+            if (item_header.operation != TickOperation::tick && item_header.operation != TickOperation::add) {
                 throw std::logic_error{"invalid time series collection tick entry"};
             }
+            if (item_header.operation == TickOperation::add && !sparse) {
+                throw std::logic_error{"a fixed list tick cannot add an item"};
+            }
             const auto id = reader_.read_raw<item_id_t>();
-            if (value == nullptr) {
-                const auto &item_runtime_type = runtime_type.item_layout(id).runtime_type;
+            if (sparse && value != nullptr) {
+                const auto &sparse_runtime = static_cast<const SparseTimeSeriesListRuntimeType &>(runtime_type);
+                if (!sparse_runtime.contains_item_id(value, id) && last_updated.valid() &&
+                    last_updated.time() == evaluation_time_ &&
+                    sparse_runtime.item_in_range(last_updated, value,
+                                                 SparseTimeSeriesListRuntimeType::ItemRange::removed, id)) {
+                    return true;
+                }
+            }
+            if (value == nullptr ||
+                (sparse && !static_cast<const SparseTimeSeriesListRuntimeType &>(runtime_type)
+                               .contains_item_id(value, id))) {
+                const auto &item_runtime_type = sparse ? runtime_type.item_runtime_type(id)
+                                                       : runtime_type.item_layout(id).runtime_type;
                 if (inspect(item_runtime_type.type(), item_runtime_type, initial_time_series_state, nullptr,
                             item_header)) {
                     return true;
@@ -819,15 +883,22 @@ class QueueTickInspect {
             throw std::invalid_argument{"standard queue inspection does not support this invalidation"};
         }
 
-        const auto count = runtime_type.item_count(value);
-        for (auto id = item_id_t{}; id < count; ++id) {
-            const auto item = runtime_type.item(value, id);
-            if (inspect_invalidation_item(item.runtime_type.type(), item.runtime_type, item.last_updated,
-                                          item.value)) {
-                return true;
+        struct Context {
+            QueueTickInspect *inspector;
+            const TimeSeriesRuntimeType *runtime_type;
+            const void *value;
+            bool conflicts{};
+        } context{this, &runtime_type, value};
+        runtime_type.for_each_item_id(value, &context, [](void *data, item_id_t id) {
+            auto &current = *static_cast<Context *>(data);
+            if (current.conflicts) {
+                return;
             }
-        }
-        return false;
+            const auto item = current.runtime_type->item(current.value, id);
+            current.conflicts = current.inspector->inspect_invalidation_item(
+                item.runtime_type.type(), item.runtime_type, item.last_updated, item.value);
+        });
+        return context.conflicts;
     }
 
     bool inspect_invalidation_item(const TimeSeriesType &type, const TimeSeriesRuntimeType &runtime_type,
@@ -840,6 +911,10 @@ class QueueTickInspect {
             return last_updated.valid() && last_updated.time() == evaluation_time_;
         }
         if (type_cast<TimeSeriesListType>(&type) != nullptr || type_cast<TimeSeriesBundleType>(&type) != nullptr) {
+            const auto *list = type_cast<TimeSeriesListType>(&type);
+            if (list != nullptr && list->item_count() == std::dynamic_extent) {
+                return last_updated.valid() && last_updated.time() == evaluation_time_;
+            }
             return inspect_invalidation(runtime_type, value);
         }
 

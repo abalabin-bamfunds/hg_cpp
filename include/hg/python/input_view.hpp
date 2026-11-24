@@ -78,6 +78,15 @@ class NB_HIDDEN TSLInput final : public InputView {
     nanobind::object keys() const;
     nanobind::object values() const;
     nanobind::object items() const;
+    nanobind::object added_keys() const;
+    nanobind::object added_values() const;
+    nanobind::object added_items() const;
+    nanobind::object updated_keys() const;
+    nanobind::object updated_values() const;
+    nanobind::object updated_items() const;
+    nanobind::object removed_keys() const;
+    nanobind::object removed_values() const;
+    nanobind::object removed_items() const;
     nanobind::object modified_keys() const;
     nanobind::object modified_values() const;
     nanobind::object modified_items() const;

@@ -8,7 +8,6 @@
 #include <hg/scalar/dict/type.hpp>
 #include <hg/scalar/list/type.hpp>
 #include <hg/scalar/set/type.hpp>
-#include <hg/time_series/tsl/tsl_type.hpp>
 #include <hg/type/time_series_type.hpp>
 
 #include <concepts>
@@ -25,11 +24,6 @@ using namespace hg::literals;
 inline constexpr auto G = guarantee_variable<"COLLECTION_REDUCTION_G">;
 inline constexpr auto RESULT_G = guarantee_variable<"COLLECTION_REDUCTION_RESULT_G">;
 using KEY = ScalarVariable<"COLLECTION_REDUCTION_KEY", Hashable>;
-
-bool fixed_tsl(const WiringArguments &arguments) {
-    const auto &type = type_cast<TimeSeriesType>(arguments.resolved_type("values"));
-    return type_cast<TimeSeriesListType>(type.target_type()).item_count() != std::dynamic_extent;
-}
 
 TimeSeriesGuarantee result_guarantee(const WiringArguments &arguments) {
     const auto &type = type_cast<TimeSeriesType>(arguments.resolved_type("values"));
@@ -115,16 +109,14 @@ void visit_collection_values(const In<TSL<TS<T, G>, SIZE, G>, Validity> &values,
         return;
     }
 
-    const auto size = values.size();
-    for (auto index = std::size_t{}; index < size; ++index) {
-        const auto item = values[index];
+    values.for_each_value([&](auto item) {
         if constexpr (Validity == InputValidity::optional) {
             if (!item.valid()) {
-                continue;
+                return;
             }
         }
         function(item.value());
-    }
+    });
 }
 
 template <InputValidity Validity, typename T, typename Function>
@@ -247,7 +239,6 @@ struct sum_reduction_overloads {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<T, RESULT_G>> output;
 
-        static bool require(const WiringArguments &arguments) { return fixed_tsl(arguments); }
         static TimeSeriesGuarantee resolve(decltype(RESULT_G), const WiringArguments &arguments) {
             return sum_result_guarantee<Validity>(arguments);
         }
@@ -330,7 +321,6 @@ struct min_reduction_overloads {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<T, RESULT_G>> output;
 
-        static bool require(const WiringArguments &arguments) { return fixed_tsl(arguments); }
         static TimeSeriesGuarantee resolve(decltype(RESULT_G), const WiringArguments &arguments) {
             return result_guarantee(arguments);
         }
@@ -428,7 +418,6 @@ struct max_reduction_overloads {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<T, RESULT_G>> output;
 
-        static bool require(const WiringArguments &arguments) { return fixed_tsl(arguments); }
         static TimeSeriesGuarantee resolve(decltype(RESULT_G), const WiringArguments &arguments) {
             return result_guarantee(arguments);
         }
@@ -526,7 +515,6 @@ struct mean_reduction_overloads {
         In<TSL<TS<T, G>, SIZE, G>, Validity> values;
         Out<TS<double, RESULT_G>> output;
 
-        static bool require(const WiringArguments &arguments) { return fixed_tsl(arguments); }
         static TimeSeriesGuarantee resolve(decltype(RESULT_G), const WiringArguments &arguments) {
             return result_guarantee(arguments);
         }

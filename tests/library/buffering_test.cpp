@@ -128,6 +128,18 @@ TEST_CASE("gate retains fixed-list deltas", "[feature:operator][feature:timed-sc
               .equals({literal::SKIP, {{0, 10}, {1, 20}}, {{0, 30}}}));
 }
 
+TEST_CASE("gate retains sparse-list additions, updates, and removals",
+          "[feature:operator][feature:timed-scheduling][series:sparse-tsl]"
+          "[transition:addition][transition:update][transition:removal]") {
+    const auto sum = [](wp<TS<bool>> condition, wp<TSL<TS<i64>>> value) {
+        return operators::sum_("values"_n = opt(operators::gate(condition, value)));
+    };
+
+    CHECK(hg::run_graph(sum, input<TS<bool>>({false, true}),
+                        input<TSL<TS<i64>>>({{{5, 1}, {100, 10}}, {{100, 20}, {5, literal::REMOVE}}}))
+              .equals<i64>({std::nullopt, 11, 20}));
+}
+
 TEST_CASE("gate retains collection invalidation and revalidation",
           "[feature:operator][feature:timed-scheduling][series:fixed-tsl][validity:optional]"
           "[transition:invalidation][transition:revalidation]") {

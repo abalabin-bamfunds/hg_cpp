@@ -378,6 +378,17 @@ TEST_CASE("index_of accepts scalar and time-series needles for lists and fixed T
     CHECK(hg::run_graph(tsl_series, tsl, input<TS<i64>>({20, 10, 1})).equals<i64>({2, -1, -1}));
 }
 
+TEST_CASE("index_of returns sparse TSL item IDs",
+          "[feature:operator][series:sparse-tsl][scalar:i64][transition:update][transition:removal]") {
+    const auto scalar = [](wp<TSL<TS<i64>>> values) { return operators::index_of(values, i64{20}); };
+    const auto series = [](wp<TSL<TS<i64>>> values, wp<TS<i64>> item) { return operators::index_of(values, item); };
+    const auto values = input<TSL<TS<i64>>>({{{5, 10}, {100, 20}},
+                                              {{100, 30}, {5, literal::REMOVE}}});
+
+    CHECK(hg::run_graph(scalar, values).equals<i64>({100, -1}));
+    CHECK(hg::run_graph(series, values, input<TS<i64>>({20, 30})).equals<i64>({100, 100}));
+}
+
 TEST_CASE("len_ and is_empty accept valid TSD items",
           "[feature:operator][series:tsd][series:tss][scalar:i64][scalar:boolean][input-guarantee:valid-items]") {
     const auto length = [](wp<TSD<i64, TS<i64>>> values) { return operators::len_(valid_items(values)); };
@@ -1105,16 +1116,12 @@ TEST_CASE("len_ of a fixed TSL is a wiring-time constant",
     CHECK(compiled.node_count() == 0);
 }
 
-TEST_CASE("len_ rejects a TSL with sparse item metadata",
-          "[feature:operator][feature:wiring][series:fixed-tsl][scalar:i64][validity:required]") {
-    testing::test_wiring([] {
-        auto &wiring = WiringContext::current().wiring();
-        const auto &sparse_type = time_series_list_type(TS<i64>::type(), std::dynamic_extent,
-                                                        TimeSeriesGuarantee::ordinary);
-        const auto sparse_input = wiring.borrowed_input(sparse_type);
+TEST_CASE("len_ of a sparse TSL reports its current member count",
+          "[feature:operator][series:sparse-tsl][scalar:i64][transition:addition][transition:removal]") {
+    const auto graph = [](wp<TSL<TS<i64>>> values) { return operators::len_("value"_n = values); };
 
-        CHECK_THROWS_AS(operators::len_("value"_n = sparse_input), WiringError);
-    });
+    CHECK(hg::run_graph(graph, {{{1, 10}, {5, 50}}, {{1, literal::REMOVE}}, {{7, 70}}})
+              .equals<i64>({2, 1, 2}));
 }
 
 TEST_CASE("len_ of a fixed TSB is a wiring-time constant",

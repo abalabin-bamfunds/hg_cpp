@@ -908,6 +908,9 @@ Export before wiring or registering implementations, while holding the GIL.
 The declarations must agree on their signatures and whether they define a
 request/reply, subscription, or reference service. Python then uses the C++
 service identity. The native service must outlive the Python declaration.
+Generic signatures match in both directions with independent type maps; their
+variable declarations can differ while preserving shared-variable constraints
+and nominal schema identity. Binding does not complete generic resolution.
 Repeating the same export is allowed; binding an exported
 declaration to a different service raises an error.
 

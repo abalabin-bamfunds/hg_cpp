@@ -185,10 +185,10 @@ output guarantee is ordinary. For event-by-event retention, see [`gate`](library
 
 If later processing must see each event as it was received, choose an operator that
 retains event data rather than reading the source again. Delay retains owning tick
-data for supported scalar, set, dictionary, bundle, and
-fixed-list shapes, including invalidation. Contained references are dereferenced
-before capture. Delay rejects sparse TSL values. Initially unbound references are
-supported. A retained scalar refers to its owned value at the input event, not
+data for supported scalar, set, dictionary, bundle, and fixed or sparse list
+shapes, including invalidation. Contained references are dereferenced before
+capture. Initially unbound references are supported. A retained scalar refers
+to its owned value at the input event, not
 the source's later current value. Throttle retains timing state and reads the
 current source at publication, reconciling collection state then.
 

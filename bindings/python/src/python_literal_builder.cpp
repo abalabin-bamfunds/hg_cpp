@@ -140,6 +140,7 @@ literal::TimeSeriesLiteral PythonLiteralBuilder::delta(const TimeSeriesType &typ
     }
 
     if (const auto *list = type_cast<TimeSeriesListType>(&type)) {
+        const auto sparse = list->item_count() == std::dynamic_extent;
         auto values = std::vector<literal::TimeSeriesLiteral>{};
         for_each_mapping_item(value, [&](nb::handle key, nb::handle item) {
             if (PyBool_Check(key.ptr())) {
@@ -147,13 +148,22 @@ literal::TimeSeriesLiteral PythonLiteralBuilder::delta(const TimeSeriesType &typ
                 nb::raise_python_error();
             }
             const auto index = nb::cast<std::int64_t>(key);
-            if (index < 0 || static_cast<std::uint64_t>(index) >= list->item_count()) {
+            if (index < 0 ||
+                (sparse ? static_cast<std::uint64_t>(index) >= key_set_item_id
+                        : static_cast<std::uint64_t>(index) >= list->item_count())) {
                 throw std::out_of_range{"a TSL update index is out of range"};
             }
             auto pair = std::vector<literal::TimeSeriesLiteral>{};
             pair.reserve(2);
             pair.push_back(scalar(int64_type(), nb::int_(index)));
-            pair.push_back(delta(list->item_type(static_cast<std::size_t>(index)), item, mode));
+            if (is_remove(item)) {
+                if (!sparse) {
+                    throw std::invalid_argument{"REMOVE requires a sparse TSL"};
+                }
+                pair.emplace_back(literal::REMOVE);
+            } else {
+                pair.push_back(delta(list->item_type(static_cast<std::size_t>(index)), item, mode));
+            }
             values.push_back(literal::TimeSeriesLiteral(sequence(std::move(pair))));
         });
         return literal::TimeSeriesLiteral(sequence(std::move(values)));

@@ -134,6 +134,8 @@ class Signature {
     // This returns match-only candidates and does not invoke materialisation builders or completion callbacks.
     [[nodiscard]] std::vector<WiringSignatureMatch>
     match_wiring_arguments(std::span<const WiringArgument> arguments, const TypeMap *type_map = nullptr) const;
+    // Match parameter names, parameter types, and output type without resolving the signatures.
+    [[nodiscard]] bool match(const Signature &supplied, TypeMap &type_map) const;
     // Consume one form match and complete it while resolver lookup is active. The argument context supplies the
     // original descriptors and scalar-read tracking; resolved_type() observes this match's type map.
     [[nodiscard]] ResolvedWiringSignatureMatch complete_wiring_match(

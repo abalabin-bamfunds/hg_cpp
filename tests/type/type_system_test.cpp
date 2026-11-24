@@ -2,10 +2,12 @@
 #include <hg/scalar/list/scalar_type.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/set/scalar_type.hpp>
+#include <hg/scalar/tuple/scalar_type.hpp>
 #include <hg/node.hpp>
 #include <hg/time_series/time_series_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
 #include <hg/type/scalar_type.hpp>
+#include <hg/type/schema.hpp>
 #include <hg/type/signature.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
@@ -221,6 +223,224 @@ TEST_CASE("type compatibility can be checked without retaining a type map",
           "[type_system][feature:type-system][declaration:generic]") {
     CHECK(TS<SCALAR>::type().accepts(TS<i64>::type()));
     CHECK_FALSE(TS<i64>::type().accepts(TS<float>::type()));
+}
+
+TEST_CASE("generic composite types match supplied type variables",
+          "[feature:type-system][series:generic][scalar:list][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"COMPOSITE_PARAMETER", Hashable>;
+    using SUPPLIED = ScalarVariable<"COMPOSITE_SUPPLIED", Hashable>;
+    using PARAMETER_VALUE = TimeSeriesVariable<"COMPOSITE_VALUE">;
+    using SUPPLIED_VALUE = TimeSeriesVariable<"COMPOSITE_SUPPLIED_VALUE">;
+
+    const auto &parameter_list = cpp_scalar_type<List<List<PARAMETER>>>();
+    const auto &supplied_list = cpp_scalar_type<List<List<SUPPLIED>>>();
+    auto scalar_map = TypeMap{};
+    REQUIRE(parameter_list.match(supplied_list, scalar_map));
+    CHECK(std::get<const Type *>(*scalar_map.find(PARAMETER::type())) == &SUPPLIED::type());
+    const auto &partial_list = parameter_list.resolve(scalar_map);
+    CHECK(&partial_list == &supplied_list);
+    CHECK_FALSE(partial_list.is_resolved());
+    CHECK(&partial_list == &parameter_list.resolve(scalar_map));
+
+    const auto &parameter_time_series = TS<PARAMETER>::type();
+    const auto &supplied_time_series = TS<SUPPLIED>::type();
+    auto time_series_map = TypeMap{};
+    REQUIRE(parameter_time_series.match(supplied_time_series, time_series_map));
+    CHECK(std::get<const Type *>(*time_series_map.find(PARAMETER::type())) == &SUPPLIED::type());
+    const auto &partial_time_series = parameter_time_series.resolve(time_series_map);
+    CHECK(&partial_time_series == &supplied_time_series);
+    CHECK_FALSE(partial_time_series.is_resolved());
+    CHECK(&partial_time_series == &parameter_time_series.resolve(time_series_map));
+
+    const auto &parameter_set = TSS<PARAMETER>::type();
+    const auto &supplied_set = TSS<SUPPLIED>::type();
+    auto set_map = TypeMap{};
+    REQUIRE(parameter_set.match(supplied_set, set_map));
+    CHECK(std::get<const Type *>(*set_map.find(PARAMETER::type())) == &SUPPLIED::type());
+    const auto &partial_set = parameter_set.resolve(set_map);
+    CHECK(&partial_set == &supplied_set);
+    CHECK_FALSE(partial_set.is_resolved());
+    CHECK(&partial_set == &parameter_set.resolve(set_map));
+
+    using UNCONSTRAINED = ScalarVariable<"COMPOSITE_UNCONSTRAINED">;
+    const auto &constrained_set = TSS<PARAMETER>::type();
+    const auto &unconstrained_set = TSS<UNCONSTRAINED>::type();
+    auto constraint_map = TypeMap{};
+    CHECK_FALSE(constrained_set.match(unconstrained_set, constraint_map));
+    CHECK(constraint_map.find(PARAMETER::type()) == nullptr);
+
+    const auto &parameter_dictionary = TSD<PARAMETER, PARAMETER_VALUE>::type();
+    const auto &supplied_dictionary = TSD<SUPPLIED, SUPPLIED_VALUE>::type();
+    auto dictionary_map = TypeMap{};
+    REQUIRE(parameter_dictionary.match(supplied_dictionary, dictionary_map));
+    CHECK(std::get<const Type *>(*dictionary_map.find(PARAMETER::type())) == &SUPPLIED::type());
+    const auto &parameter_value_variable = details::TimeSeriesVariableInstance<PARAMETER_VALUE>::get();
+    const auto &supplied_value_variable = details::TimeSeriesVariableInstance<SUPPLIED_VALUE>::get();
+    CHECK(std::get<const Type *>(*dictionary_map.find(parameter_value_variable)) == &supplied_value_variable);
+    const auto &partial_dictionary = parameter_dictionary.resolve(dictionary_map);
+    CHECK(&partial_dictionary == &supplied_dictionary);
+    CHECK_FALSE(partial_dictionary.is_resolved());
+    CHECK(&partial_dictionary == &parameter_dictionary.resolve(dictionary_map));
+
+    const auto &parameter_scalar_dictionary = cpp_scalar_type<Dict<PARAMETER, List<PARAMETER>>>();
+    const auto &supplied_scalar_dictionary = cpp_scalar_type<Dict<SUPPLIED, List<SUPPLIED>>>();
+    auto scalar_dictionary_map = TypeMap{};
+    REQUIRE(parameter_scalar_dictionary.match(supplied_scalar_dictionary, scalar_dictionary_map));
+    const auto &partial_scalar_dictionary = parameter_scalar_dictionary.resolve(scalar_dictionary_map);
+    CHECK(&partial_scalar_dictionary == &supplied_scalar_dictionary);
+    CHECK_FALSE(partial_scalar_dictionary.is_resolved());
+    CHECK(&partial_scalar_dictionary == &parameter_scalar_dictionary.resolve(scalar_dictionary_map));
+
+    const auto &parameter_tuple = cpp_scalar_type<Tuple<PARAMETER, List<PARAMETER>>>();
+    const auto &supplied_tuple = cpp_scalar_type<Tuple<SUPPLIED, List<SUPPLIED>>>();
+    auto tuple_map = TypeMap{};
+    REQUIRE(parameter_tuple.match(supplied_tuple, tuple_map));
+    const auto &partial_tuple = parameter_tuple.resolve(tuple_map);
+    CHECK(&partial_tuple == &supplied_tuple);
+    CHECK_FALSE(partial_tuple.is_resolved());
+    CHECK(&partial_tuple == &parameter_tuple.resolve(tuple_map));
+
+    const auto &parameter_list_series = TSL<TS<PARAMETER>, 2>::type();
+    const auto &supplied_list_series = TSL<TS<SUPPLIED>, 2>::type();
+    auto list_series_map = TypeMap{};
+    REQUIRE(parameter_list_series.match(supplied_list_series, list_series_map));
+    CHECK(std::get<const Type *>(*list_series_map.find(PARAMETER::type())) == &SUPPLIED::type());
+    const auto &partial_list_series = parameter_list_series.resolve(list_series_map);
+    CHECK(&partial_list_series == &supplied_list_series);
+    CHECK_FALSE(partial_list_series.is_resolved());
+    CHECK(&partial_list_series == &parameter_list_series.resolve(list_series_map));
+}
+
+TEST_CASE("generic collection factories share descriptors across declarations",
+          "[feature:type-system][scalar:list][scalar:dict][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"FACTORY_PARAMETER", Hashable>;
+    using SUPPLIED = ScalarVariable<"FACTORY_SUPPLIED", Hashable>;
+
+    const auto &parameter_list = cpp_scalar_type<List<PARAMETER>>();
+    CHECK(&parameter_list == &list_scalar_type(PARAMETER::type()));
+    CHECK(&parameter_list != &cpp_scalar_type<List<SUPPLIED>>());
+
+    auto type_map = TypeMap{};
+    const auto &supplied_list = cpp_scalar_type<List<SUPPLIED>>();
+    REQUIRE(parameter_list.match(supplied_list, type_map));
+    CHECK(&parameter_list.resolve(type_map) == &supplied_list);
+
+    const auto &parameter_dictionary = cpp_scalar_type<Dict<PARAMETER, List<PARAMETER>>>();
+    const auto &supplied_dictionary = cpp_scalar_type<Dict<SUPPLIED, List<SUPPLIED>>>();
+    auto dictionary_map = TypeMap{};
+    REQUIRE(parameter_dictionary.match(supplied_dictionary, dictionary_map));
+    CHECK(&parameter_dictionary.resolve(dictionary_map) == &supplied_dictionary);
+
+    const auto &concrete_list = cpp_scalar_type<List<i64>>();
+    CHECK(&concrete_list == &list_scalar_type(int64_type()));
+    CHECK(concrete_list.is_resolved());
+}
+
+TEST_CASE("schema list arguments resolve to the supplied request descriptor",
+          "[feature:type-system][schema:generic][scalar:list][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"REQUEST_PARAMETER", Hashable>;
+    using SUPPLIED = ScalarVariable<"REQUEST_SUPPLIED", Hashable>;
+
+    const auto primary = new_runtime_schema_id();
+    const auto &parameter_list = cpp_scalar_type<List<PARAMETER>>();
+    const auto &supplied_list = cpp_scalar_type<List<SUPPLIED>>();
+    const auto parameter_identity = TemplateSchemaIdentity{primary, {&parameter_list}};
+    const auto supplied_identity = TemplateSchemaIdentity{primary, {&supplied_list}};
+    const auto parameter_fields = std::array{SchemaField{util::symbol{"payload"}, &parameter_list}};
+    const auto supplied_fields = std::array{SchemaField{util::symbol{"payload"}, &supplied_list}};
+    const auto &parameter_request = schema(util::symbol{"Request"}, parameter_identity, nullptr, parameter_fields);
+    const auto &supplied_request = schema(util::symbol{"Request"}, supplied_identity, nullptr, supplied_fields);
+    auto type_map = TypeMap{};
+
+    REQUIRE(parameter_request.match(supplied_request, type_map));
+    CHECK(&parameter_request.resolve(type_map) == &supplied_request);
+}
+
+TEST_CASE("generic composite matching rolls back conflicting aliases",
+          "[feature:type-system][scalar:dict][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"ROLLBACK_PARAMETER", Hashable>;
+    using FIRST_SUPPLIED = ScalarVariable<"ROLLBACK_FIRST", Hashable>;
+    using SECOND_SUPPLIED = ScalarVariable<"ROLLBACK_SECOND">;
+
+    const auto &parameter = cpp_scalar_type<Dict<PARAMETER, List<PARAMETER>>>();
+    const auto &supplied = cpp_scalar_type<Dict<FIRST_SUPPLIED, List<SECOND_SUPPLIED>>>();
+    auto type_map = TypeMap{};
+
+    CHECK_FALSE(parameter.match(supplied, type_map));
+    CHECK(type_map.find(PARAMETER::type()) == nullptr);
+}
+
+TEST_CASE("signature matching checks names and repeated generic variables without resolution",
+          "[feature:type-system][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"SIGNATURE_PARAMETER">;
+    using SUPPLIED = ScalarVariable<"SIGNATURE_SUPPLIED">;
+    using OTHER_SUPPLIED = ScalarVariable<"SIGNATURE_OTHER_SUPPLIED">;
+
+    const auto parameter = Signature{util::symbol{"generic"}, {{util::symbol{"value"}, &PARAMETER::type()}},
+                                     TS<PARAMETER>::type()};
+    const auto supplied = Signature{util::symbol{"supplied"}, {{util::symbol{"value"}, &SUPPLIED::type()}},
+                                    TS<SUPPLIED>::type()};
+    auto type_map = TypeMap{};
+
+    REQUIRE(parameter.match(supplied, type_map));
+    CHECK(std::get<const Type *>(*type_map.find(PARAMETER::type())) == &SUPPLIED::type());
+
+    const auto independent = Signature{util::symbol{"independent"}, {{util::symbol{"value"}, &SUPPLIED::type()}},
+                                       TS<OTHER_SUPPLIED>::type()};
+    auto independent_map = TypeMap{};
+    CHECK_FALSE(parameter.match(independent, independent_map));
+    CHECK(independent_map.find(PARAMETER::type()) == nullptr);
+
+    const auto wrong_name = Signature{util::symbol{"wrong_name"}, {{util::symbol{"other"}, &SUPPLIED::type()}},
+                                      TS<SUPPLIED>::type()};
+    CHECK_FALSE(parameter.match(wrong_name, independent_map));
+}
+
+TEST_CASE("signature completion rejects generic aliases as unresolved types",
+          "[feature:type-system][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"COMPLETION_PARAMETER">;
+    using SUPPLIED = ScalarVariable<"COMPLETION_SUPPLIED">;
+
+    const auto &scalar = PARAMETER::type();
+    auto scalar_map = TypeMap{};
+    REQUIRE(scalar.match(SUPPLIED::type(), scalar_map));
+    const auto scalar_signature = Signature{util::symbol{"scalar"}, {{util::symbol{"value"}, &scalar}}};
+    CHECK_THROWS_AS(scalar_signature.complete_resolution(scalar_map), TypeResolutionError);
+
+    const auto &time_series = TS<PARAMETER>::type();
+    auto time_series_map = TypeMap{};
+    REQUIRE(time_series.match(TS<SUPPLIED>::type(), time_series_map));
+    const auto time_series_signature =
+        Signature{util::symbol{"time_series"}, {{util::symbol{"value"}, &time_series}}};
+    CHECK_THROWS_AS(time_series_signature.complete_resolution(time_series_map), TypeResolutionError);
+
+    const auto &list = cpp_scalar_type<List<PARAMETER>>();
+    auto list_map = TypeMap{};
+    REQUIRE(list.match(cpp_scalar_type<List<SUPPLIED>>(), list_map));
+    const auto list_signature = Signature{util::symbol{"list"}, {{util::symbol{"value"}, &list}}};
+    CHECK_THROWS_AS(list_signature.complete_resolution(list_map), TypeResolutionError);
+
+    const auto &tuple = cpp_scalar_type<Tuple<PARAMETER, List<PARAMETER>>>();
+    auto tuple_map = TypeMap{};
+    REQUIRE(tuple.match(cpp_scalar_type<Tuple<SUPPLIED, List<SUPPLIED>>>(), tuple_map));
+    const auto tuple_signature = Signature{util::symbol{"tuple"}, {{util::symbol{"value"}, &tuple}}};
+    CHECK_THROWS_AS(tuple_signature.complete_resolution(tuple_map), TypeResolutionError);
+
+    const auto &nested_time_series = TS<List<PARAMETER>>::type();
+    auto nested_map = TypeMap{};
+    REQUIRE(nested_time_series.match(TS<List<SUPPLIED>>::type(), nested_map));
+    const auto nested_signature =
+        Signature{util::symbol{"nested"}, {{util::symbol{"value"}, &nested_time_series}}};
+    CHECK_THROWS_AS(nested_signature.complete_resolution(nested_map), TypeResolutionError);
+
+    const auto output_signature = Signature{util::symbol{"output"}, {}, nested_time_series};
+    CHECK_THROWS_AS(output_signature.complete_resolution(nested_map), TypeResolutionError);
+
+    const auto &reference = REF<TS<PARAMETER>>::type();
+    auto reference_map = TypeMap{};
+    REQUIRE(reference.match(REF<TS<SUPPLIED>>::type(), reference_map));
+    const auto reference_signature = Signature{util::symbol{"reference"}, {{util::symbol{"value"}, &reference}}};
+    CHECK_THROWS_AS(reference_signature.complete_resolution(reference_map), TypeResolutionError);
 }
 
 TEST_CASE("compatible time-series types have a common weakest guarantee",

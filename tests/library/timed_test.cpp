@@ -289,6 +289,18 @@ TEST_CASE("delay replays fixed-list ticks",
               .equals<i64>({std::nullopt, std::nullopt, 11, 22}));
 }
 
+TEST_CASE("delay replays sparse-list additions, updates, and removals",
+          "[feature:operator][feature:timed-scheduling][series:sparse-tsl]"
+          "[transition:addition][transition:update][transition:removal]") {
+    const auto delayed_sum = [](wp<TSL<TS<i64>>> values) {
+        return operators::sum_("values"_n = opt(operators::delay(values, timedelta_t{2})));
+    };
+
+    CHECK(hg::run_graph(delayed_sum, {{{5, 1}, {100, 10}}, {{100, 20}, {5, literal::REMOVE}},
+                                      {{100, literal::REMOVE}, {200, 30}}})
+              .equals<i64>({std::nullopt, std::nullopt, 11, 20, 30}));
+}
+
 TEST_CASE("delay retains target ticks in a fixed list of references",
           "[feature:operator][feature:timed-scheduling][series:fixed-tsl][series:reference]"
           "[binding:reference-to-value][transition:update]") {
@@ -603,9 +615,9 @@ TEST_CASE("throttle follows reference retargets and target ticks",
               .equals<i64>({10, 20, 100, std::nullopt}));
 }
 
-TEST_CASE("delay limits const guarantees and rejects sparse TSL",
+TEST_CASE("delay limits const guarantees and preserves sparse TSL shape",
           "[feature:operator][feature:wiring][feature:timed-scheduling][guarantee:final][series:tsd]"
-          "[series:fixed-tsl]") {
+          "[series:sparse-tsl]") {
     testing::test_wiring([] {
         auto &wiring = WiringContext::current().wiring();
         const auto &constant = wiring.borrowed_input(TS<i64, TimeSeriesGuarantee::const_>::type());
@@ -627,12 +639,17 @@ TEST_CASE("delay limits const guarantees and rejects sparse TSL",
         const auto &sparse_type = time_series_list_type(TS<i64>::type(), std::dynamic_extent,
                                                         TimeSeriesGuarantee::ordinary);
         const auto &sparse_list = wiring.borrowed_input(sparse_type);
-        CHECK_THROWS_AS(operators::delay(sparse_list, timedelta_t{1}), WiringError);
+        const auto &delayed_sparse = type_cast<TimeSeriesListType>(
+            operators::delay(sparse_list, timedelta_t{1}).type());
+        CHECK(delayed_sparse.item_count() == std::dynamic_extent);
 
         const auto &nested_sparse_type = time_series_dictionary_type(int64_type(), sparse_type,
                                                                       TimeSeriesGuarantee::ordinary);
         const auto &nested_sparse_list = wiring.borrowed_input(nested_sparse_type);
-        CHECK_THROWS_AS(operators::delay(nested_sparse_list, timedelta_t{1}), WiringError);
+        const auto &delayed_nested_sparse =
+            type_cast<TimeSeriesDictionaryType>(operators::delay(nested_sparse_list, timedelta_t{1}).type());
+        CHECK(type_cast<TimeSeriesListType>(delayed_nested_sparse.value_type()).item_count() ==
+              std::dynamic_extent);
     });
 }
 

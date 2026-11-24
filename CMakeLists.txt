@@ -149,6 +149,8 @@ add_library(
     src/symbol.cpp
     src/time_series/tsl/tsl_type.cpp
     src/time_series/tsl/tsl_runtime_type.cpp
+    src/time_series/tsl/tsl_reference_sample.cpp
+    src/time_series/tsl/tsl_reference_representation.cpp
     src/time_series/tsl/wiring.cpp
     src/time_series/tsl/operators.cpp
     src/time_series/fixed/fixed_reference_sample.cpp

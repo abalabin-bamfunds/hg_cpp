@@ -23,11 +23,11 @@ Use `[dimension:value]` for each applicable dimension:
   `input-activity`, `validity`,
   `invalidation`, `operator`, `merge`, `constant`, `graph-argument`, `map`, `switch`, `dispatch`,
   `wiring-defaults`,
-  `time-series-storage`, `time-series-view`, `collection-change`, `reference`, `sampling`, `feedback`,
+  `time-series-storage`, `time-series-view`, `time-series-provider`, `collection-change`, `reference`, `sampling`, `feedback`,
   `item-id-remapping`, `service`, `getitem`, `getattr`, `nested-graph`, `mesh`,
   `multiservice`, `reduce`, `late-bound-wiring`, `http`, `websocket`,
   `variadic-wiring`, or `wiring-materialisation`
-- `series`: `value`, `fixed-tsl`, `tss`, `tsd`, `tsb`, `reference`, or `generic`
+- `series`: `value`, `fixed-tsl`, `sparse-tsl`, `tss`, `tsd`, `tsb`, `reference`, or `generic`
 - `schema`: `named`, `unnamed`, `generic`, or `local`
 - `representation`: `native`, `free`, or `covariant`
 - `scalar`: `byte`, `bytes`, `buffer`, `i64`, `integer`, `floating-point`, `boolean`, `string`, `symbol`, `evaluation-time`, `timedelta`,
@@ -636,6 +636,14 @@ graph compilation or evaluation.
   revalidation, keyed observers, copying, and retained-tick replay
 - sampled set and dictionary item-ID remapping across reference changes, including ID exchanges and ordinary deltas
 - fixed-list updates
+- sparse-list occupied indices, size, missing-item access, additions, updates, removals,
+  same-cycle removal and restoration, valid empty values, invalidation, and revalidation
+- sparse-list membership independent of child validity, occupied-item `all_valid`, nested
+  output notifications, exact child runtime layouts, and full-value versus delta copying
+- sparse-list selection before insertion, removal lifetime, reference retargeting, and sampling
+  across different runtime layouts; fixed-list access through erased list views
+- sparse-list literal application, retained ticks, formatting, result comparison, queue replay,
+  and generic collection operations with noncontiguous indices
 - bundle fields and inheritance
 - dictionary key, item, and validity changes
 - nested dictionary representations and shared key sets

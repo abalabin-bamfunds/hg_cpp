@@ -3,6 +3,7 @@
 #include <hg/run_graph.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
+#include <hg/time_series/tsl/tsl.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -128,4 +129,23 @@ TEST_CASE("serialise publishes the symbols referenced by each payload",
     };
     const auto numeric_result = hg::run_graph(symbols_from_numbers, {1, literal::INVALID});
     CHECK(numeric_result.equals<i64>({0, 0}));
+}
+
+TEST_CASE("serialise and deserialise preserve sparse TSL membership changes",
+          "[feature:operator][feature:time-series-storage][series:sparse-tsl]"
+          "[transition:addition][transition:update][transition:removal]") {
+    const auto round_trip = [](wp<TSL<TS<i64>>> value) -> wp<TSL<TS<i64>>> {
+        const auto encoded = operators::serialise(value).as<TSB<operators::SerialisedMessage>>();
+        const auto message = bundle<operators::ReceivedMessage>(
+            "buffers"_n = encoded->buffers,
+            "symbols"_n = operators::nothing[type<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>>]());
+        return operators::deserialise[type<TSL<TS<i64>>>](message).as<TSL<TS<i64>>>();
+    };
+    const auto values = input<TSL<TS<i64>>>({{{5, 1}, {100, 10}},
+                                              {{100, 20}, {5, literal::REMOVE}},
+                                              {{100, literal::REMOVE}, {200, 30}}});
+
+    CHECK(hg::run_graph(round_trip, values)
+              .equals({{{5, 1}, {100, 10}}, {{100, 20}, {5, literal::REMOVE}},
+                       {{100, literal::REMOVE}, {200, 30}}}));
 }

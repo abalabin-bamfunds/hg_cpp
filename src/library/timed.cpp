@@ -7,6 +7,7 @@
 #include <hg/node.hpp>
 #include <hg/overload.hpp>
 #include <hg/time_series/tick_serializer.hpp>
+#include <hg/time_series/time_series_state.hpp>
 #include <hg/time_series/tsb/tsb_type.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
@@ -14,6 +15,7 @@
 #include <hg/util/buffer.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <limits>
 #include <memory_resource>
@@ -128,31 +130,6 @@ struct timed_overloads {
         static const TimeSeriesType *resolve(OUT, const WiringArguments &arguments) {
             const auto &value_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
             return &value_type.dereferenced_type().with_guarantee_limit(TimeSeriesGuarantee::final);
-        }
-
-        static RequirementResult require(const WiringArguments &arguments) {
-            const auto &value_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
-            const auto &stored_type = value_type.dereferenced_type();
-            const auto contains_sparse_list = [](const auto &self, const TimeSeriesType &type) -> bool {
-                if (const auto *list = type_cast<TimeSeriesListType>(&type); list != nullptr) {
-                    return list->item_count() == std::dynamic_extent || self(self, list->item_type());
-                }
-                if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&type); dictionary != nullptr) {
-                    return self(self, dictionary->value_type());
-                }
-                if (const auto *bundle = type_cast<TimeSeriesBundleType>(&type); bundle != nullptr) {
-                    for (auto index = std::size_t{}; index < bundle->item_count(); ++index) {
-                        if (self(self, bundle->item_type(index))) {
-                            return true;
-                        }
-                    }
-                }
-                return false;
-            };
-            if (contains_sparse_list(contains_sparse_list, stored_type)) {
-                return reject("delay does not support sparse time series lists");
-            }
-            return accept;
         }
 
         void evaluate(EvaluationContext *context) const {

@@ -36,6 +36,25 @@ class ResolvedTimeSeriesBundleType final : public TimeSeriesBundleType {
     [[nodiscard]] const Type &resolve(const TypeMap &) const override { return *this; }
 };
 
+struct GenericTimeSeriesBundleTypeKey {
+    const SchemaType *schema;
+    GuaranteeParameter guarantee;
+
+    bool operator==(const GenericTimeSeriesBundleTypeKey &) const = default;
+};
+
+struct GenericTimeSeriesBundleTypeKeyHash {
+    std::size_t operator()(const GenericTimeSeriesBundleTypeKey &key) const noexcept {
+        auto result = std::hash<const SchemaType *>{}(key.schema);
+        const auto guarantee_hash = key.guarantee.value()
+                                        ? std::hash<int>{}(static_cast<int>(*key.guarantee.value())) ^ std::size_t{1}
+                                        : std::hash<const GuaranteeVariable *>{}(key.guarantee.variable()) ^
+                                              std::size_t{2};
+        result ^= guarantee_hash + (result << 6U) + (result >> 2U);
+        return result;
+    }
+};
+
 bool is_time_series_schema(const Schema &schema) {
     return std::ranges::all_of(schema.fields(), [](const SchemaField &field) {
         return !field.optional && type_cast<TimeSeriesType>(field.type) != nullptr;
@@ -297,7 +316,7 @@ bool TimeSeriesBundleType::do_match(const Type &supplied, TypeMap &type_map) con
 bool TimeSeriesBundleType::do_match(const Type &supplied, TypeMap &type_map,
                                     std::optional<TimeSeriesGuarantee> reference_limit) const {
     const auto *bundle = type_cast<TimeSeriesBundleType>(&supplied);
-    if (bundle == nullptr || !bundle->is_resolved()) {
+    if (bundle == nullptr || !bundle->guarantee().value()) {
         return false;
     }
 
@@ -349,24 +368,50 @@ bool TimeSeriesBundleType::do_match(const Type &supplied, TypeMap &type_map,
 
 const Type &GenericTimeSeriesBundleType::resolve(const TypeMap &type_map) const {
     const auto &resolved = schema_type().resolve(type_map);
-    const auto *schema = dynamic_cast<const Schema *>(&resolved);
-    if (schema == nullptr || !schema->is_resolved() || !is_time_series_schema(*schema)) {
+    const auto *resolved_schema_type = dynamic_cast<const SchemaType *>(&resolved);
+    if (resolved_schema_type == nullptr) {
         auto subject = util::symbol{};
         if (const auto *variable = dynamic_cast<const Variable *>(&schema_type())) {
             subject = variable->name();
-        } else if (const auto *owner = dynamic_cast<const Schema *>(&schema_type())) {
-            subject = owner->name();
-        } else if (schema != nullptr) {
-            subject = schema->name();
         }
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, subject,
-                                  "schema did not resolve to present time-series fields"};
+                                  "schema did not resolve to a schema type"};
     }
-    return time_series_bundle_type(*schema, guarantee().resolve(type_map));
+
+    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    if (const auto *schema = dynamic_cast<const Schema *>(resolved_schema_type)) {
+        if (!is_time_series_schema(*schema)) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, schema->name(),
+                                      "schema did not resolve to present time-series fields"};
+        }
+    }
+
+    return time_series_bundle_type(*resolved_schema_type, resolved_guarantee);
+}
+
+const GenericTimeSeriesBundleType &generic_time_series_bundle_type(const SchemaType &schema,
+                                                                   GuaranteeParameter guarantee) {
+    validate_time_series_schema_type(schema);
+    const auto key = GenericTimeSeriesBundleTypeKey{&schema, guarantee};
+    return TypeRegistry::instance().get_or_create<GenericTimeSeriesBundleType, GenericTimeSeriesBundleTypeKeyHash>(
+        key, [&] { return std::make_unique<GenericTimeSeriesBundleType>(schema, guarantee); });
+}
+
+const TimeSeriesBundleType &time_series_bundle_type(const SchemaType &schema, GuaranteeParameter guarantee) {
+    if (const auto *resolved_schema = dynamic_cast<const Schema *>(&schema);
+        resolved_schema != nullptr && resolved_schema->is_resolved() && guarantee.value()) {
+        return time_series_bundle_type(*resolved_schema, *guarantee.value());
+    }
+    return generic_time_series_bundle_type(schema, guarantee);
 }
 
 const TimeSeriesBundleType &time_series_bundle_type(const Schema &schema, TimeSeriesGuarantee guarantee) {
-    if (!schema.is_resolved() || !is_time_series_schema(schema)) {
+    if (!schema.is_resolved()) {
+        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSB"},
+                                  "time series bundle schema is unresolved"};
+    }
+
+    if (!is_time_series_schema(schema)) {
         throw std::invalid_argument{"a time series bundle requires resolved, present time-series fields"};
     }
 

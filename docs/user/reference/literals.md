@@ -9,6 +9,7 @@ supplied items unless the type's operation explicitly copies a complete value.
 | No input update | `None` | `SKIP` |
 | Invalidate a supported time series | `INVALID` | `INVALID` |
 | Remove a dictionary key | `{key: REMOVE}` | `{{key, REMOVE}}` |
+| Remove a sparse list index | `{index: REMOVE}` | `{{index, REMOVE}}` |
 | Add set members | `{1, 2}` or `SetDelta(added={1, 2})` | `{1, 2}` |
 | Remove set member | `{Removed(1)}` or `SetDelta(removed={1})` | `{REMOVED(1)}` |
 | Update list position | `{0: 18}` | `{{0, 18}}` |
@@ -24,9 +25,10 @@ Omitted collection items remain unchanged. Empty collection deltas do not clear 
 items. Nested deltas follow the declared child type. A scalar dictionary inside `TS`
 remains one scalar; a dictionary delta applies only to `TSD`.
 
-`INVALID` invalidates TS, fixed TSL, TSB, TSS, and TSD roots and their compatible
-items. Invalidating a TSS or TSD reports its previous members as removed. Removing
-a TSD key removes its item, whereas invalidating an item retains the key.
+`INVALID` invalidates TS, TSL, TSB, TSS, and TSD roots and their compatible
+items. Invalidating a TSS, sparse TSL, or TSD reports its previous members as
+removed. Removing a sparse list index or dictionary key removes its item;
+invalidating the item preserves membership. Fixed TSL positions cannot be removed.
 
 ## Initial values in wiring
 

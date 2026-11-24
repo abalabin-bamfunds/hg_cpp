@@ -44,13 +44,21 @@ void SetScalarType::format_qualified_name(std::string &result) const {
 
 bool SetScalarType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *set = type_cast<SetScalarType>(&supplied);
-    if (set == nullptr || !set->is_resolved()) {
+    if (set == nullptr) {
         return false;
     }
+
     if (item_type().is_resolved()) {
         return &item_type() == &set->item_type();
     }
-    return item_type().match(set->item_type(), type_map);
+
+    auto trial = type_map.overlay();
+    if (!item_type().match(set->item_type(), trial)) {
+        return false;
+    }
+
+    type_map.apply(std::move(trial));
+    return true;
 }
 
 const Type &GenericSetScalarType::resolve(const TypeMap &type_map) const {
@@ -69,6 +77,11 @@ const Type &GenericSetScalarType::resolve(const TypeMap &type_map) const {
 }
 
 const SetScalarType &set_scalar_type(const ScalarType &item_type) {
+    if (!item_type.is_resolved()) {
+        return TypeRegistry::instance().get_or_create<GenericSetScalarType, std::hash<const ScalarType *>>(
+            &item_type, [&] { return std::make_unique<GenericSetScalarType>(item_type); });
+    }
+
     static auto types = util::static_storage<std::vector<std::pair<const ScalarType *, const ResolvedSetScalarType *>>>{};
     auto &cache = types.get();
 

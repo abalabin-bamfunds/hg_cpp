@@ -42,6 +42,40 @@ TEST_CASE("run_graph captures TSL and TSS output deltas",
     CHECK(empty_set.equals({{literal::SKIP}}));
 }
 
+TEST_CASE("run_graph matches sparse TSL additions, child invalidation, removal, and root invalidation",
+          "[testing][evaluation][feature:test-graph][series:sparse-tsl][transition:addition]"
+          "[transition:update][transition:removal][transition:invalidation]") {
+    const auto identity = [](wp<TSL<TS<i64>>> input) { return input; };
+    const auto actual = run_graph(identity,
+                                  {{}, {{100, 10}, {2, 20}}, {{100, 11}, {2, literal::INVALID}},
+                                   {{100, literal::REMOVE}}, {{100, 15}}, literal::INVALID});
+
+    CHECK(actual.equals({{}, {{100, 10}, {2, 20}}, {{100, 11}, {2, literal::INVALID}},
+                         {{100, literal::REMOVE}}, {{100, 15}}, literal::INVALID}));
+    CHECK_FALSE(actual.equals({{}, {{100, 10}, {2, 20}}, {{100, 11}, {2, literal::INVALID}},
+                               {{100, literal::REMOVE}}, {{2, 15}}, literal::INVALID}));
+}
+
+TEST_CASE("run_graph captures an empty sparse TSL and empty revalidation",
+          "[testing][evaluation][feature:test-graph][series:sparse-tsl][transition:start]"
+          "[transition:invalidation][transition:revalidation]") {
+    const auto identity = [](wp<TSL<TS<i64>>> input) { return input; };
+    const auto actual = run_graph(identity, {{}, {{100, 10}}, literal::INVALID, {}});
+
+    CHECK(actual.equals({{}, {{100, 10}}, literal::INVALID, {}}));
+}
+
+TEST_CASE("run_graph resets nested sparse-list comparison state when a slot is removed",
+          "[testing][evaluation][feature:test-graph][series:sparse-tsl][shape:nested]"
+          "[transition:addition][transition:removal][transition:resurrection]") {
+    const auto identity = [](wp<TSL<TSL<TS<i64>>>> input) { return input; };
+    const auto actual = run_graph(identity, {{{100, {{20, 10}}}}, {{100, {{20, literal::REMOVE}}}},
+                                             {{100, literal::REMOVE}}, {{100, {{20, 20}}}}});
+
+    CHECK(actual.equals({{{100, {{20, 10}}}}, {{100, {{20, literal::REMOVE}}}},
+                         {{100, literal::REMOVE}}, {{100, {{20, 20}}}}}));
+}
+
 struct sparse_output_source {
     static constexpr bool uses_timed_scheduling = true;
 

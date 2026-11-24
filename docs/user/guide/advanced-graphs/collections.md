@@ -6,7 +6,8 @@ information, so one item can change without replacing the complete collection.
 
 | Shape | Type | Item identity |
 | --- | --- | --- |
-| List | `TSL` | Position |
+| Fixed list | `TSL<TS_T, Size>` | Position |
+| Sparse list | `TSL<TS_T>` | Occupied slot |
 | Bundle | `TSB` | Declared field name |
 | Dictionary | `TSD` | Scalar key |
 | Set value with membership changes | `TSS` | Scalar member |
@@ -92,8 +93,20 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 ::::::
 
 An update to position 1 does not update position 0. A position may be invalid while
-remaining present. Sparse `TSL` types additionally permit changing occupied indices;
-see [list types](../../reference/types.md#declarations).
+remaining present.
+
+For a collection of child values whose membership can change, omit the size:
+`TSL[TS[int]]` in Python or `TSL<TS<i64>>` in C++. Value traversal visits the
+current members; change traversal visits added, updated, or removed members.
+Indices address mutations and state associated with each member. They do not
+define sequence order or imply preceding members.
+
+Updates such as `{3: 18, 100: 30}`
+(`{{3, 18}, {100, 30}}` in C++) create those two occupied indices. Use `REMOVE`
+to remove an index and `INVALID` to invalidate its child while preserving the
+index. The collection's size is then the number of occupied indices. Reading
+an absent index returns an invalid child view. The
+[literal reference](../../reference/literals.md) defines nested updates and markers.
 
 ## Bundles
 

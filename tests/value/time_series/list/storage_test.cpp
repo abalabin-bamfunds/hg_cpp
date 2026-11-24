@@ -1,14 +1,15 @@
 #include <hg/time_series/tsl/tsl_runtime_type.hpp>
 #include <hg/time_series/tsl/tsl_storage.hpp>
+#include <hg/time_series/details/contained_time_series_layout.hpp>
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
 #include <memory_resource>
-#include <stdexcept>
 #include <vector>
 
 using namespace hg;
@@ -91,11 +92,39 @@ TEST_CASE("fixed list storage reports item cleanup requirements",
     CHECK_FALSE(storage.requires_finalization());
 }
 
-TEST_CASE("variable-size list storage is not implemented",
-          "[value][time_series][tsl][series:fixed-tsl][storage][feature:time-series-storage]"
-          "[storage:variable]") {
-    const auto &item = TS<i64>::type();
-    const auto &list = time_series_list_type(item, std::dynamic_extent, TimeSeriesGuarantee::ordinary);
+TEST_CASE("sparse list storage manages variable item IDs",
+          "[value][time_series][tsl][series:sparse-tsl][storage][feature:time-series-storage]") {
+    const auto &item_runtime_type = cpp_time_series_runtime_type<TS<i64>>();
+    const auto &list_type = static_cast<const TimeSeriesListType &>(TSL<TS<i64>>::type());
+    const auto &runtime_type = details::sparse_time_series_list_runtime_type(list_type, item_runtime_type);
+    const auto item_layout = details::contained_time_series_layout(item_runtime_type);
+    const auto item_value_offset = details::contained_time_series_value_offset(item_runtime_type);
 
-    CHECK_THROWS_AS(resolve_time_series_runtime_type(list), std::invalid_argument);
+    CHECK(runtime_type.uses_variable_memory());
+    CHECK_FALSE(runtime_type.requires_finalization());
+
+    auto memory = std::pmr::monotonic_buffer_resource{};
+    auto allocator = hg::allocator{memory};
+    auto *value = allocator.allocate_bytes(runtime_type.value_size(), runtime_type.value_alignment());
+    runtime_type.construct_runtime_value(value, allocator);
+    auto release_value = util::scope_exit{[&]() noexcept { runtime_type.destroy_value(value, allocator); }};
+
+    auto &storage = *static_cast<details::sparse_time_series_list_storage *>(value);
+    CHECK(runtime_type.item_count(value) == 0);
+    CHECK_FALSE(runtime_type.collection_valid(value));
+
+    const auto insert_time = MIN_DT + std::chrono::microseconds{1};
+    REQUIRE(storage.ensure_item(100, item_runtime_type, item_layout, item_value_offset, insert_time, allocator));
+    CHECK(storage.contains(100));
+    CHECK(runtime_type.item_count(value) == 1);
+    CHECK(runtime_type.collection_valid(value));
+
+    auto item = runtime_type.item(value, 100);
+    REQUIRE(item.value != nullptr);
+    *static_cast<i64 *>(item.value) = 42;
+    const auto update_time = insert_time + std::chrono::microseconds{1};
+    item.last_updated.publish(update_time);
+    CHECK(runtime_type.mark_item_modified(value, 100, update_time, false, allocator));
+    CHECK(runtime_type.all_valid(TimeSeriesState{update_time}, value));
+    CHECK(*static_cast<const i64 *>(runtime_type.item(static_cast<const void *>(value), 100).value) == 42);
 }

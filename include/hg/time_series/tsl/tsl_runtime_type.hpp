@@ -14,6 +14,74 @@
 
 namespace hg::details {
 
+class SparseTimeSeriesListRuntimeType : public TimeSeriesRuntimeType {
+  public:
+    enum class ItemRange : std::uint8_t { current, added, updated, modified, removed };
+
+    const TimeSeriesListType &list_type() const noexcept {
+        return static_cast<const TimeSeriesListType &>(type());
+    }
+
+    virtual bool contains_item_id(const void *value, item_id_t id) const noexcept = 0;
+    virtual bool item_in_range(const TimeSeriesState &last_updated, const void *value, ItemRange range,
+                               item_id_t id) const = 0;
+    virtual item_id_t next_item_id(const TimeSeriesState &last_updated, const void *value, ItemRange range,
+                                   item_id_t start) const = 0;
+
+  protected:
+    SparseTimeSeriesListRuntimeType(const TimeSeriesListType &type, std::size_t value_size,
+                                    std::size_t value_alignment, bool uses_variable_memory,
+                                    bool requires_finalization, bool supports_byte_copy_initialization) noexcept
+        : TimeSeriesRuntimeType{type, value_size, value_alignment, uses_variable_memory,
+                                requires_finalization, supports_byte_copy_initialization} {}
+};
+
+class OwnedSparseTimeSeriesListRuntimeType final : public SparseTimeSeriesListRuntimeType {
+  public:
+    OwnedSparseTimeSeriesListRuntimeType(const TimeSeriesListType &type, const TimeSeriesRuntimeType &item) noexcept;
+
+    std::optional<ItemLayout> try_item_layout(item_id_t) const override { return std::nullopt; }
+    const TimeSeriesRuntimeType &item_runtime_type(item_id_t id) const override;
+    std::size_t item_count(const void *value) const override;
+    ConstItem item(const void *value, item_id_t id) const override;
+    MutableItem item(void *value, item_id_t id) const override;
+    void for_each_item_id(const void *value, void *context, ItemIdFunction function) const override;
+    bool item_updated(const TimeSeriesState &last_updated, const void *value, item_id_t id) const override;
+    void for_each_updated_item(const TimeSeriesState &last_updated, const void *value, void *context,
+                               ItemIdFunction function) const override;
+    bool all_valid(const TimeSeriesState &last_updated, const void *value) const noexcept override;
+    bool collection_valid(const void *value) const noexcept override;
+    bool mark_item_modified(void *value, item_id_t id, EvaluationTime evaluation_time, bool item_was_valid,
+                            allocator &memory) const noexcept override;
+    void for_each_modified_item(const TimeSeriesState &last_updated, const void *value,
+                                EvaluationTime evaluation_time, void *context,
+                                ModifiedItemFunction function) const override;
+    void invalidate_output(const OutputState &output) const override;
+    void copy_tick(const TimeSeriesInputData &input, OutputState &output) const override;
+    void copy(const TimeSeriesInputData &input, OutputState &output) const override;
+    void construct_initial_value(void *destination) const noexcept override;
+    void destroy_value(void *value, allocator &memory) const noexcept override;
+
+    bool contains_item_id(const void *value, item_id_t id) const noexcept override;
+    bool item_in_range(const TimeSeriesState &last_updated, const void *value, ItemRange range,
+                       item_id_t id) const noexcept override;
+    item_id_t next_item_id(const TimeSeriesState &last_updated, const void *value, ItemRange range,
+                           item_id_t start) const noexcept override;
+    const ReferenceRepresentationFactory *reference_representation_factory() const noexcept override;
+    ReferenceSampleFactory reference_sample_factory() const noexcept override;
+
+  private:
+    sparse_time_series_list_storage &storage(void *value) const noexcept;
+    const sparse_time_series_list_storage &storage(const void *value) const noexcept;
+
+    const TimeSeriesRuntimeType *item_;
+    util::runtime_item_layout item_layout_;
+    std::size_t item_value_offset_;
+};
+
+const SparseTimeSeriesListRuntimeType &sparse_time_series_list_runtime_type(
+    const TimeSeriesListType &type, const TimeSeriesRuntimeType &item);
+
 class FixedTimeSeriesListRuntimeType final : public TimeSeriesRuntimeType {
     struct Layout {
         std::size_t size;
@@ -223,6 +291,9 @@ template <typename Item, auto Size, auto... Properties>
 struct CppTimeSeriesRuntimeType<TSL<Item, Size, Properties...>> {
     static const TimeSeriesRuntimeType &get(const TimeSeriesType &type) {
         const auto &list = static_cast<const TimeSeriesListType &>(type);
+        if (list.item_count() == std::dynamic_extent) {
+            return sparse_time_series_list_runtime_type(list, ::hg::cpp_time_series_runtime_type<Item>(list.item_type()));
+        }
         return fixed_time_series_list_runtime_type(list, ::hg::cpp_time_series_runtime_type<Item>(list.item_type()));
     }
 };

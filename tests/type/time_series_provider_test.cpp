@@ -3657,7 +3657,7 @@ TEST_CASE("a builtin collection publishes provider items", "[evaluation][time_se
     CHECK(&runtime_type.item_layout(0).runtime_type == &item_runtime_type);
 
     const auto &registered_runtime_type = cpp_time_series_runtime_type<List>();
-    const auto alternate_item_runtime_type = provider::SeriesRuntimeType{Item::type()};
+    static const auto alternate_item_runtime_type = provider::SeriesRuntimeType{Item::type()};
     const auto alternate_available = std::array<const TimeSeriesRuntimeType *, 1>{&alternate_item_runtime_type};
     const auto &alternate_runtime_type = resolve_time_series_runtime_type(List::type(), alternate_available);
     CHECK(&alternate_runtime_type.item_layout(0).runtime_type == &alternate_item_runtime_type);
@@ -3670,6 +3670,50 @@ TEST_CASE("a builtin collection publishes provider items", "[evaluation][time_se
     const auto graph = [&](wp<TS<i64>> input) { return consume(make_list(input)); };
 
     CHECK(hg::run_graph(graph, {6, 10}).equals<i64>({6, 10}));
+}
+
+TEST_CASE("a sparse builtin list publishes provider items",
+          "[evaluation][time_series][feature:test-graph][series:sparse-tsl][scalar:i64]"
+          "[declaration:concrete]") {
+    using Item = provider::Series<i64>;
+    const auto &item_runtime_type = cpp_time_series_runtime_type<Item>();
+    static const auto alternate_item_runtime_type = provider::SeriesRuntimeType{Item::type()};
+    const auto alternate_available = std::array<const TimeSeriesRuntimeType *, 1>{&alternate_item_runtime_type};
+
+    const auto &default_runtime_type = cpp_time_series_runtime_type<TSL<Item>>();
+    CHECK(&default_runtime_type.item_runtime_type(7) == &item_runtime_type);
+    const auto &sparse_runtime_type = resolve_time_series_runtime_type(TSL<Item>::type(), alternate_available);
+    CHECK(&sparse_runtime_type.item_runtime_type(7) == &alternate_item_runtime_type);
+    const auto invalid_sparse_runtime_type = provider::SeriesRuntimeType{TSL<Item>::type()};
+    CHECK_THROWS_AS(register_time_series_runtime_type(invalid_sparse_runtime_type), std::invalid_argument);
+
+    static const auto non_copy_item_runtime_type = provider::UnsupportedCopyRuntimeType{Item::type()};
+    const auto non_copy_available = std::array<const TimeSeriesRuntimeType *, 1>{&non_copy_item_runtime_type};
+    const auto &non_copy_sparse_runtime_type =
+        resolve_time_series_runtime_type(TSL<Item>::type(), non_copy_available);
+    CHECK_FALSE(non_copy_item_runtime_type.supports_byte_copy_initialization());
+    CHECK(non_copy_sparse_runtime_type.supports_byte_copy_initialization());
+
+    const auto make_list = node([](In<TS<i64>> input, Out<TSL<Item>> output) { output[7].set(*input); });
+    const auto consume = node([](In<TSL<Item>> input, Out<TS<i64>> output) { output.set(input[7].value()); });
+    const auto graph = [&](wp<TS<i64>> input) { return consume(make_list(input)); };
+
+    CHECK(hg::run_graph(graph, {8, 12}).equals<i64>({8, 12}));
+}
+
+TEST_CASE("nested sparse lists publish provider items",
+          "[evaluation][time_series][feature:test-graph][series:sparse-tsl][scalar:i64]"
+          "[declaration:concrete][shape:nested]") {
+    using Item = provider::Series<i64>;
+    const auto make_nested_list = node([](In<TS<i64>> input, Out<TSL<TSL<Item>>> output) {
+        output[7][3].set(*input);
+    });
+    const auto consume_nested_list = node([](In<TSL<TSL<Item>>> input, Out<TS<i64>> output) {
+        output.set(input[7][3].value());
+    });
+    const auto nested_graph = [&](wp<TS<i64>> input) { return consume_nested_list(make_nested_list(input)); };
+
+    CHECK(hg::run_graph(nested_graph, {13, 17}).equals<i64>({13, 17}));
 }
 
 TEST_CASE("an aggregate node binds configured provider outputs through public owners",

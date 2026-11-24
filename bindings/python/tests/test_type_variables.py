@@ -160,6 +160,25 @@ def test_scalar_type_variable_inside_tuple_list_scalar_resolves_in_time_series_o
     assert hg.run_graph(graph, [7]) == [(7,)]
 
 
+def test_nested_scalar_collection_variables_match_by_descriptor_identity():
+    VALUE = TypeVar("VALUE")
+    ITEM = TypeVar("ITEM")
+
+    @hg.graph
+    def request(value: hg.TS[tuple[VALUE, ...]]) -> hg.TS[tuple[VALUE, ...]]:
+        return value
+
+    @hg.graph
+    def caller(value: hg.TS[tuple[ITEM, ...]]) -> hg.TS[tuple[ITEM, ...]]:
+        return request(value)
+
+    @hg.graph
+    def concrete(value: hg.TS[tuple[int, ...]]) -> hg.TS[tuple[int, ...]]:
+        return caller(value)
+
+    assert hg.run_graph(concrete, [(1,), (2, 3)]) == [(1,), (2, 3)]
+
+
 def test_optional_scalar_cannot_be_a_homogeneous_tuple_item_type():
     with pytest.raises(TypeError, match=r"Optional\[\.\.\.\] cannot be used as a list item type"):
 

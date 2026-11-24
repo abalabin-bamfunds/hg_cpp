@@ -373,19 +373,30 @@ class TSS(TimeSeries, Generic[_SCALAR_T]):
 
 
 class TSL(TimeSeries, Generic[_TIME_SERIES_T, _SIZE_T]):
-    """A fixed time-series list type annotation."""
+    """A fixed or sparse time-series list type annotation."""
 
     def __class_getitem__(cls, arguments: Any) -> Any:
-        if not isinstance(arguments, tuple) or len(arguments) not in (2, 3):
-            raise TypeError("TSL[...] requires an item type and size, with an optional guarantee")
-        item_type, size, *guarantee = arguments
+        if isinstance(arguments, tuple):
+            if len(arguments) not in (1, 2, 3):
+                raise TypeError("TSL[...] requires an item type and optional size and guarantee")
+            item_type, *options = arguments
+        else:
+            item_type, options = arguments, []
+        guarantee = options[-1] if options and isinstance(options[-1], _TimeSeriesGuarantee) else None
+        if guarantee is not None:
+            options.pop()
+        if len(options) > 1:
+            raise TypeError("TSL[...] accepts one size and an optional time-series guarantee")
+        size = options[0] if options else None
         if size is SIZE:
-            if guarantee:
+            if guarantee is not None:
                 raise ValueError("a time-series guarantee requires a concrete time-series type")
             time_series_type = _variadic_time_series_list_type(_native_type(item_type))
+        elif size is None:
+            time_series_type = _time_series_list_type(_native_type(item_type))
         else:
             time_series_type = _time_series_list_type(_native_type(item_type), size)
-        return _with_guarantee(time_series_type, guarantee[0] if guarantee else None)
+        return _with_guarantee(time_series_type, guarantee)
 
 
 class TSD(TimeSeries, Generic[_SCALAR_T, _TIME_SERIES_T]):

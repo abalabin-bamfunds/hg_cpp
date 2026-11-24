@@ -15,7 +15,9 @@
 #include <hg/python/chrono.hpp>
 #include <nanobind/stl/string.h>
 
+#include <array>
 #include <memory_resource>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -152,7 +154,14 @@ template <typename Selection> class SetCursor {
 };
 
 struct AllFixedSelection {
+    using Range = hg::details::SparseTimeSeriesListRuntimeType::ItemRange;
+
     static bool includes(bool, bool) noexcept { return true; }
+    static constexpr bool requires_modified = false;
+    static constexpr std::size_t sparse_range_count = 1;
+    static Range sparse_range(std::size_t) noexcept { return Range::current; }
+    static EntryChange sparse_change(std::size_t) noexcept { return EntryChange::modified; }
+    static bool sparse_includes(Range, bool) noexcept { return true; }
 
     template <typename Collection> static std::size_t size(const Collection &collection) noexcept {
         return collection.size();
@@ -160,7 +169,14 @@ struct AllFixedSelection {
 };
 
 struct ModifiedFixedSelection {
+    using Range = hg::details::SparseTimeSeriesListRuntimeType::ItemRange;
+
     static bool includes(bool modified, bool) noexcept { return modified; }
+    static constexpr bool requires_modified = true;
+    static constexpr std::size_t sparse_range_count = 1;
+    static Range sparse_range(std::size_t) noexcept { return Range::modified; }
+    static EntryChange sparse_change(std::size_t) noexcept { return EntryChange::modified; }
+    static bool sparse_includes(Range, bool) noexcept { return true; }
 
     template <typename Collection> static std::size_t size(const Collection &collection) {
         auto count = std::size_t{};
@@ -171,8 +187,56 @@ struct ModifiedFixedSelection {
     }
 };
 
+struct AddedFixedSelection {
+    using Range = hg::details::SparseTimeSeriesListRuntimeType::ItemRange;
+
+    static bool includes(bool, bool) noexcept { return false; }
+    static constexpr bool requires_modified = true;
+    static constexpr std::size_t sparse_range_count = 1;
+    static Range sparse_range(std::size_t) noexcept { return Range::added; }
+    static EntryChange sparse_change(std::size_t) noexcept { return EntryChange::added; }
+    static bool sparse_includes(Range, bool) noexcept { return true; }
+
+    template <typename Collection> static std::size_t size(const Collection &) noexcept { return 0; }
+};
+
+struct UpdatedFixedSelection {
+    using Range = hg::details::SparseTimeSeriesListRuntimeType::ItemRange;
+
+    static bool includes(bool modified, bool) noexcept { return modified; }
+    static constexpr bool requires_modified = true;
+    static constexpr std::size_t sparse_range_count = 1;
+    static Range sparse_range(std::size_t) noexcept { return Range::updated; }
+    static EntryChange sparse_change(std::size_t) noexcept { return EntryChange::modified; }
+    static bool sparse_includes(Range, bool) noexcept { return true; }
+
+    template <typename Collection> static std::size_t size(const Collection &collection) {
+        return ModifiedFixedSelection::size(collection);
+    }
+};
+
+struct RemovedFixedSelection {
+    using Range = hg::details::SparseTimeSeriesListRuntimeType::ItemRange;
+
+    static bool includes(bool, bool) noexcept { return false; }
+    static constexpr bool requires_modified = true;
+    static constexpr std::size_t sparse_range_count = 1;
+    static Range sparse_range(std::size_t) noexcept { return Range::removed; }
+    static EntryChange sparse_change(std::size_t) noexcept { return EntryChange::removed; }
+    static bool sparse_includes(Range, bool) noexcept { return true; }
+
+    template <typename Collection> static std::size_t size(const Collection &) noexcept { return 0; }
+};
+
 struct ValidFixedSelection {
+    using Range = hg::details::SparseTimeSeriesListRuntimeType::ItemRange;
+
     static bool includes(bool, bool valid) noexcept { return valid; }
+    static constexpr bool requires_modified = false;
+    static constexpr std::size_t sparse_range_count = 1;
+    static Range sparse_range(std::size_t) noexcept { return Range::current; }
+    static EntryChange sparse_change(std::size_t) noexcept { return EntryChange::modified; }
+    static bool sparse_includes(Range, bool valid) noexcept { return valid; }
 
     template <typename Collection> static std::size_t size(const Collection &collection) {
         auto count = std::size_t{};
@@ -182,6 +246,83 @@ struct ValidFixedSelection {
         return count;
     }
 };
+
+struct ChangedFixedSelection {
+    using Range = hg::details::SparseTimeSeriesListRuntimeType::ItemRange;
+    static constexpr std::size_t sparse_range_count = 3;
+    static constexpr bool requires_modified = true;
+
+    static bool includes(bool modified, bool) noexcept { return modified; }
+
+    static Range sparse_range(std::size_t phase) noexcept {
+        constexpr auto ranges = std::array{Range::added, Range::updated, Range::removed};
+        return ranges[phase];
+    }
+
+    static EntryChange sparse_change(std::size_t phase) noexcept {
+        constexpr auto changes = std::array{EntryChange::added, EntryChange::modified, EntryChange::removed};
+        return changes[phase];
+    }
+
+    static bool sparse_includes(Range, bool) noexcept { return true; }
+
+    template <typename Collection> static std::size_t size(const Collection &collection) {
+        return ModifiedFixedSelection::size(collection);
+    }
+};
+
+template <typename List> bool is_sparse_list(const List &list) noexcept {
+    return type_cast<TimeSeriesListType>(list.runtime_type().type()).item_count() == std::dynamic_extent;
+}
+
+template <typename Selection, typename List> std::size_t sparse_list_size(const List &list) {
+    if constexpr (Selection::requires_modified) {
+        if (!list.modified()) {
+            return 0;
+        }
+    }
+
+    const auto &runtime_type =
+        static_cast<const hg::details::SparseTimeSeriesListRuntimeType &>(list.runtime_type());
+    const auto &input = list.input_data();
+    auto count = std::size_t{};
+    for (auto phase = std::size_t{}; phase < Selection::sparse_range_count; ++phase) {
+        const auto range = Selection::sparse_range(phase);
+        for (auto id = runtime_type.next_item_id(input.last_updated_ref(), input.data(), range, 0);
+             id != util::occupancy_index::npos;
+             id = runtime_type.next_item_id(input.last_updated_ref(), input.data(), range, id + 1)) {
+            const auto value = In<TS_T>{input.item(id)};
+            count += Selection::sparse_includes(range, value.valid());
+        }
+    }
+    return count;
+}
+
+template <typename Selection, typename List>
+std::optional<TimeSeriesEntry> find_sparse_list_entry(const List &list, item_id_t id) {
+    if constexpr (Selection::requires_modified) {
+        if (!list.modified()) {
+            return std::nullopt;
+        }
+    }
+
+    const auto &runtime_type =
+        static_cast<const hg::details::SparseTimeSeriesListRuntimeType &>(list.runtime_type());
+    const auto &input = list.input_data();
+    for (auto phase = std::size_t{}; phase < Selection::sparse_range_count; ++phase) {
+        const auto range = Selection::sparse_range(phase);
+        if (!runtime_type.item_in_range(input.last_updated_ref(), input.data(), range, id)) {
+            continue;
+        }
+
+        auto value = In<TS_T>{input.item(id)};
+        if (!Selection::sparse_includes(range, value.valid())) {
+            return std::nullopt;
+        }
+        return TimeSeriesEntry{.key = nb::int_(id), .value = value, .change = Selection::sparse_change(phase)};
+    }
+    return std::nullopt;
+}
 
 template <typename Selection> class FixedCursor {
   public:
@@ -197,6 +338,34 @@ template <typename Selection> class FixedCursor {
   private:
     template <typename Item, auto Size, auto... Properties>
     TimeSeriesEntry next(const In<TSL<Item, Size, Properties...>> &list) {
+        if (is_sparse_list(list)) {
+            if constexpr (Selection::requires_modified) {
+                if (!list.modified()) {
+                    throw nb::stop_iteration();
+                }
+            }
+            const auto &runtime_type =
+                static_cast<const hg::details::SparseTimeSeriesListRuntimeType &>(list.runtime_type());
+            const auto &input = list.input_data();
+            while (phase_ < Selection::sparse_range_count) {
+                const auto range = Selection::sparse_range(phase_);
+                const auto id = runtime_type.next_item_id(input.last_updated_ref(), input.data(), range, cursor_);
+                if (id == util::occupancy_index::npos) {
+                    ++phase_;
+                    cursor_ = 0;
+                    continue;
+                }
+
+                cursor_ = id + 1;
+                auto value = In<TS_T>{input.item(id)};
+                if (!Selection::sparse_includes(range, value.valid())) {
+                    continue;
+                }
+                return {.key = nb::int_(id), .value = value, .change = Selection::sparse_change(phase_)};
+            }
+            throw nb::stop_iteration();
+        }
+
         while (cursor_ < list.size()) {
             const auto index = cursor_++;
             const auto value = list[index];
@@ -220,6 +389,7 @@ template <typename Selection> class FixedCursor {
     }
 
     item_id_t cursor_{};
+    std::size_t phase_{};
 };
 
 struct LiveDictionarySelection {
@@ -664,7 +834,9 @@ template <typename Selection, typename EntryValue> class FixedMappingView final 
     std::size_t size() const {
         check_lifetime();
         const auto result =
-            input().visit([](const In<TSL<TS_T, SIZE>> *list) { return Selection::size(*list); },
+            input().visit([](const In<TSL<TS_T, SIZE>> *list) {
+                              return is_sparse_list(*list) ? sparse_list_size<Selection>(*list) : Selection::size(*list);
+                          },
                           [](const In<TSB<SCHEMA>> *bundle) { return Selection::size(*bundle); }, ddv::noop);
         return result.value_or(0);
     }
@@ -674,6 +846,16 @@ template <typename Selection, typename EntryValue> class FixedMappingView final 
         const auto result = input().visit(
             [&](const In<TSL<TS_T, SIZE>> *list) -> nb::object {
                 const auto index = nb::cast<std::size_t>(key);
+                if (is_sparse_list(*list)) {
+                    if (!std::in_range<item_id_t>(index) || index == key_set_item_id) {
+                        throw nb::index_error();
+                    }
+                    auto entry = find_sparse_list_entry<Selection>(*list, static_cast<item_id_t>(index));
+                    if (!entry) {
+                        throw nb::index_error();
+                    }
+                    return EntryValue::get(*entry, conversions(), lifetime(), generation());
+                }
                 if (index >= list->size()) {
                     throw nb::index_error();
                 }
@@ -757,7 +939,7 @@ template <typename Selection, typename EntryValue> class FixedMappingView final 
     }
 };
 
-using FixedDeltaView = FixedMappingView<ModifiedFixedSelection, DeltaEntryValue>;
+using FixedDeltaView = FixedMappingView<ChangedFixedSelection, DeltaEntryValue>;
 using BundleValueView = FixedMappingView<AllFixedSelection, ValueEntryValue>;
 
 template <typename Selection, typename EntryValue> class DictionaryMappingView final : public CollectionViewState {
@@ -881,7 +1063,10 @@ nb::object make_value(In<TS_T> input, const PythonScalarConversions &conversions
         [&](const In<TSS<SCALAR>> *) {
             return nb::cast(SetValueView<LiveSetSelection>{input, conversions, lifetime, generation});
         },
-        [&](const In<TSL<TS_T, SIZE>> *) { return nb::cast(ListValueView{input, conversions, lifetime, generation}); },
+        [&](const In<TSL<TS_T, SIZE>> *value) {
+            return is_sparse_list(*value) ? nb::cast(BundleValueView{input, conversions, lifetime, generation})
+                                          : nb::cast(ListValueView{input, conversions, lifetime, generation});
+        },
         [&](const In<TSB<SCHEMA>> *) { return nb::cast(BundleValueView{input, conversions, lifetime, generation}); },
         [&](const In<TSD<SCALAR, TS_T>> *) {
             return nb::cast(DictionaryValueView{input, conversions, lifetime, generation});
@@ -906,7 +1091,9 @@ nb::object make_delta_value(In<TS_T> input, const PythonScalarConversions &conve
         },
         [&](const In<TSS<SCALAR>> *) { return nb::cast(SetDeltaView{input, conversions, lifetime, generation}); },
         [&](const In<TSL<TS_T, SIZE>> *value) {
-            return value->valid() ? nb::cast(FixedDeltaView{input, conversions, lifetime, generation}) : nb::none();
+            return value->valid()
+                       ? nb::cast(FixedDeltaView{input, conversions, lifetime, generation})
+                       : nb::none();
         },
         [&](const In<TSB<SCHEMA>> *value) {
             return value->valid() ? nb::cast(FixedDeltaView{input, conversions, lifetime, generation}) : nb::none();
@@ -1063,7 +1250,7 @@ nb::object TSLInput::getitem(nb::handle key) const {
     check_lifetime();
     const auto index = nb::cast<std::size_t>(key);
     const auto &list = as<In<TSL<TS_T, SIZE>>>();
-    if (index >= list.size()) {
+    if (!is_sparse_list(list) && index >= list.size()) {
         throw nb::index_error();
     }
     return make_input_view(list[index], conversions(), lifetime(), generation());
@@ -1074,13 +1261,18 @@ nb::object TSLInput::value() const {
     if (!valid()) {
         throw std::runtime_error{"an invalid Python time-series input has no value"};
     }
+    const auto &list = as<In<TSL<TS_T, SIZE>>>();
+    if (is_sparse_list(list)) {
+        return nb::cast(BundleValueView{input(), conversions(), lifetime(), generation()});
+    }
     return nb::cast(ListValueView{input(), conversions(), lifetime(), generation()});
 }
 
 nb::object TSLInput::delta_value() const {
     check_lifetime();
-    return valid() && modified() ? nb::cast(FixedDeltaView{input(), conversions(), lifetime(), generation()})
-                                 : nb::none();
+    return modified() && valid()
+               ? nb::cast(FixedDeltaView{input(), conversions(), lifetime(), generation()})
+               : nb::none();
 }
 
 nb::object TSLInput::iter() const {
@@ -1105,6 +1297,60 @@ nb::object TSLInput::items() const {
     check_lifetime();
     return nb::cast(FixedEntries<AllFixedSelection, InputEntryValue, ItemProjection>{input(), conversions(), lifetime(),
                                                                                      generation()});
+}
+
+nb::object TSLInput::added_keys() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<AddedFixedSelection, InputEntryValue, KeyProjection>{input(), conversions(), lifetime(),
+                                                                                     generation()});
+}
+
+nb::object TSLInput::added_values() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<AddedFixedSelection, InputEntryValue, ValueProjection>{input(), conversions(),
+                                                                                        lifetime(), generation()});
+}
+
+nb::object TSLInput::added_items() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<AddedFixedSelection, InputEntryValue, ItemProjection>{input(), conversions(), lifetime(),
+                                                                                       generation()});
+}
+
+nb::object TSLInput::updated_keys() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<UpdatedFixedSelection, InputEntryValue, KeyProjection>{input(), conversions(),
+                                                                                        lifetime(), generation()});
+}
+
+nb::object TSLInput::updated_values() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<UpdatedFixedSelection, InputEntryValue, ValueProjection>{input(), conversions(),
+                                                                                          lifetime(), generation()});
+}
+
+nb::object TSLInput::updated_items() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<UpdatedFixedSelection, InputEntryValue, ItemProjection>{input(), conversions(),
+                                                                                         lifetime(), generation()});
+}
+
+nb::object TSLInput::removed_keys() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<RemovedFixedSelection, InputEntryValue, KeyProjection>{input(), conversions(),
+                                                                                        lifetime(), generation()});
+}
+
+nb::object TSLInput::removed_values() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<RemovedFixedSelection, InputEntryValue, ValueProjection>{input(), conversions(),
+                                                                                          lifetime(), generation()});
+}
+
+nb::object TSLInput::removed_items() const {
+    check_lifetime();
+    return nb::cast(FixedEntries<RemovedFixedSelection, InputEntryValue, ItemProjection>{input(), conversions(),
+                                                                                         lifetime(), generation()});
 }
 
 nb::object TSLInput::modified_keys() const {
@@ -1518,8 +1764,11 @@ void bind_input_iterators(nb::module_ &module) {
     bind_iterator<SetIterator<RemovedSetSelection>>(module, "_RemovedSetIterator");
 
     bind_fixed_iteration<AllFixedSelection, ValueEntryValue>(module, "FixedValue");
-    bind_fixed_iteration<ModifiedFixedSelection, DeltaEntryValue>(module, "FixedDelta");
+    bind_fixed_iteration<ChangedFixedSelection, DeltaEntryValue>(module, "FixedDelta");
     bind_fixed_iteration<AllFixedSelection, InputEntryValue>(module, "FixedInput");
+    bind_fixed_iteration<AddedFixedSelection, InputEntryValue>(module, "AddedFixedInput");
+    bind_fixed_iteration<UpdatedFixedSelection, InputEntryValue>(module, "UpdatedFixedInput");
+    bind_fixed_iteration<RemovedFixedSelection, InputEntryValue>(module, "RemovedFixedInput");
     bind_fixed_iteration<ModifiedFixedSelection, InputEntryValue>(module, "ModifiedFixedInput");
     bind_fixed_iteration<ValidFixedSelection, InputEntryValue>(module, "ValidFixedInput");
 

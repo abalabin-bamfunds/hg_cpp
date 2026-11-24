@@ -62,6 +62,37 @@ def test_generic_schema_bundle_and_tsb_use_the_same_cached_specialization():
     assert hg.run_graph(inferred_graph, [6]) == [13]
 
 
+def test_generic_schema_collection_field_matches_across_type_variables():
+    VALUE = TypeVar("VALUE")
+    ITEM = TypeVar("ITEM")
+
+    @hg.schema
+    class Request[PAYLOAD]:
+        items: tuple[PAYLOAD, ...]
+
+    @hg.graph
+    def request(value: hg.TS[hg.Bundle[Request[VALUE]]]) -> hg.TS[hg.Bundle[Request[VALUE]]]:
+        return value
+
+    @hg.graph
+    def caller(value: hg.TS[hg.Bundle[Request[ITEM]]]) -> hg.TS[hg.Bundle[Request[ITEM]]]:
+        return request(value)
+
+    @hg.compute_node
+    def count(value: hg.TS[hg.Bundle[Request[int]]]) -> hg.TS[int]:
+        return len(value.value.items)
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Request[int]]]:
+        return Request[int](items=(2, 5, 8))
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return count(caller(source()))
+
+    assert hg.run_graph(graph) == [3]
+
+
 def test_generic_schema_supports_typing_generic_and_nested_parameterized_bases():
     LEGACY_VALUE = TypeVar("VALUE")
 
@@ -140,6 +171,9 @@ def test_native_generic_tsb_schema_uses_python_generic_specializations_without_s
         pass
 
     export_native_generic_tsb_schema(NativePayload)
+
+    native_payload_generic_type = NativePayload[PAYLOAD]
+    assert native_payload_generic_type is NativePayload[PAYLOAD]
 
     native_payload_type = NativePayload[int]
     assert native_payload_type is NativePayload[int]

@@ -1803,6 +1803,62 @@ TEST_CASE("batch queues accumulate scalar lists inside TSL, TSB, and TSD values"
     runtime.stop();
 }
 
+TEST_CASE("batch queues append scalar lists across sparse TSL membership changes",
+          "[evaluation][feature:time-series-storage][series:sparse-tsl][scalar:list][scalar:i64]"
+          "[queue][batch][transition:addition][transition:removal]") {
+    struct Snapshot {
+        std::vector<std::pair<item_id_t, std::vector<i64>>> current;
+        std::vector<item_id_t> added;
+        std::vector<item_id_t> removed;
+
+        bool operator==(const Snapshot &) const = default;
+    };
+    auto snapshots = std::vector<Snapshot>{};
+    const auto list_queue = queue<TSL<TS<List<i64>>>>(start = [](Queue) {}, mode = QueueMode::batch);
+    const auto sink = node([&](In<TSL<TS<List<i64>>>> input) {
+        auto snapshot = Snapshot{};
+        input.for_each_id_value([&](item_id_t id, const auto &item) {
+            auto values = std::vector<i64>{};
+            const auto list = item.value_view();
+            for (auto index = std::size_t{}; index < list.size(); ++index) {
+                values.push_back(list[index].value());
+            }
+            snapshot.current.emplace_back(id, std::move(values));
+        });
+        input.for_each_added([&](item_id_t id) { snapshot.added.push_back(id); });
+        input.for_each_removed([&](item_id_t id) { snapshot.removed.push_back(id); });
+        snapshots.push_back(std::move(snapshot));
+    });
+
+    auto wiring = GraphWiring{};
+    WiringPoint output;
+    {
+        const auto context = WiringContext{wiring};
+        output = list_queue();
+        sink(output);
+    }
+    wiring.finalize();
+    const auto target = wiring.output_node_index(output);
+    const auto compiled = CompiledGraph{wiring};
+    auto global_state = GlobalState{};
+    auto runtime = RuntimeGraph{compiled, global_state};
+    runtime.start(time(1));
+    auto queued = runtime.make_queue(target);
+
+    REQUIRE(queued.write(::literal::TimeSeriesLiteral{{5, 1}, {100, 10}}));
+    REQUIRE(queued.write(::literal::TimeSeriesLiteral{{5, 2}, {100, 20}}));
+    runtime.evaluate(time(2));
+
+    REQUIRE(queued.write(::literal::TimeSeriesLiteral{{100, literal::REMOVE}, {200, 30}}));
+    runtime.evaluate(time(3));
+
+    CHECK(snapshots == std::vector<Snapshot>{
+                          Snapshot{{{5, {1, 2}}, {100, {10, 20}}}, {5, 100}, {}},
+                          Snapshot{{{5, {1, 2}}, {200, {30}}}, {200}, {100}},
+                      });
+    runtime.stop();
+}
+
 TEST_CASE("batch queue admission keeps conflicting bundle frames pending as a whole",
           "[evaluation][feature:time-series-storage][series:tsb][scalar:list][scalar:i64][queue][batch][failure]") {
     using Values = std::vector<i64>;

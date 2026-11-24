@@ -10,6 +10,7 @@
 #include <hg/time_series/tsl/details/wiring.hpp>
 #include <hg/time_series/tsl/tsl_input.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
+#include <hg/type/time_series_type.hpp>
 #include <hg/type/time_series_list_type.hpp>
 
 #include <cstdint>
@@ -64,13 +65,23 @@ using namespace hg::literals;
 void register_time_series_list_operators(Operator &getitem) {
     getitem.overload(hg::node<tsl_getitem_scalar_reference<V>>());
     getitem.overload(
-        hg::graph("name"_n = "tsl_getitem", [](wp<TSL<TS_T, SIZE>> collection, std::int64_t index) -> wp<TS_T> {
-            if (index < 0) {
-                throw WiringError{"time series list index is out of range"};
-            }
+        hg::graph(
+            "name"_n = "tsl_getitem",
+            hg::require = [](const WiringArguments &arguments) {
+                const auto &type =
+                    type_cast<TimeSeriesType>(arguments.resolved_type(0)).dereferenced_type();
+                const auto *list = type_cast<TimeSeriesListType>(&type);
+                return list != nullptr && list->item_count() != std::dynamic_extent
+                           ? accept
+                           : reject("the scalar-index TSL getitem wiring requires a fixed TSL");
+            },
+            [](wp<TSL<TS_T, SIZE>> collection, std::int64_t index) -> wp<TS_T> {
+                if (index < 0) {
+                    throw WiringError{"time series list index is out of range"};
+                }
 
-            return wp<TS_T>{time_series_list_item(collection, static_cast<std::size_t>(index))};
-        }));
+                return wp<TS_T>{time_series_list_item(collection, static_cast<std::size_t>(index))};
+            }));
     getitem.overload(hg::node<tsl_getitem_time_series<V>>());
 }
 

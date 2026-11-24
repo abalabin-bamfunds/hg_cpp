@@ -170,17 +170,10 @@ class PythonServiceDefinition {
 
         const auto &python_signature = signature_->signature;
         const auto &native_signature = service.default_signature();
-        if (python_signature.parameter_count() != native_signature.parameter_count()) {
-            throw std::invalid_argument{"a Python service declaration does not match the native service signature"};
-        }
-        for (auto index = std::size_t{}; index < python_signature.parameter_count(); ++index) {
-            const auto &python_parameter = python_signature.parameter(index);
-            const auto &native_parameter = native_signature.parameter(index);
-            if (python_parameter.name != native_parameter.name || python_parameter.type != native_parameter.type) {
-                throw std::invalid_argument{"a Python service declaration does not match the native service signature"};
-            }
-        }
-        if (python_signature.output() != native_signature.output()) {
+        auto python_to_native = TypeMap{};
+        auto native_to_python = TypeMap{};
+        if (!python_signature.match(native_signature, python_to_native) ||
+            !native_signature.match(python_signature, native_to_python)) {
             throw std::invalid_argument{"a Python service declaration does not match the native service signature"};
         }
 
@@ -466,25 +459,25 @@ class PythonServiceCatalogue {
     ServiceCatalogue catalogue_;
 };
 
-std::unique_ptr<TimeSeriesType> generic_time_series_type(const TimeSeriesType &type, GuaranteeParameter guarantee) {
+const TimeSeriesType &generic_time_series_type(const TimeSeriesType &type, GuaranteeParameter guarantee) {
     if (const auto *value = type_cast<TimeSeriesValueType>(&type)) {
-        return std::make_unique<GenericTimeSeriesValueType>(value->value_type(), guarantee);
+        return generic_time_series_value_type(value->value_type(), guarantee);
     }
     if (const auto *reference = type_cast<TimeSeriesReferenceType>(&type)) {
-        return std::make_unique<GenericTimeSeriesReferenceType>(reference->target_type(), guarantee);
+        return generic_time_series_reference_type(reference->target_type(), guarantee);
     }
     if (const auto *set = type_cast<TimeSeriesSetType>(&type)) {
-        return std::make_unique<GenericTimeSeriesSetType>(set->item_type(), guarantee);
+        return generic_time_series_set_type(set->item_type(), guarantee);
     }
     if (const auto *list = type_cast<TimeSeriesListType>(&type)) {
-        return std::make_unique<GenericTimeSeriesListType>(list->item_type(), list->size(), guarantee);
+        return generic_time_series_list_type(list->item_type(), list->size(), guarantee);
     }
     if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&type)) {
-        return std::make_unique<GenericTimeSeriesDictionaryType>(dictionary->key_type(), dictionary->value_type(),
-                                                                 dictionary->key_set_type(), guarantee);
+        return generic_time_series_dictionary_type(dictionary->key_type(), dictionary->value_type(),
+                                                   dictionary->key_set_type(), guarantee);
     }
     if (const auto *bundle = type_cast<TimeSeriesBundleType>(&type)) {
-        return std::make_unique<GenericTimeSeriesBundleType>(bundle->schema_type(), guarantee);
+        return generic_time_series_bundle_type(bundle->schema_type(), guarantee);
     }
 
     throw std::invalid_argument{"a Python definition uses an unsupported time-series type"};
@@ -512,8 +505,7 @@ make_signature(std::string_view name, const std::vector<PythonParameter> &parame
 
             const auto &guarantee = VariableRegistry::instance().register_owned(
                 std::make_unique<GuaranteeVariable>(util::symbol{parameter_name}));
-            const auto &time_series = TypeRegistry::instance().register_owned(
-                std::make_unique<GenericTimeSeriesValueType>(*scalar, guarantee));
+            const auto &time_series = generic_time_series_value_type(*scalar, guarantee);
             const auto &input_type = TypeRegistry::instance().register_owned(std::make_unique<TypeVariableType<Type>>(
                 util::symbol{parameter_name}, std::vector<const Type *>{scalar, &time_series}));
             type = &input_type;
@@ -526,7 +518,7 @@ make_signature(std::string_view name, const std::vector<PythonParameter> &parame
                 const auto &guarantee = VariableRegistry::instance().register_owned(
                     std::make_unique<GuaranteeVariable>(util::symbol{parameter_name},
                                                         parameter_type.minimum_guarantee()));
-                type = &TypeRegistry::instance().register_owned(generic_time_series_type(*time_series, guarantee));
+                type = &generic_time_series_type(*time_series, guarantee);
             }
         }
 
@@ -988,11 +980,7 @@ void bind_core(nb::module_ &module) {
         if (item == nullptr) {
             throw std::invalid_argument{"list[T] requires a scalar item annotation"};
         }
-        if (item->is_resolved()) {
-            return TypeDescriptor{list_scalar_type(*item)};
-        }
-        const auto &type = TypeRegistry::instance().register_owned(std::make_unique<GenericListScalarType>(*item));
-        return TypeDescriptor{type};
+        return TypeDescriptor{list_scalar_type(*item)};
     });
     module.def("_set_scalar_type", [](const TypeDescriptor &item_value) {
         if (item_value.accepts_absent_scalar()) {
@@ -1002,16 +990,11 @@ void bind_core(nb::module_ &module) {
         if (item == nullptr) {
             throw std::invalid_argument{"frozenset[T] requires a scalar item annotation"};
         }
-        if (item->is_resolved()) {
-            return TypeDescriptor{set_scalar_type(*item)};
-        }
-        const auto &type = TypeRegistry::instance().register_owned(std::make_unique<GenericSetScalarType>(*item));
-        return TypeDescriptor{type};
+        return TypeDescriptor{set_scalar_type(*item)};
     });
     module.def("_tuple_scalar_type", [](std::vector<TypeDescriptor> item_values) {
         auto item_types = std::vector<const ScalarType *>{};
         item_types.reserve(item_values.size());
-        auto is_resolved = true;
         for (const auto &item_value : item_values) {
             if (item_value.accepts_absent_scalar()) {
                 throw std::invalid_argument{"fixed tuple annotations do not support optional items"};
@@ -1021,14 +1004,8 @@ void bind_core(nb::module_ &module) {
                 throw std::invalid_argument{"fixed tuple annotations require scalar item annotations"};
             }
             item_types.push_back(item);
-            is_resolved = is_resolved && item->is_resolved();
         }
-        if (is_resolved) {
-            return TypeDescriptor{tuple_scalar_type(item_types)};
-        }
-        const auto &type = TypeRegistry::instance().register_owned(std::make_unique<GenericTupleScalarType>(
-            std::move(item_types)));
-        return TypeDescriptor{type};
+        return TypeDescriptor{tuple_scalar_type(item_types)};
     });
     module.def("_time_series_type", [](const TypeDescriptor &value) {
         if (value.accepts_absent_scalar()) {
@@ -1038,22 +1015,14 @@ void bind_core(nb::module_ &module) {
         if (scalar == nullptr) {
             throw std::invalid_argument{"TS[...] requires a scalar annotation"};
         }
-        if (scalar->is_resolved()) {
-            return TypeDescriptor{time_series_value_type(*scalar, TimeSeriesGuarantee::ordinary)};
-        }
-        const auto &type = TypeRegistry::instance().register_owned(
-            std::make_unique<GenericTimeSeriesValueType>(*scalar, TimeSeriesGuarantee::ordinary));
-        return TypeDescriptor{type};
+        return TypeDescriptor{time_series_value_type(*scalar, GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_reference_type", [](const TypeDescriptor &value) {
         const auto *target = type_cast<TimeSeriesType>(&value.type());
         if (target == nullptr) {
             throw std::invalid_argument{"REF[...] requires a time-series annotation"};
         }
-        if (target->is_resolved()) {
-            return TypeDescriptor{time_series_reference_type(*target, TimeSeriesGuarantee::ordinary)};
-        }
-        return TypeDescriptor{generic_time_series_reference_type(*target, TimeSeriesGuarantee::ordinary)};
+        return TypeDescriptor{time_series_reference_type(*target, GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_with_time_series_guarantee", [](const TypeDescriptor &value, TimeSeriesGuarantee guarantee) {
         if (!value.type().is_time_series()) {
@@ -1066,8 +1035,7 @@ void bind_core(nb::module_ &module) {
                                  : guarantee;
         const auto &annotated_type = time_series->is_resolved()
                                          ? time_series->with_guarantee(minimum)
-                                         : TypeRegistry::instance().register_owned(
-                                               generic_time_series_type(*time_series, minimum));
+                                         : generic_time_series_type(*time_series, minimum);
         return TypeDescriptor{annotated_type, value.accepts_absent_scalar(), minimum, value.valid_items(),
                               value.context()};
     });
@@ -1090,25 +1058,16 @@ void bind_core(nb::module_ &module) {
         if (item == nullptr) {
             throw std::invalid_argument{"TSS[...] requires a scalar annotation"};
         }
-        if (item->is_resolved()) {
-            return TypeDescriptor{time_series_set_type(*item, TimeSeriesGuarantee::ordinary)};
-        }
-        const auto &type = TypeRegistry::instance().register_owned(
-            std::make_unique<GenericTimeSeriesSetType>(*item, TimeSeriesGuarantee::ordinary));
-        return TypeDescriptor{type};
+        return TypeDescriptor{time_series_set_type(*item, GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_time_series_list_type", [](const TypeDescriptor &value, std::size_t size) {
         const auto *item = type_cast<TimeSeriesType>(&value.type());
         if (item == nullptr) {
             throw std::invalid_argument{"TSL[...] requires a time-series item annotation"};
         }
-        if (item->is_resolved()) {
-            return TypeDescriptor{time_series_list_type(*item, size, TimeSeriesGuarantee::ordinary)};
-        }
-        const auto &type = TypeRegistry::instance().register_owned(
-            std::make_unique<GenericTimeSeriesListType>(*item, size, TimeSeriesGuarantee::ordinary));
-        return TypeDescriptor{type};
-    });
+        return TypeDescriptor{time_series_list_type(*item, SizeParameter{size},
+                                                    GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
+    }, nb::arg("value"), nb::arg("size") = std::dynamic_extent);
     module.def("_variadic_time_series_list_type", [](const TypeDescriptor &value) {
         const auto *item = type_cast<TimeSeriesType>(&value.type());
         if (item == nullptr) {
@@ -1116,9 +1075,8 @@ void bind_core(nb::module_ &module) {
         }
         const auto &size = VariableRegistry::instance().register_owned(
             std::make_unique<SizeVariable>(util::symbol{"SIZE"}));
-        const auto &type = TypeRegistry::instance().register_owned(
-            std::make_unique<GenericTimeSeriesListType>(*item, size, TimeSeriesGuarantee::ordinary));
-        return TypeDescriptor{type};
+        return TypeDescriptor{generic_time_series_list_type(*item, size,
+                                                             GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_time_series_dict_type", [](const TypeDescriptor &key_value, const TypeDescriptor &item_value) {
         const auto *key = type_cast<ScalarType>(&key_value.type());
@@ -1126,18 +1084,9 @@ void bind_core(nb::module_ &module) {
         if (key == nullptr || item == nullptr) {
             throw std::invalid_argument{"TSD[...] requires a scalar key and a time-series item annotation"};
         }
-        if (key->is_resolved() && item->is_resolved()) {
-            return TypeDescriptor{time_series_dictionary_type(*key, *item, TimeSeriesGuarantee::ordinary)};
-        }
-
-        const auto &key_set = key->is_resolved()
-                                  ? time_series_set_type(*key, TimeSeriesGuarantee::ordinary)
-                                  : static_cast<const TimeSeriesSetType &>(TypeRegistry::instance().register_owned(
-                                        std::make_unique<GenericTimeSeriesSetType>(*key,
-                                                                                   TimeSeriesGuarantee::ordinary)));
-        const auto &type = TypeRegistry::instance().register_owned(std::make_unique<GenericTimeSeriesDictionaryType>(
-            *key, *item, key_set, TimeSeriesGuarantee::ordinary));
-        return TypeDescriptor{type};
+        const auto &key_set = time_series_set_type(*key, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+        return TypeDescriptor{time_series_dictionary_type(*key, *item, key_set,
+                                                          GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_make_schema", [](std::string name, std::string qualified_name,
                                    std::optional<TypeDescriptor> base_scalar,
@@ -1189,8 +1138,8 @@ void bind_core(nb::module_ &module) {
                 }
                 const auto optional = field_value.ptr() == Py_None;
                 scalar_fields.push_back({util::symbol{field_name}, recursive_scalar, optional});
-                const auto &projected_type = registration.register_owned(
-                    std::make_unique<GenericTimeSeriesValueType>(*recursive_scalar, TimeSeriesGuarantee::ordinary));
+                const auto &projected_type = generic_time_series_value_type(
+                    *recursive_scalar, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
                 time_series_fields.push_back({util::symbol{field_name}, &projected_type, false});
                 continue;
             }
@@ -1199,12 +1148,8 @@ void bind_core(nb::module_ &module) {
             const auto *time_series = type_cast<TimeSeriesType>(&field_type.type());
             if (scalar != nullptr) {
                 scalar_fields.push_back({util::symbol{field_name}, scalar, field_type.accepts_absent_scalar()});
-                const auto &projected_type = scalar->is_resolved()
-                                                 ? static_cast<const Type &>(time_series_value_type(
-                                                       *scalar, TimeSeriesGuarantee::ordinary))
-                                                 : static_cast<const Type &>(TypeRegistry::instance().register_owned(
-                                                       std::make_unique<GenericTimeSeriesValueType>(
-                                                           *scalar, TimeSeriesGuarantee::ordinary)));
+                const auto &projected_type =
+                    time_series_value_type(*scalar, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
                 time_series_fields.push_back({util::symbol{field_name}, &projected_type, false});
                 continue;
             }
@@ -1280,31 +1225,20 @@ void bind_core(nb::module_ &module) {
         if (schema == nullptr) {
             throw std::invalid_argument{"Bundle[...] requires a schema declaration"};
         }
-        if (!schema->is_resolved()) {
-            const auto &type = TypeRegistry::instance().register_owned(
-                std::make_unique<GenericHierarchicalScalarType>(*schema));
-            return TypeDescriptor{type};
-        }
-        return TypeDescriptor{hierarchical_scalar_type(*schema)};
+        return TypeDescriptor{hierarchical_scalar_type(static_cast<const SchemaType &>(*schema))};
     });
     module.def("_time_series_bundle_type", [](const TypeDescriptor &value) {
         const auto *schema = value.schema();
         if (schema == nullptr) {
             throw std::invalid_argument{"TSB[...] requires a @schema declaration"};
         }
-        if (schema->is_resolved()) {
-            return TypeDescriptor{time_series_bundle_type(*schema, TimeSeriesGuarantee::ordinary)};
-        }
-        const auto &type = TypeRegistry::instance().register_owned(
-            std::make_unique<GenericTimeSeriesBundleType>(*schema, TimeSeriesGuarantee::ordinary));
-        return TypeDescriptor{type};
+        return TypeDescriptor{time_series_bundle_type(*schema, GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_variadic_time_series_bundle_type", [] {
         const auto &schema = TypeRegistry::instance().register_owned(
             std::make_unique<TypeVariableType<SchemaType>>(util::symbol{"TS_SCHEMA"}));
-        const auto &type = TypeRegistry::instance().register_owned(
-            std::make_unique<GenericTimeSeriesBundleType>(schema, TimeSeriesGuarantee::ordinary));
-        return TypeDescriptor{type};
+        return TypeDescriptor{generic_time_series_bundle_type(schema,
+                                                               GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_optional_type", [](const TypeDescriptor &value) {
         if (value.type().is_time_series() || !value.type().is_scalar()) {
@@ -1855,6 +1789,15 @@ void bind_core(nb::module_ &module) {
         .def("keys", &TSLInput::keys)
         .def("values", &TSLInput::values)
         .def("items", &TSLInput::items)
+        .def("added_keys", &TSLInput::added_keys)
+        .def("added_values", &TSLInput::added_values)
+        .def("added_items", &TSLInput::added_items)
+        .def("updated_keys", &TSLInput::updated_keys)
+        .def("updated_values", &TSLInput::updated_values)
+        .def("updated_items", &TSLInput::updated_items)
+        .def("removed_keys", &TSLInput::removed_keys)
+        .def("removed_values", &TSLInput::removed_values)
+        .def("removed_items", &TSLInput::removed_items)
         .def("modified_keys", &TSLInput::modified_keys)
         .def("modified_values", &TSLInput::modified_values)
         .def("modified_items", &TSLInput::modified_items)

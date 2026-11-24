@@ -144,6 +144,20 @@ TEST_CASE("Boolean TSD reductions track updates, invalid items, removals, and em
               .equals<bool>({true, false, false, false}));
 }
 
+TEST_CASE("Boolean sparse TSL reductions use live item IDs and empty identities",
+          "[feature:operator][series:sparse-tsl][scalar:boolean][validity:optional]"
+          "[transition:addition][transition:update][transition:removal]") {
+    const auto all = [](wp<TSL<TS<bool>>> values) { return operators::all_(opt(values)); };
+    const auto any = [](wp<TSL<TS<bool>>> values) { return operators::any_(opt(values)); };
+    const auto values = input<TSL<TS<bool>>>({{{5, true}, {100, false}},
+                                               {{100, true}, {5, literal::REMOVE}},
+                                               {{100, false}},
+                                               {{100, literal::REMOVE}}});
+
+    CHECK(hg::run_graph(all, values).equals<bool>({false, true, false, true}));
+    CHECK(hg::run_graph(any, values).equals<bool>({true, true, false, false}));
+}
+
 TEST_CASE("Boolean TSS reductions use membership and empty identities",
           "[feature:operator][series:tss][scalar:boolean][transition:addition][transition:removal]") {
     CHECK(hg::run_graph(operators::all_, hg::input<TSS<bool>>(

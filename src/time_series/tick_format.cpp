@@ -54,11 +54,21 @@ class LiveTickFormatter {
     void operator()(const In<TSL<TS_T, SIZE>> *input) const {
         write(*context_, "{{");
         auto first = true;
+        input->for_each_added([&](item_id_t index) {
+            const auto item = (*input)[index];
+            append_separator(first);
+            write(*context_, "{}: ", index);
+            format_live_child(item, now_, *context_);
+        });
         input->for_each_updated([&](item_id_t index) {
             const auto item = (*input)[index];
             append_separator(first);
             write(*context_, "{}: ", index);
             format_live_child(item, now_, *context_);
+        });
+        input->for_each_removed([&](item_id_t index) {
+            append_separator(first);
+            write(*context_, "{}: REMOVE", index);
         });
         write(*context_, "}}");
     }
@@ -169,13 +179,26 @@ class SerializedTickFormatter {
     void operator()(const TimeSeriesListType *type) const {
         write(*context_, "{{");
         auto first = true;
+        const auto sparse = type->item_count() == std::dynamic_extent;
         for (;;) {
             const auto header = details::TickHeader::read(*reader_);
             if (header.operation == details::TickOperation::end) {
                 break;
             }
-            if (header.operation != details::TickOperation::tick) {
+            if (header.operation == details::TickOperation::remove) {
+                if (!sparse) {
+                    throw fmt::format_error{"a fixed TSL tick cannot remove an item"};
+                }
+                const auto index = reader_->read_raw<item_id_t>();
+                append_separator(first);
+                write(*context_, "{}: REMOVE", index);
+                continue;
+            }
+            if (header.operation != details::TickOperation::tick && header.operation != details::TickOperation::add) {
                 throw fmt::format_error{"invalid TSL tick entry"};
+            }
+            if (header.operation == details::TickOperation::add && !sparse) {
+                throw fmt::format_error{"a fixed TSL tick cannot add an item"};
             }
             const auto index = reader_->read_raw<item_id_t>();
             append_separator(first);

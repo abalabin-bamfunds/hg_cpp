@@ -60,7 +60,7 @@ bool ResolvedHierarchicalScalarType::do_match(const Type &supplied, TypeMap &) c
 
 bool GenericHierarchicalScalarType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *hierarchical = type_cast<HierarchicalScalarType>(&supplied);
-    if (hierarchical == nullptr || !hierarchical->is_resolved()) {
+    if (hierarchical == nullptr) {
         return false;
     }
 
@@ -75,19 +75,29 @@ bool GenericHierarchicalScalarType::do_match(const Type &supplied, TypeMap &type
 
 const Type &GenericHierarchicalScalarType::resolve(const TypeMap &type_map) const {
     const auto &resolved = schema_->resolve(type_map);
-    const auto *schema = dynamic_cast<const Schema *>(&resolved);
-    if (schema == nullptr || !schema->is_resolved() || std::ranges::any_of(schema->fields(), [](const auto &field) {
-            return type_cast<ScalarType>(field.type) == nullptr;
-        })) {
+    const auto *resolved_schema = dynamic_cast<const SchemaType *>(&resolved);
+    if (resolved_schema == nullptr) {
         auto subject = util::symbol{"HIERARCHICAL"};
         if (const auto *variable = dynamic_cast<const Variable *>(schema_)) {
             subject = variable->name();
         }
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, subject,
-                                  "schema did not resolve to resolved scalar fields"};
+                                  "schema did not resolve to a schema type"};
     }
 
-    return hierarchical_scalar_type(*schema);
+    if (const auto *schema = dynamic_cast<const Schema *>(resolved_schema)) {
+        if (std::ranges::any_of(schema->fields(), [](const auto &field) {
+                return type_cast<ScalarType>(field.type) == nullptr;
+            })) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, schema->name(),
+                                      "schema did not resolve to scalar fields"};
+        }
+        if (schema->is_resolved()) {
+            return hierarchical_scalar_type(*schema);
+        }
+    }
+
+    return hierarchical_scalar_type(*resolved_schema);
 }
 
 void ResolvedHierarchicalScalarType::initialize(const Schema &schema) {
@@ -221,6 +231,16 @@ const ResolvedHierarchicalScalarType &canonical_hierarchical_scalar_type(const S
 
 const ResolvedHierarchicalScalarType &hierarchical_scalar_type(const Schema &schema) {
     return details::canonical_hierarchical_scalar_type(schema);
+}
+
+const HierarchicalScalarType &hierarchical_scalar_type(const SchemaType &schema) {
+    if (const auto *resolved_schema = dynamic_cast<const Schema *>(&schema); resolved_schema != nullptr &&
+        resolved_schema->is_resolved()) {
+        return hierarchical_scalar_type(*resolved_schema);
+    }
+
+    return TypeRegistry::instance().get_or_create<GenericHierarchicalScalarType, std::hash<const SchemaType *>>(
+        &schema, [&] { return std::make_unique<GenericHierarchicalScalarType>(schema); });
 }
 
 } // namespace hg

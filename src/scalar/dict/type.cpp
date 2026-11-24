@@ -32,6 +32,21 @@ class ResolvedDictScalarType final : public DictScalarType {
     const ScalarType *mapped_type_;
 };
 
+struct GenericDictScalarTypeKey {
+    const ScalarType *key_type;
+    const ScalarType *mapped_type;
+
+    bool operator==(const GenericDictScalarTypeKey &) const = default;
+};
+
+struct GenericDictScalarTypeKeyHash {
+    std::size_t operator()(const GenericDictScalarTypeKey &key) const noexcept {
+        const auto key_hash = std::hash<const ScalarType *>{}(key.key_type);
+        const auto mapped_hash = std::hash<const ScalarType *>{}(key.mapped_type);
+        return key_hash ^ (mapped_hash << 1U);
+    }
+};
+
 } // namespace
 
 void DictScalarType::format_name(std::string &result) const {
@@ -52,7 +67,7 @@ void DictScalarType::format_qualified_name(std::string &result) const {
 
 bool DictScalarType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *dict = type_cast<DictScalarType>(&supplied);
-    if (dict == nullptr || !dict->is_resolved()) {
+    if (dict == nullptr) {
         return false;
     }
 
@@ -86,6 +101,12 @@ const Type &GenericDictScalarType::resolve(const TypeMap &type_map) const {
 }
 
 const DictScalarType &dict_scalar_type(const ScalarType &key_type, const ScalarType &mapped_type) {
+    if (!key_type.is_resolved() || !mapped_type.is_resolved()) {
+        const auto key = GenericDictScalarTypeKey{&key_type, &mapped_type};
+        return TypeRegistry::instance().get_or_create<GenericDictScalarType, GenericDictScalarTypeKeyHash>(
+            key, [&] { return std::make_unique<GenericDictScalarType>(key_type, mapped_type); });
+    }
+
     static auto types = util::static_storage<std::vector<std::pair<std::pair<const ScalarType *, const ScalarType *>,
                                                                   const ResolvedDictScalarType *>>>{};
     auto &cache = types.get();

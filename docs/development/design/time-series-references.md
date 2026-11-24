@@ -106,6 +106,11 @@ copying its value. Value-item updates notify target subscribers without changing
 those reference values. Both use the collection's stable item IDs. A direct
 binding that requires no item adaptation creates no representation.
 
+Sparse TSL representations apply these rules to occupied slots and preserve
+their indices. Additions create item bindings; removals retain those bindings
+through the outer cycle. Nested collections use their normal representation
+factories.
+
 A free TSL or TSB exposes each referenced item's target state. Its item's
 last-updated time comes from the target rather than the collection node's
 input binding. An active collection sample retains its sampled changes until
@@ -177,7 +182,7 @@ proportional to changed item references and their destinations.
 
 The reference provider is created only when a root needs dynamic behavior. It
 owns representations, subscriber groups, item-notification groups, and
-type-specific components. TSD selection and fixed TSL or TSB item selection
+type-specific components. TSD selection and TSL or TSB item selection
 each use one lazily created component per root.
 
 A reference notification notifies its dynamic subscribers directly. Subscriber
@@ -230,7 +235,11 @@ removed.
 
 A TSS target switch compares current membership with the previous target's
 membership before the current cycle. A TSD target switch compares keys.
-A TSL or TSB target switch samples corresponding items by position or field.
+A fixed TSL or TSB target switch samples corresponding items by position or field.
+Sparse TSL compares occupied indices with the previous target's membership
+before the current cycle. Current-only slots are added, previous-only slots are
+removed, and common slots are updated. Same-cycle additions to the previous
+target do not belong to its previous membership; same-cycle removals do.
 Collection samples apply sampling recursively to contained collections. HG
 asks the runtime requested by the receiving input to create a sample. The sample
 exposes the requested semantic type, while its previous and current source
@@ -299,11 +308,16 @@ scheduling, and lifecycle.
 TSD representations use the shared-key structure defined by the
 [TSD layout](tsd-layout.md#shared-representations).
 
-A fixed TSL item or TSB field selection uses its stable item ID. A runtime
+A TSL item or TSB field selection uses its stable item ID. A runtime
 selection creates state only for the selected item. An invalid, negative, or
 out-of-range TSL index produces an invalid reference. A value item produces an
 item reference. A reference item forwards its stored reference. Updates notify
 only selections for the changed items.
+
+A sparse TSL selection can retain an absent slot without creating a member.
+Insertion makes the selection available; removal makes it unavailable. A later
+insertion at the same index updates the existing selection. Selection validates
+the index before converting it to a 32-bit item ID.
 
 When an item is first used through a reference, its item reference receives a
 subscriber group from the provider that owns its root. Item updates notify that

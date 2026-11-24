@@ -53,5 +53,9 @@ class GenericTimeSeriesListType final : public TimeSeriesListType {
 
 const TimeSeriesListType &time_series_list_type(const TimeSeriesType &item_type, std::size_t size,
                                                 TimeSeriesGuarantee guarantee);
+const TimeSeriesListType &time_series_list_type(const TimeSeriesType &item_type, SizeParameter size,
+                                                GuaranteeParameter guarantee);
+const GenericTimeSeriesListType &generic_time_series_list_type(const TimeSeriesType &item_type, SizeParameter size,
+                                                               GuaranteeParameter guarantee);
 
 } // namespace hg

@@ -42,8 +42,17 @@ void ListScalarType::format_qualified_name(std::string &result) const {
 
 bool ListScalarType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *list = type_cast<ListScalarType>(&supplied);
+    if (list == nullptr) {
+        return false;
+    }
 
-    return list != nullptr && list->is_resolved() && item_type().match(list->item_type(), type_map);
+    auto trial = type_map.overlay();
+    if (!item_type().match(list->item_type(), trial)) {
+        return false;
+    }
+
+    type_map.apply(std::move(trial));
+    return true;
 }
 
 const Type &GenericListScalarType::resolve(const TypeMap &type_map) const {
@@ -58,6 +67,11 @@ const Type &GenericListScalarType::resolve(const TypeMap &type_map) const {
 }
 
 const ListScalarType &list_scalar_type(const ScalarType &item_type) {
+    if (!item_type.is_resolved()) {
+        return TypeRegistry::instance().get_or_create<GenericListScalarType, std::hash<const ScalarType *>>(
+            &item_type, [&] { return std::make_unique<GenericListScalarType>(item_type); });
+    }
+
     static auto types = util::static_storage<std::unordered_map<const ScalarType *, const ResolvedListScalarType *>>{};
     auto &cache = types.get();
 

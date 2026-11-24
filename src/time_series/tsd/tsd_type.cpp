@@ -37,6 +37,46 @@ class ResolvedTimeSeriesDictionaryType final : public TimeSeriesDictionaryType {
     [[nodiscard]] const Type &resolve(const TypeMap &) const override { return *this; }
 };
 
+struct TimeSeriesDictionaryTypeKey {
+    const ScalarType *key_type;
+    const TimeSeriesType *value_type;
+    TimeSeriesGuarantee guarantee;
+
+    bool operator==(const TimeSeriesDictionaryTypeKey &) const = default;
+};
+
+struct TimeSeriesDictionaryTypeKeyHash {
+    std::size_t operator()(const TimeSeriesDictionaryTypeKey &key) const noexcept {
+        auto result = std::hash<const ScalarType *>{}(key.key_type);
+        result ^= std::hash<const TimeSeriesType *>{}(key.value_type) + (result << 6U) + (result >> 2U);
+        result ^= std::hash<int>{}(static_cast<int>(key.guarantee)) + (result << 6U) + (result >> 2U);
+        return result;
+    }
+};
+
+struct GenericTimeSeriesDictionaryTypeKey {
+    const ScalarType *key_type;
+    const TimeSeriesType *value_type;
+    const TimeSeriesType *key_set_type;
+    GuaranteeParameter guarantee;
+
+    bool operator==(const GenericTimeSeriesDictionaryTypeKey &) const = default;
+};
+
+struct GenericTimeSeriesDictionaryTypeKeyHash {
+    std::size_t operator()(const GenericTimeSeriesDictionaryTypeKey &key) const noexcept {
+        auto result = std::hash<const ScalarType *>{}(key.key_type);
+        result ^= std::hash<const TimeSeriesType *>{}(key.value_type) + (result << 6U) + (result >> 2U);
+        result ^= std::hash<const TimeSeriesType *>{}(key.key_set_type) + (result << 6U) + (result >> 2U);
+        const auto guarantee_hash = key.guarantee.value()
+                                        ? std::hash<int>{}(static_cast<int>(*key.guarantee.value())) ^ std::size_t{1}
+                                        : std::hash<const GuaranteeVariable *>{}(key.guarantee.variable()) ^
+                                              std::size_t{2};
+        result ^= guarantee_hash + (result << 6U) + (result >> 2U);
+        return result;
+    }
+};
+
 } // namespace
 
 void TimeSeriesDictionaryType::format_name(std::string &result) const {
@@ -129,7 +169,7 @@ bool TimeSeriesDictionaryType::do_match(const Type &supplied, TypeMap &type_map)
 bool TimeSeriesDictionaryType::do_match(const Type &supplied, TypeMap &type_map,
                                         std::optional<TimeSeriesGuarantee> reference_limit) const {
     const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&supplied);
-    if (dictionary == nullptr || !dictionary->is_resolved()) {
+    if (dictionary == nullptr || !dictionary->guarantee().value()) {
         return false;
     }
 
@@ -150,36 +190,68 @@ bool TimeSeriesDictionaryType::do_match(const Type &supplied, TypeMap &type_map,
 const Type &GenericTimeSeriesDictionaryType::resolve(const TypeMap &type_map) const {
     const auto &resolved_key = key_type().resolve(type_map);
     const auto &resolved_value = value_type().resolve(type_map);
-    const auto *key = type_cast<ScalarType>(&resolved_key);
+    const auto *key_scalar = type_cast<ScalarType>(&resolved_key);
     const auto *value = type_cast<TimeSeriesType>(&resolved_value);
-    if (key == nullptr || value == nullptr) {
+    if (key_scalar == nullptr || value == nullptr) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSD"},
                                   "time series dictionary components did not resolve to the required types"};
     }
-    if (!key->supports_hash()) {
+    if (!key_scalar->supports_hash()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSD"},
                                   "time series dictionary key type does not support hashing"};
     }
 
-    return time_series_dictionary_type(*key, *value, guarantee().resolve(type_map));
+    const auto *key_set = type_cast<TimeSeriesSetType>(&key_set_type().resolve(type_map));
+    if (key_set == nullptr) {
+        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSD"},
+                                  "time series dictionary key set did not resolve to a set type"};
+    }
+
+    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    return time_series_dictionary_type(*key_scalar, *value, *key_set, resolved_guarantee);
+}
+
+const GenericTimeSeriesDictionaryType &generic_time_series_dictionary_type(
+    const ScalarType &key_type, const TimeSeriesType &value_type, const TimeSeriesType &key_set_type,
+    GuaranteeParameter guarantee) {
+    const auto key = GenericTimeSeriesDictionaryTypeKey{&key_type, &value_type, &key_set_type, guarantee};
+    return TypeRegistry::instance()
+        .get_or_create<GenericTimeSeriesDictionaryType, GenericTimeSeriesDictionaryTypeKeyHash>(key, [&] {
+            return std::make_unique<GenericTimeSeriesDictionaryType>(key_type, value_type, key_set_type, guarantee);
+        });
+}
+
+const TimeSeriesDictionaryType &time_series_dictionary_type(const ScalarType &key_type,
+                                                            const TimeSeriesType &value_type,
+                                                            GuaranteeParameter guarantee) {
+    const auto &key_set = time_series_set_type(key_type, guarantee);
+    return time_series_dictionary_type(key_type, value_type, key_set, guarantee);
+}
+
+const TimeSeriesDictionaryType &time_series_dictionary_type(const ScalarType &key_type,
+                                                            const TimeSeriesType &value_type,
+                                                            const TimeSeriesType &key_set_type,
+                                                            GuaranteeParameter guarantee) {
+    if (key_type.is_resolved() && value_type.is_resolved() && key_set_type.is_resolved() && guarantee.value()) {
+        return time_series_dictionary_type(key_type, value_type, *guarantee.value());
+    }
+    return generic_time_series_dictionary_type(key_type, value_type, key_set_type, guarantee);
 }
 
 const TimeSeriesDictionaryType &time_series_dictionary_type(const ScalarType &key_type,
                                                             const TimeSeriesType &value_type,
                                                             TimeSeriesGuarantee guarantee) {
-    struct Key {
-        const ScalarType *key;
-        const TimeSeriesType *value;
-        TimeSeriesGuarantee guarantee;
+    if (!key_type.is_resolved() || !value_type.is_resolved()) {
+        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSD"},
+                                  "time series dictionary component type is unresolved"};
+    }
 
-        bool operator==(const Key &) const = default;
-    };
-
-    static auto types = util::static_storage<std::vector<std::pair<Key, const ResolvedTimeSeriesDictionaryType *>>>{};
+    static auto types = util::static_storage<
+        std::vector<std::pair<TimeSeriesDictionaryTypeKey, const ResolvedTimeSeriesDictionaryType *>>>{};
 
     const auto &effective_value = value_type.with_guarantee(strongest(*value_type.guarantee().value(), guarantee));
     auto &cache = types.get();
-    const auto key = Key{&key_type, &effective_value, guarantee};
+    const auto key = TimeSeriesDictionaryTypeKey{&key_type, &effective_value, guarantee};
     const auto found = std::ranges::find(cache, key, &std::remove_reference_t<decltype(cache)>::value_type::first);
     if (!key_type.supports_hash()) {
         throw std::invalid_argument{"time series dictionary key type does not support hashing"};

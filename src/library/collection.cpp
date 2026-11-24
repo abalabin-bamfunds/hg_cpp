@@ -14,6 +14,7 @@
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
+#include <hg/util/occupancy_index.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,15 @@ struct collection_overloads {
         }, [](wp<TSL<TS_T, SIZE>> value) {
             const auto &type = type_cast<TimeSeriesListType>(value.type().target_type());
             return operators::const_(static_cast<i64>(type.item_count())).as<TS<i64, TimeSeriesGuarantee::const_>>();
+        })};
+
+    overload<len_> len_sparse_tsl{node(
+        eval = [](In<TSL<TS_T, SIZE, G>> value, Out<TS<i64, G>> output) {
+            output.set(static_cast<i64>(value.size()));
+        },
+        require = [](const WiringArguments &arguments) {
+            const auto &type = type_cast<TimeSeriesType>(arguments.resolved_type(0));
+            return type_cast<TimeSeriesListType>(type.target_type()).item_count() == std::dynamic_extent;
         })};
 
     overload<len_> len_tsb{graph([](wp<TSB<SCHEMA>> value) {
@@ -238,10 +248,11 @@ struct collection_overloads {
 
     overload<index_of> index_of_tsl_scalar{node(
         [](In<TSL<TS<EQUALITY_SCALAR, G>, SIZE, G>> values, Scalar<EQUALITY_SCALAR> item, Out<TS<i64, G>> output) {
-            for (auto index = std::size_t{}; index < values.size(); ++index) {
-                const auto value = values[index];
+            for (auto id = values.next_item_id(0); id != util::occupancy_index::npos;
+                 id = values.next_item_id(id + 1)) {
+                const auto value = values[id];
                 if (value.valid() && value.value_view().equals(item)) {
-                    output.set(static_cast<i64>(index));
+                    output.set(static_cast<i64>(id));
                     return;
                 }
             }
@@ -250,10 +261,11 @@ struct collection_overloads {
 
     overload<index_of> index_of_tsl_series{node(
         [](In<TSL<TS<EQUALITY_SCALAR, G>, SIZE, G>> values, In<TS<EQUALITY_SCALAR, G>> item, Out<TS<i64, G>> output) {
-            for (auto index = std::size_t{}; index < values.size(); ++index) {
-                const auto value = values[index];
+            for (auto id = values.next_item_id(0); id != util::occupancy_index::npos;
+                 id = values.next_item_id(id + 1)) {
+                const auto value = values[id];
                 if (value.valid() && value.value_view().equals(item.value_view())) {
-                    output.set(static_cast<i64>(index));
+                    output.set(static_cast<i64>(id));
                     return;
                 }
             }

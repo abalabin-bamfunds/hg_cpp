@@ -53,7 +53,7 @@ Completed descriptors support concurrent reads.
 Registries, canonical lookup indexes, and registered descriptors remain alive
 through process shutdown.
 
-Static declaration helpers use
+Primitive and variable declaration helpers use
 `TypeRegistry::instance().get_or_create_static<Declaration, Descriptor>(factory)`
 to return one canonical descriptor across shared libraries. The declaration
 type and descriptor type together identify the registry entry. The factory
@@ -85,6 +85,12 @@ The factory defines the identity key, validates semantic requirements, and const
 an unregistered descriptor. The registry owns the cache and descriptor and retains
 one canonical object per key.
 Descriptor, key, and hash types identify separate cache families.
+
+Composite declaration helpers and partial resolution use the same category
+factory. Generic composite keys contain their argument descriptor pointers and
+size or guarantee values or variable pointers. C++ declarations, Python
+declarations, and resolution therefore return the same descriptor for identical
+arguments. Independent variables retain distinct identities.
 
 Factories can request other types but must not request their own key recursively.
 Recursive descriptor construction registers a stable descriptor before resolving
@@ -582,6 +588,15 @@ mappings; conflicting mappings reject the match as ambiguous.
 mappings. `Type::match()` checks the same compatibility and extends a supplied
 `TypeMap` for resolution.
 
+Matching can relate generic types, including mappings from one type variable to
+another. Composite types match their children using the same map. Supplied sizes
+and guarantees must be concrete; matching does not alias size or guarantee
+variables.
+
+`Type::resolve()` applies mappings. A mapped variable can still name a generic
+type; composite resolution retains a generic descriptor when its substituted
+children remain generic. Repeated partial resolution reuses the descriptor.
+
 `TypeMap` holds the mappings produced for one signature resolution. It is keyed
 by `const Variable*` and stores:
 
@@ -595,12 +610,20 @@ different signatures.
 
 ## Signature resolution
 
+`Signature::match()` matches parameter names, parameter types, and the output of
+another declaration using one map. It does not run resolvers or require concrete
+types. Declaration equivalence requires matching in both directions with separate
+maps, so independent variables cannot replace a shared variable.
+
 Resolution produces one concrete and internally consistent signature
 before graph compilation:
 
 1. Match supplied argument types against generic parameter types and build
    the `TypeMap`.
 2. Resolve every parameter and output type from that map.
+
+Signature completion rejects unresolved parameter and output types. Concrete type
+factories reject unresolved children before creating a descriptor or runtime layout.
 
 A wiring template call can seed the `TypeMap`. Argument matching must agree
 with each seeded map entry. This resolves variables that appear only in outputs.

@@ -119,6 +119,14 @@ TEST_CASE("convert supports fixed TSL sizes",
         testing::test_wiring(
             [&] { (void)operators::convert[type<TS<List<i64>, TimeSeriesGuarantee::final>>](pair()); }),
         Catch::Matchers::ContainsSubstring("convert requires a compatible explicit time-series result type"));
+
+    const auto sparse = node([](Out<TSL<TS<i64>>>) {});
+    CHECK_THROWS_WITH(
+        testing::test_wiring([&] { (void)operators::convert[type<TSL<TS<i64>>>](list()); }),
+        Catch::Matchers::ContainsSubstring("convert requires a fixed TSL result"));
+    CHECK_THROWS_WITH(
+        testing::test_wiring([&] { (void)operators::convert[type<TS<List<i64>>>](sparse()); }),
+        Catch::Matchers::ContainsSubstring("convert requires a fixed TSL input"));
 }
 
 TEST_CASE("convert copies TSS snapshots into scalar sets",

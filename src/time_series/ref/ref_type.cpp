@@ -40,6 +40,24 @@ struct ReferenceTypeKeyHash {
     }
 };
 
+struct GenericReferenceTypeKey {
+    const TimeSeriesType *target_type;
+    const GuaranteeVariable *guarantee_variable;
+    std::optional<TimeSeriesGuarantee> guarantee_value;
+
+    bool operator==(const GenericReferenceTypeKey &) const = default;
+};
+
+struct GenericReferenceTypeKeyHash {
+    std::size_t operator()(const GenericReferenceTypeKey &key) const noexcept {
+        auto result = std::hash<const TimeSeriesType *>{}(key.target_type);
+        result ^= std::hash<const GuaranteeVariable *>{}(key.guarantee_variable) + (result << 6U) + (result >> 2U);
+        result ^= std::hash<int>{}(static_cast<int>(key.guarantee_value.value_or(TimeSeriesGuarantee::ordinary))) +
+                  (result << 6U) + (result >> 2U);
+        return result;
+    }
+};
+
 } // namespace
 
 void TimeSeriesReferenceType::format_name(std::string &result) const {
@@ -58,6 +76,11 @@ void TimeSeriesReferenceType::format_qualified_name(std::string &result) const {
 
 const TimeSeriesReferenceType &time_series_reference_type(const TimeSeriesType &target_type,
                                                           TimeSeriesGuarantee guarantee) {
+    if (!target_type.is_resolved()) {
+        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"REF"},
+                                  "reference target type is unresolved"};
+    }
+
     if (type_cast<TimeSeriesReferenceType>(&target_type) != nullptr) {
         throw std::invalid_argument{"a time series reference cannot target another reference"};
     }
@@ -103,9 +126,22 @@ TimeSeriesGuarantee TimeSeriesReferenceType::reference_limit() const {
 
 const GenericTimeSeriesReferenceType &generic_time_series_reference_type(
     const TimeSeriesType &target_type, TimeSeriesGuarantee guarantee) {
-    return TypeRegistry::instance().get_or_create<GenericTimeSeriesReferenceType, ReferenceTypeKeyHash>(
-        ReferenceTypeKey{&target_type, guarantee},
-        [&] { return std::make_unique<GenericTimeSeriesReferenceType>(target_type, guarantee); });
+    return generic_time_series_reference_type(target_type, GuaranteeParameter{guarantee});
+}
+
+const GenericTimeSeriesReferenceType &generic_time_series_reference_type(
+    const TimeSeriesType &target_type, GuaranteeParameter guarantee) {
+    const auto key = GenericReferenceTypeKey{&target_type, guarantee.variable(), guarantee.value()};
+    return TypeRegistry::instance().get_or_create<GenericTimeSeriesReferenceType, GenericReferenceTypeKeyHash>(
+        key, [&] { return std::make_unique<GenericTimeSeriesReferenceType>(target_type, guarantee); });
+}
+
+const TimeSeriesReferenceType &time_series_reference_type(const TimeSeriesType &target_type,
+                                                          GuaranteeParameter guarantee) {
+    if (target_type.is_resolved() && guarantee.value()) {
+        return time_series_reference_type(target_type, *guarantee.value());
+    }
+    return generic_time_series_reference_type(target_type, guarantee);
 }
 
 const TimeSeriesType &TimeSeriesReferenceType::with_guarantee(TimeSeriesGuarantee guarantee) const {
@@ -135,7 +171,8 @@ const Type &GenericTimeSeriesReferenceType::resolve(const TypeMap &type_map) con
                                   "reference target did not resolve to a non-reference time series type"};
     }
 
-    return time_series_reference_type(*target, guarantee().resolve(type_map));
+    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    return time_series_reference_type(*target, resolved_guarantee);
 }
 
 } // namespace hg

@@ -22,11 +22,11 @@ class ResolvedTimeSeriesListType final : public TimeSeriesListType {
         : TimeSeriesListType(item_type, size, guarantee) {
         set_default_runtime_type_factory([](const TimeSeriesType &type) -> const TimeSeriesRuntimeType & {
             const auto &list = static_cast<const TimeSeriesListType &>(type);
+            const auto &item = resolve_default_time_series_runtime_type(list.item_type());
             if (list.item_count() == std::dynamic_extent) {
-                throw std::invalid_argument{"variable-size time series lists are not implemented"};
+                return details::sparse_time_series_list_runtime_type(list, item);
             }
-            return details::fixed_time_series_list_runtime_type(
-                list, resolve_default_time_series_runtime_type(list.item_type()));
+            return details::fixed_time_series_list_runtime_type(list, item);
         });
     }
 
@@ -52,15 +52,40 @@ struct ListTypeKeyHash {
     }
 };
 
+struct GenericListTypeKey {
+    const TimeSeriesType *item_type;
+    SizeParameter size;
+    GuaranteeParameter guarantee;
+
+    bool operator==(const GenericListTypeKey &) const = default;
+};
+
+struct GenericListTypeKeyHash {
+    std::size_t operator()(const GenericListTypeKey &key) const noexcept {
+        auto result = std::hash<const TimeSeriesType *>{}(key.item_type);
+        const auto size_hash = key.size.value()
+                                  ? std::hash<std::size_t>{}(*key.size.value()) ^ std::size_t{1}
+                                  : std::hash<const SizeVariable *>{}(key.size.variable()) ^ std::size_t{2};
+        result ^= size_hash + (result << 6U) + (result >> 2U);
+        const auto guarantee_hash = key.guarantee.value()
+                                        ? std::hash<int>{}(static_cast<int>(*key.guarantee.value())) ^ std::size_t{1}
+                                        : std::hash<const GuaranteeVariable *>{}(key.guarantee.variable()) ^
+                                              std::size_t{2};
+        result ^= guarantee_hash + (result << 6U) + (result >> 2U);
+        return result;
+    }
+};
+
 } // namespace
 
 void TimeSeriesListType::format_name(std::string &result) const {
     result += "TSL<";
     item_type().format_name(result);
-    result += ", ";
-    if (const auto size_value = size().value()) {
+    if (const auto size_value = size().value(); size_value && *size_value != std::dynamic_extent) {
+        result += ", ";
         result += std::to_string(*size_value);
-    } else {
+    } else if (size().variable() != nullptr) {
+        result += ", ";
         result += size().variable()->name().text();
     }
     append_guarantee(result);
@@ -71,10 +96,11 @@ void TimeSeriesListType::format_qualified_name(std::string &result) const {
     const auto size_value = size().value();
     result += "TSL<";
     item_type().format_qualified_name(result);
-    result += ", ";
-    if (size_value) {
+    if (size_value && *size_value != std::dynamic_extent) {
+        result += ", ";
         result += std::to_string(*size_value);
-    } else {
+    } else if (size().variable() != nullptr) {
+        result += ", ";
         result += size().variable()->name().text();
     }
     append_guarantee(result);
@@ -163,7 +189,7 @@ bool TimeSeriesListType::do_match(const Type &supplied, TypeMap &type_map) const
 bool TimeSeriesListType::do_match(const Type &supplied, TypeMap &type_map,
                                   std::optional<TimeSeriesGuarantee> reference_limit) const {
     const auto *list = type_cast<TimeSeriesListType>(&supplied);
-    if (list == nullptr || !list->is_resolved()) {
+    if (list == nullptr || !list->size().value() || !list->guarantee().value()) {
         return false;
     }
 
@@ -188,11 +214,33 @@ const Type &GenericTimeSeriesListType::resolve(const TypeMap &type_map) const {
                                   "time series list item did not resolve to a time series type"};
     }
 
-    return time_series_list_type(*time_series, size().resolve(type_map), guarantee().resolve(type_map));
+    const auto resolved_size = SizeParameter{size().resolve(type_map)};
+    const auto resolved_guarantee = GuaranteeParameter{guarantee().resolve(type_map)};
+    return time_series_list_type(*time_series, resolved_size, resolved_guarantee);
+}
+
+const GenericTimeSeriesListType &generic_time_series_list_type(const TimeSeriesType &item_type, SizeParameter size,
+                                                               GuaranteeParameter guarantee) {
+    const auto key = GenericListTypeKey{&item_type, size, guarantee};
+    return TypeRegistry::instance().get_or_create<GenericTimeSeriesListType, GenericListTypeKeyHash>(
+        key, [&] { return std::make_unique<GenericTimeSeriesListType>(item_type, size, guarantee); });
+}
+
+const TimeSeriesListType &time_series_list_type(const TimeSeriesType &item_type, SizeParameter size,
+                                                GuaranteeParameter guarantee) {
+    if (item_type.is_resolved() && size.value() && guarantee.value()) {
+        return time_series_list_type(item_type, *size.value(), *guarantee.value());
+    }
+    return generic_time_series_list_type(item_type, size, guarantee);
 }
 
 const TimeSeriesListType &time_series_list_type(const TimeSeriesType &item_type, std::size_t size,
                                                 TimeSeriesGuarantee guarantee) {
+    if (!item_type.is_resolved()) {
+        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSL"},
+                                  "time series list item type is unresolved"};
+    }
+
     static auto types = util::static_storage<
         std::unordered_map<ListTypeKey, const ResolvedTimeSeriesListType *, ListTypeKeyHash>>{};
 

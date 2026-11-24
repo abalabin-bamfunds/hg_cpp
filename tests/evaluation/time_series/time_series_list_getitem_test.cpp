@@ -250,6 +250,33 @@ TEST_CASE("scalar getitem reads a reference-backed fixed list",
     CHECK(actual.equals<i64>({10, 20, 30}));
 }
 
+TEST_CASE("sparse TSL getitem selects an item by ID",
+          "[evaluation][series:sparse-tsl][feature:getitem][feature:reference]"
+          "[transition:addition][transition:removal][transition:resurrection]") {
+    const auto update = node([](In<TS<i64>> action, Out<TSL<TS<i64>>> output) {
+        if (*action == 0) {
+            output[100].set(10);
+        } else if (*action == 1) {
+            (void)output.erase(100);
+        } else {
+            output[100].set(20);
+        }
+    });
+    const auto graph = [&](wp<TS<i64>> action) { return update(action)[100]; };
+
+    const auto actual = hg::run_graph(graph, {0, 1, 2});
+
+    CHECK(actual.equals<i64>({10, std::nullopt, 20}));
+}
+
+TEST_CASE("scalar getitem wires sparse TSL item IDs as references",
+          "[evaluation][series:sparse-tsl][feature:getitem][feature:reference][transition:update]") {
+    const auto make_list = node([](In<TS<i64>> value, Out<TSL<TS<i64>>> output) { output[100].set(*value); });
+    const auto graph = [&](wp<TS<i64>> value) { return operators::getitem(make_list(value), i64{100}); };
+
+    CHECK(hg::run_graph(graph, {10, 20}).equals<i64>({10, 20}));
+}
+
 TEST_CASE("fixed TSL getitem follows a free list into a nested graph",
           "[evaluation][series:fixed-tsl][series:value][feature:getitem][feature:nested-graph]"
           "[representation:free][binding:value-to-reference][binding:reference-to-value][shape:nested]"

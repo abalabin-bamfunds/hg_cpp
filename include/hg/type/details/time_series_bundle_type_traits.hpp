@@ -119,34 +119,14 @@ struct time_series_type_traits<TSB<Schema, Properties...>> {
 
     template <typename Scope, std::size_t Index, TimeSeriesTypeRole Role>
     static const TimeSeriesType &get(GuaranteeParameter guarantee) {
-        using Declaration = time_series_declaration_identity<time_series_type_traits, Scope, Index, Role>;
         if constexpr (schema_variable) {
-            static const auto &type = TypeRegistry::instance().get_or_create_static<
-                Declaration, GenericTimeSeriesBundleType>([&]() -> const auto & {
-                    static const auto type = util::static_storage<GenericTimeSeriesBundleType>{
-                        schema_variable_instance<Schema>(), guarantee};
-                    return type.get();
-                });
-            return type;
+            return generic_time_series_bundle_type(schema_variable_instance<Schema>(), guarantee);
         } else {
             const auto &schema = cpp_bundle_schema<Scope, Role, Schema>(guarantee);
             if constexpr (Role == TimeSeriesTypeRole::input || generic) {
-                static const auto &type = TypeRegistry::instance().get_or_create_static<
-                    Declaration, GenericTimeSeriesBundleType>([&]() -> const auto & {
-                        static const auto type = util::static_storage<GenericTimeSeriesBundleType>{schema, guarantee};
-                        return type.get();
-                    });
-                return type;
+                return generic_time_series_bundle_type(schema, guarantee);
             }
-            if (!schema.is_resolved() || !guarantee.is_resolved()) {
-                static const auto &type = TypeRegistry::instance().get_or_create_static<
-                    Declaration, GenericTimeSeriesBundleType>([&]() -> const auto & {
-                        static const auto type = util::static_storage<GenericTimeSeriesBundleType>{schema, guarantee};
-                        return type.get();
-                    });
-                return type;
-            }
-            return time_series_bundle_type(schema, *guarantee.value());
+            return time_series_bundle_type(schema, guarantee);
         }
     }
 };

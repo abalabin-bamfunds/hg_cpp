@@ -34,5 +34,8 @@ class GenericTimeSeriesSetType final : public TimeSeriesSetType {
 };
 
 const TimeSeriesSetType &time_series_set_type(const ScalarType &item_type, TimeSeriesGuarantee guarantee);
+const TimeSeriesSetType &time_series_set_type(const ScalarType &item_type, GuaranteeParameter guarantee);
+const GenericTimeSeriesSetType &generic_time_series_set_type(const ScalarType &item_type,
+                                                             GuaranteeParameter guarantee);
 
 } // namespace hg

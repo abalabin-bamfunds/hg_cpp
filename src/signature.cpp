@@ -304,6 +304,28 @@ ResolvedSignature Signature::resolve(std::span<const Type *const> arguments) con
     return std::move(resolve_with_type_map(arguments).signature);
 }
 
+bool Signature::match(const Signature &supplied, TypeMap &type_map) const {
+    if (parameters_.size() != supplied.parameters_.size() || (output_ == nullptr) != (supplied.output_ == nullptr)) {
+        return false;
+    }
+
+    auto trial = type_map.overlay();
+    for (auto index = std::size_t{}; index < parameters_.size(); ++index) {
+        const auto &parameter = parameters_[index];
+        const auto &supplied_parameter = supplied.parameters_[index];
+        if (parameter.name != supplied_parameter.name || !parameter.type->match(*supplied_parameter.type, trial)) {
+            return false;
+        }
+    }
+
+    if (output_ != nullptr && !output_->match(*supplied.output_, trial)) {
+        return false;
+    }
+
+    type_map.apply(std::move(trial));
+    return true;
+}
+
 SignatureResolution Signature::resolve_seeded(std::span<const Type *const> arguments, TypeMap type_map) const {
     type_map = match_arguments(arguments, &type_map);
     auto signature = complete_resolution(type_map);
@@ -652,6 +674,10 @@ ResolvedSignature Signature::complete_resolution_impl(
     for (const Parameter &parameter : parameters_) {
         const Type &type = parameter.type->resolve(type_map);
 
+        if (!type.is_resolved()) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, parameter.name,
+                                      "parameter did not resolve to a concrete type"};
+        }
         if (!type.is_scalar() && !type.is_time_series() && !type.is_graph()) {
             throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, parameter.name,
                                       "parameter resolved outside its supported categories"};
@@ -666,6 +692,10 @@ ResolvedSignature Signature::complete_resolution_impl(
     if (output_ != nullptr) {
         try {
             const Type &resolved_output = output_->resolve(type_map);
+            if (!resolved_output.is_resolved()) {
+                throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name_,
+                                          "output did not resolve to a concrete type"};
+            }
             if (!resolved_output.is_time_series()) {
                 throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name_,
                                           "output did not resolve to a time series type"};

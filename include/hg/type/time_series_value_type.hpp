@@ -26,6 +26,7 @@ class TimeSeriesValueType : public TimeSeriesType {
 };
 
 const TimeSeriesValueType &time_series_value_type(const ScalarType &value_type, TimeSeriesGuarantee guarantee);
+const TimeSeriesValueType &time_series_value_type(const ScalarType &value_type, GuaranteeParameter guarantee);
 
 class GenericTimeSeriesValueType final : public TimeSeriesValueType {
   public:
@@ -35,5 +36,8 @@ class GenericTimeSeriesValueType final : public TimeSeriesValueType {
     bool is_resolved() const noexcept override { return false; }
     [[nodiscard]] const Type &resolve(const TypeMap &type_map) const override;
 };
+
+const GenericTimeSeriesValueType &generic_time_series_value_type(const ScalarType &value_type,
+                                                                 GuaranteeParameter guarantee);
 
 } // namespace hg

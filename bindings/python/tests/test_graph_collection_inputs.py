@@ -34,6 +34,97 @@ def test_run_graph_tsl_inputs_accept_sparse_index_updates():
     assert hg.run_graph(graph, [{0: 10}, {1: 20}, {0: 30}]) == [10, 10, 30]
 
 
+def test_sparse_tsl_input_views_keep_stable_ids_and_expose_removals():
+    @hg.compute_node
+    def inspect(items: hg.TSL[hg.TS[int]]) -> hg.TS[tuple[int, int, int, int, int, int, int, bool]]:
+        current = items.value.copy()
+        delta = items.delta_value
+        return (
+            len(current),
+            sum(current.values()),
+            len(tuple(items.added_keys())),
+            len(tuple(items.updated_keys())),
+            len(tuple(items.removed_keys())),
+            len(tuple(items.modified_keys())),
+            len(delta.copy()) if delta is not None else 0,
+            items[9].valid,
+        )
+
+    @hg.graph
+    def graph(items: hg.TSL[hg.TS[int]]) -> hg.TS[tuple[int, int, int, int, int, int, int, bool]]:
+        return inspect(items)
+
+    assert hg.run_graph(graph, [{100: 10, 5: 50}, {100: 11, 5: hg.REMOVE}]) == [
+        (2, 60, 2, 0, 0, 2, 2, False),
+        (1, 11, 0, 1, 1, 1, 2, False),
+    ]
+
+
+def test_sparse_tsl_input_views_do_not_replay_changes_when_another_input_ticks():
+    @hg.compute_node
+    def inspect(
+        items: hg.TSL[hg.TS[int]], trigger: hg.TS[int]
+    ) -> hg.TS[tuple[int, int, int, int, int, int, int, int]]:
+        delta = items.delta_value
+        return (
+            trigger.value,
+            len(items.value),
+            items[100].value,
+            len(tuple(items.added_keys())),
+            len(tuple(items.updated_keys())),
+            len(tuple(items.removed_keys())),
+            len(tuple(items.modified_keys())),
+            len(delta.copy()) if delta is not None else 0,
+        )
+
+    @hg.graph
+    def graph(
+        items: hg.TSL[hg.TS[int]], trigger: hg.TS[int]
+    ) -> hg.TS[tuple[int, int, int, int, int, int, int, int]]:
+        return inspect(items, trigger)
+
+    assert hg.run_graph(graph, [{100: 10}, None, None], [1, 2, 3]) == [
+        (1, 1, 10, 1, 0, 0, 1, 1),
+        (2, 1, 10, 0, 0, 0, 0, 0),
+        (3, 1, 10, 0, 0, 0, 0, 0),
+    ]
+
+
+@pytest.mark.parametrize("index", [2**32 - 1, 2**32])
+def test_sparse_tsl_input_rejects_reserved_and_out_of_range_ids(index):
+    @hg.graph
+    def graph(items: hg.TSL[hg.TS[int]]) -> hg.TS[int]:
+        return items[0]
+
+    with pytest.raises(IndexError):
+        hg.run_graph(graph, [{index: 10}])
+
+
+def test_fixed_tsl_input_rejects_remove_marker():
+    @hg.graph
+    def graph(items: hg.TSL[hg.TS[int], 2]) -> hg.TS[int]:
+        return items[0]
+
+    with pytest.raises(ValueError, match="REMOVE requires a sparse TSL"):
+        hg.run_graph(graph, [{0: hg.REMOVE}])
+
+
+def test_sparse_tsl_accepts_guarantee_after_omitted_size():
+    @hg.compute_node
+    def make_items(trigger: hg.TS[int]) -> hg.TSL[hg.TS[int], hg.final]:
+        return {100: trigger.value}
+
+    @hg.graph
+    def read_final(items: hg.TSL[hg.TS[int], hg.final]) -> hg.TS[int]:
+        return items[100]
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TS[int]:
+        return read_final(make_items(trigger))
+
+    assert hg.run_graph(graph, [10]) == [10]
+
+
 def test_run_graph_tsb_inputs_accept_named_field_updates():
     @hg.schema
     class Pair:
@@ -100,6 +191,14 @@ def test_run_graph_returns_tsd_and_tsl_output_deltas():
 
     assert hg.run_graph(fixed_list, [hg.INVALID, {0: 10}, hg.INVALID, None, {1: 20}]) == [
         None, {0: 10}, None, None, {1: 20}
+    ]
+
+    @hg.graph
+    def sparse_list(values: hg.TSL[hg.TS[int]]) -> hg.TSL[hg.TS[int]]:
+        return values
+
+    assert hg.run_graph(sparse_list, [{100: 10}, {100: 11, 5: 50}, {5: hg.REMOVE}]) == [
+        {100: 10}, {100: 11, 5: 50}, {5: hg.REMOVE}
     ]
 
 

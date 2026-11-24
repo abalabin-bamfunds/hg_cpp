@@ -180,6 +180,14 @@ TEST_CASE("extension types format through Type inside built-in composites",
     variable_size_list.format_qualified_name(variable_size_list_text);
     CHECK(variable_size_list_text == "TSL<TS<List<extension.QualifiedScalar>>, SIZE>");
 
+    const auto &sparse_list = time_series_list_type(time_series, std::dynamic_extent, TimeSeriesGuarantee::ordinary);
+    auto sparse_list_text = std::string{};
+    sparse_list.format_name(sparse_list_text);
+    CHECK(sparse_list_text == "TSL<TS<List<extension_scalar>>>");
+    auto sparse_list_qualified_text = std::string{};
+    sparse_list.format_qualified_name(sparse_list_qualified_text);
+    CHECK(sparse_list_qualified_text == "TSL<TS<List<extension.QualifiedScalar>>>");
+
     static const auto fallback_scalar = util::static_storage<FallbackScalarType>{};
     [[maybe_unused]] static const auto &fallback_scalar_registration =
         TypeRegistry::register_static(fallback_scalar.get());

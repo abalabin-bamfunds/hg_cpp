@@ -42,6 +42,24 @@ struct TimeSeriesValueTypeKeyHash {
     }
 };
 
+struct GenericTimeSeriesValueTypeKey {
+    const ScalarType *value_type;
+    const GuaranteeVariable *guarantee_variable;
+    std::optional<TimeSeriesGuarantee> guarantee_value;
+
+    bool operator==(const GenericTimeSeriesValueTypeKey &) const = default;
+};
+
+struct GenericTimeSeriesValueTypeKeyHash {
+    std::size_t operator()(const GenericTimeSeriesValueTypeKey &key) const noexcept {
+        auto result = std::hash<const ScalarType *>{}(key.value_type);
+        result ^= std::hash<const GuaranteeVariable *>{}(key.guarantee_variable) + (result << 6U) + (result >> 2U);
+        result ^= std::hash<int>{}(static_cast<int>(key.guarantee_value.value_or(TimeSeriesGuarantee::ordinary))) +
+                  (result << 6U) + (result >> 2U);
+        return result;
+    }
+};
+
 } // namespace
 
 void TimeSeriesValueType::format_name(std::string &result) const {
@@ -59,6 +77,10 @@ void TimeSeriesValueType::format_qualified_name(std::string &result) const {
 }
 
 const TimeSeriesValueType &time_series_value_type(const ScalarType &value_type, TimeSeriesGuarantee guarantee) {
+    if (!value_type.is_resolved()) {
+        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TS"},
+                                  "time series value type is unresolved"};
+    }
     if (guarantee == TimeSeriesGuarantee::deduplicated && !value_type.supports_equality()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TS"},
                                   "a deduplicated time series requires a scalar type that supports equality",
@@ -70,13 +92,27 @@ const TimeSeriesValueType &time_series_value_type(const ScalarType &value_type, 
         [&] { return std::make_unique<ResolvedTimeSeriesValueType>(value_type, guarantee); });
 }
 
+const GenericTimeSeriesValueType &generic_time_series_value_type(const ScalarType &value_type,
+                                                                 GuaranteeParameter guarantee) {
+    const auto key = GenericTimeSeriesValueTypeKey{&value_type, guarantee.variable(), guarantee.value()};
+    return TypeRegistry::instance().get_or_create<GenericTimeSeriesValueType, GenericTimeSeriesValueTypeKeyHash>(
+        key, [&] { return std::make_unique<GenericTimeSeriesValueType>(value_type, guarantee); });
+}
+
+const TimeSeriesValueType &time_series_value_type(const ScalarType &value_type, GuaranteeParameter guarantee) {
+    if (value_type.is_resolved() && guarantee.value()) {
+        return time_series_value_type(value_type, *guarantee.value());
+    }
+    return generic_time_series_value_type(value_type, guarantee);
+}
+
 const TimeSeriesType &TimeSeriesValueType::with_guarantee(TimeSeriesGuarantee guarantee) const {
     return time_series_value_type(value_type(), guarantee);
 }
 
 bool TimeSeriesValueType::do_match(const Type &supplied, TypeMap &type_map) const {
     const auto *time_series = type_cast<TimeSeriesValueType>(&supplied);
-    if (time_series == nullptr || !time_series->is_resolved()) {
+    if (time_series == nullptr || !time_series->guarantee().value()) {
         return false;
     }
 
@@ -98,7 +134,18 @@ const Type &GenericTimeSeriesValueType::resolve(const TypeMap &type_map) const {
                                   "time series value type did not resolve to a scalar type"};
     }
 
-    return time_series_value_type(*scalar_type, guarantee().resolve(type_map));
+    const auto resolved_guarantee = guarantee().resolve(type_map);
+    if (!scalar_type->is_resolved()) {
+        if (resolved_guarantee == TimeSeriesGuarantee::deduplicated && !scalar_type->supports_equality()) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TS"},
+                                      "a deduplicated time series requires a scalar type that supports equality",
+                                      nullptr, scalar_type};
+        }
+
+        return generic_time_series_value_type(*scalar_type, resolved_guarantee);
+    }
+
+    return time_series_value_type(*scalar_type, resolved_guarantee);
 }
 
 } // namespace hg

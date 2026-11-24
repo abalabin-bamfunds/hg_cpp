@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -388,14 +389,26 @@ class LiteralMatcher {
   private:
     class Comparison {
       public:
-        Comparison &indexed_child(std::size_t index) {
-            if (indexed_children_.size() <= index) {
-                indexed_children_.resize(index + 1);
+        Comparison &indexed_child(item_id_t index) {
+            const auto existing = indexed_children_.find(index);
+            if (existing != indexed_children_.end()) {
+                return *existing->second;
             }
-            if (!indexed_children_[index]) {
-                indexed_children_[index] = std::make_unique<Comparison>();
+
+            auto child = std::make_unique<Comparison>();
+            const auto inserted = indexed_children_.emplace(index, std::move(child)).first;
+            return *inserted->second;
+        }
+
+        bool retire_indexed_child(item_id_t index) {
+            const auto child = indexed_children_.find(index);
+            if (child == indexed_children_.end()) {
+                return true;
             }
-            return *indexed_children_[index];
+
+            const auto matched = child->second->finish();
+            indexed_children_.erase(child);
+            return matched;
         }
 
         Comparison &dictionary_child(const Scalar<> &key) {
@@ -424,10 +437,8 @@ class LiteralMatcher {
             if (extension_state_) {
                 extension_state_->invalidate(tick_index);
             }
-            for (const auto &child : indexed_children_) {
-                if (child) {
-                    child->invalidate(tick_index);
-                }
+            for (const auto &[index, child] : indexed_children_) {
+                child->invalidate(tick_index);
             }
             for (const auto &[key, child] : dictionary_children_) {
                 child->invalidate(tick_index);
@@ -438,8 +449,8 @@ class LiteralMatcher {
             if (extension_state_ && !extension_state_->finish()) {
                 return false;
             }
-            for (const auto &child : indexed_children_) {
-                if (child && !child->finish()) {
+            for (const auto &[index, child] : indexed_children_) {
+                if (!child->finish()) {
                     return false;
                 }
             }
@@ -460,7 +471,7 @@ class LiteralMatcher {
 
       private:
         std::unique_ptr<testing::TickLiteralComparisonState> extension_state_;
-        std::vector<std::unique_ptr<Comparison>> indexed_children_;
+        std::map<item_id_t, std::unique_ptr<Comparison>> indexed_children_;
         std::unordered_map<ScalarValue<>, std::unique_ptr<Comparison>, ScalarHash, ScalarEqual> dictionary_children_;
     };
 
@@ -759,6 +770,8 @@ class LiteralMatcher {
                                 SelectorMatches &&selector_matches, Comparison &node,
                                 std::size_t tick_index) {
         const auto expected = hg::details::scalar_literal::sequence(expected_literal);
+        const auto *list_type = type_cast<TimeSeriesListType>(&type);
+        const auto sparse = list_type != nullptr && list_type->item_count() == std::dynamic_extent;
 
         auto matched = std::vector<bool>(expected.size());
         mark_skips(expected, matched, [pair_error](const literal::TimeSeriesLiteral &entry) {
@@ -771,7 +784,12 @@ class LiteralMatcher {
             if (header.operation == hg::details::TickOperation::end) {
                 return all_expected_matched(matched);
             }
-            if (header.operation != hg::details::TickOperation::tick) {
+            const auto removal = header.operation == hg::details::TickOperation::remove;
+            if (!removal && header.operation != hg::details::TickOperation::tick &&
+                header.operation != hg::details::TickOperation::add) {
+                return false;
+            }
+            if ((removal || header.operation == hg::details::TickOperation::add) && !sparse) {
                 return false;
             }
 
@@ -794,7 +812,20 @@ class LiteralMatcher {
             if (!candidate || matched[*candidate]) {
                 return false;
             }
+            const auto expected_removal = is_sentinel(*child_literal, literal::REMOVE);
+            if (expected_removal != removal) {
+                return false;
+            }
             matched[*candidate] = true;
+            if (removal) {
+                if (!node.retire_indexed_child(index)) {
+                    return false;
+                }
+                continue;
+            }
+            if (header.operation == hg::details::TickOperation::add && !node.retire_indexed_child(index)) {
+                return false;
+            }
             const auto &child_type = type.item_type(index);
             if (!matches_payload(reader, child_type, header.valid, *child_literal, node.indexed_child(index),
                                  tick_index)) {

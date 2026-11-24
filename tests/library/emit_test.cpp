@@ -86,6 +86,15 @@ TEST_CASE("emit modified valid fixed TSL items",
               .equals<i64>({1, 10, 2, 20}));
 }
 
+TEST_CASE("emit sparse TSL additions and updates while ignoring removals",
+          "[feature:operator][feature:timed-scheduling][series:sparse-tsl]"
+          "[transition:addition][transition:update][transition:removal]") {
+    const auto emit = [](wp<TSL<TS<i64>>> value) { return operators::emit(value); };
+
+    CHECK(hg::run_graph(emit, {{{100, 10}}, {{100, 11}}, {{100, literal::REMOVE}}, {{100, 20}}})
+              .equals<i64>({10, 11, std::nullopt, 20}));
+}
+
 TEST_CASE("emit valid TSD additions and modifications while ignoring invalidations and removals",
           "[feature:operator][feature:timed-scheduling][series:tsd][series:tsb]"
           "[transition:addition][transition:update][transition:invalidation][transition:removal]") {

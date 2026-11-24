@@ -16,6 +16,7 @@ named fields, a changing set of keys, or a selected source:
 | Boolean time series | `TS[bool]` | `TS<bool>` |
 | String time series | `TS[str]` | `TS<string>` |
 | Fixed positions | `TSL[TS[int], 2]` | `TSL<TS<i64>, 2>` |
+| Occupied indices | `TSL[TS[int]]` | `TSL<TS<i64>>` |
 | Named fields | `TSB[Sensor]` | `TSB<Sensor>` |
 | Dynamic keyed values | `TSD[int, TS[int]]` | `TSD<i64, TS<i64>>` |
 | Membership | `TSS[int]` | `TSS<i64>` |
@@ -26,9 +27,11 @@ belongs to a node such as `lag` or `sums`. A scalar collection inside `TS` updat
 one value; a time series collection has independently updating items. Collection types
 can nest.
 
-Python non-variadic TSL declarations require a fixed size. C++ also has sparse TSL
-forms; their operations and delta support differ from fixed lists. The standard
-reductions documented here support fixed TSL only.
+Omit the TSL size for a sparse list whose occupied indices can change.
+Its size counts occupied indices: indices `3` and `100` give a size of `2`.
+Removing an index changes membership; invalidating its child preserves the index.
+Fixed and sparse lists have distinct types. Use a size variable in a generic
+declaration that accepts either form.
 
 ## Guarantees
 

@@ -53,11 +53,11 @@ remaining lifetime of the reference.
 
 ## Collections
 
-`TSS` and `TSD` start invalid. Their first tick makes them valid, including a
+`TSS`, sparse `TSL`, and `TSD` start invalid. Their first tick makes them valid, including a
 tick that publishes an empty collection. `invalidate()` removes their current
 value and reports every previously visible member as removed for that cycle.
 Repeated invalidation does nothing. Revalidation reports current members as
-added. `TSD` item validity is independent of TSD validity.
+added. Sparse TSL and TSD item validity is independent of root validity.
 
 `In<TSD<K, TS_T>, valid_items>` filters current-item enumeration, size,
 membership, and keyed access to valid immediate items. Its change queries
@@ -77,15 +77,15 @@ dereferenced TSD representation reports changes to its item targets through the
 Removed storage follows the
 [outer-cycle lifetime](time-series-references.md#outer-cycle-boundary).
 
-`clear()` publishes a valid empty TSS or TSD. Required-input invalidation uses
+`clear()` publishes a valid empty TSS, sparse TSL, or TSD. Required-input invalidation uses
 the node's declared [invalidation behavior](node-api.md#required-input-invalidation),
 as it does for other output types.
 
 Invalidating a TSB makes every item view invalid. Each item behaves as a first
 update when it becomes valid again.
 
-A TSL is valid when at least one item is valid. Invalidating a TSL invalidates
-its items. The last valid item becoming invalid invalidates the TSL. The first
+A fixed TSL is valid when at least one item is valid. Invalidating a fixed TSL invalidates
+its items. The last valid item becoming invalid invalidates the fixed TSL. The first
 item becoming valid revalidates it. Each item validity change records that item
 as updated.
 

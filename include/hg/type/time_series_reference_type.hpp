@@ -31,6 +31,8 @@ class GenericTimeSeriesReferenceType;
 
 const TimeSeriesReferenceType &time_series_reference_type(const TimeSeriesType &target_type,
                                                           TimeSeriesGuarantee guarantee);
+const TimeSeriesReferenceType &time_series_reference_type(const TimeSeriesType &target_type,
+                                                          GuaranteeParameter guarantee);
 namespace details {
 // Engine-only transport for a changing reference-valued output across an inherited graph boundary.
 const TimeSeriesReferenceType &inherited_reference_transport_type(const TimeSeriesReferenceType &target_type);
@@ -47,5 +49,8 @@ class GenericTimeSeriesReferenceType final : public TimeSeriesReferenceType {
     bool is_resolved() const noexcept override { return false; }
     [[nodiscard]] const Type &resolve(const TypeMap &type_map) const override;
 };
+
+const GenericTimeSeriesReferenceType &generic_time_series_reference_type(const TimeSeriesType &target_type,
+                                                                         GuaranteeParameter guarantee);
 
 } // namespace hg

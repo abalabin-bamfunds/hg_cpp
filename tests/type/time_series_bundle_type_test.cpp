@@ -209,6 +209,23 @@ TEST_CASE("TSB schema template arguments participate in identity, matching, and 
     CHECK(limited_resolution.item_type(0).guarantee().value() == TimeSeriesGuarantee::ordinary);
 }
 
+TEST_CASE("generic TSB schemas match supplied generic type arguments",
+          "[feature:type-system][series:tsb][schema:generic][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"GENERIC_BUNDLE_PARAMETER">;
+    using SUPPLIED = ScalarVariable<"GENERIC_BUNDLE_SUPPLIED">;
+
+    const auto &parameter = TSB<RequestBundleFamily<PARAMETER>::template schema>::type();
+    const auto &supplied = TSB<RequestBundleFamily<SUPPLIED>::template schema>::type();
+    auto type_map = TypeMap{};
+
+    REQUIRE(parameter.match(supplied, type_map));
+    CHECK(std::get<const Type *>(*type_map.find(PARAMETER::type())) == &SUPPLIED::type());
+
+    const auto &partial = parameter.resolve(type_map);
+    CHECK_FALSE(partial.is_resolved());
+    CHECK(&partial == &parameter.resolve(type_map));
+}
+
 TEST_CASE("common bundles preserve schema identity and combine nested field guarantees",
           "[feature:type-system][series:tsb][schema:unnamed][guarantee:ordinary][guarantee:final]"
           "[guarantee:const]") {

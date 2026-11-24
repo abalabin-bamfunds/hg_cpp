@@ -143,6 +143,19 @@ TEST_CASE("collection reductions accept native fixed TSL inputs",
               .equals<i64>({11, 12, 20}));
 }
 
+TEST_CASE("collection reductions visit live sparse TSL IDs",
+          "[feature:operator][series:sparse-tsl][scalar:i64][validity:optional]"
+          "[transition:addition][transition:update][transition:removal]") {
+    const auto sum = [](wp<TSL<TS<i64>>> values) { return operators::sum_("values"_n = opt(values)); };
+    const auto minimum = [](wp<TSL<TS<i64>>> values) { return operators::min_("values"_n = opt(values)); };
+    const auto values = input<TSL<TS<i64>>>({{{5, 1}, {100, 10}},
+                                              {{100, 20}, {5, literal::REMOVE}},
+                                              {{100, literal::REMOVE}}});
+
+    CHECK(hg::run_graph(sum, values).equals<i64>({11, 20, 0}));
+    CHECK(hg::run_graph(minimum, values).equals<i64>({1, 20, std::nullopt}));
+}
+
 TEST_CASE("collection reductions handle valid empty TSS membership",
           "[feature:operator][series:tss][scalar:i64][validity:optional][transition:first-tick]"
           "[transition:removal]") {
@@ -285,21 +298,6 @@ TEST_CASE("optional TSS sum publishes equal results for a deduplicated collectio
     };
 
     CHECK(hg::run_graph(graph, {1, 0}).equals<i64>({1, 1}));
-}
-
-TEST_CASE("collection reductions reject a TSL with sparse item metadata",
-          "[feature:operator][feature:wiring][series:fixed-tsl][scalar:i64][validity:required]") {
-    testing::test_wiring([] {
-        auto &wiring = WiringContext::current().wiring();
-        const auto &sparse_type = time_series_list_type(TS<i64>::type(), std::dynamic_extent,
-                                                        TimeSeriesGuarantee::ordinary);
-        const auto sparse_input = wiring.borrowed_input(sparse_type);
-
-        CHECK_THROWS_AS(operators::sum_("values"_n = sparse_input), WiringError);
-        CHECK_THROWS_AS(operators::min_("values"_n = sparse_input), WiringError);
-        CHECK_THROWS_AS(operators::max_("values"_n = sparse_input), WiringError);
-        CHECK_THROWS_AS(operators::mean("values"_n = sparse_input), WiringError);
-    });
 }
 
 TEST_CASE("collection reductions preserve sound guarantees and weaken const extrema",

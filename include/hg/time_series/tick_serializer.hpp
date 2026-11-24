@@ -85,9 +85,17 @@ template <typename Encoding> class TimeSeriesTickWrite {
             return;
         }
 
+        input->for_each_added([&](item_id_t index) {
+            const auto &item = (*input)[index];
+            write_child(item, TickOperation::add, now, [&] { write_item_id(index); });
+        });
         input->for_each_updated([&](item_id_t index) {
             const auto &item = (*input)[index];
             write_child(item, TickOperation::tick, now, [&] { write_item_id(index); });
+        });
+        input->for_each_removed([&](item_id_t index) {
+            Encoding::write_header(*context_, TickHeader{TickOperation::remove});
+            write_item_id(index);
         });
         Encoding::write_header(*context_, TickHeader{TickOperation::end});
     }
@@ -316,9 +324,13 @@ template <typename Encoding> class TimeSeriesTickReplay {
 
     void apply_concrete(const TimeSeriesType &type, const Out<TSL<TS_T, SIZE>> &output, TickHeader header) {
         const auto &list_type = type_cast<TimeSeriesListType>(type);
+        const auto sparse = list_type.item_count() == std::dynamic_extent;
         if (!header.valid) {
             mutate([&] { output.invalidate(); });
             return;
+        }
+        if (sparse && !output.valid()) {
+            mutate([&] { output.clear(); });
         }
 
         for (;;) {
@@ -326,8 +338,19 @@ template <typename Encoding> class TimeSeriesTickReplay {
             if (item_header.operation == TickOperation::end) {
                 break;
             }
-            if (item_header.operation != TickOperation::tick) {
+            if (item_header.operation == TickOperation::remove) {
+                if (!sparse) {
+                    throw std::logic_error{"a fixed list tick cannot remove an item"};
+                }
+                const auto item_id = read_item_id();
+                mutate([&] { (void)output.erase(item_id); });
+                continue;
+            }
+            if (item_header.operation != TickOperation::tick && item_header.operation != TickOperation::add) {
                 throw std::logic_error{"invalid list tick entry"};
+            }
+            if (item_header.operation == TickOperation::add && !sparse) {
+                throw std::logic_error{"a fixed list tick cannot add an item"};
             }
             const auto item_id = read_item_id();
             apply_child_at(list_type.item_type(item_id), output, item_id, item_header);

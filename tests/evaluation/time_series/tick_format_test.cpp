@@ -165,6 +165,19 @@ TEST_CASE("live and retained fixed-list ticks format the same changed items",
     CHECK(result.equals<string>({"[{0: 10, 2: 30}]|[{0: 10, 2: 30}]"}));
 }
 
+TEST_CASE("live and retained sparse-list ticks format membership and value changes",
+          "[feature:test-graph][series:sparse-tsl][scalar:i64][transition:addition]"
+          "[transition:update][transition:removal][transition:invalidation][transition:revalidation]") {
+    const auto formatter = node<live_and_retained_tick_formatter<TSL<TS<i64>>>>();
+    const auto graph = [&](wp<TSL<TS<i64>>> input) { return formatter(input); };
+    const auto result = hg::run_graph(
+        graph, {{}, {{1, 10}, {5, 50}}, {{1, 15}, {2, 20}, {5, literal::REMOVE}}, literal::INVALID, {}});
+
+    CHECK(result.equals<string>({"[{}]|[{}]", "[{1: 10, 5: 50}]|[{1: 10, 5: 50}]",
+                                 "[{2: 20, 1: 15, 5: REMOVE}]|[{2: 20, 1: 15, 5: REMOVE}]",
+                                 "[INVALID]|[INVALID]", "[{}]|[{}]"}));
+}
+
 TEST_CASE("live and retained set ticks format additions and removals",
           "[feature:test-graph][series:tss][scalar:i64][transition:addition][transition:removal]") {
     const auto formatter = node<live_and_retained_tick_formatter<TSS<i64>>>();

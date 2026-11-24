@@ -52,18 +52,30 @@ nb::object GraphRunOutputs::delta(const TimeSeriesType &type, bool valid, util::
             return scalar(reader, value_type->value_type());
         },
         [&](const TimeSeriesListType *list_type) {
+            const auto sparse = list_type->item_count() == std::dynamic_extent;
             auto result = nb::dict{};
             for (;;) {
                 const auto header = hg::details::TickHeader::read(reader);
                 if (header.operation == hg::details::TickOperation::end) {
                     break;
                 }
-                if (header.operation != hg::details::TickOperation::tick) {
+                const auto added = header.operation == hg::details::TickOperation::add;
+                const auto removed = header.operation == hg::details::TickOperation::remove;
+                if ((header.operation != hg::details::TickOperation::tick && !added && !removed) ||
+                    ((added || removed) && !sparse)) {
                     throw std::invalid_argument{"invalid TSL tick entry"};
                 }
 
                 const auto item_id = reader.read_raw<item_id_t>();
-                result[nb::int_(item_id)] = delta(list_type->item_type(item_id), header.valid, reader);
+                if (item_id == key_set_item_id || (!sparse && item_id >= list_type->item_count())) {
+                    throw std::invalid_argument{"invalid TSL item ID"};
+                }
+                const auto key = nb::int_(item_id);
+                if (removed) {
+                    result[key] = nb::borrow<nb::object>(remove_sentinel());
+                } else {
+                    result[key] = delta(list_type->item_type(item_id), header.valid, reader);
+                }
             }
             return nb::object{std::move(result)};
         },

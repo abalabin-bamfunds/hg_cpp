@@ -163,8 +163,8 @@ current TSS membership, physical TSD keys, or the items in `TS<List<T>>`, `TS<Se
 and `TS<Dict<K, V>>`. Use
 `len_(valid_items(dictionary))` to count only valid immediate TSD items. For fixed TSL
 and TSB, it returns the declared item count as a wiring-time constant, independent of
-item validity. These fixed-size queries add no runtime query node. Sparse TSL length is
-not supplied. `is_empty(dictionary)` tests whether the dictionary has any physical keys;
+item validity. These fixed-size queries add no runtime query node. Sparse TSL length
+counts occupied slots, including invalid children. `is_empty(dictionary)` tests whether the dictionary has any physical keys;
 `is_empty(valid_items(dictionary))` tests whether it has any valid immediate items.
 
 To check whether an item or key is present, use `contains_(collection, key)` on a TSS,

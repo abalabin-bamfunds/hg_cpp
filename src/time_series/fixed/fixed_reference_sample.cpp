@@ -221,7 +221,8 @@ TimeSeriesRuntimeType::ConstItem SampledFixedCollection::item(item_id_t id) cons
 
     const auto was_valid = previous_child.last_updated.valid_before(sampled_last_updated.time());
     const auto is_valid = current_child.last_updated.valid();
-    auto last_updated = TimeSeriesState::from_validity_transition(sampled_last_updated.time(), was_valid, is_valid);
+    const auto last_updated =
+        TimeSeriesState::from_validity_transition(sampled_last_updated.time(), was_valid, is_valid);
     return {*current_child.runtime_type, last_updated, current_child.storage};
 }
 
