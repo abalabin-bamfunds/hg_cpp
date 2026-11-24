@@ -27,6 +27,11 @@ add_library(
     src/frame.cpp
     src/group_by.cpp
     src/join.cpp
+    src/join_definition.cpp
+    src/join_multi.cpp
+    src/join_matcher.cpp
+    src/join_results.cpp
+    src/join_runtime.cpp
     src/literal.cpp
     src/logical.cpp
     src/reduction.cpp
@@ -195,8 +200,11 @@ if(BUILD_TESTING)
     target_link_libraries(hg_frame_group_by_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_group_by_test COMMAND hg_frame_group_by_test)
 
-    add_executable(hg_frame_join_test tests/join_test.cpp tests/join_publication_test.cpp)
+    add_executable(hg_frame_join_test tests/join_test.cpp tests/join_publication_test.cpp tests/join_input_test.cpp
+                                     tests/join_definition_test.cpp tests/join_wiring_test.cpp tests/join_multi_test.cpp
+                                     tests/join_matcher_test.cpp tests/join_results_test.cpp tests/join_runtime_test.cpp)
     target_link_libraries(hg_frame_join_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    target_include_directories(hg_frame_join_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     add_test(NAME hg_frame_join_test COMMAND hg_frame_join_test)
 
     add_executable(hg_frame_collection_test tests/collection_test.cpp)

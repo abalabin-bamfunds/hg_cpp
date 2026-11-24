@@ -85,3 +85,66 @@ The result retains a source key only when its columns and uniqueness are
 preserved. Matching columns do not automatically form a result key. See
 [frame node outputs](frame-nodes.md#borrowed-and-computed-outputs) for ownership
 and view lifetimes.
+
+## Joining several tables
+
+To combine tables with different key columns, pass an explicit output `keys` list
+and named input specifications. Wrap each source in `frame::inner` when every
+result must include it, or `frame::outer` when it may be absent.
+
+For example, positions keyed by `account_id` can combine with quotes and orders
+keyed by `(account, venue)`. The position contributes to every matching venue:
+
+```cpp
+const auto keys = ScalarValue<List<symbol>>{
+    std::array{symbol{"account"}, symbol{"venue"}}};
+auto joined = frame::join(
+    "keys"_n = keys.view(),
+    "positions"_n = frame::inner(
+        positions,
+        "on"_n = bundle("account"_n = "account_id"),
+        "columns"_n = bundle("position"_n = "quantity")),
+    "quotes"_n = frame::outer(
+        quotes, "columns"_n = bundle("bid"_n = "bid")),
+    "orders"_n = frame::outer(
+        orders, "columns"_n = bundle("order_size"_n = "size")));
+```
+
+The input names identify specifications. Each `on` bundle maps a shared matching
+name to a source column name. Each `columns` bundle maps an output name to a
+source column name. These mappings add no selection or renaming nodes.
+`operators::join` accepts the same call directly. Schemas registered during
+wiring use this API and the same implementation as C++ schema declarations.
+
+Omitting `on` uses the source's actual declared keys with their original names.
+An unkeyed source then imposes no matching constraints. Omitting `columns` selects
+all source columns in schema order, emitting same-named matching keys only once.
+An explicit empty bundle selects no matching columns or no payload columns,
+respectively. Every matching name must occur in `keys`; every output-key
+component must have at least one source. Matching cell types must agree and be
+integer, string, or symbol. Aliases must make all payload output names unique.
+
+A missing matching column imposes no constraint. A present null matches a present
+null and differs from every concrete value. Each result contains compatible
+contributors and includes every inner input. Outer inputs contribute whenever
+compatible; incompatible outer contributions produce separate rows. Results do
+not depend on input declaration order or update order.
+
+In the example, a position for account 1 produces `(1, null)` while quotes and
+orders are empty. A quote at venue X replaces it with `(1, X)`. An order at venue Y
+adds `(1, Y)` with null quote values. Removing both restores `(1, null)`. An order
+at X instead joins the existing `(1, X)` row. All source frames must be valid,
+including outer inputs; an empty valid frame represents no available rows.
+
+The output starts with the key columns in `keys` order, followed by selected
+payload columns in input and mapping order. Each payload column reads one source
+column and is null when its contributor is absent. A key component uses its first
+present supplier, including a present null. Distinct contributor combinations
+with the same output key are errors. Include another key component or aggregate
+the input when several rows must remain distinguishable.
+
+Owned results preserve output row IDs while an output key remains present.
+When declared source keys prove that the output can preserve an inner input's
+row IDs, the output borrows that input's key and payload columns and copies
+the other payload columns. Its row IDs then follow source row lifetimes. Both
+forms publish changes incrementally; output row order remains unspecified.

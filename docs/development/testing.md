@@ -870,6 +870,19 @@ For each reusable node and graph, test:
 
 ### Frame extension
 
+- multi-table matching, missing and null matching components, maximal inner/outer contributor tuples,
+  input-order independence, anchored probes and fallback restoration, cached scalar ownership,
+  and bounded search allocation
+- private multi-table runtime through normal node inputs, heterogeneous wiring-time schemas, valid empty loading,
+  all-input invalidation and revalidation, simultaneous matching changes, sparse matching-component fallback,
+  deferred cache-position reuse, actual reference remapping, independently stale column bitmaps, and batch boundaries
+- private multi-table preserved domains, exact ordered key eligibility, source-column borrowing and computed-column
+  copying, exact modified columns, inner membership loss and reentry, valid empty and borrowed-only results,
+  invalidation and revalidation, stale and ignored changes, source-domain rebinds and simultaneous row-ID remappings,
+  and publication across the 256-row batch boundary
+- private multi-table owned results, direct and intrusive reverse associations, same-key contributor replacement,
+  mixed structural and payload changes, stale source change bitmaps, aliases, string keys, fallback transitions,
+  duplicate keys within and across 256-row batches, exact cell selections, and retained allocation cleanup
 - owned and computed frame batch writes, sparse column selections, repeated destinations, key immutability,
   validation before mutation, completed writes on allocation failure, and batched row removal
 - incremental frame joins, all join modes, declared and wiring-time schemas, duplicate fanout, nullable matching

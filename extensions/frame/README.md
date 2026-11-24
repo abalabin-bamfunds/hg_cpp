@@ -939,8 +939,8 @@ views.
 
 ## Joins
 
-Use `frame::join` to combine matching rows and maintain the result as either
-input changes. Declared and wiring-time schemas use the same operator:
+Use `frame::join` to combine matching rows and maintain the result as inputs
+change. Declared and wiring-time schemas use the same operator:
 
 ```cpp
 const auto joined = frame::join(orders, quotes,
@@ -948,7 +948,9 @@ const auto joined = frame::join(orders, quotes,
 ```
 
 The [join guide](../../docs/user/extensions/frame-joins.md) defines modes,
-matching columns, null handling, and output columns. The
+matching columns, null handling, and output columns. Its
+[multi-table interface](../../docs/user/extensions/frame-joins.md#joining-several-tables)
+accepts named inner/outer inputs, column mappings, and an explicit output key. The
 [join design](docs/design/joins.md) defines row identity and publication.
 
 ## Runtime schema values and generic input/output APIs

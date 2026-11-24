@@ -90,3 +90,7 @@ storage owners, rather than the number of result rows or changed cells.
 Native column values use allocation blocks capped at 32 KiB, including packed
 Boolean storage. Row-ID mappings use the utility default block limit. The value
 allocation limit is independent of the 256-row transfer capacity.
+
+Owned `Out<TSF<...>>::find_key` reads the output's native keyed index for extension
+nodes that reconcile results by key. It returns the current row ID or no result.
+The key cells follow the output schema's declared key order.

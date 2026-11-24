@@ -1,4 +1,4 @@
-# Frame joins
+# Binary frame joins
 
 Frame joins maintain equality matches incrementally and publish only affected rows
 and columns. They register implementations of `operators::join`; `frame::join`
@@ -113,3 +113,10 @@ block. Updates use `set_batch`; removals use `erase_batch`. New or completely
 refilled results are excluded from later payload-only transfer. The output owner
 cleans up incomplete additions and publishes completed update writes according to
 the existing batch contract.
+
+## Multi-table joins
+
+The multi-table overload resolves named source specifications and explicit output
+keys during wiring. Its [design](multi-table-joins.md) defines configuration
+ownership, wildcard matching, result identity, preserved domains, and batch
+publication.

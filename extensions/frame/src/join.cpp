@@ -12,6 +12,8 @@
 #include <hg/util/scope_exit.hpp>
 
 #include "expression_evaluation.hpp"
+#include "join_definition.hpp"
+#include "join_key_storage.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,144 +77,6 @@ struct JoinInputField {
     bool matching{};
 };
 
-struct JoinKeyColumnStorage {
-    void *values{};
-    util::index<> valid;
-    std::size_t column{};
-    std::size_t (*hash_value)(const JoinKeyColumnStorage &, row_id_t){};
-    bool (*equals)(const JoinKeyColumnStorage &, row_id_t, const JoinKeyColumnStorage &, row_id_t){};
-    void (*compare_native_batch)(const JoinKeyColumnStorage &, std::span<const row_id_t>,
-                                 std::span<const row_id_t>, const void *, std::span<std::uint8_t>){};
-    void (*set_native_batch)(JoinKeyColumnStorage &, std::span<const row_id_t>, std::span<const row_id_t>,
-                             const void *, allocator &){};
-    void (*hash_batch)(const JoinKeyColumnStorage &, std::span<const row_id_t>, std::span<std::size_t>){};
-    void (*clear_value)(JoinKeyColumnStorage &, row_id_t, allocator &) noexcept{};
-    void (*release_values)(JoinKeyColumnStorage &, allocator &) noexcept{};
-    void (*destroy_values)(JoinKeyColumnStorage &, allocator &) noexcept{};
-
-    bool contains(row_id_t position) const noexcept { return valid.contains(position); }
-
-    void compare_native(std::span<const row_id_t> positions, std::span<const row_id_t> slots,
-                        const void *native, std::span<std::uint8_t> equal) const {
-        assert(positions.size() == slots.size() && positions.size() == equal.size());
-        compare_native_batch(*this, positions, slots, native, equal);
-    }
-
-    void set_native(std::span<const row_id_t> positions, std::span<const row_id_t> slots,
-                    const void *native, allocator &memory) {
-        assert(positions.size() == slots.size());
-        set_native_batch(*this, positions, slots, native, memory);
-    }
-
-    void accumulate_hashes(std::span<const row_id_t> positions, std::span<std::size_t> hashes) const {
-        assert(positions.size() == hashes.size());
-        hash_batch(*this, positions, hashes);
-    }
-
-    std::size_t value_hash(row_id_t position) const {
-        return contains(position) ? hash_value(*this, position) : std::size_t{0x9e3779b9};
-    }
-
-    bool value_equals(row_id_t position, const JoinKeyColumnStorage &other, row_id_t other_position) const {
-        const auto left_valid = contains(position);
-        if (left_valid != other.contains(other_position))
-            return false;
-        return !left_valid || equals(*this, position, other, other_position);
-    }
-
-    void erase(row_id_t position, allocator &memory) noexcept {
-        if (!valid.reset(position))
-            return;
-        clear_value(*this, position, memory);
-    }
-
-    void release(allocator &memory) noexcept {
-        release_values(*this, memory);
-        valid.release(memory.memory_resource());
-        destroy_values(*this, memory);
-        values = nullptr;
-    }
-};
-
-template <cell_type Cell> void configure_join_key_column(JoinKeyColumnStorage &column, std::size_t source_column,
-                                                          allocator &memory) {
-    using Traits = scalar_storage_traits<Cell>;
-    using Stored = cell_stored_t<Cell>;
-    using Storage = ColumnValueStorage<Cell>;
-    column.column = source_column;
-    auto *values = memory.new_object<Storage>();
-    column.values = values;
-    column.hash_value = [](const JoinKeyColumnStorage &self, row_id_t position) {
-        return Traits::hash(static_cast<const Storage *>(self.values)->value(position));
-    };
-    column.equals = [](const JoinKeyColumnStorage &left, row_id_t left_position,
-                       const JoinKeyColumnStorage &right, row_id_t right_position) {
-        return Traits::equals(static_cast<const Storage *>(left.values)->value(left_position),
-                              static_cast<const Storage *>(right.values)->value(right_position));
-    };
-    column.hash_batch = [](const JoinKeyColumnStorage &self, std::span<const row_id_t> positions,
-                           std::span<std::size_t> hashes) {
-        assert(positions.size() == hashes.size());
-        const auto &stored_values = *static_cast<const Storage *>(self.values);
-        for (auto index = std::size_t{}; index != positions.size(); ++index) {
-            const auto position = positions[index];
-            const auto value_hash = self.contains(position) ? Traits::hash(stored_values.value(position))
-                                                            : std::size_t{0x9e3779b9};
-            hashes[index] ^= value_hash + std::size_t{0x9e3779b9} + (hashes[index] << 6) + (hashes[index] >> 2);
-        }
-    };
-    column.compare_native_batch = [](const JoinKeyColumnStorage &self, std::span<const row_id_t> positions,
-                                     std::span<const row_id_t> slots, const void *native,
-                                     std::span<std::uint8_t> equal) {
-        assert(positions.size() == slots.size() && positions.size() == equal.size());
-        const auto values = static_cast<const NativeColumnData<Cell> *>(native)->accessor();
-        const auto &stored_values = *static_cast<const Storage *>(self.values);
-        for (auto index = std::size_t{}; index != positions.size(); ++index) {
-            const auto valid = values.is_valid(slots[index]);
-            if (valid != self.contains(positions[index]) ||
-                (valid && !Traits::equals(stored_values.value(positions[index]), values.value(slots[index]))))
-                equal[index] = 0;
-        }
-    };
-    column.set_native_batch = [](JoinKeyColumnStorage &self, std::span<const row_id_t> positions,
-                                 std::span<const row_id_t> slots, const void *native, allocator &owner) {
-        assert(positions.size() == slots.size());
-        const auto values = static_cast<const NativeColumnData<Cell> *>(native)->accessor();
-        auto &stored_values = *static_cast<Storage *>(self.values);
-        for (auto index = std::size_t{}; index != positions.size(); ++index) {
-            if (!values.is_valid(slots[index]))
-                continue;
-
-            struct Source {
-                typename NativeColumnData<Cell>::const_accessor values;
-                row_id_t slot;
-
-                void construct_at(Stored *destination, std::size_t, allocator &memory) const {
-                    values.construct_at(destination, slot, memory);
-                }
-            } source_value{values, slots[index]};
-
-            stored_values.set_from(positions[index], source_value, 0, owner);
-            try {
-                const auto inserted = self.valid.set(positions[index], owner.memory_resource());
-                assert(inserted);
-            } catch (...) {
-                stored_values.clear(positions[index], owner);
-                throw;
-            }
-        }
-    };
-    column.clear_value = [](JoinKeyColumnStorage &self, row_id_t position, allocator &owner) noexcept {
-        static_cast<Storage *>(self.values)->clear(position, owner);
-    };
-    column.release_values = [](JoinKeyColumnStorage &self, allocator &owner) noexcept {
-        static_cast<Storage *>(self.values)->release(self.valid, owner);
-    };
-    column.destroy_values = [](JoinKeyColumnStorage &self, allocator &owner) noexcept {
-        owner.delete_object(static_cast<Storage *>(self.values));
-    };
-}
-
 struct JoinInputDefinition {
     const Schema *schema{};
     std::vector<std::size_t> keys;
@@ -238,37 +102,8 @@ template <cell_type Cell> RowChanges join_column_changes(const TimeSeriesInputDa
 JoinInputField input_field(const Schema &schema, std::size_t index, bool key) {
     const auto &type = *schema.field(index).type;
     return visit_cell_type(type, [&]<typename Cell>(std::type_identity<Cell>) {
-        if (key) {
-            if constexpr (!(std::same_as<Cell, i64> || std::same_as<Cell, string> || std::same_as<Cell, symbol>))
-                throw WiringError{"frame::join matching columns must be i64, string, or symbol"};
-        }
         return JoinInputField{&join_column_changes<Cell>, key};
     });
-}
-
-std::optional<std::vector<std::string>> declared_key(const Schema &schema) {
-    const auto *entry = schema.metadata().find("hg.frame.key");
-    if (entry == nullptr)
-        return std::nullopt;
-
-    const auto names = Scalar<List<string>>::from(entry->runtime_type(), entry->data());
-    auto result = std::vector<std::string>{};
-    result.reserve(names.size());
-    for (auto index = std::size_t{}; index != names.size(); ++index)
-        result.emplace_back(names[index].value());
-    return result;
-}
-
-std::vector<WiringArgument> bundle_arguments(WiringPoint bundle) {
-    const auto &type = static_cast<const TimeSeriesBundleType &>(bundle.type().dereferenced_type());
-    auto result = std::vector<WiringArgument>{};
-    result.reserve(type.item_count());
-    for (auto index = std::size_t{}; index != type.item_count(); ++index) {
-        auto argument = hg::details::time_series_bundle_argument(bundle, index);
-        argument.set_name(type.item_name(index));
-        result.push_back(std::move(argument));
-    }
-    return result;
 }
 
 std::string text_option(const WiringArgument &argument, std::string_view name) {
@@ -390,66 +225,80 @@ JoinOptions parse_options(std::span<const WiringArgument> arguments) {
     return options;
 }
 
-const Schema &resolved_frame_schema(WiringPoint source) {
-    const auto *frame_type = dynamic_cast<const FrameSeriesType *>(std::addressof(source.type().dereferenced_type()));
-    if (frame_type == nullptr)
-        throw WiringError{"frame::join requires TSF inputs"};
-    const auto *schema = dynamic_cast<const Schema *>(std::addressof(frame_type->schema_type()));
-    if (schema == nullptr || !schema->is_resolved())
-        throw WiringError{"frame::join requires resolved input schemas"};
-    return *schema;
-}
-
-bool contains_complete_key(const Schema &schema, std::span<const util::symbol> keys) {
-    const auto source_key = declared_key(schema);
-    if (!source_key)
-        return false;
-    return std::ranges::all_of(*source_key, [&](const std::string &name) {
-        return std::ranges::find(keys, util::symbol{name}) != keys.end();
-    });
-}
-
-std::size_t field_index(const Schema &schema, util::symbol name) {
-    const auto *field = schema.find(name);
-    if (field == nullptr)
-        throw WiringError{"frame::join names an unknown matching column '" + std::string{name.text()} + "'"};
-    return static_cast<std::size_t>(field - schema.fields().data());
-}
-
-void validate_key_cell_type(const SchemaField &left, const SchemaField &right) {
-    if (left.type != right.type)
-        throw WiringError{"frame::join matching columns must have the same scalar type"};
-    const auto supported = [&](const Type &type) {
-        return std::addressof(type) == std::addressof(cpp_scalar_type<i64>()) ||
-               std::addressof(type) == std::addressof(cpp_scalar_type<string>()) ||
-               std::addressof(type) == std::addressof(cpp_scalar_type<symbol>());
-    };
-    if (!supported(*left.type))
-        throw WiringError{"frame::join matching columns must be i64, string, or symbol"};
-}
-
-JoinDefinition make_definition(const Schema &left_schema, const Schema &right_schema, JoinOptions options) {
+JoinDefinition make_definition(const Schema &left_schema, const Schema &right_schema, JoinOptions options,
+                               const Schema *requested) {
     auto result = JoinDefinition{};
     result.options = std::move(options);
-    result.inputs[0].schema = std::addressof(left_schema);
-    result.inputs[1].schema = std::addressof(right_schema);
 
-    for (std::size_t index = 0; index != result.options.left_keys.size(); ++index) {
-        const auto left_index = field_index(left_schema, result.options.left_keys[index]);
-        const auto right_index = field_index(right_schema, result.options.right_keys[index]);
-        validate_key_cell_type(left_schema.field(left_index), right_schema.field(right_index));
-        if (std::ranges::find(result.inputs[0].keys, left_index) != result.inputs[0].keys.end() ||
-            std::ranges::find(result.inputs[1].keys, right_index) != result.inputs[1].keys.end())
+    auto matching = std::vector<JoinColumnMapping>{};
+    for (auto index = std::size_t{}; index != result.options.left_keys.size(); ++index) {
+        const auto left = result.options.left_keys[index];
+        const auto right = result.options.right_keys[index];
+        if (std::ranges::find(result.options.left_keys.begin(), result.options.left_keys.begin() + index, left) !=
+                result.options.left_keys.begin() + index ||
+            std::ranges::find(result.options.right_keys.begin(), result.options.right_keys.begin() + index, right) !=
+                result.options.right_keys.begin() + index)
             throw WiringError{"frame::join matching columns must not be repeated"};
-        result.inputs[0].keys.push_back(left_index);
-        result.inputs[1].keys.push_back(right_index);
+        matching.push_back({left, {{0, left}, {1, right}}});
     }
 
     const auto semi_or_anti = result.options.mode == JoinMode::semi || result.options.mode == JoinMode::anti;
-    const auto left_unique = contains_complete_key(left_schema, result.options.left_keys);
-    const auto right_unique = contains_complete_key(right_schema, result.options.right_keys);
-    result.inputs[0].keys_unique = left_unique;
-    result.inputs[1].keys_unique = right_unique;
+    auto output_columns = std::vector<JoinColumnMapping>{};
+    for (const auto &field : left_schema.fields())
+        output_columns.push_back({field.name, {{0, field.name}}});
+
+    if (!semi_or_anti) {
+        for (const auto &field : right_schema.fields()) {
+            if (result.options.coalesce) {
+                const auto key = std::ranges::find(result.options.right_keys, field.name);
+                if (key != result.options.right_keys.end()) {
+                    const auto offset = static_cast<std::size_t>(key - result.options.right_keys.begin());
+                    const auto output = std::ranges::find(output_columns, result.options.left_keys[offset],
+                                                          &JoinColumnMapping::name);
+                    if (output != output_columns.end()) {
+                        output->sources.push_back({1, field.name});
+                        continue;
+                    }
+                }
+            }
+
+            auto name = field.name;
+            if (std::ranges::find(output_columns, name, &JoinColumnMapping::name) != output_columns.end())
+                name = util::symbol{std::string{field.name.text()} + result.options.suffix};
+            if (std::ranges::find(output_columns, name, &JoinColumnMapping::name) != output_columns.end())
+                throw WiringError{"frame::join suffix creates a duplicate output column name"};
+            output_columns.push_back({name, {{1, field.name}}});
+        }
+    }
+
+    const auto schemas = std::array{std::addressof(left_schema), std::addressof(right_schema)};
+    auto resolved = resolve_join_columns(schemas, matching, output_columns, {});
+    for (auto input_index = std::size_t{}; input_index != result.inputs.size(); ++input_index) {
+        auto &input = result.inputs[input_index];
+        const auto &resolved_input = resolved.inputs[input_index];
+        input.schema = resolved_input.schema;
+        input.keys_unique = resolved_input.matching_unique;
+        input.keys.reserve(resolved_input.matching.size());
+        for (const auto &column : resolved_input.matching)
+            input.keys.push_back(column.column);
+        input.fields.reserve(input.schema->field_count());
+        for (auto index = std::size_t{}; index != input.schema->field_count(); ++index)
+            input.fields.push_back(input_field(
+                *input.schema, index, std::ranges::find(input.keys, index) != input.keys.end()));
+        input.output_fields.resize(input.schema->field_count(), std::numeric_limits<std::size_t>::max());
+    }
+    result.fields.reserve(resolved.columns.size());
+    for (const auto &column : resolved.columns) {
+        auto field = JoinField{column.name, column.type};
+        for (const auto &source : column.sources) {
+            field.sources[source.input] = JoinField::Source{source.input, source.column};
+            result.inputs[source.input].output_fields[source.column] = result.fields.size();
+        }
+        result.fields.push_back(std::move(field));
+    }
+
+    const auto left_unique = result.inputs[0].keys_unique;
+    const auto right_unique = result.inputs[1].keys_unique;
     if (semi_or_anti ||
         ((result.options.mode == JoinMode::left || result.options.mode == JoinMode::inner) && right_unique))
         result.preserved_domain_input = 0;
@@ -457,67 +306,16 @@ JoinDefinition make_definition(const Schema &left_schema, const Schema &right_sc
              (result.options.mode == JoinMode::inner && left_unique && !right_unique))
         result.preserved_domain_input = 1;
 
-    result.inputs[0].fields.reserve(left_schema.field_count());
-    result.inputs[1].fields.reserve(right_schema.field_count());
-    for (std::size_t index = 0; index != left_schema.field_count(); ++index)
-        result.inputs[0].fields.push_back(input_field(
-            left_schema, index, std::ranges::find(result.inputs[0].keys, index) != result.inputs[0].keys.end()));
-    for (std::size_t index = 0; index != right_schema.field_count(); ++index)
-        result.inputs[1].fields.push_back(input_field(
-            right_schema, index, std::ranges::find(result.inputs[1].keys, index) != result.inputs[1].keys.end()));
-
-    auto output_fields = std::vector<SchemaField>{};
-    for (std::size_t index = 0; index != left_schema.field_count(); ++index) {
-        const auto &field = left_schema.field(index);
-        auto output = JoinField{field.name, field.type};
-        output.sources[0] = JoinField::Source{0, index};
-        result.fields.push_back(std::move(output));
-        result.inputs[0].output_fields.push_back(result.fields.size() - 1);
-        output_fields.push_back({field.name, field.type, false});
-    }
-    result.inputs[1].output_fields.resize(right_schema.field_count(), std::numeric_limits<std::size_t>::max());
-
-    if (!semi_or_anti) {
-        for (std::size_t index = 0; index != right_schema.field_count(); ++index) {
-            const auto &field = right_schema.field(index);
-            auto coalesced_left = std::optional<std::size_t>{};
-            if (result.options.coalesce) {
-                const auto key = std::ranges::find(result.inputs[1].keys, index);
-                if (key != result.inputs[1].keys.end()) {
-                    const auto offset = static_cast<std::size_t>(key - result.inputs[1].keys.begin());
-                    coalesced_left = result.inputs[0].keys[offset];
-                }
-            }
-            if (coalesced_left) {
-                const auto output = std::ranges::find_if(result.fields, [&](const JoinField &entry) {
-                    return entry.sources[0] == JoinField::Source{0, *coalesced_left};
-                });
-                output->sources[1] = JoinField::Source{1, index};
-                result.inputs[1].output_fields[index] = static_cast<std::size_t>(output - result.fields.begin());
-                continue;
-            }
-
-            auto name = field.name;
-            if (std::ranges::find(output_fields, name, &SchemaField::name) != output_fields.end())
-                name = util::symbol{std::string{field.name.text()} + result.options.suffix};
-            if (std::ranges::find(output_fields, name, &SchemaField::name) != output_fields.end())
-                throw WiringError{"frame::join suffix creates a duplicate output column name"};
-            auto output = JoinField{name, field.type};
-            output.sources[1] = JoinField::Source{1, index};
-            result.fields.push_back(std::move(output));
-            result.inputs[1].output_fields[index] = result.fields.size() - 1;
-            output_fields.push_back({name, field.type, false});
-        }
-    }
     const auto build_key_metadata = [&](std::size_t input_index) {
         const auto &source = *result.inputs[input_index].schema;
-        const auto keys = declared_key(source);
+        const auto keys = declared_frame_key(source);
         if (!keys)
             return source.metadata().copy_with({}, {"hg.frame.key"});
         auto output_keys = std::vector<std::string_view>{};
         output_keys.reserve(keys->size());
         for (const auto &key : *keys) {
-            const auto source_index = field_index(source, util::symbol{key});
+            const auto *source_field = source.find(util::symbol{key});
+            const auto source_index = static_cast<std::size_t>(source_field - source.fields().data());
             const auto field = std::ranges::find_if(result.fields, [&](const JoinField &candidate) {
                 return candidate.sources[input_index] == JoinField::Source{input_index, source_index};
             });
@@ -531,7 +329,7 @@ JoinDefinition make_definition(const Schema &left_schema, const Schema &right_sc
     };
     const auto metadata = result.preserved_domain_input ? build_key_metadata(*result.preserved_domain_input)
                                                         : left_schema.metadata().copy_with({}, {"hg.frame.key"});
-    result.result_schema = std::addressof(anonymous_schema(output_fields, metadata));
+    result.result_schema = std::addressof(resolved.resolve_schema(metadata, requested));
     if (result.preserved_domain_input) {
         const auto input_index = *result.preserved_domain_input;
         for (std::size_t index = 0; index != result.fields.size(); ++index) {
@@ -544,7 +342,7 @@ JoinDefinition make_definition(const Schema &left_schema, const Schema &right_sc
             }
         }
     }
-    const auto result_keys = declared_key(*result.result_schema);
+    const auto result_keys = declared_frame_key(*result.result_schema);
     for (std::size_t index = 0; index != result.fields.size(); ++index) {
         result.fields[index].writable = !result_keys ||
             std::ranges::find(*result_keys, std::string{result.fields[index].name.text()}) == result_keys->end();
@@ -2744,39 +2542,6 @@ namespace {
 
 using namespace hg::literals;
 
-const Schema *requested_output_schema(const TypeMap &type_map) {
-    const auto *mapping = type_map.find(hg::details::resolver_variable<OUT>());
-    if (mapping == nullptr)
-        return nullptr;
-    const auto *mapped_type = std::get_if<const Type *>(mapping);
-    const auto *time_series = mapped_type == nullptr || *mapped_type == nullptr
-                                  ? nullptr
-                                  : type_cast<TimeSeriesType>(*mapped_type);
-    const auto *frame_type = dynamic_cast<const FrameSeriesType *>(time_series);
-    if (frame_type == nullptr || !frame_type->guarantee().is_resolved() ||
-        frame_type->guarantee().value() != TimeSeriesGuarantee::ordinary)
-        throw WiringError{"frame::join requires an ordinary TSF output"};
-    const auto *schema = dynamic_cast<const Schema *>(std::addressof(frame_type->schema_type()));
-    if (schema == nullptr || !schema->is_resolved())
-        throw WiringError{"frame::join requires a resolved output schema"};
-    return schema;
-}
-
-void validate_output_schema(const Schema &expected, const Schema &requested) {
-    if (expected.field_count() != requested.field_count())
-        throw WiringError{"frame::join output schema has a different number of columns"};
-    for (auto index = std::size_t{}; index != expected.field_count(); ++index) {
-        const auto &field = expected.field(index);
-        const auto &candidate = requested.field(index);
-        if (candidate.name != field.name || candidate.type != field.type || candidate.optional != field.optional)
-            throw WiringError{"frame::join output schema fields do not match the join result"};
-    }
-    const auto expected_key = details::declared_key(expected);
-    const auto requested_key = details::declared_key(requested);
-    if (expected_key != requested_key)
-        throw WiringError{"frame::join output schema has incompatible key metadata"};
-}
-
 const auto registered_join = operators::join.overload(graph<OUT>(
     "name"_n = "frame_join",
     [](const WiringArguments &arguments, wp<TSF<details::LEFT_SCHEMA>, "left"_n> left,
@@ -2784,11 +2549,8 @@ const auto registered_join = operators::join.overload(graph<OUT>(
        wp<TSB<operators::JOIN_OPTIONS>, var_kwargs> options) -> wp<OUT> {
         auto definition = details::make_definition(
             details::resolved_frame_schema(left), details::resolved_frame_schema(right),
-            details::parse_options(details::bundle_arguments(options)));
-        if (const auto *requested = requested_output_schema(arguments.type_map()); requested != nullptr) {
-            validate_output_schema(*definition.result_schema, *requested);
-            definition.result_schema = requested;
-        }
+            details::parse_options(details::join_bundle_arguments(options, "frame::join options")),
+            details::requested_join_output_schema(arguments.type_map()));
 
         const auto &result_schema = *definition.result_schema;
         const auto view_output = definition.preserved_domain_input.has_value();

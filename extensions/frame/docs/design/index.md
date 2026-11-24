@@ -9,7 +9,7 @@ behavior. These documents define the extension's implementation contracts.
 | Expressions | [Block operations](block-operations.md) and [computation nodes](expression-nodes.md) |
 | Frame construction | [Adding and replacing columns](with-columns.md) |
 | Selection | [Filtering](filtering.md) and [projection and library integration](projection-and-library.md) |
-| Joins | [Matching, row identity, and batch publication](joins.md) |
+| Joins | [Binary matching and publication](joins.md), [multi-table matching and publication](multi-table-joins.md) |
 | Column transfer | [Prepared batch copies](batch-copy.md) |
 | Tick serialization | [Native capture and wire encoding](tick-serialization.md) |
 | Storage maintenance | [Manual compaction](compaction.md) |

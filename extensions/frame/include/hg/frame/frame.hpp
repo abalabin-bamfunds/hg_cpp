@@ -4828,6 +4828,17 @@ template <typename... Arguments> auto join(Arguments &&...arguments) {
     return wp<TSF<RESULT>>{operators::join(std::forward<Arguments>(arguments)...)};
 }
 
+// Join input specifications retain the source and column mappings until consumed during wiring.
+template <typename Source, typename... Mappings> auto inner(Source source, Mappings &&...mappings) {
+    using namespace hg::literals;
+    return bundle("source"_n = source, "mode"_n = "inner", std::forward<Mappings>(mappings)...);
+}
+
+template <typename Source, typename... Mappings> auto outer(Source source, Mappings &&...mappings) {
+    using namespace hg::literals;
+    return bundle("source"_n = source, "mode"_n = "outer", std::forward<Mappings>(mappings)...);
+}
+
 template <template <template <typename, auto...> typename> typename Schema, auto... Properties>
 auto select(wp<TSF<Schema, Properties...>> source, std::span<const util::symbol> names) {
     auto selections = std::vector<WiringArgument>{};
@@ -5714,6 +5725,11 @@ template <template <template <typename, auto...> typename> typename Schema, auto
 class Out<frame::TSF<Schema, Properties...>> {
   public:
     explicit Out(TimeSeriesOutputBinding binding) noexcept : binding_{std::move(binding)} {}
+
+    // Extension-facing lookup in an owned frame's keyed index.
+    std::optional<frame::row_id_t> find_key(std::span<const frame::KeyValue> key) const {
+        return native_storage().find_key(key);
+    }
 
     frame::FrameCopy prepare_copy(std::span<const frame::FrameReadStorage> inputs,
                                   std::span<const frame::FrameColumnCopy> columns) const {
