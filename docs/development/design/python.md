@@ -1097,3 +1097,12 @@ The current package does not expose dynamic Python node inputs.
 Python definition wrappers retain their callbacks. A wired runtime graph also
 retains each Python node callback that it uses. Destroy these graphs before
 shutting down the Python interpreter.
+
+The package registers interpreter cleanup with `atexit`. After the package's
+other cleanup callbacks run, cleanup calls
+`PythonScalarConversions::release_python_references()` and drains deferred
+Python releases while holding the GIL. Registry cleanup detaches every retained
+Python reference before releasing any of them. Native types and conversion
+dispatch tables remain available to finalizers. Cleanup is idempotent and runs
+after application callbacks registered after package import; graph execution
+must finish before it runs.

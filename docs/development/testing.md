@@ -886,6 +886,8 @@ For each reusable node and graph, test:
 - fixed-length scalar tuple annotations, empty and single-item tuples, nested
   and generic items, positional conversion, arity errors, and immutable results
 - declaration metadata lifetime after definition destruction and callback ownership
+- interpreter shutdown after schema, Python-object, and native extension use,
+  repeated registry cleanup, and absence of nanobind shutdown leak diagnostics
 - scalar-or-time-series node input resolution and concrete binding
 - Python node decorator activity and validity selection, passive sampling,
   empty and omitted policy defaults, lifecycle callback registration,

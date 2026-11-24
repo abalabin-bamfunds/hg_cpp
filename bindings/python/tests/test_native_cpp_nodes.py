@@ -92,13 +92,11 @@ def test_native_cpp_stop_reports_python_exception_unraisable_and_finalizes():
     def graph(value: hg.TS[int]) -> None:
         native_stop_exception(value)
 
-    sys.unraisablehook = unraisable.append
+    sys.unraisablehook = lambda args: unraisable.append((type(args.exc_value), str(args.exc_value)))
     try:
         assert hg.run_graph(graph, [1]) is None
     finally:
         sys.unraisablehook = previous_hook
 
-    assert len(unraisable) == 1
-    assert isinstance(unraisable[0].exc_value, ValueError)
-    assert str(unraisable[0].exc_value) == "native stop Python failure"
+    assert unraisable == [(ValueError, "native stop Python failure")]
     assert native_node_lifecycle() == (0, 0, 1, 1)

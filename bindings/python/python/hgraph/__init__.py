@@ -58,6 +58,7 @@ from ._hg import (
     _register_symbol_type,
     _make_symbol,
     _run_graph,
+    _shutdown,
     _scalar_type,
     _scalar_variable_type,
     _make_service,
@@ -91,6 +92,9 @@ from ._hg import (
     _with_valid_items,
     version,
 )
+
+# User callbacks registered after importing hgraph run before registry cleanup.
+atexit.register(_shutdown)
 
 
 class Symbol(str):

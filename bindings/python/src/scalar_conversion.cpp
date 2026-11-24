@@ -1149,7 +1149,18 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
     std::vector<PythonSymbol> symbols_by_id;
     PyObject *null_symbol{};
 
-    ~Impl() {
+    void release_python_references() noexcept {
+        auto python_types = std::exchange(this->python_types, {});
+        auto python_object_classes = std::exchange(this->python_object_classes, {});
+        auto python_schemas = std::exchange(this->python_schemas, {});
+        auto python_schema_fields = std::exchange(this->python_schema_fields, {});
+        auto python_schema_templates = std::exchange(this->python_schema_templates, {});
+        auto symbol_python_type = std::exchange(this->symbol_python_type, {});
+        auto symbol_id_attribute = std::exchange(this->symbol_id_attribute, {});
+        auto symbol_null_attribute = std::exchange(this->symbol_null_attribute, {});
+        auto symbols_by_id = std::exchange(this->symbols_by_id, {});
+        const auto null_symbol = std::exchange(this->null_symbol, nullptr);
+
         for (const auto &entry : symbols_by_id) {
             if (entry.python_object != nullptr) {
                 Object::release_reference(entry.python_object);
@@ -1159,6 +1170,8 @@ struct NB_HIDDEN PythonScalarConversions::Impl {
             Object::release_reference(null_symbol);
         }
     }
+
+    ~Impl() { release_python_references(); }
 
     nanobind::object make_symbol(nanobind::handle value) {
         if (value.is_none()) {
@@ -1413,6 +1426,8 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_unique<Impl
 }
 
 PythonScalarConversions::~PythonScalarConversions() = default;
+
+void PythonScalarConversions::release_python_references() noexcept { impl_->release_python_references(); }
 
 bool PythonScalarConversions::add(const ScalarType &type, PythonToScalar conversion) {
     if (conversion == nullptr) {
