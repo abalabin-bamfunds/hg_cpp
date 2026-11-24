@@ -506,6 +506,11 @@ graph compilation or evaluation.
   optional output invalidation, guarantee and reference-output rejection, sink nodes,
   invocation-end callback failures and cancellation, pending evaluation, queue delivery,
   capture-policy cache identity, repeated sinks, and fatal lifecycle and notification failures
+- graph exception capture, default output invalidation, root-output preservation,
+  forwarded-reference rejection, sinks, graph-only options, and independent policy cache identity;
+  input, scalar, variadic, context, and service forwarding; collection and item outputs;
+  stopped-child reference lifetime, later recovery without restart, preserved timers and private state;
+  nested cancellation after a suspended mesh dependency fails, profiling, and uncaptured startup failures
 - rejection of user lifecycle functions with time-series-resolved plain fields;
   invalidation placeholders, revalidation, and automatic state and dynamic-input cleanup
 - one node evaluation per outer cycle
@@ -943,6 +948,8 @@ For each reusable node and graph, test:
 - wiring failures preserving Python exception identity, type, traceback, and context notes
 - node exception capture, diagnostic scalar conversion and ownership, later successful
   evaluation, output invalidation, argument forwarding, and uncaptured lifecycle failures
+- graph exception capture, default invalidation and explicit preservation, keep-running recovery,
+  sinks, forwarded-reference rejection, argument forwarding, and uncaptured startup failures
 - runner engine selection, default and explicit start times, initial inputs and sparse output capture,
   profiling, explicit cancellation, stop-state lifetime, and GIL release while waiting
 - Python signal processing during idle realtime waits, future-start waits, and native evaluation;

@@ -32,6 +32,9 @@ struct GlobalEvaluationContext {
     details::EvaluationScratch &evaluation_scratch;
     EvaluationProfile *evaluation_profile;
     bool stop_requested{};
+    // A nested runtime failure remains marked while it unwinds through owner-node callbacks. The graph wrapper that
+    // handles it, or the root graph boundary, clears the marker.
+    bool exception_propagating{};
 };
 
 class EvaluationContext {

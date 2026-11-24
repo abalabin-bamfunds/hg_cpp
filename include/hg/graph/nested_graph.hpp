@@ -49,7 +49,9 @@ class NestedGraph {
     void update_input(const CompiledNestedGraph &compiled, std::size_t input_index, NestedGraphInput input,
                       EvaluationContext &context);
     bool evaluate(EvaluationContext &context);
+    void cancel_evaluation(EvaluationContext &context) noexcept;
     void stop(EvaluationContext &context);
+    void stop_and_retain(EvaluationContext &context);
     void stop_and_destroy(EvaluationContext &context) noexcept;
 
     bool running() const noexcept { return graph_ != nullptr && graph_->running(); }

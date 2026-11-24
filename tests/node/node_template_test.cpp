@@ -705,6 +705,11 @@ struct pending_output {
     bool evaluate() const { return false; }
 };
 
+struct cancellable_aggregate_node {
+    void evaluate() const {}
+    void cancel_evaluation() const noexcept {}
+};
+
 struct repeated_input_name {
     In<TS<float>, "input"_n> input;
     Out<TS<float>> output;
@@ -735,4 +740,13 @@ TEST_CASE("an aggregate node evaluation can report pending",
     const auto signature = pending.signature().resolve(std::array<const Type *, 0>{});
 
     CHECK(pending.evaluation_function(signature) != nullptr);
+}
+
+TEST_CASE("an aggregate node can provide pending-evaluation cancellation",
+          "[node_template][feature:node-api][definition:aggregate]") {
+    const auto cancellable = node<cancellable_aggregate_node>();
+    const auto signature = cancellable.signature().resolve(std::array<const Type *, 0>{});
+
+    CHECK(cancellable.cancel_evaluation_function(signature) != nullptr);
+    CHECK(node<pending_output>().cancel_evaluation_function(signature) == nullptr);
 }

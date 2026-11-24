@@ -28,8 +28,8 @@ struct NormalizedWiringArguments {
                                                                    const Signature *parameter_aliases = nullptr,
                                                                    const TypeMap *seed_type_map = nullptr);
 // The overlay and supplied arguments must outlive returned captures. This
-// overload commits defaults to the graph and stores capture records in the
-// overlay; those records borrow supplied argument values.
+// overload commits argument materializations to the graph and stores variadic
+// capture records in the overlay; captures borrow supplied argument values.
 [[nodiscard]] NormalizedWiringArguments normalize_wiring_arguments(const Signature &signature,
                                                                    std::span<const WiringArgument> arguments,
                                                                    allocator &memory,

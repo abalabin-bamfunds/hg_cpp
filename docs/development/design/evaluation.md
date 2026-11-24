@@ -116,6 +116,20 @@ A node output is published only after its runtime function returns complete.
 The complete pause and resume sequence runs in one outer cycle. Pending
 evaluation that reaches the outer graph is an error.
 
+A node that retains unfinished evaluation state can provide a
+`cancel_evaluation` callback. When an invocation throws, the evaluator calls
+that node's cancellation callback. `RuntimeGraph::cancel_evaluation()` calls
+the callback for a suspended node. Nested owners cancel their suspended
+children before clearing their own resume state. Mesh cancels the suspended
+branches in its evaluation stack.
+
+Cancellation discards unfinished evaluation and current-cycle evaluation
+requests. It retains input-validity checks so cached validity stays consistent
+with input changes made before failure. It preserves persistent node state,
+subscriptions, timers, and cycle-cleanup callbacks. It does not call `stop()` or
+retry the failed invocation.
+Cancellation callbacks must be `noexcept`.
+
 ## Output changes
 
 After a node function returns, the output runtime type enumerates its
@@ -519,7 +533,7 @@ the runtime graph's callback-storage pointer during graph compilation.
 runs at the beginning of the next outer cycle. Registration during stop has no
 effect.
 
-A failed or stopped runtime graph discards its pending callbacks. A callback
+A stopped runtime graph discards its pending callbacks. A callback
 registered with `call_on_stop = true` also runs when its owning graph stops
 or is finalized. The same function runs in both cases, so callers opt in only
 when that function is valid cleanup during stop. Other callbacks keep the
@@ -551,11 +565,12 @@ The outer graph creates a context with `SystemWallClock` when it is destroyed.
 
 ## Exceptions
 
-An uncaught exception from start or evaluation stops that runtime graph. The
-engine invokes stop for every node whose start completed, runs cleanup callbacks
-registered for stop, discards the other pending callbacks and scheduled work,
-and propagates the exception. An exception from an inner graph therefore also
-stops the outer graph that invoked it.
+Startup failure stops every node whose start completed and propagates the
+exception. Evaluation failure cancels unfinished evaluation and propagates the
+exception to the caller. The evaluator does not select the graph's failure
+policy. The engine stops the outer graph when an exception escapes its
+evaluation; an inner owner that captures the exception selects its own policy.
+Stopping follows the normal [stop rules](#stop).
 
 Output updates are not transactional. Updates made before the exception remain
 visible while the stopped graph's storage exists. A stopped runtime graph
@@ -612,7 +627,8 @@ uses the original payload binding. These operations preserve the original
 output without capturing their exceptions.
 
 The capturing callback catches evaluation and invocation-end callback
-exceptions. It cancels remaining invocation-end callbacks, writes the
+exceptions. It calls the node's cancellation callback when present,
+cancels remaining invocation-end callbacks, writes the
 diagnostic, and applies the selected output-invalidation policy. The failed
 invocation then completes normally. A pending result returns to the evaluator
 without running callbacks. The evaluator's pending-callback contract check,
@@ -620,3 +636,47 @@ diagnostic reporting, and output notification remain outside the capture
 boundary.
 
 The wrapper uses the `TryCatchBundle` schema for typed diagnostic output access.
+
+### Captured graph exceptions
+
+`try_except(graph, arguments...)` uses the shared nested graph wiring
+preparation and creates a separate owning node. Its start callback starts the
+child outside the exception boundary. Its evaluation callback updates boundary
+inputs and calls `NestedGraph::evaluate()`. Pending evaluation returns unchanged;
+resumption does not rebind inputs.
+
+The owner installs an exception-capture section in the child's evaluation
+context. Descendant graphs inherit that section. With `keep_running=true`,
+the evaluator catches exceptions from node evaluation and invalidation
+callbacks, including their invocation-end callbacks. It cancels the failed
+node's pending evaluation, publishes its output changes, and continues scheduled
+nodes in dependency order. The failed invocation is not retried. The owner
+publishes the first captured error after child evaluation completes, including
+any pending evaluation and resumption.
+
+Mesh supplies a branch-local failure counter through the capture section. The
+evaluator increments only the nearest counter when it handles an exception.
+Nested meshes supply separate counters while retaining the wrapper's shared
+first-exception record. A suspended mesh frame retains its failure flag across
+resumption. See [mesh failure behavior](mesh.md#captured-failures).
+
+By default, a captured failure stops the child and invalidates the published
+output reference. With `keep_running=true`, the child also remains available
+for later input changes or timers. Cancellation clears suspended evaluation
+in nested children without stopping them. Exceptions outside the callback
+capture boundary propagate to the owner, which stops the child even when
+`keep_running=true`. Runtime graph boundaries mark these propagated exceptions
+so ancestor node callbacks cannot capture them as local callback failures.
+
+The `TryCatchGraphBundle` output contains a reference in `out` and a diagnostic
+in `exception`. Successful evaluation publishes the child's boundary output
+reference. `invalidate_output=false` preserves that reference after failure
+only when the graph's native output is a value time series. Wiring checks the
+native output before creating its reference boundary. Invalidation clears the
+published reference without modifying its target. The owner retains child
+storage until finalization. A sink publishes only the diagnostic.
+
+Output updates are not transactional. A retained reference observes mutations
+already made to its target. A boundary that has not evaluated has not published
+a reference. Child invalidation callbacks execute inside the child evaluation
+and are captured. Startup and diagnostic publication remain outside capture.

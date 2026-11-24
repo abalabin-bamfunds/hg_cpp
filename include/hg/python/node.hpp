@@ -61,6 +61,21 @@ template <typename Definition> class NodeDefinitionAdapter : public Definition {
         }
     }
 
+    static void cancel_evaluation(Invocation invocation) noexcept
+        requires requires(Invocation value) { Definition::cancel_evaluation(value); }
+    {
+        try {
+            auto gil = GilScope{};
+            if (!gil) {
+                return;
+            }
+            Definition::cancel_evaluation(invocation);
+            gil.report_error();
+        } catch (...) {
+            report_unraisable(std::current_exception());
+        }
+    }
+
     static void on_invalidation(Invocation invocation)
         requires requires(Invocation value) { Definition::on_invalidation(value); }
     {
@@ -112,6 +127,21 @@ template <typename Definition> const hg::details::AggregateNodeDescriptor &aggre
                         return;
                     }
                     hg::details::stop_aggregate_node<Definition>(node, storage, context);
+                    gil.report_error();
+                } catch (...) {
+                    report_unraisable(std::current_exception());
+                }
+            };
+        }
+        if constexpr (hg::details::aggregate_node_has_cancel_evaluation<Definition>) {
+            result.cancel_evaluation_function = [](const CompiledNode &node, void *storage,
+                                                   EvaluationContext *context) noexcept {
+                try {
+                    auto gil = GilScope{};
+                    if (!gil) {
+                        return;
+                    }
+                    hg::details::cancel_evaluation_aggregate_node<Definition>(node, storage, context);
                     gil.report_error();
                 } catch (...) {
                     report_unraisable(std::current_exception());

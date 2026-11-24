@@ -1,5 +1,9 @@
 #include <hg/details/evaluation_context.hpp>
+#include <hg/graph/context.hpp>
 #include <hg/graph/details/nested.hpp>
+#include <hg/graph/details/normalized_wiring_arguments.hpp>
+#include <hg/graph/details/variadic_wiring_record.hpp>
+#include <hg/graph/details/wiring_record_overlay.hpp>
 
 #include <hg/graph/compiled_graph.hpp>
 #include <hg/graph/compiled_node.hpp>
@@ -8,6 +12,7 @@
 #include <hg/graph/details/nested_graph_context.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/runtime_graph_evaluator.hpp>
+#include <hg/graph/wiring_context.hpp>
 #include <hg/node.hpp>
 #include <hg/node/input.hpp>
 #include <hg/node/output.hpp>
@@ -27,6 +32,188 @@
 #include <utility>
 
 namespace hg::details {
+
+CompiledNestedGraph NestedGraphWiring::compile(allocator &memory) const {
+    auto node_indices = std::vector<std::size_t>{};
+    if (output_node) {
+        node_indices.push_back(*output_node);
+    }
+    node_indices.insert(node_indices.end(), input_nodes.begin(), input_nodes.end());
+    auto compiled = CompiledNestedGraph{
+        .graph = compile_graph(*wiring, memory, node_indices),
+        .input_nodes = std::pmr::vector<std::size_t>{&memory.memory_resource()},
+        .constant_input_nodes = std::pmr::vector<std::size_t>{&memory.memory_resource()},
+        .parent_service_binding_indices = std::pmr::vector<std::uint32_t>{&memory.memory_resource()},
+        .output_node = output_node ? std::optional{node_indices.front()} : std::nullopt,
+    };
+    const auto input_node_start = output_node ? std::size_t{1} : std::size_t{};
+    compiled.input_nodes.assign(node_indices.begin() + static_cast<std::ptrdiff_t>(input_node_start),
+                                node_indices.end());
+    for (const auto &requirement : wiring->service_binding_requirements()) {
+        compiled.parent_service_binding_indices.push_back(static_cast<std::uint32_t>(*requirement.parent_requirement));
+    }
+    return compiled;
+}
+
+NestedGraphPreparation prepare_nested_graph(const WiringTemplate &graph, const TypeMap *seed_type_map,
+                                            std::span<const WiringArgument> supplied) {
+    auto &outer_wiring = WiringContext::current().wiring();
+    auto temporary_captures = WiringRecordOverlay{outer_wiring};
+    auto normalized_result = normalize_wiring_arguments(graph.signature(), supplied, outer_wiring.allocation(),
+                                                        temporary_captures, nullptr, seed_type_map);
+    auto &normalized = normalized_result.arguments;
+    const auto &signature = graph.signature();
+    auto parameters = std::vector<ResolvedParameter>{};
+    parameters.reserve(signature.parameter_count());
+    for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
+        const auto &parameter = signature.parameter(index);
+        parameters.push_back({.name = parameter.name,
+                              .type = &normalized[index].type(),
+                              .activity = parameter.activity,
+                              .validity = parameter.validity,
+                              .accepts_absent_scalar = parameter.accepts_absent_scalar,
+                              .variadic_mode = parameter.variadic_mode,
+                              .context = parameter.context,
+                              .dynamic_activity = parameter.dynamic_activity,
+                              .valid_items = parameter.valid_items});
+    }
+    auto input_signature = ResolvedSignature{signature.name(), std::move(parameters), nullptr};
+
+    const auto outer_diagnostics = WiringDiagnosticContext::current(outer_wiring);
+    auto inner_wiring = std::make_shared<GraphWiring>(outer_wiring);
+    auto diagnostics = WiringDiagnosticContext{*inner_wiring, outer_diagnostics};
+    auto input_boundaries = std::vector<WiringPoint>{};
+    auto flattened_parameters = std::vector<ResolvedParameter>{};
+    flattened_parameters.reserve(input_signature.parameters.size());
+    auto boundary_output = std::optional<WiringPoint>{};
+    {
+        auto context = WiringContext{*inner_wiring};
+        auto context_scopes = ContextScopes::activate_context_parameters(input_signature, normalized);
+        auto inner_arguments = std::vector<WiringArgument>{};
+        inner_arguments.reserve(normalized.size());
+        for (auto index = std::size_t{}; index < input_signature.parameters.size(); ++index) {
+            if (input_signature.parameters[index].context) {
+                continue;
+            }
+            if (input_signature.parameters[index].variadic_mode != VariadicMode::none) {
+                const auto &record = *variadic_wiring_record(normalized[index].time_series());
+                if (const auto direct = record.direct_collection()) {
+                    const auto &type = static_cast<const TimeSeriesType &>(direct->type());
+                    const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
+                    const auto &input_reference = reference != nullptr
+                                                      ? *reference
+                                                      : time_series_reference_type(type,
+                                                                                   TimeSeriesGuarantee::const_);
+                    const auto input = wire_nested_input(input_reference);
+                    input_boundaries.push_back(input);
+                    auto parameter = input_signature.parameters[index];
+                    parameter.type = &input.type();
+                    parameter.variadic_mode = VariadicMode::none;
+                    flattened_parameters.push_back(parameter);
+                    auto argument = WiringArgument{input};
+                    argument.set_variadic_name(input_signature.parameters[index].name,
+                                               input_signature.parameters[index].variadic_mode);
+                    inner_arguments.push_back(std::move(argument));
+                    continue;
+                }
+
+                for (auto item = std::size_t{}; item < record.size(); ++item) {
+                    auto argument = record.argument(item);
+                    inner_arguments.push_back(WiringArgument::borrow(argument));
+                    if (!argument.is_time_series()) {
+                        continue;
+                    }
+
+                    const auto &type = static_cast<const TimeSeriesType &>(argument.type());
+                    const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
+                    const auto &input_reference = reference != nullptr
+                                                      ? *reference
+                                                      : time_series_reference_type(type,
+                                                                                   TimeSeriesGuarantee::const_);
+                    const auto input = wire_nested_input(input_reference);
+                    input_boundaries.push_back(input);
+                    inner_arguments.back().replace_time_series(input);
+                    flattened_parameters.push_back({.name = *argument.name(),
+                                                    .type = &input.type(),
+                                                    .activity = active,
+                                                    .validity = optional,
+                                                    .valid_items = argument.annotations().valid_items});
+                }
+                continue;
+            }
+
+            inner_arguments.push_back(WiringArgument::borrow(normalized[index]));
+            if (!normalized[index].type().is_time_series()) {
+                flattened_parameters.push_back(input_signature.parameters[index]);
+                continue;
+            }
+
+            const auto &type = static_cast<const TimeSeriesType &>(normalized[index].type());
+            const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
+            const auto &input_reference = reference != nullptr
+                                              ? *reference
+                                              : time_series_reference_type(type, TimeSeriesGuarantee::const_);
+            const auto input = wire_nested_input(input_reference);
+            input_boundaries.push_back(input);
+            inner_arguments.back().replace_time_series(input);
+            auto parameter = input_signature.parameters[index];
+            parameter.type = &input.type();
+            flattened_parameters.push_back(parameter);
+        }
+
+        const auto result = inner_wiring->invoke(graph, inner_arguments, seed_type_map);
+        if (result) {
+            boundary_output = wire_nested_output(*result, result->type());
+            input_signature.output = &result->type();
+        }
+    }
+
+    inner_wiring->finalize();
+    auto input_nodes = std::vector<std::size_t>{};
+    input_nodes.reserve(input_boundaries.size());
+    for (const auto input : input_boundaries) {
+        input_nodes.push_back(inner_wiring->output_node_index(input));
+    }
+    const auto output_node = boundary_output
+                                 ? std::optional{inner_wiring->output_node_index(*boundary_output)}
+                                 : std::nullopt;
+    auto flattened = ResolvedSignature{input_signature.name, std::move(flattened_parameters), input_signature.output};
+    auto arguments = std::vector<WiringArgument>{};
+    arguments.reserve(normalized.size() + inner_wiring->inherited_requirements().size());
+    for (auto index = std::size_t{}; index < normalized.size(); ++index) {
+        if (input_signature.parameters[index].context) {
+            continue;
+        }
+        if (input_signature.parameters[index].variadic_mode != VariadicMode::none) {
+            const auto &record = *variadic_wiring_record(normalized[index].time_series());
+            if (const auto collection = record.direct_collection()) {
+                arguments.emplace_back(*collection);
+                continue;
+            }
+            for (auto item = std::size_t{}; item < record.size(); ++item) {
+                const auto argument = record.argument(item);
+                if (argument.is_scalar()) {
+                    continue;
+                }
+                arguments.push_back(argument);
+                arguments.back().clear_name();
+            }
+            continue;
+        }
+        arguments.push_back(normalized[index]);
+    }
+    for (const auto &requirement : inner_wiring->inherited_requirements()) {
+        flattened.parameters.push_back({requirement.name, &requirement.boundary_input_type(), passive, optional});
+        arguments.emplace_back(requirement.provider);
+    }
+
+    return {
+        .wiring = {.wiring = std::move(inner_wiring), .input_nodes = std::move(input_nodes),
+                   .output_node = output_node},
+        .signature = std::move(flattened),
+        .arguments = std::move(arguments),
+    };
+}
 
 namespace {
 
@@ -143,22 +330,7 @@ class NestedNodeDefinition {
     }
 
     [[nodiscard]] compiled_data_type compile(const ResolvedSignature &, allocator &memory) const {
-        auto node_indices = std::vector{wiring_.output_node};
-        node_indices.insert(node_indices.end(), wiring_.input_nodes.begin(), wiring_.input_nodes.end());
-        auto graph = compile_graph(*wiring_.wiring, memory, node_indices);
-        auto result = compiled_data_type{
-            .graph = graph,
-            .input_nodes = std::pmr::vector<std::size_t>{&memory.memory_resource()},
-            .constant_input_nodes = std::pmr::vector<std::size_t>{&memory.memory_resource()},
-            .parent_service_binding_indices = std::pmr::vector<std::uint32_t>{&memory.memory_resource()},
-            .output_node = node_indices.front(),
-        };
-        result.input_nodes.assign(node_indices.begin() + 1, node_indices.end());
-        for (const auto &requirement : wiring_.wiring->service_binding_requirements()) {
-            result.parent_service_binding_indices.push_back(
-                static_cast<std::uint32_t>(*requirement.parent_requirement));
-        }
-        return result;
+        return wiring_.compile(memory);
     }
 
     static bool evaluate(NodeInvocation<compiled_data_type, state_type> invocation) {
@@ -222,6 +394,10 @@ class NestedNodeDefinition {
         auto &state = invocation.state();
         state.graph.stop(invocation.context());
         invocation.output().invalidate();
+    }
+
+    static void cancel_evaluation(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
+        invocation.state().graph.cancel_evaluation(invocation.context());
     }
 
     static void stop(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {

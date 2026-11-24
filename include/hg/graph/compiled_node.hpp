@@ -489,6 +489,19 @@ class CompiledNode {
         return *reinterpret_cast<const NodeFunction *>(address);
     }
 
+    NodeFunction cancel_evaluation_function() const noexcept {
+        if ((flags_ & cancel_evaluation_flag) == 0) {
+            return nullptr;
+        }
+
+        auto address = after_invalidation_metadata_address();
+        if (node_invocation_metadata() != nullptr) {
+            address = reinterpret_cast<std::uintptr_t>(node_invocation_metadata() + 1);
+        }
+        address = align(address, alignof(NodeFunction));
+        return *reinterpret_cast<const NodeFunction *>(address);
+    }
+
     const RuntimeType &parameter_runtime_type(std::size_t parameter_index) const noexcept {
         return runtime_type(parameter_index);
     }
@@ -526,7 +539,12 @@ class CompiledNode {
     }
 
     const QueueBinding &queue_binding() const noexcept {
-        return *reinterpret_cast<const QueueBinding *>(node_invocation_metadata() + 1);
+        auto address = reinterpret_cast<std::uintptr_t>(node_invocation_metadata() + 1);
+        if ((flags_ & cancel_evaluation_flag) != 0) {
+            address = align(address, alignof(NodeFunction)) + sizeof(NodeFunction);
+        }
+        address = align(address, alignof(QueueBinding));
+        return *reinterpret_cast<const QueueBinding *>(address);
     }
 
     const TimeSeriesRuntimeType &dynamic_input_runtime_type(std::size_t index) const noexcept {
@@ -566,12 +584,14 @@ class CompiledNode {
     static constexpr std::uint32_t output_runtime_type_flag = std::uint32_t{1} << 22;
     static constexpr std::uint32_t queue_mode_shift = 23;
     static constexpr std::uint32_t queue_mode_mask = std::uint32_t{3} << queue_mode_shift;
+    static constexpr std::uint32_t cancel_evaluation_flag = std::uint32_t{1} << 25;
     static constexpr std::uint32_t input_node_indices_flag = std::uint32_t{1} << 31;
 
     CompiledNode(EvaluationFunction evaluation_function, std::uint32_t output_last_updated_offset,
                  std::uint32_t output_value_offset, std::uint32_t parameter_count, std::uint32_t subscriber_count,
                  bool has_output, bool has_state, bool has_output_notification, bool has_item_subscriptions,
-                 bool has_node_invocation_metadata, bool has_all_valid_input_metadata,
+                 bool has_node_invocation_metadata, bool has_cancel_evaluation_function,
+                 bool has_all_valid_input_metadata,
                  bool has_output_runtime_type, std::uint32_t controlled_input_count,
                  bool has_input_node_indices, InvalidationMode invalidation_mode, QueueMode queue_mode) noexcept
         : evaluation_function_(evaluation_function),
@@ -586,6 +606,7 @@ class CompiledNode {
                  (controlled_input_count << controlled_input_count_shift) |
                  (has_all_valid_input_metadata ? all_valid_input_metadata_flag : std::uint32_t{}) |
                  (has_output_runtime_type ? output_runtime_type_flag : std::uint32_t{}) |
+                 (has_cancel_evaluation_function ? cancel_evaluation_flag : std::uint32_t{}) |
                  (static_cast<std::uint32_t>(queue_mode) << queue_mode_shift) |
                  (has_input_node_indices ? input_node_indices_flag : std::uint32_t{})) {}
 

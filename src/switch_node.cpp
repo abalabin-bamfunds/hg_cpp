@@ -323,6 +323,10 @@ class SwitchNodeDefinition {
         state.active_selection = {};
     }
 
+    static void cancel_evaluation(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
+        invocation.state().graph.cancel_evaluation(invocation.context());
+    }
+
     static void destroy_state(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
         auto &state = invocation.state();
         state.graph.stop_and_destroy(invocation.context());

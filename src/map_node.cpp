@@ -101,6 +101,16 @@ class MapRuntimeState {
         paused_branch_.reset();
     }
 
+    void cancel_evaluation(EvaluationContext &context) noexcept {
+        if (!paused_branch_) {
+            return;
+        }
+
+        auto &entry = branches_.entries().table().value_at(*paused_branch_);
+        entry.inner_graph.cancel_evaluation(context);
+        paused_branch_.reset();
+    }
+
     void destroy(EvaluationContext &context) noexcept {
         branches_.destroy_all(context);
 
@@ -181,6 +191,12 @@ class DefaultMapNodeDefinition : public MapNodeDefinition {
     static void stop(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
         if (invocation.state().runtime != nullptr) {
             invocation.state().runtime->stop(invocation.context());
+        }
+    }
+
+    static void cancel_evaluation(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
+        if (invocation.state().runtime != nullptr) {
+            invocation.state().runtime->cancel_evaluation(invocation.context());
         }
     }
 

@@ -431,6 +431,13 @@ inline constexpr bool aggregate_node_has_stop = requires(const Definition &defin
 };
 
 template <typename Definition>
+inline constexpr bool aggregate_node_has_cancel_evaluation = requires(const Definition &definition) {
+    { definition.cancel_evaluation() } noexcept -> std::same_as<void>;
+} || requires(const Definition &definition, EvaluationContext *context) {
+    { definition.cancel_evaluation(context) } noexcept -> std::same_as<void>;
+};
+
+template <typename Definition>
 inline constexpr bool aggregate_node_has_invalidation_function = requires(const Definition &definition) {
     { definition.on_invalidation() } -> std::same_as<void>;
 } || requires(const Definition &definition, EvaluationContext *context) {
@@ -1207,6 +1214,12 @@ void stop_aggregate_node(const CompiledNode &node, void *runtime_storage, Evalua
     }
 
     unbind_dynamic_inputs<Definition>(node, runtime_storage, *context);
+}
+
+template <typename Definition>
+void cancel_evaluation_aggregate_node(const CompiledNode &node, void *runtime_storage,
+                                     EvaluationContext *context) noexcept {
+    invoke_aggregate_node<Definition, &Definition::cancel_evaluation>(node, runtime_storage, context);
 }
 
 template <typename Definition>

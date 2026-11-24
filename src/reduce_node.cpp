@@ -1054,6 +1054,13 @@ class NestedReduceRuntime {
         }
     }
 
+    void cancel_evaluation(EvaluationContext &context) noexcept {
+        for (const auto index : pair_positions_) {
+            pairs_[index].graph.cancel_evaluation(context);
+        }
+        pending_ = false;
+    }
+
     void destroy(EvaluationContext &context) noexcept {
         auto &memory = memory_.memory_resource();
         clear(context);
@@ -1282,6 +1289,12 @@ class NestedReduceNodeTemplate : public details::NestedReduceNodeDefinition {
 
     static bool evaluate(NestedReduceInvocation invocation) {
         return invocation.state().runtime->evaluate(invocation.compiled_data(), invocation);
+    }
+
+    static void cancel_evaluation(NestedReduceInvocation invocation) noexcept {
+        if (invocation.state().runtime != nullptr) {
+            invocation.state().runtime->cancel_evaluation(invocation.context());
+        }
     }
 
     static void stop(NestedReduceInvocation invocation) noexcept {

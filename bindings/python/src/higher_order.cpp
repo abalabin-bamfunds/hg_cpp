@@ -396,24 +396,15 @@ nb::object wire_dispatch(const PythonGraphDefinition &contract, nb::sequence imp
     }
 }
 
-nb::object wire_try_except(const PythonNodeDefinition &definition, nb::sequence fixed,
-                           nb::sequence positional, nb::dict named, bool invalidate_output) {
-    activate_contexts();
-    auto &wiring = WiringContext::current().wiring();
-    auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
-    auto memory = allocator{temporary_memory};
-    auto arguments = wiring_arguments(definition.signature(), fixed, positional, named, memory, wiring,
-                                      definition.wiring_parameter_types());
-
-    const auto scope = PythonWiringScope::current();
-    auto *node_template = scope->node_template(definition.identity());
-    if (node_template == nullptr) {
-        const auto retained = RuntimeSignatureNodeTemplate<PythonNodeDefinition>{definition.retain_function()};
-        scope->add_node_template(definition.identity(), retained);
-        node_template = scope->node_template(definition.identity());
+nb::object invoke_try_except(const WiringTemplate &definition, std::vector<WiringArgument> arguments,
+                             std::optional<bool> invalidate_output, std::optional<bool> keep_running) {
+    arguments.insert(arguments.begin(), WiringArgument{ScalarValue<Opaque<const WiringTemplate *>>{&definition}});
+    if (invalidate_output) {
+        arguments.emplace_back(util::symbol{"invalidate_output"}, *invalidate_output);
     }
-    arguments.insert(arguments.begin(), WiringArgument{ScalarValue<Opaque<const NodeTemplate *>>{node_template}});
-    arguments.emplace_back(util::symbol{"invalidate_output"}, invalidate_output);
+    if (keep_running) {
+        arguments.emplace_back(util::symbol{"keep_running"}, *keep_running);
+    }
 
     try {
         const auto result = static_cast<const WiringTemplate &>(hg::try_except)(
@@ -431,6 +422,39 @@ nb::object wire_try_except(const PythonNodeDefinition &definition, nb::sequence 
     }
 }
 
+nb::object wire_try_except_node(const PythonNodeDefinition &definition, nb::sequence fixed,
+                                nb::sequence positional, nb::dict named,
+                                std::optional<bool> invalidate_output) {
+    activate_contexts();
+    auto &wiring = WiringContext::current().wiring();
+    auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
+    auto memory = allocator{temporary_memory};
+    auto arguments = wiring_arguments(definition.signature(), fixed, positional, named, memory, wiring,
+                                      definition.wiring_parameter_types());
+
+    const auto scope = PythonWiringScope::current();
+    auto *node_template = scope->node_template(definition.identity());
+    if (node_template == nullptr) {
+        const auto retained = RuntimeSignatureNodeTemplate<PythonNodeDefinition>{definition.retain_function()};
+        scope->add_node_template(definition.identity(), retained);
+        node_template = scope->node_template(definition.identity());
+    }
+    return invoke_try_except(*node_template, std::move(arguments), invalidate_output, std::nullopt);
+}
+
+nb::object wire_try_except_graph(const PythonGraphDefinition &definition, nb::sequence fixed,
+                                 nb::sequence positional, nb::dict named,
+                                 std::optional<bool> invalidate_output, std::optional<bool> keep_running) {
+    activate_contexts();
+    auto &wiring = WiringContext::current().wiring();
+    auto temporary_memory = std::pmr::unsynchronized_pool_resource{};
+    auto memory = allocator{temporary_memory};
+    auto arguments = wiring_arguments(definition.signature(), fixed, positional, named, memory, wiring,
+                                      definition.wiring_parameter_types());
+
+    return invoke_try_except(definition, std::move(arguments), invalidate_output, keep_running);
+}
+
 } // namespace
 
 void bind_higher_order(nb::module_ &module) {
@@ -446,7 +470,11 @@ void bind_higher_order(nb::module_ &module) {
     module.def("_mesh_dependency", &wire_mesh_dependency);
     module.def("_switch", &wire_switch);
     module.def("_dispatch", &wire_dispatch);
-    module.def("_try_except", &wire_try_except);
+    module.def("_try_except_node", &wire_try_except_node, nb::arg("definition"), nb::arg("fixed"),
+               nb::arg("positional"), nb::arg("named"), nb::arg("invalidate_output") = nb::none());
+    module.def("_try_except_graph", &wire_try_except_graph, nb::arg("definition"), nb::arg("fixed"),
+               nb::arg("positional"), nb::arg("named"), nb::arg("invalidate_output") = nb::none(),
+               nb::arg("keep_running") = nb::none());
 }
 
 } // namespace hg::python::details

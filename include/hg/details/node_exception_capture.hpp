@@ -24,6 +24,8 @@ struct NodeExceptionCaptureMetadata {
     void publish_exception(const CompiledNode &published_node, void *storage, EvaluationContext &context,
                            std::string message) const;
     static bool evaluate(const CompiledNode &published_node, void *storage, EvaluationContext *context);
+    static void cancel_evaluation(const CompiledNode &published_node, void *storage,
+                                  EvaluationContext *context) noexcept;
     static void start(const CompiledNode &published_node, void *storage, EvaluationContext *context);
     static void stop(const CompiledNode &published_node, void *storage, EvaluationContext *context);
     static void invalidate(const CompiledNode &published_node, void *storage, EvaluationContext *context);

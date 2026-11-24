@@ -1,4 +1,5 @@
 #include <hg/evaluation_context.hpp>
+#include <hg/details/evaluation_scratch.hpp>
 #include <hg/graph/runtime_graph_input.hpp>
 #include <hg/graph/compiled_graph.hpp>
 #include <hg/graph/graph_wiring.hpp>
@@ -10,6 +11,7 @@
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
 #include <hg/time_series/tss/tss_storage.hpp>
+#include <hg/wall_clock.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
@@ -185,6 +187,43 @@ struct ContextInputProbe {
     }
 
     inline static bool different_graph_inputs_cleared{};
+};
+
+struct PendingBorrowedInput {
+    hg::In<hg::TS<hg::i64>, hg::all_valid> input;
+    hg::Out<hg::TS<hg::i64>> output;
+
+    void start(hg::EvaluationContext *context) const { context->schedule_now(); }
+
+    bool evaluate() const {
+        ++evaluation_count;
+        output.set(input.value());
+        return false;
+    }
+
+    void cancel_evaluation() const noexcept {
+        ++cancellation_count;
+        output.set(72);
+    }
+
+    void on_invalidation() const noexcept {}
+
+    inline static auto evaluation_count = std::size_t{};
+    inline static auto cancellation_count = std::size_t{};
+};
+
+struct BorrowedInputOutputObserver {
+    hg::In<hg::TS<hg::i64>, hg::optional> input;
+
+    void evaluate() const {
+        ++evaluation_count;
+        output_valid = input.valid();
+        output_value = input.valid() ? input.value() : hg::i64{};
+    }
+
+    inline static auto evaluation_count = std::size_t{};
+    inline static bool output_valid{};
+    inline static hg::i64 output_value{};
 };
 
 struct BorrowedInputCycleCallback {
@@ -396,6 +435,55 @@ TEST_CASE("cycle callbacks owned by another graph do not inherit borrowed inputs
 
     CHECK(CrossGraphCallbackMarker::callback_count == 1);
     CHECK(CrossGraphCallbackMarker::callback_inputs_cleared);
+}
+
+TEST_CASE("an invalid borrowed input cancels a pending node and publishes cancellation output changes",
+          "[feature:borrowed-input][feature:scheduling][feature:invalidation][feature:validity]"
+          "[validity:all-valid][transition:invalidation][shape:chain]") {
+    PendingBorrowedInput::evaluation_count = 0;
+    PendingBorrowedInput::cancellation_count = 0;
+    BorrowedInputOutputObserver::evaluation_count = 0;
+    BorrowedInputOutputObserver::output_valid = true;
+    BorrowedInputOutputObserver::output_value = 0;
+
+    auto wiring = hg::GraphWiring{};
+    const auto input = wiring.borrowed_input(hg::TS<hg::i64>::type());
+    const auto pending = hg::node<PendingBorrowedInput>();
+    const auto observer = hg::node<BorrowedInputOutputObserver>();
+    {
+        auto context = hg::WiringContext{wiring};
+        observer(pending(input));
+    }
+    wiring.finalize();
+
+    const auto compiled = hg::CompiledGraph{wiring};
+    auto global_state = hg::GlobalState{};
+    auto runtime = hg::RuntimeGraph{compiled, global_state};
+    const auto evaluation_time = time(1);
+    auto input_state = hg::TimeSeriesState{evaluation_time};
+    auto input_value = hg::i64{71};
+    const auto &input_runtime_type = hg::resolve_time_series_runtime_type(hg::TS<hg::i64>::type());
+    auto inputs = std::array{hg::RuntimeGraphInput{&input_state, &input_value, &input_runtime_type,
+                                                   hg::RuntimeGraphInputChange::update}};
+    auto scratch = hg::details::EvaluationScratch{runtime.allocation().memory_resource()};
+    auto global_context = runtime.make_global_evaluation_context(global_state, scratch,
+                                                                  hg::SystemWallClock::instance());
+    auto context = hg::EvaluationContext{global_context, evaluation_time, runtime, inputs.data()};
+
+    runtime.start(context, inputs.data());
+    CHECK_FALSE(runtime.evaluate(context, inputs.data()));
+    CHECK(PendingBorrowedInput::evaluation_count == 1);
+
+    input_state.invalidate(evaluation_time);
+    inputs[0].change = hg::RuntimeGraphInputChange::invalidation;
+    CHECK(runtime.evaluate(context, inputs.data()));
+
+    CHECK(PendingBorrowedInput::cancellation_count == 1);
+    CHECK(BorrowedInputOutputObserver::evaluation_count == 1);
+    CHECK(BorrowedInputOutputObserver::output_valid);
+    CHECK(BorrowedInputOutputObserver::output_value == 72);
+    runtime.stop(context, inputs.data());
+    runtime.finalize(context);
 }
 
 TEST_CASE("borrowed inputs sample values and deliver update, invalidation, and revalidation",

@@ -206,6 +206,17 @@ struct StaticTimedSchedulingDefinition {
     Signature signature_;
 };
 
+struct RuntimeCancellationDefinition {
+    RuntimeCancellationDefinition() : signature_{util::symbol{"runtime_cancellation"}, {}} {}
+
+    const Signature &signature() const { return signature_; }
+    static bool evaluate(NodeInvocation<>) { return false; }
+    static void cancel_evaluation(NodeInvocation<>) noexcept {}
+
+  private:
+    Signature signature_;
+};
+
 TEST_CASE("a runtime-signature node exposes resolved parameters, compiled data, and state",
           "[node][runtime-signature][definition:runtime][feature:node-api][declaration:runtime]") {
     const auto runtime_node = node(RuntimeNodeDefinition{});
@@ -229,6 +240,17 @@ TEST_CASE("runtime-signature node timed scheduling can depend on the definition 
     CHECK_FALSE(clock_only.uses_timed_scheduling());
     CHECK(scheduled.uses_timed_scheduling());
     CHECK(static_scheduled.uses_timed_scheduling());
+}
+
+TEST_CASE("a runtime-signature node can provide pending-evaluation cancellation",
+          "[node][runtime-signature][definition:runtime][feature:scheduling]") {
+    const auto cancellable = RuntimeSignatureNodeTemplate<RuntimeCancellationDefinition>{
+        RuntimeCancellationDefinition{}};
+    const auto signature = cancellable.signature().resolve(std::array<const Type *, 0>{});
+
+    CHECK(cancellable.cancel_evaluation_function(signature) != nullptr);
+    CHECK(RuntimeSignatureNodeTemplate<StaticTimedSchedulingDefinition>{StaticTimedSchedulingDefinition{}}
+              .cancel_evaluation_function(signature) == nullptr);
 }
 
 TEST_CASE("a callable selects its output runtime type from wiring arguments",

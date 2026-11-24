@@ -67,6 +67,7 @@ class NodeWiringDefinition : public WiringDefinition {
     virtual bool may_pend_evaluation(const ResolvedSignature &) const noexcept { return true; }
     virtual bool schedule_on_start(const ResolvedSignature &) const noexcept { return false; }
     virtual EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept { return nullptr; }
+    virtual NodeFunction cancel_evaluation_function(const ResolvedSignature &) const noexcept { return nullptr; }
     virtual NodeFunction start_function(const ResolvedSignature &) const noexcept { return nullptr; }
     virtual NodeFunction stop_function(const ResolvedSignature &) const noexcept { return nullptr; }
     virtual InvalidationBehavior invalidation_behavior(const ResolvedSignature &) const noexcept { return {}; }
@@ -135,6 +136,9 @@ class NodeTemplate : public WiringTemplate {
     }
     EvaluationFunction evaluation_function(const ResolvedSignature &signature) const noexcept {
         return node_definition().evaluation_function(signature);
+    }
+    NodeFunction cancel_evaluation_function(const ResolvedSignature &signature) const noexcept {
+        return node_definition().cancel_evaluation_function(signature);
     }
     NodeFunction start_function(const ResolvedSignature &signature) const noexcept {
         return node_definition().start_function(signature);

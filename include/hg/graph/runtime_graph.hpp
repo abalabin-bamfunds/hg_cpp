@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <span>
@@ -87,6 +88,7 @@ class RuntimeGraph {
     EvaluationTime evaluation_time() const noexcept { return evaluation_time_; }
     GraphInstanceId instance_id() const noexcept { return instance_id_; }
     GlobalState &global_state() const noexcept;
+    const CompiledGraph &compiled_graph() const noexcept { return *compiled_graph_; }
     // Engine API. Binds shared context services to the outer graph. A borrowed graph view has no root evaluator.
     GlobalEvaluationContext make_global_evaluation_context(GlobalState &global_state,
                                                           details::EvaluationScratch &evaluation_scratch,
@@ -112,6 +114,7 @@ class RuntimeGraph {
     void start(EvaluationContext &context, const RuntimeGraphInput *inputs = nullptr,
                std::optional<Scalar<>> label = std::nullopt);
     bool evaluate(EvaluationContext &context, const RuntimeGraphInput *inputs = nullptr);
+    void cancel_evaluation(EvaluationContext &context) noexcept;
     void stop(EvaluationContext &context, const RuntimeGraphInput *inputs = nullptr) noexcept;
     void finalize(EvaluationContext &context) noexcept;
     void finalize(GlobalState &global_state) noexcept;
@@ -196,8 +199,14 @@ class RuntimeGraph {
     void notify_runtime_graph_inputs(EvaluationContext &context);
     void initialize_inherited_time_series(std::size_t index, Reference reference);
     std::span<details::ServiceRequestBinding *> service_bindings() noexcept;
-    void apply_invalidation(const CompiledNode &node, std::size_t node_index, EvaluationContext &context);
+    void apply_invalidation(const CompiledNode &node, std::size_t node_index, EvaluationContext &context,
+                            bool cancel_pending_evaluation);
+    bool handle_node_exception(std::size_t node_index, EvaluationContext &context,
+                               std::exception_ptr exception, bool cancel_evaluation);
     void stop_nodes(std::size_t node_count, EvaluationContext &context) noexcept;
+    void cancel_node_evaluation(std::size_t node_index, EvaluationContext &context) noexcept;
+    void cancel_paused_evaluation(EvaluationContext &context) noexcept;
+    void clear_evaluation_requests() noexcept;
     bool inputs_are_valid(const CompiledNode &node, const EvaluationContext &context) const;
     const CompiledGraph *compiled_graph_;
     hg::allocator allocator_;

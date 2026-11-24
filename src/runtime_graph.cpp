@@ -1,6 +1,7 @@
 #include <hg/details/evaluation_context.hpp>
 #include <hg/graph/runtime_graph.hpp>
 #include <hg/graph/runtime_graph_evaluator.hpp>
+#include <hg/details/evaluation_exception_capture.hpp>
 #include <hg/evaluation_profile.hpp>
 
 #include <hg/allocator.hpp>
@@ -29,6 +30,7 @@
 #include <bit>
 #include <cassert>
 #include <cstring>
+#include <exception>
 #include <iterator>
 #include <memory>
 #include <memory_resource>
@@ -1090,6 +1092,12 @@ void RuntimeGraph::schedule_validity_check(std::size_t node_index) noexcept {
     notify_owner_scheduled();
 }
 
+void RuntimeGraph::clear_evaluation_requests() noexcept {
+    for (auto word_index = std::size_t{}; word_index < compiled_graph_->schedule_word_count(); ++word_index) {
+        scheduling_info(word_index).clear_evaluation_requests();
+    }
+}
+
 std::uint32_t RuntimeGraph::timer_owner_head() const noexcept {
     assert(compiled_graph_->has_timed_scheduling());
     return *reinterpret_cast<const std::uint32_t *>(storage_);
@@ -1561,43 +1569,87 @@ bool RuntimeGraph::dynamic_input_active(std::uint32_t input_offset) const noexce
 }
 
 void RuntimeGraph::apply_invalidation(const CompiledNode &node, std::size_t node_index,
-                                      EvaluationContext &context) {
+                                      EvaluationContext &context, bool cancel_pending_evaluation) {
+    const auto prior_state = node.has_output() ? Node{node, storage_}.output_last_updated() : TimeSeriesState{};
+    const auto output_was_valid = node.has_output() && prior_state.valid();
+    if (cancel_pending_evaluation) {
+        paused_node_index_ = std::numeric_limits<std::uint32_t>::max();
+        cancel_node_evaluation(node_index, context);
+    }
+
     switch (node.invalidation_mode()) {
     case InvalidationMode::invalidate_output:
         if (node.has_output()) {
             auto &last_updated = Node{node, storage_}.output_last_updated();
             if (last_updated.valid()) {
-                const auto prior_state = last_updated;
                 last_updated.invalidate(evaluation_time_);
-                publish_output(node, OutputChange::invalidation, prior_state);
             }
         }
-        return;
+        break;
 
     case InvalidationMode::preserve_output:
-        return;
+        break;
 
-    case InvalidationMode::invoke:
+    case InvalidationMode::invoke: {
+        context.node_index_ = node_index;
+        auto restore_node_index = util::scope_exit{[&]() noexcept { context.node_index_ = 0; }};
+        const auto allocation_context = details::ScalarAllocationContext{
+            allocator_, context.global_state().scalar_allocation_pool(), this, node_index};
+        {
+            auto callbacks = details::InvocationEndCallbackScope{context};
+            try {
+                node.invalidation_function()(node, storage_, &context);
+                callbacks.run();
+            } catch (...) {
+                const auto exception = std::current_exception();
+                if (!handle_node_exception(node_index, context, exception, !cancel_pending_evaluation)) {
+                    throw;
+                }
+            }
+        }
+        context.node_index_ = 0;
+        restore_node_index.release();
         break;
     }
-
-    const auto prior_state = node.has_output() ? Node{node, storage_}.output_last_updated() : TimeSeriesState{};
-    const auto output_was_valid = node.has_output() && prior_state.valid();
-    context.node_index_ = node_index;
-    const auto allocation_context = details::ScalarAllocationContext{
-        allocator_, context.global_state().scalar_allocation_pool(), this, node_index};
-    {
-        auto callbacks = details::InvocationEndCallbackScope{context};
-        node.invalidation_function()(node, storage_, &context);
-        callbacks.run();
     }
-    context.node_index_ = 0;
 
-    if (node.has_output()) {
+    const auto publishes_output = cancel_pending_evaluation ||
+                                  node.invalidation_mode() == InvalidationMode::invoke ||
+                                  (node.invalidation_mode() == InvalidationMode::invalidate_output &&
+                                   output_was_valid);
+    if (node.has_output() && publishes_output) {
         if (const auto change = output_change(node, output_was_valid)) {
             publish_output(node, *change, prior_state);
         }
     }
+}
+
+bool RuntimeGraph::handle_node_exception(std::size_t node_index, EvaluationContext &context,
+                                         std::exception_ptr exception, bool cancel_evaluation) {
+    context.cancel_invocation_end_callbacks();
+    if (cancel_evaluation) {
+        if (paused_node_index_ == node_index) {
+            paused_node_index_ = std::numeric_limits<std::uint32_t>::max();
+        }
+        cancel_node_evaluation(node_index, context);
+    }
+
+    if (context.global_context().exception_propagating) {
+        return false;
+    }
+
+    const auto *capture = details::EvaluationExceptionCaptureSection::find(context);
+    if (capture != nullptr) {
+        capture->capture->record(std::move(exception));
+        if (capture->keep_running) {
+            if (capture->failure_count != nullptr) {
+                ++*capture->failure_count;
+            }
+            return true;
+        }
+    }
+
+    return false;
 }
 
 void RuntimeGraph::start(EvaluationTime evaluation_time, const RuntimeGraphInput *inputs) {
@@ -1626,10 +1678,16 @@ void RuntimeGraph::start(EvaluationTime evaluation_time, GlobalState &global_sta
 
 void RuntimeGraph::start(EvaluationContext &parent_context, const RuntimeGraphInput *inputs,
                          std::optional<Scalar<>> label) {
-    if (evaluator_ == nullptr) {
-        throw std::logic_error{"a borrowed runtime graph view cannot be started"};
+    try {
+        if (evaluator_ == nullptr) {
+            throw std::logic_error{"a borrowed runtime graph view cannot be started"};
+        }
+        evaluator_->start(*this, parent_context, inputs, std::move(label));
+    } catch (...) {
+        auto &global_context = parent_context.global_context();
+        global_context.exception_propagating = &global_context.root_runtime_graph != this;
+        throw;
     }
-    evaluator_->start(*this, parent_context, inputs, std::move(label));
 }
 
 void RuntimeGraphEvaluator::start(RuntimeGraph &graph, EvaluationContext &parent_context,
@@ -1864,8 +1922,16 @@ void RuntimeGraph::evaluate(EvaluationTime evaluation_time, GlobalState &global_
     auto scratch = details::EvaluationScratch{allocator_.memory_resource()};
     auto global_context = make_global_evaluation_context(global_state, scratch, SystemWallClock::instance());
     auto context = EvaluationContext{global_context, evaluation_time, *this, inputs};
-    if (!evaluate(context, inputs)) {
-        throw std::logic_error{"a pending evaluation escaped the outer graph"};
+    const auto last_evaluation_time = last_evaluation_time_;
+    try {
+        if (!evaluate(context, inputs)) {
+            throw std::logic_error{"a pending evaluation escaped the outer graph"};
+        }
+    } catch (...) {
+        if (last_evaluation_time_ != last_evaluation_time) {
+            stop(context);
+        }
+        throw;
     }
 }
 
@@ -1879,13 +1945,59 @@ void RuntimeGraph::evaluate(EvaluationTime evaluation_time, GlobalState &global_
     auto scratch = details::EvaluationScratch{allocator_.memory_resource()};
     auto global_context = make_global_evaluation_context(global_state, scratch, SystemWallClock::instance(), &profile);
     auto context = EvaluationContext{global_context, evaluation_time, *this, inputs};
-    if (!evaluate(context, inputs)) {
-        throw std::logic_error{"a pending evaluation escaped the outer graph"};
+    const auto last_evaluation_time = last_evaluation_time_;
+    try {
+        if (!evaluate(context, inputs)) {
+            throw std::logic_error{"a pending evaluation escaped the outer graph"};
+        }
+    } catch (...) {
+        if (last_evaluation_time_ != last_evaluation_time) {
+            stop(context);
+        }
+        throw;
     }
 }
 
 bool RuntimeGraph::evaluate(EvaluationContext &parent_context, const RuntimeGraphInput *inputs) {
-    return RuntimeGraphEvaluator::evaluate(*this, parent_context, inputs);
+    try {
+        return RuntimeGraphEvaluator::evaluate(*this, parent_context, inputs);
+    } catch (...) {
+        auto &global_context = parent_context.global_context();
+        global_context.exception_propagating = &global_context.root_runtime_graph != this;
+        throw;
+    }
+}
+
+void RuntimeGraph::cancel_node_evaluation(std::size_t node_index, EvaluationContext &context) noexcept {
+    const auto previous_node_index = context.node_index_;
+    context.node_index_ = node_index;
+    const auto allocation_context = details::ScalarAllocationContext{
+        allocator_, context.global_state().scalar_allocation_pool(), this, node_index};
+    const auto &compiled_node = compiled_graph_->node(node_index);
+    if (const auto cancel = compiled_node.cancel_evaluation_function()) {
+        cancel(compiled_node, storage_, &context);
+    }
+    context.node_index_ = previous_node_index;
+}
+
+void RuntimeGraph::cancel_evaluation(EvaluationContext &context) noexcept {
+    if (!evaluation_pending()) {
+        return;
+    }
+
+    auto binding_context = ServiceBindingContext{context, service_bindings()};
+    auto graph_context = EvaluationContext{*this, binding_context.context(), nullptr};
+    cancel_paused_evaluation(graph_context);
+}
+
+void RuntimeGraph::cancel_paused_evaluation(EvaluationContext &context) noexcept {
+    if (!evaluation_pending()) {
+        return;
+    }
+
+    const auto node_index = std::exchange(paused_node_index_, std::numeric_limits<std::uint32_t>::max());
+    cancel_node_evaluation(node_index, context);
+    clear_evaluation_requests();
 }
 
 bool RuntimeGraphEvaluator::evaluate(RuntimeGraph &graph, EvaluationContext &parent_context,
@@ -1927,6 +2039,7 @@ bool RuntimeGraphEvaluator::evaluate_graph(RuntimeGraph &graph, EvaluationContex
     const auto evaluation_time = context.evaluation_time();
     const auto resuming = graph.paused_node_index_ != std::numeric_limits<std::uint32_t>::max();
     const auto outer_graph_evaluation = graph.evaluator_ != nullptr && !graph.evaluator_->owner_bound();
+    const auto resume_node_index = graph.paused_node_index_;
     if (!resuming) {
         if (evaluation_time <= graph.last_evaluation_time_) {
             throw std::invalid_argument{"evaluation time must increase between outer cycles"};
@@ -1960,113 +2073,139 @@ bool RuntimeGraphEvaluator::evaluate_graph(RuntimeGraph &graph, EvaluationContex
         }
     }};
 
-    auto timer_activated = false;
-    if (!resuming) {
-        if (outer_graph_evaluation) {
-            context.global_context().root_runtime_graph_evaluator->retire_fired();
-        }
-        graph.run_cycle_callbacks(context);
-        graph.last_evaluation_time_ = evaluation_time;
-        graph.evaluation_time_ = evaluation_time;
-        graph.notify_runtime_graph_inputs(context);
-        if (outer_graph_evaluation) {
-            timer_activated = context.global_context().root_runtime_graph_evaluator->activate_due(
-                context.global_context(), evaluation_time);
-        }
-    }
-
-    auto scheduled = RuntimeGraph::ScheduledNodes{graph};
-    auto stop_on_failure = util::scope_exit{[&]() noexcept {
-        graph.stopped_ = true;
-        graph.stop_nodes(graph.compiled_graph_->node_count(), context);
-    }};
-    if (!resuming && outer_graph_evaluation && !timer_activated) {
-        graph.drain_queue(context);
-    }
-
-    for (auto scheduled_node = resuming ? scheduled.begin(graph.paused_node_index_) : scheduled.begin();
-         scheduled_node != std::default_sentinel;) {
-        const auto [node_index, evaluation_requested, validity_check_requested] = *scheduled_node;
-        auto advance = util::scope_exit{[&]() noexcept { ++scheduled_node; }};
-        const auto word_index = node_index / CompiledGraph::schedule_word_bits;
-        const auto mask = RuntimeGraph::ScheduleWord{1} << (node_index % CompiledGraph::schedule_word_bits);
-        const auto &node = graph.compiled_graph_->node(node_index);
-        const auto has_output = node.has_output();
-        auto &scheduling = graph.scheduling_info(word_index);
-        const auto inputs_were_valid = scheduling.inputs_valid(mask);
-        auto inputs_valid = inputs_were_valid;
-
-        if (validity_check_requested ||
-            (evaluation_requested && (!inputs_valid || node.has_all_valid_input_metadata()))) {
-            inputs_valid = graph.inputs_are_valid(node, context);
-            scheduling.inputs_valid(mask, inputs_valid);
-        }
-
-        if (inputs_were_valid && !inputs_valid) {
-            graph.apply_invalidation(node, node_index, context);
-        }
-
-        if (!inputs_valid) {
-            continue;
-        }
-
-        if (!evaluation_requested) {
-            continue;
-        }
-
-        const auto evaluate = node.evaluation_function();
-        const auto prior_state = has_output ? Node{node, graph.storage_}.output_last_updated() : TimeSeriesState{};
-        const auto output_was_valid = evaluate != nullptr && prior_state.valid();
-        if (evaluate != nullptr) {
-            context.node_index_ = node_index;
-            const auto allocation_context = details::ScalarAllocationContext{
-                graph.allocator_, context.global_state().scalar_allocation_pool(), &graph, node_index};
-            auto evaluation_completed = false;
-            {
-                auto callbacks = details::InvocationEndCallbackScope{context};
-                evaluation_completed = evaluate(node, graph.storage_, &context);
-                if (!evaluation_completed) {
-                    callbacks.validate_pending();
-                }
-                if (evaluation_completed) {
-                    callbacks.run();
-                }
+    try {
+        auto timer_activated = false;
+        if (!resuming) {
+            if (outer_graph_evaluation) {
+                context.global_context().root_runtime_graph_evaluator->retire_fired();
             }
-            context.node_index_ = 0;
-            if (!evaluation_completed) {
-                graph.paused_node_index_ = static_cast<std::uint32_t>(node_index);
-                advance.release();
-                stop_on_failure.release();
-                if constexpr (Profiled) {
-                    if (!outer_graph_evaluation) {
-                        abort_profile_cycle.release();
+            graph.run_cycle_callbacks(context);
+            graph.last_evaluation_time_ = evaluation_time;
+            graph.evaluation_time_ = evaluation_time;
+            graph.notify_runtime_graph_inputs(context);
+            if (outer_graph_evaluation) {
+                timer_activated = context.global_context().root_runtime_graph_evaluator->activate_due(
+                    context.global_context(), evaluation_time);
+            }
+        }
+
+        auto scheduled = RuntimeGraph::ScheduledNodes{graph};
+        if (!resuming && outer_graph_evaluation && !timer_activated) {
+            graph.drain_queue(context);
+        }
+
+        for (auto scheduled_node = resuming ? scheduled.begin(resume_node_index) : scheduled.begin();
+             scheduled_node != std::default_sentinel;) {
+            const auto [node_index, evaluation_requested, validity_check_requested] = *scheduled_node;
+            auto advance = util::scope_exit{[&]() noexcept { ++scheduled_node; }};
+            const auto word_index = node_index / CompiledGraph::schedule_word_bits;
+            const auto mask = RuntimeGraph::ScheduleWord{1} << (node_index % CompiledGraph::schedule_word_bits);
+            const auto &node = graph.compiled_graph_->node(node_index);
+            const auto has_output = node.has_output();
+            auto &scheduling = graph.scheduling_info(word_index);
+            const auto inputs_were_valid = scheduling.inputs_valid(mask);
+            auto inputs_valid = inputs_were_valid;
+
+            if (validity_check_requested ||
+                (evaluation_requested && (!inputs_valid || node.has_all_valid_input_metadata()))) {
+                inputs_valid = graph.inputs_are_valid(node, context);
+                scheduling.inputs_valid(mask, inputs_valid);
+            }
+
+            if (inputs_were_valid && !inputs_valid) {
+                graph.apply_invalidation(node, node_index, context,
+                                         resuming && node_index == resume_node_index);
+            }
+
+            if (!inputs_valid) {
+                if (resuming && node_index == resume_node_index && !inputs_were_valid) {
+                    graph.paused_node_index_ = std::numeric_limits<std::uint32_t>::max();
+                    graph.cancel_node_evaluation(node_index, context);
+                }
+                continue;
+            }
+
+            if (!evaluation_requested) {
+                continue;
+            }
+
+            const auto evaluate = node.evaluation_function();
+            const auto prior_state = has_output ? Node{node, graph.storage_}.output_last_updated() : TimeSeriesState{};
+            const auto output_was_valid = evaluate != nullptr && prior_state.valid();
+            if (evaluate != nullptr) {
+                if (resuming && node_index == resume_node_index) {
+                    graph.paused_node_index_ = std::numeric_limits<std::uint32_t>::max();
+                }
+                context.node_index_ = node_index;
+                auto restore_node_index = util::scope_exit{[&]() noexcept { context.node_index_ = 0; }};
+                const auto allocation_context = details::ScalarAllocationContext{
+                    graph.allocator_, context.global_state().scalar_allocation_pool(), &graph, node_index};
+                auto evaluation_completed = false;
+                {
+                    auto callbacks = details::InvocationEndCallbackScope{context};
+                    try {
+                        evaluation_completed = evaluate(node, graph.storage_, &context);
+                        if (evaluation_completed) {
+                            callbacks.run();
+                        }
+                    } catch (...) {
+                        if (!graph.handle_node_exception(node_index, context, std::current_exception(), true)) {
+                            throw;
+                        }
+                        evaluation_completed = true;
+                    }
+
+                    if (!evaluation_completed) {
+                        graph.paused_node_index_ = static_cast<std::uint32_t>(node_index);
+                        callbacks.validate_pending();
                     }
                 }
-                return false;
+                context.node_index_ = 0;
+                restore_node_index.release();
+                if (!evaluation_completed) {
+                    advance.release();
+                    if constexpr (Profiled) {
+                        if (!outer_graph_evaluation) {
+                            abort_profile_cycle.release();
+                        }
+                    }
+                    return false;
+                }
+            }
+
+            if constexpr (Profiled) {
+                profile->record_node(node_index);
+            }
+
+            if (has_output) {
+                const auto change = evaluate == nullptr ? graph.current_cycle_output_change(node)
+                                                        : graph.output_change(node, output_was_valid);
+                if (change) {
+                    graph.publish_output(node, *change, prior_state);
+                }
             }
         }
-
+        if (graph.evaluation_pending()) {
+            if constexpr (Profiled) {
+                if (!outer_graph_evaluation) {
+                    abort_profile_cycle.release();
+                }
+            }
+            return false;
+        }
         if constexpr (Profiled) {
-            profile->record_node(node_index);
-        }
-
-        if (has_output) {
-            const auto change = evaluate == nullptr ? graph.current_cycle_output_change(node)
-                                                    : graph.output_change(node, output_was_valid);
-            if (change) {
-                graph.publish_output(node, *change, prior_state);
+            if (outer_graph_evaluation) {
+                profile->end_cycle(context.wall_clock().now());
             }
         }
+        abort_profile_cycle.release();
+        return true;
+    } catch (...) {
+        graph.cancel_paused_evaluation(context);
+        graph.clear_evaluation_requests();
+        graph.paused_node_index_ = std::numeric_limits<std::uint32_t>::max();
+        throw;
     }
-    stop_on_failure.release();
-    graph.paused_node_index_ = std::numeric_limits<std::uint32_t>::max();
-    if constexpr (Profiled) {
-        if (outer_graph_evaluation) {
-            profile->end_cycle(context.wall_clock().now());
-        }
-    }
-    abort_profile_cycle.release();
-    return true;
 }
 
 void EvaluationContext::schedule_now() const noexcept {

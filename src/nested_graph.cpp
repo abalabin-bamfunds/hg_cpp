@@ -18,7 +18,7 @@ void NestedGraph::start(const CompiledNestedGraph &compiled, RuntimeGraphEvaluat
 void NestedGraph::start(const CompiledNestedGraph &compiled, RuntimeGraphEvaluator &evaluator,
                         EvaluationContext &context,
                         std::span<const NestedGraphInput> inputs, std::span<const NestedGraphConstantInput> constants,
-                        std::size_t child_token, std::optional<Scalar<>> label) {
+                        std::size_t child_token, std::optional<Scalar<>> label) try {
     if (graph_ != nullptr && graph_->running()) {
         throw std::logic_error{"the nested graph is already running"};
     }
@@ -51,10 +51,13 @@ void NestedGraph::start(const CompiledNestedGraph &compiled, RuntimeGraphEvaluat
     graph_->start(context, nullptr, std::move(label));
     graph_->set_owner_scheduling_suppressed(false);
     rollback.release();
+} catch (...) {
+    context.global_context().exception_propagating = true;
+    throw;
 }
 
 void NestedGraph::update_input(const CompiledNestedGraph &compiled, std::size_t input_index, NestedGraphInput input,
-                               EvaluationContext &context) {
+                               EvaluationContext &context) try {
     if (input_index >= compiled.input_nodes.size()) {
         throw std::out_of_range{"the nested graph input index is out of range"};
     }
@@ -63,10 +66,13 @@ void NestedGraph::update_input(const CompiledNestedGraph &compiled, std::size_t 
     auto restore = util::scope_exit{
         [&]() noexcept { graph_->set_owner_scheduling_suppressed(previous_suppression); }};
     graph_->update_reference_output(compiled.input_nodes[input_index], input.reference, context.evaluation_time());
+} catch (...) {
+    context.global_context().exception_propagating = true;
+    throw;
 }
 
 void NestedGraph::update_inputs(const CompiledNestedGraph &compiled, std::span<const NestedGraphInput> inputs,
-                                EvaluationContext &context) {
+                                EvaluationContext &context) try {
     if (inputs.size() != compiled.input_nodes.size()) {
         throw std::invalid_argument{"the nested graph received the wrong number of inputs"};
     }
@@ -78,6 +84,9 @@ void NestedGraph::update_inputs(const CompiledNestedGraph &compiled, std::span<c
     for (auto i = std::size_t{}; i < inputs.size(); ++i) {
         graph_->update_reference_output(compiled.input_nodes[i], inputs[i].reference, context.evaluation_time());
     }
+} catch (...) {
+    context.global_context().exception_propagating = true;
+    throw;
 }
 
 bool NestedGraph::evaluate(EvaluationContext &context) {
@@ -88,6 +97,16 @@ bool NestedGraph::evaluate(EvaluationContext &context) {
         restore.release();
     }
     return complete;
+}
+
+void NestedGraph::cancel_evaluation(EvaluationContext &context) noexcept {
+    if (!evaluation_pending()) {
+        return;
+    }
+
+    graph_->set_owner_scheduling_suppressed(true);
+    auto restore = util::scope_exit{[&]() noexcept { graph_->set_owner_scheduling_suppressed(false); }};
+    graph_->cancel_evaluation(context);
 }
 
 bool NestedGraph::evaluation_pending() const noexcept {
@@ -106,8 +125,18 @@ void NestedGraph::stop(EvaluationContext &context) {
     graph_->set_owner_scheduling_suppressed(false);
 }
 
+void NestedGraph::stop_and_retain(EvaluationContext &context) {
+    if (!running()) {
+        return;
+    }
+
+    graph_->set_owner_scheduling_suppressed(true);
+    graph_->stop(context);
+    graph_->set_owner_scheduling_suppressed(false);
+}
+
 Reference NestedGraph::output(const CompiledNestedGraph &compiled) const noexcept {
-    if (!running() || !compiled.output_node) {
+    if (graph_ == nullptr || !compiled.output_node) {
         return nullptr;
     }
 

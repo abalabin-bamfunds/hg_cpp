@@ -18,6 +18,7 @@ RequirementResult aggregate_node_requirement(const WiringArguments &arguments, s
     }
 
     if constexpr (aggregate_node_has_start<Definition> || aggregate_node_has_stop<Definition> ||
+                  aggregate_node_has_cancel_evaluation<Definition> ||
                   aggregate_node_has_finalize<Definition> || aggregate_node_has_invalidation_function<Definition>) {
         auto has_lifecycle_time_series_parameter = false;
         auto has_non_default_constructible_invalidation_parameter = false;
@@ -28,6 +29,7 @@ RequirementResult aggregate_node_requirement(const WiringArguments &arguments, s
                     constexpr auto Parameter = parameter_index<Definition>(std::make_index_sequence<Index>{});
                     if (arguments.present(Parameter) && arguments.resolved_type(Parameter).is_time_series()) {
                         if constexpr (aggregate_node_has_start<Definition> || aggregate_node_has_stop<Definition> ||
+                                      aggregate_node_has_cancel_evaluation<Definition> ||
                                       aggregate_node_has_finalize<Definition>) {
                             has_lifecycle_time_series_parameter = true;
                         }
@@ -137,6 +139,14 @@ template <typename Definition> const AggregateNodeDescriptor &aggregate_node_des
                     return NodeFunction{};
                 }
             }(),
+        .cancel_evaluation_function =
+            [] {
+                if constexpr (aggregate_node_has_cancel_evaluation<Definition>) {
+                    return &cancel_evaluation_aggregate_node<Definition>;
+                } else {
+                    return NodeFunction{};
+                }
+            }(),
         .invalidation_behavior =
             [] {
                 if constexpr (aggregate_node_has_invalidation_function<Definition>) {
@@ -207,6 +217,7 @@ template <typename Definition> const AggregateNodeDescriptor &aggregate_node_des
                 if constexpr (requires(const WiringArguments &arguments) {
                               requirement_result(Definition::require(arguments));
                               } || aggregate_node_has_start<Definition> || aggregate_node_has_stop<Definition> ||
+                              aggregate_node_has_cancel_evaluation<Definition> ||
                               aggregate_node_has_finalize<Definition> ||
                               aggregate_node_has_invalidation_function<Definition>) {
                     return AggregateRequirementFunction{[](const WiringArguments &arguments) {

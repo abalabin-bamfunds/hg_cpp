@@ -139,16 +139,28 @@ unraisable-exception hook. Error context identifies affected graph calls.
 (captured-node-exceptions)=
 ## Captured exceptions
 
-Use the `try_except` operator when a node failure should produce a diagnostic
-without stopping evaluation. Python calls `hgraph.try_except(node, *args, **kwargs)`.
-C++ calls `hg::try_except(node, args...)` and includes `<hg/try_except.hpp>` or `<hg/hg.hpp>`.
-The first argument is a node definition, not a graph or another operator.
-Python requires it positionally, so a named argument such as `node=value`
-is passed to the wrapped node.
+Use the `try_except` operator when a node or graph failure should produce a
+diagnostic without stopping the outer graph. Python calls
+`hgraph.try_except(definition, *args, **kwargs)`. C++ calls
+`hg::try_except(definition, args...)` and includes `<hg/try_except.hpp>` or `<hg/hg.hpp>`.
+Python accepts a node definition, graph definition, or callable and requires
+it positionally, so a named argument such as `node=value` is passed to the
+wrapped definition. C++ also accepts an operator, whose overload is selected
+while wiring the child graph, and callables with concrete parameter signatures.
+
 For a node with an output, the result is a TSB
 with `out` containing its original output and `exception` containing
 `TS<NodeError>`. For a sink, the result is `TS<NodeError>` alone. The diagnostic
 contains `message`, `wiring_path`, and `evaluation_time`.
+
+The result uses ordinary TSB validity. `exception` is invalid until a failure,
+so an `all_valid` input on the complete result waits for both fields to become
+valid. Select `out` to consume the original result independently.
+
+Python exposes `NodeError` as a frozen dataclass. Its diagnostic owns the
+exception text and retains no Python exception or traceback objects.
+
+### Node definitions
 
 The wrapper catches exceptions from evaluation and its invocation-end callbacks.
 It preserves private state and publishes output changes made before the failure,
@@ -167,9 +179,58 @@ The wrapper rejects a root reference output. Startup, invalidation callbacks,
 queue application, error reporting, and downstream notification remain outside
 the capture boundary.
 
-The result uses ordinary TSB validity. `exception` is invalid until a failure,
-so an `all_valid` input on the complete result waits for both fields to become
-valid. Select `out` to consume the original result independently.
+### Graph definitions
 
-Python exposes `NodeError` as a frozen dataclass. Its diagnostic owns the
-exception text and retains no Python exception or traceback objects.
+For a graph definition, `try_except` starts a separate inner graph. Its `out`
+field is a reference to the graph output, not a copy of the target value.
+The wrapper catches exceptions from inner graph evaluation, including inner
+invalidation callbacks, and publishes the diagnostic.
+
+C++ accepts a callable with a concrete parameter signature. `try_except`
+converts it with `graph(function)` and wires the resulting graph template:
+
+```cpp
+auto guarded = [](wp<TS<i64>> input) {
+    auto captured = try_except([](wp<TS<i64>> value) { return value; }, input);
+    return operators::getattr(captured, util::symbol{"out"});
+};
+```
+
+Python also accepts a plain callable. It uses the same graph-construction rules
+as `map`: the callable receives wiring points and returns a wiring expression.
+`try_except` does not evaluate it as a scalar function. An unannotated callable
+can infer its output type from the returned wiring point:
+
+```python
+captured = hg.try_except(lambda value: risky(value), value)
+```
+
+By default, a captured failure stops the inner graph and invalidates `out`.
+Later input changes do not restart that graph. Set `keep_running=True` in
+Python or `"keep_running"_n = true` in C++ to preserve the graph for later input
+changes and existing timers. The wrapper does not retry the failed invocation.
+The evaluator also continues scheduled nodes in the current cycle, including
+nodes in descendant graphs. Output changes made before a callback throws remain
+visible and are published normally. If several callbacks fail in one cycle,
+`exception` contains the first error. The graph's nodes must leave their private
+state usable after an exception.
+Successful evaluation can revalidate `out` and leaves the last diagnostic
+unchanged. `keep_running` is a graph-only option.
+
+`keep_running` applies to evaluation and invalidation callbacks, including their
+invocation-end callbacks. An exception outside those callbacks, such as a nested
+graph startup or output-notification failure, stops the inner graph and
+publishes the diagnostic even when `keep_running=True`.
+
+Set `invalidate_output=False` in Python or `"invalidate_output"_n = false` in
+C++ to preserve `out` after failure. Wiring rejects preservation when the
+graph's native output is a forwarded reference. This is required to prevent a
+stopped graph from retaining an obsolete selection of an external time series.
+Output invalidation clears the wrapper's reference, not its target. A target
+with a `final` or `const` guarantee is therefore supported. The option has no
+effect on a graph sink, which publishes only the diagnostic.
+
+The owner retains inner graph storage until finalization. Output updates are
+not transactional: a preserved reference observes mutations already made to
+its target. A graph output boundary that has not evaluated has not published
+a reference. Startup and diagnostic publication remain outside capture.

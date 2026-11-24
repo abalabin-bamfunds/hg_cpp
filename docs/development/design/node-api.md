@@ -61,6 +61,13 @@ pending evaluation. `evaluate()` can be omitted when a node performs no
 evaluation. The compiled node then has a null evaluation function. `start()`
 and the other lifecycle functions return `void`.
 
+An aggregate that retains unfinished evaluation state can define
+`void cancel_evaluation() const noexcept`, optionally taking
+`EvaluationContext*`. The callback clears that state when the evaluator
+abandons the invocation. A nested owner also cancels its suspended children.
+It does not stop the node or reset its persistent state. See
+[evaluation cancellation](evaluation.md#pending-evaluation).
+
 Calling a node template inside a `WiringContext` creates a wired node and
 returns its output as a `WiringPoint`. A call returns `void` when the node has
 no output. The [graph wiring design](graph-wiring.md) defines ownership and
@@ -172,6 +179,10 @@ value is available to declared stop and invalidation functions. It provides
 `context()`, `output()`, and the resolved parameters. `output()` is available
 when the signature has an output. The invocation also provides
 `compiled_data()` and `state()` when the definition declares those types.
+
+A runtime-signature definition can provide a static
+`cancel_evaluation(NodeInvocation<CompiledData, State>) noexcept` callback for
+the same cancellation contract.
 
 `inputs()` enumerates time series inputs in signature order. `scalars()`
 enumerates scalar parameters in signature order. Every entry provides

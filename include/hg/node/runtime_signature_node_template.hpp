@@ -121,6 +121,14 @@ class RuntimeSignatureNodeDefinition final : public NodeWiringDefinition {
         return nullptr;
     }
 
+    NodeFunction cancel_evaluation_function(const ResolvedSignature &) const noexcept override {
+        if constexpr (requires(Invocation invocation) { Definition::cancel_evaluation(invocation); }) {
+            static_assert(noexcept(Definition::cancel_evaluation(std::declval<Invocation>())));
+            return &cancel_evaluation;
+        }
+        return nullptr;
+    }
+
     NodeFunction start_function(const ResolvedSignature &signature) const noexcept override {
         if constexpr (requires { definition_.has_start(signature); }) {
             return definition_.has_start(signature) ? &start : nullptr;
@@ -307,6 +315,11 @@ class RuntimeSignatureNodeDefinition final : public NodeWiringDefinition {
   private:
     static Invocation invocation(const CompiledNode &node, void *runtime_storage, EvaluationContext *context) noexcept {
         return Invocation{node, runtime_storage, *context};
+    }
+
+    static void cancel_evaluation(const CompiledNode &node, void *runtime_storage,
+                                  EvaluationContext *context) noexcept {
+        Definition::cancel_evaluation(invocation(node, runtime_storage, context));
     }
 
     static bool evaluate(const CompiledNode &node, void *runtime_storage, EvaluationContext *context) {

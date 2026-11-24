@@ -61,6 +61,18 @@ edge. Instances of one compiled dependency node therefore depend independently.
 A branch cannot select itself, directly or indirectly. Mesh reports the cycle
 as a runtime error.
 
+## Captured failures
+
+When [`try_except`](evaluation.md#captured-graph-exceptions) keeps a graph
+running after a branch callback fails, mesh invalidates that branch's output
+reference. It notifies dependent lookups before their branches resume. A later
+successful evaluation revalidates the reference, including when its target is
+unchanged.
+
+Branches in nested meshes report failures independently. A failed inner branch
+does not invalidate an enclosing branch that handles the missing value and
+produces a valid result.
+
 ## Lifecycle and scheduling
 
 Mesh compiles the graph once and creates one runtime instance per live key.

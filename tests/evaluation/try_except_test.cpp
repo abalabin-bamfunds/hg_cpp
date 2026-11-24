@@ -3,20 +3,25 @@
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/runtime_graph.hpp>
 #include <hg/graph/runtime_graph_evaluator.hpp>
+#include <hg/graph/runtime_graph_input.hpp>
 #include <hg/graph/wiring_context.hpp>
+#include <hg/details/evaluation_scratch.hpp>
 #include <hg/node.hpp>
 #include <hg/operators.hpp>
 #include <hg/queue_node.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
+#include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/try_except.hpp>
+#include <hg/wall_clock.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
 #include <concepts>
 #include <cstddef>
+#include <array>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -787,23 +792,121 @@ namespace {
 
 struct try_except_pending_definition {
     static inline extension::InvocationEndRegistration registration;
+    static inline auto cancellations = std::size_t{};
 
     void start(EvaluationContext *context) const { context->schedule_now(); }
     bool evaluate(EvaluationContext *context) const {
         context->add_invocation_end_callback(registration, nullptr, [](void *, EvaluationContext &) {});
         return false;
     }
+    void cancel_evaluation() const noexcept { ++cancellations; }
 };
 
 } // namespace
 
 TEST_CASE("try_except leaves the pending callback contract fatal",
           "[feature:try-except][feature:evaluation-context][shape:sink]") {
+    try_except_pending_definition::cancellations = 0;
     const auto source = node<try_except_pending_definition>();
     const auto graph = [&] { (void)try_except(source); };
 
     CHECK_THROWS_AS(hg::run_graph(graph, GraphRunOptions{.capture_output = false}), std::logic_error);
+    CHECK(try_except_pending_definition::cancellations == 1);
     try_except_pending_definition::registration.cancel();
+}
+
+namespace {
+
+struct try_except_pending_invalidation_definition {
+    In<TS<i64>, all_valid> input;
+    Out<TS<i64>> output;
+
+    void start(EvaluationContext *context) const { context->schedule_now(); }
+    bool evaluate() const {
+        output.set(input.value());
+        return false;
+    }
+
+    void cancel_evaluation() const noexcept { output.invalidate(); }
+    void on_invalidation() const noexcept {}
+};
+
+struct try_except_invalidation_observation {
+    bool root_valid;
+    bool root_all_valid;
+    bool output_valid;
+    bool exception_valid;
+};
+
+struct try_except_invalidation_observer {
+    In<TS<i64>> trigger;
+    In<TS_T, optional> root;
+    In<TS<i64>, optional> output;
+    In<TS<NodeError>, optional> exception;
+
+    void evaluate() const {
+        observations.push_back({root.valid(), root.all_valid(), output.valid(), exception.valid()});
+    }
+
+    inline static std::vector<try_except_invalidation_observation> observations;
+};
+
+} // namespace
+
+TEST_CASE("try_except synchronizes output fields when a pending node is cancelled",
+          "[feature:try-except][feature:validity][feature:scheduling][series:tsb]"
+          "[transition:invalidation][validity:all-valid]") {
+    try_except_invalidation_observer::observations.clear();
+
+    auto wiring = GraphWiring{};
+    const auto input = wiring.borrowed_input(TS<i64>::type());
+    const auto trigger = wiring.borrowed_input(TS<i64>::type());
+    const auto pending = node<try_except_pending_invalidation_definition>();
+    const auto observer = node<try_except_invalidation_observer>();
+    {
+        auto context = WiringContext{wiring};
+        const auto captured = try_except(pending, input);
+        observer(trigger, captured, operators::getattr(captured, util::symbol{"out"}),
+                 operators::getattr(captured, util::symbol{"exception"}));
+    }
+    wiring.finalize();
+
+    const auto compiled = CompiledGraph{wiring};
+    auto global_state = GlobalState{};
+    auto runtime = RuntimeGraph{compiled, global_state};
+    const auto evaluation_time = MIN_DT + std::chrono::microseconds{1};
+    auto input_state = TimeSeriesState{evaluation_time};
+    auto trigger_state = TimeSeriesState{evaluation_time};
+    auto input_value = i64{71};
+    auto trigger_value = i64{1};
+    const auto &runtime_type = resolve_time_series_runtime_type(TS<i64>::type());
+    auto inputs = std::array{RuntimeGraphInput{&input_state, &input_value, &runtime_type,
+                                               RuntimeGraphInputChange::update},
+                             RuntimeGraphInput{&trigger_state, &trigger_value, &runtime_type,
+                                               RuntimeGraphInputChange::update}};
+    auto scratch = details::EvaluationScratch{runtime.allocation().memory_resource()};
+    auto global_context = runtime.make_global_evaluation_context(global_state, scratch,
+                                                                  SystemWallClock::instance());
+    auto context = EvaluationContext{global_context, evaluation_time, runtime, inputs.data()};
+
+    runtime.start(context, inputs.data());
+    CHECK_FALSE(runtime.evaluate(context, inputs.data()));
+
+    input_state.invalidate(evaluation_time);
+    inputs[0].change = RuntimeGraphInputChange::invalidation;
+    trigger_value = 2;
+    inputs[1].change = RuntimeGraphInputChange::update;
+    CHECK(runtime.evaluate(context, inputs.data()));
+
+    REQUIRE(try_except_invalidation_observer::observations.size() == 1);
+    const auto observation = try_except_invalidation_observer::observations.front();
+    CHECK_FALSE(observation.root_valid);
+    CHECK_FALSE(observation.root_all_valid);
+    CHECK_FALSE(observation.output_valid);
+    CHECK_FALSE(observation.exception_valid);
+
+    runtime.stop(context, inputs.data());
+    runtime.finalize(context);
 }
 
 namespace {

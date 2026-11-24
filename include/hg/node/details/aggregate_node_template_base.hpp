@@ -29,6 +29,7 @@ struct AggregateNodeDescriptor {
     NodeFunction start_function;
     bool schedule_on_start;
     NodeFunction stop_function;
+    NodeFunction cancel_evaluation_function;
     InvalidationBehavior invalidation_behavior;
     std::span<const AggregateRuntimeTypeUse> parameter_runtime_type_uses;
     AggregateStateLayoutFunction state_layout;
@@ -57,6 +58,7 @@ class AggregateNodeDefinitionBase : public NodeWiringDefinition {
     EvaluationFunction evaluation_function(const ResolvedSignature &) const noexcept final;
     NodeFunction start_function(const ResolvedSignature &) const noexcept final;
     NodeFunction stop_function(const ResolvedSignature &) const noexcept final;
+    NodeFunction cancel_evaluation_function(const ResolvedSignature &) const noexcept final;
     InvalidationBehavior invalidation_behavior(const ResolvedSignature &) const noexcept final;
     bool uses_time_series_input_runtime_type(const ResolvedSignature &,
                                              std::size_t parameter_index) const noexcept final;

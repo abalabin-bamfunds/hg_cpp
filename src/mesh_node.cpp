@@ -1,6 +1,7 @@
 #include <hg/graph/details/mesh_node.hpp>
 
 #include <hg/allocator.hpp>
+#include <hg/details/evaluation_exception_capture.hpp>
 #include <hg/graph/nested_graph.hpp>
 #include <hg/graph/runtime_graph.hpp>
 #include <hg/map/details/map_node_definition.hpp>
@@ -154,6 +155,7 @@ class MeshRuntimeState {
     struct EvaluationFrame {
         branch_id_t branch_id;
         std::uint32_t dependency_cursor{no_dependency};
+        bool failed{};
     };
 
     struct CycleSearchFrame {
@@ -190,14 +192,15 @@ class MeshRuntimeState {
         evaluation_active_ = true;
         auto clear_active = util::scope_exit{[&]() noexcept { evaluation_active_ = false; }};
         initialize_output_reference(compiled, invocation);
+        const auto *capture_section = EvaluationExceptionCaptureSection::find(invocation.context());
 
         if (!evaluation_stack_.empty()) {
-            if (!evaluate_branches(compiled, invocation)) {
+            if (!evaluate_branches(compiled, invocation, capture_section)) {
                 return false;
             }
 
             process_stops(compiled, invocation);
-            if (!evaluate_ready(compiled, invocation)) {
+            if (!evaluate_ready(compiled, invocation, capture_section)) {
                 return false;
             }
             process_stops(compiled, invocation);
@@ -218,7 +221,7 @@ class MeshRuntimeState {
         });
 
         process_stops(compiled, invocation);
-        if (!evaluate_ready(compiled, invocation)) {
+        if (!evaluate_ready(compiled, invocation, capture_section)) {
             return false;
         }
         process_stops(compiled, invocation);
@@ -238,6 +241,19 @@ class MeshRuntimeState {
             state.stop_queued = false;
             state.next_queued = no_dependency;
         }
+    }
+
+    void cancel_evaluation(EvaluationContext &context) noexcept {
+        for (auto frame = evaluation_stack_.rbegin(); frame != evaluation_stack_.rend(); ++frame) {
+            auto &entry = branches_.entries().table().value_at(frame->branch_id);
+            auto section = MeshContextSection{*this, frame->branch_id};
+            auto branch_context = context.child(section);
+            entry.inner_graph.cancel_evaluation(branch_context);
+        }
+
+        evaluation_stack_.clear();
+        active_evaluation_.clear();
+        pending_dependency_ = no_dependency;
     }
 
     void destroy(EvaluationContext &context) noexcept {
@@ -490,7 +506,8 @@ class MeshRuntimeState {
         }
     }
 
-    bool evaluate_ready(const CompiledMeshGraph &compiled, MeshInvocation invocation) {
+    bool evaluate_ready(const CompiledMeshGraph &compiled, MeshInvocation invocation,
+                        const EvaluationExceptionCaptureSection *capture_section) {
         auto &ready = branches_.entries().ready();
         while (ready.begin() != ready.end()) {
             const auto branch_id = *ready.begin();
@@ -504,7 +521,7 @@ class MeshRuntimeState {
             evaluation_stack_.clear();
             active_evaluation_.clear();
             push_evaluation(branch_id);
-            if (!evaluate_branches(compiled, invocation)) {
+            if (!evaluate_branches(compiled, invocation, capture_section)) {
                 return false;
             }
             process_stops(compiled, invocation);
@@ -512,7 +529,8 @@ class MeshRuntimeState {
         return true;
     }
 
-    bool evaluate_branches(const CompiledMeshGraph &compiled, MeshInvocation invocation) {
+    bool evaluate_branches(const CompiledMeshGraph &compiled, MeshInvocation invocation,
+                           const EvaluationExceptionCaptureSection *capture_section) {
         while (!evaluation_stack_.empty()) {
             auto &frame = evaluation_stack_.back();
             auto &state = branch_state(frame.branch_id);
@@ -542,7 +560,18 @@ class MeshRuntimeState {
             auto &entry = branches_.entries().table().value_at(frame.branch_id);
             auto section = MeshContextSection{*this, frame.branch_id};
             auto branch_context = invocation.context().child(section);
-            if (!entry.inner_graph.evaluate(branch_context)) {
+            auto branch_failures = std::size_t{};
+            auto complete = false;
+            if (capture_section != nullptr) {
+                auto branch_capture = EvaluationExceptionCaptureSection{
+                    *capture_section->capture, capture_section->keep_running, &branch_failures};
+                auto capture_context = branch_context.child(branch_capture);
+                complete = entry.inner_graph.evaluate(capture_context);
+            } else {
+                complete = entry.inner_graph.evaluate(branch_context);
+            }
+            frame.failed = frame.failed || branch_failures != 0;
+            if (!complete) {
                 if (pending_dependency_ == no_dependency) {
                     return false;
                 }
@@ -552,7 +581,7 @@ class MeshRuntimeState {
                 continue;
             }
 
-            publish_output(compiled, invocation, entry);
+            publish_output(compiled, invocation, entry, frame.failed);
             branches_.entries().ready().reset(frame.branch_id);
             active_evaluation_.reset(frame.branch_id);
             evaluation_stack_.pop_back();
@@ -696,7 +725,7 @@ class MeshRuntimeState {
         }
     }
 
-    void publish_output(const CompiledMeshGraph &compiled, MeshInvocation invocation, Entry &entry) {
+    void publish_output(const CompiledMeshGraph &compiled, MeshInvocation invocation, Entry &entry, bool failed) {
         if (!compiled.map.nested.output_node) {
             return;
         }
@@ -704,6 +733,16 @@ class MeshRuntimeState {
         auto output = invocation.template output<TSD<SCALAR, REF<TS_T>>>();
         const auto key = branches_.entries().key(entry);
         auto item = output[Scalar<SCALAR>::from(key)];
+        if (failed) {
+            if (item.valid()) {
+                item.invalidate();
+                ReferenceProvider::notify_item_bindings(Reference{&output_reference_},
+                                                        output.item_id(Scalar<SCALAR>::from(key)),
+                                                        invocation.context());
+            }
+            return;
+        }
+
         const auto result = entry.inner_graph.output(compiled.map.nested);
         const auto had_reference = item.valid();
         const auto reference_changed = had_reference != static_cast<bool>(result) ||
@@ -822,6 +861,12 @@ class MeshNodeDefinition : public MapNodeDefinition {
             state.runtime = memory.new_object<MeshRuntimeState>(memory, invocation.context());
         }
         return state.runtime->evaluate(invocation.compiled_data(), invocation);
+    }
+
+    static void cancel_evaluation(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {
+        if (invocation.state().runtime != nullptr) {
+            invocation.state().runtime->cancel_evaluation(invocation.context());
+        }
     }
 
     static void stop(NodeInvocation<compiled_data_type, state_type> invocation) noexcept {

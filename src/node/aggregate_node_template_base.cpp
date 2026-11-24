@@ -36,6 +36,10 @@ NodeFunction AggregateNodeDefinitionBase::stop_function(const ResolvedSignature 
     return descriptor_->stop_function;
 }
 
+NodeFunction AggregateNodeDefinitionBase::cancel_evaluation_function(const ResolvedSignature &) const noexcept {
+    return descriptor_->cancel_evaluation_function;
+}
+
 InvalidationBehavior AggregateNodeDefinitionBase::invalidation_behavior(const ResolvedSignature &) const noexcept {
     return descriptor_->invalidation_behavior;
 }

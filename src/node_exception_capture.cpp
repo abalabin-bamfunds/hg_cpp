@@ -93,7 +93,14 @@ bool NodeExceptionCaptureMetadata::evaluate(const CompiledNode &published_node, 
         context->run_invocation_end_callbacks();
         return true;
     } catch (...) {
+        if (context->global_context().exception_propagating) {
+            throw;
+        }
+
         const auto exception = std::current_exception();
+        if (const auto cancel = capture.implementation->cancel_evaluation_function()) {
+            cancel(*capture.implementation, storage, context);
+        }
         if (capture.invalidate_output_on_exception && capture.implementation->has_output()) {
             auto implementation_output = OutputState{capture.implementation->output_runtime_type()};
             const auto implementation = Node{*capture.implementation, storage};
@@ -104,6 +111,24 @@ bool NodeExceptionCaptureMetadata::evaluate(const CompiledNode &published_node, 
         capture.publish_exception(published_node, storage, *context, exception_message(exception));
         return true;
     }
+}
+
+void NodeExceptionCaptureMetadata::cancel_evaluation(const CompiledNode &published_node, void *storage,
+                                                     EvaluationContext *context) noexcept {
+    const auto &capture = from(published_node);
+    if (!capture.implementation->has_output()) {
+        if (const auto cancel = capture.implementation->cancel_evaluation_function()) {
+            cancel(*capture.implementation, storage, context);
+        }
+        return;
+    }
+
+    const auto implementation = Node{*capture.implementation, storage};
+    auto output_sync = CapturedOutputSync{&published_node, implementation.output_last_updated().valid()};
+    if (const auto cancel = capture.implementation->cancel_evaluation_function()) {
+        cancel(*capture.implementation, storage, context);
+    }
+    sync_output(&output_sync, *context);
 }
 
 void NodeExceptionCaptureMetadata::start(const CompiledNode &published_node, void *storage,

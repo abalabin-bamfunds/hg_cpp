@@ -78,6 +78,7 @@ add_executable(
     evaluation/map_test.cpp
     evaluation/reduce_test.cpp
     evaluation/try_except_test.cpp
+    evaluation/graph_try_except_test.cpp
     evaluation/mesh_test.cpp
     evaluation/mesh_settling_patterns_test.cpp
     evaluation/mesh_structured_patterns_test.cpp

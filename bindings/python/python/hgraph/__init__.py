@@ -105,7 +105,8 @@ from ._hg import (
     _parsed_signature,
     _wire_graph,
     _wire_node,
-    _try_except,
+    _try_except_graph,
+    _try_except_node,
     _with_time_series_guarantee,
     _clear_python_type_annotations,
     _type_scalar_type,
@@ -926,22 +927,30 @@ def map(function: GraphDefinition, *args: Any, **kwargs: Any) -> Any:
 
 
 def try_except(
-    node: NodeDefinition,
+    definition: NodeDefinition | GraphDefinition | Callable[..., Any],
     /,
     *args: Any,
-    invalidate_output: bool = False,
+    invalidate_output: bool | None = None,
+    keep_running: bool | None = None,
     **kwargs: Any,
 ) -> Any:
-    """Capture evaluation exceptions raised by one Python node definition."""
-    if not isinstance(node, NodeDefinition):
-        raise TypeError("try_except expects a Python node definition")
-    if not isinstance(invalidate_output, bool):
+    """Capture exceptions; wire callables as graphs; None selects node- or graph-specific defaults."""
+    if not isinstance(definition, (NodeDefinition, GraphDefinition)):
+        definition = _callable_graph(definition)
+    if isinstance(definition, NodeDefinition) and keep_running is not None:
+        raise TypeError("keep_running is supported only for graph definitions")
+    if invalidate_output is not None and not isinstance(invalidate_output, bool):
         raise TypeError("invalidate_output must be a bool")
+    if keep_running is not None and not isinstance(keep_running, bool):
+        raise TypeError("keep_running must be a bool")
 
     fixed, positional, named = _bind_definition_arguments(
-        node.signature, node._fixed_parameters, args, kwargs, node._context_parameters
+        definition.signature, definition._fixed_parameters, args, kwargs, definition._context_parameters
     )
-    return _try_except(node._native_definition, fixed, positional, named, invalidate_output)
+    if isinstance(definition, NodeDefinition):
+        return _try_except_node(definition._native_definition, fixed, positional, named, invalidate_output)
+
+    return _try_except_graph(definition._native_definition, fixed, positional, named, invalidate_output, keep_running)
 
 
 _REDUCE_OMITTED = object()

@@ -13,6 +13,7 @@
 #include <hg/reduce.hpp>
 #include <hg/simulation_evaluation_engine.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
+#include <hg/try_except.hpp>
 
 #include "../../utils/counting_memory_resource.hpp"
 
@@ -49,6 +50,13 @@ struct throwing_profile_node {
     void stop() const noexcept { ++stops; }
 
     inline static std::size_t stops{};
+};
+
+struct try_except_profile_failure {
+    Out<TS<i64>> output;
+
+    void start(EvaluationContext *context) const { context->schedule_now(); }
+    void evaluate() const { throw std::runtime_error{"try_except profile failure"}; }
 };
 
 struct profiling_counter_source {
@@ -192,6 +200,57 @@ TEST_CASE("runtime graph profiling records nested graph ownership",
 
     CHECK(root_graph_id.value != 0);
     CHECK(nested_graph_count == 1);
+}
+
+TEST_CASE("try_except exits the child profile scope before stopping a failed graph",
+          "[evaluation][profile][feature:profiling][feature:try-except][feature:nested-graph]") {
+    const auto fail = hg::node<try_except_profile_failure>();
+    const auto child = hg::graph([&] { return fail(); });
+    const auto outer = hg::graph([&] { return hg::try_except(child); });
+
+    auto wiring = GraphWiring{};
+    {
+        auto context = WiringContext{wiring};
+        (void)outer();
+    }
+    wiring.finalize();
+
+    const auto compiled = CompiledGraph{wiring};
+    auto global_state = GlobalState{};
+    auto runtime = RuntimeGraph{compiled, global_state};
+    auto profile = EvaluationProfile{256};
+
+    runtime.start(time(1), profile);
+    CHECK_NOTHROW(runtime.evaluate(time(2), profile));
+    runtime.stop(profile);
+    profile.finish();
+
+    auto reader = EvaluationProfileReader{profile.take_recording()};
+    auto child_graph_id = GraphInstanceId{};
+    auto child_exit_index = std::optional<std::size_t>{};
+    auto child_stop_index = std::optional<std::size_t>{};
+    auto index = std::size_t{};
+    while (const auto record = reader.read()) {
+        if (const auto *graph = std::get_if<EvaluationProfileGraph>(&*record)) {
+            if (graph->parent_graph_id.value != 0) {
+                child_graph_id = graph->graph_id;
+            }
+        } else if (const auto *exit = std::get_if<EvaluationProfileGraphExit>(&*record)) {
+            if (exit->graph_id == child_graph_id) {
+                child_exit_index = index;
+            }
+        } else if (const auto *stop = std::get_if<EvaluationProfileGraphStop>(&*record)) {
+            if (stop->graph_id == child_graph_id) {
+                child_stop_index = index;
+            }
+        }
+        ++index;
+    }
+
+    CHECK(child_graph_id.value != 0);
+    REQUIRE(child_exit_index.has_value());
+    REQUIRE(child_stop_index.has_value());
+    CHECK(*child_exit_index < *child_stop_index);
 }
 
 TEST_CASE("runtime graph profiling balances graph entries while resuming pending mesh dependencies",

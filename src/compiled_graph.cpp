@@ -187,6 +187,7 @@ struct FixedNodeLayout {
     StorageSection state_field_offsets;
     StorageSection generic_state_runtime_types;
     StorageSection invalidation_function;
+    StorageSection cancel_evaluation_function;
     StorageSection node_invocation_metadata;
     StorageSection queue_binding;
     StorageSection runtime_type_metadata;
@@ -1224,6 +1225,9 @@ RuntimeTypeCounts runtime_type_counts(const WiredNode &node, bool published) {
         (node_plan.compiled_data.size != 0 && !is_published_record) || is_published_record ||
         node.node_template().uses_queue()) {
         result.node_invocation_metadata = storage.add<NodeInvocationMetadata>();
+    }
+    if (node.node_template().cancel_evaluation_function(node.signature()) != nullptr) {
+        result.cancel_evaluation_function = storage.add<NodeFunction>();
     }
     if (node.node_template().uses_queue()) {
         result.queue_binding = storage.add<QueueBinding>();
@@ -2591,6 +2595,13 @@ class CompiledGraphBuilder {
                         layout.node_invocation_metadata.objects<NodeInvocationMetadata>(node_storage).data(),
                         NodeInvocationMetadata{parameter_offset, compiled_data_offset, destruction});
                 }
+                if (layout.cancel_evaluation_function.count != 0) {
+                    const auto cancel = published && node.exception_capture()
+                                            ? &details::NodeExceptionCaptureMetadata::cancel_evaluation
+                                            : node.node_template().cancel_evaluation_function(node.signature());
+                    std::construct_at(
+                        layout.cancel_evaluation_function.objects<NodeFunction>(node_storage).data(), cancel);
+                }
 
                 if (layout.node_invocation_parameters.count != 0) {
                     auto parameters =
@@ -2647,6 +2658,7 @@ class CompiledGraphBuilder {
                                  node_plan.state.node.size != 0, has_output_notification,
                                  layout.item_subscription_root.count != 0,
                                  layout.node_invocation_metadata.count != 0,
+                                 layout.cancel_evaluation_function.count != 0,
                                  layout.all_valid_metadata.count != 0, runtime_types.output,
                                  static_cast<std::uint32_t>(layout.controlled_inputs.count),
                                  layout.input_node_indices.count != 0, invalidation.mode,

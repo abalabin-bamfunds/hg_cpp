@@ -485,11 +485,14 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
                                              allocator *memory, WiringRecordOverlay *temporary_records,
                                              const TypeMap *seed_type_map) {
     const auto add_record = [&](std::unique_ptr<WiringRecord> record) {
-        return temporary_records != nullptr ? temporary_records->add(std::move(record))
-                                            : add_wiring_record(std::move(record));
+        if (memory == nullptr && temporary_records != nullptr) {
+            return temporary_records->add(std::move(record));
+        }
+        return add_wiring_record(std::move(record));
     };
-    const auto add_default_record = [&](std::unique_ptr<WiringRecord> record) {
-        return memory != nullptr ? add_wiring_record(std::move(record)) : add_record(std::move(record));
+    const auto add_capture = [&](std::unique_ptr<WiringRecord> record) {
+        return temporary_records != nullptr ? temporary_records->add(std::move(record))
+                                            : add_record(std::move(record));
     };
     auto *capture_memory = temporary_records == nullptr ? memory : nullptr;
 
@@ -581,8 +584,7 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
         }
 
         const auto annotations = argument.annotations();
-        const auto point = add_default_record(
-            std::make_unique<ScalarTimeSeriesWiringRecord>(WiringArgument{argument}));
+        const auto point = add_record(std::make_unique<ScalarTimeSeriesWiringRecord>(WiringArgument{argument}));
         argument = WiringArgument::from_time_series(point, annotations);
     }
 
@@ -744,7 +746,7 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
                 const auto collection = argument.time_series();
                 auto record = std::make_unique<VariadicWiringRecord>(collection, mode, operations, capture_memory);
                 const auto contains_optional_argument = append_record_descriptors(*record);
-                normalized.emplace_back(add_record(std::move(record)));
+                normalized.emplace_back(add_capture(std::move(record)));
                 normalized_supplied_indices.emplace_back(std::nullopt);
                 if (argument.requires_optional() || contains_optional_argument) {
                     normalized.back().require_optional();
@@ -786,7 +788,7 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
         auto record = std::make_unique<VariadicWiringRecord>(static_cast<const TimeSeriesType &>(*parameter.type), mode,
                                                              operations, std::move(captured), capture_memory);
         append_record_descriptors(*record);
-        normalized.emplace_back(add_record(std::move(record)));
+        normalized.emplace_back(add_capture(std::move(record)));
         normalized_supplied_indices.emplace_back(std::nullopt);
         if (requires_optional) {
             normalized.back().require_optional();

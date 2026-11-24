@@ -137,5 +137,11 @@ if no further outer cycle runs.
 parent's allocator allocates and deletes the `RuntimeGraph` instances. An
 instance's allocator manages its internal storage.
 
-An exception from an inner graph propagates through its owning node and stops
-the outer graph, as defined by [Exceptions](evaluation.md#exceptions).
+An exception from an inner graph propagates through its owning node unless the
+owner captures it. [Evaluation cancellation](evaluation.md#pending-evaluation)
+clears suspended evaluation without stopping the inner graph. The catching
+owner decides whether to stop it.
+
+The [`try_except` graph owner](evaluation.md#captured-graph-exceptions) retains
+child storage until finalization, including after stopping a failed child.
+This is required to keep a preserved output reference valid after failure.

@@ -28,6 +28,8 @@ class SchedulingInfo {
         validity_check = ScheduleWord{};
     }
 
+    void clear_evaluation_requests() noexcept { evaluation = ScheduleWord{}; }
+
     ScheduleWord evaluation{};
     ScheduleWord validity_check{};
 
