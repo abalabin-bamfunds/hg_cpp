@@ -102,7 +102,21 @@ if(HG_FRAME_BUILD_ARROW)
     target_compile_features(hg_frame_arrow PUBLIC cxx_std_23)
     target_link_libraries(hg_frame_arrow PUBLIC hg::frame Arrow::arrow_shared)
     target_include_directories(hg_frame_arrow PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-    set_target_properties(hg_frame_arrow PROPERTIES CXX_EXTENSIONS OFF WINDOWS_EXPORT_ALL_SYMBOLS ON)
+    set_target_properties(
+        hg_frame_arrow
+        PROPERTIES
+            CXX_EXTENSIONS OFF
+            INSTALL_RPATH "${frame_library_install_rpath}"
+            INSTALL_RPATH_USE_LINK_PATH FALSE
+            WINDOWS_EXPORT_ALL_SYMBOLS ON
+    )
+    install(
+        TARGETS hg_frame_arrow
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+    )
 
 endif()
 
@@ -111,6 +125,10 @@ if(HG_FRAME_BUILD_PYTHON)
     nanobind_add_module(_hg_frame STABLE_ABI NB_SHARED python/src/python.cpp)
     target_compile_features(_hg_frame PRIVATE cxx_std_23)
     target_link_libraries(_hg_frame PRIVATE hg::python hg::frame)
+    if(HG_FRAME_BUILD_ARROW)
+        target_link_libraries(_hg_frame PRIVATE hg_frame_arrow)
+        target_compile_definitions(_hg_frame PRIVATE HG_FRAME_PYTHON_ARROW)
+    endif()
 
     set(frame_python_package_dir "${CMAKE_CURRENT_BINARY_DIR}/python/hg_frame")
     file(MAKE_DIRECTORY "${frame_python_package_dir}")
@@ -188,6 +206,28 @@ if(HG_FRAME_BUILD_PYTHON)
             hg_frame_python_schema_declarations
             PROPERTIES ENVIRONMENT_MODIFICATION "${frame_python_import_environment}"
         )
+
+        if(HG_FRAME_BUILD_ARROW)
+            add_test(
+                NAME hg_frame_python_conversions
+                COMMAND "${Python_EXECUTABLE}" -m pytest -q "${CMAKE_CURRENT_SOURCE_DIR}/python/tests/conversions.py"
+            )
+            set_tests_properties(
+                hg_frame_python_conversions
+                PROPERTIES ENVIRONMENT_MODIFICATION
+                    "${frame_python_import_environment};HG_PYTHON_FRAME_TYPE=set:arrow"
+            )
+        else()
+            add_test(
+                NAME hg_frame_python_native_only
+                COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/python/tests/native_only.py"
+            )
+            set_tests_properties(
+                hg_frame_python_native_only
+                PROPERTIES ENVIRONMENT_MODIFICATION
+                    "${frame_python_import_environment};HG_PYTHON_FRAME_TYPE=set:native"
+            )
+        endif()
     endif()
 endif()
 

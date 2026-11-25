@@ -330,7 +330,7 @@ nanobind::object PythonNodeDefinition::CompiledData::argument(Invocation invocat
             data.set_valid_items(true);
             input = In<TS_T>{data};
         }
-        return make_input_view(input, scalar_conversions(), lifetime, callback.generation());
+        return make_input_view(input, conversions, lifetime, callback.generation());
     }
 
     if (parameter.mode != ParameterMode::scalar) {
@@ -340,7 +340,7 @@ nanobind::object PythonNodeDefinition::CompiledData::argument(Invocation invocat
         }
 
         const auto value = input.value_view();
-        return scalar_conversions().to_python_view(Scalar<>::from(value), lifetime, callback.generation());
+        return conversions.to_python_view(Scalar<>::from(value), lifetime, callback.generation());
     }
 
     const auto scalar = invocation.scalar(index);
@@ -349,9 +349,9 @@ nanobind::object PythonNodeDefinition::CompiledData::argument(Invocation invocat
     }
 
     if (retain_scalar) {
-        return scalar_conversions().to_python(scalar.value());
+        return conversions.to_python(scalar.value());
     }
-    return scalar_conversions().to_python_view(scalar.value(), lifetime, callback.generation());
+    return conversions.to_python_view(scalar.value(), lifetime, callback.generation());
 }
 
 nanobind::object PythonNodeDefinition::CompiledData::call(
@@ -370,7 +370,7 @@ nanobind::object PythonNodeDefinition::CompiledData::call(
             auto input = In<TS_T>{output.output_state().mutable_last_updated(), output.data(), output.runtime_type(),
                                   modified};
             arguments.set(argument_index,
-                          make_input_view(input, scalar_conversions(), lifetime, callback.generation()));
+                          make_input_view(input, conversions, lifetime, callback.generation()));
             break;
         }
         case CallbackParameter::evaluation_clock:
@@ -632,13 +632,15 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
                                            CallbackDefinition stop, CallbackDefinition invalidation,
                                            nanobind::handle state_factory, bool deduplicate_wiring,
                                            bool generator, QueueMode queue_mode, nanobind::handle requirement,
-                                           const Type *output_type_constraint)
+                                           const Type *output_type_constraint,
+                                           std::shared_ptr<const PythonScalarConversionContext> conversion_context)
     : signature_{std::move(signature)}, weak_function_{weak_callback(evaluation)},
       weak_start_function_{weak_callback(start)}, weak_stop_function_{weak_callback(stop)},
-      weak_invalidation_function_{weak_callback(invalidation)}, identity_{std::make_shared<const char>()},
+      weak_invalidation_function_{weak_callback(invalidation)},
+      output_type_constraint_{output_type_constraint}, conversion_context_{std::move(conversion_context)},
+      identity_{std::make_shared<const char>()},
       schedule_on_start_{schedule_on_start}, pass_time_series_values_{pass_time_series_values},
-      deduplicate_wiring_{deduplicate_wiring}, generator_{generator}, queue_mode_{queue_mode},
-      output_type_constraint_{output_type_constraint} {
+      deduplicate_wiring_{deduplicate_wiring}, generator_{generator}, queue_mode_{queue_mode} {
     if (signature_ == nullptr) {
         throw std::invalid_argument{"a Python node requires a signature"};
     }
@@ -684,7 +686,8 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
                                            CallbackArguments stop_arguments, Object invalidation_function,
                                            CallbackArguments invalidation_arguments, Object state_factory,
                                            bool deduplicate_wiring, Object requirement, bool generator,
-                                           QueueMode queue_mode, const Type *output_type_constraint) noexcept
+                                           QueueMode queue_mode, const Type *output_type_constraint,
+                                           std::shared_ptr<const PythonScalarConversionContext> conversion_context) noexcept
     : signature_{std::move(signature)}, retained_function_{std::move(function)},
       evaluation_arguments_{std::move(evaluation_arguments)},
       retained_start_function_{std::move(start_function)}, start_arguments_{std::move(start_arguments)},
@@ -692,9 +695,11 @@ PythonNodeDefinition::PythonNodeDefinition(std::shared_ptr<const SignatureDefini
       retained_invalidation_function_{std::move(invalidation_function)},
       invalidation_arguments_{std::move(invalidation_arguments)}, state_factory_{std::move(state_factory)},
       requirement_function_{std::move(requirement)},
-      identity_{std::move(identity)}, schedule_on_start_{schedule_on_start},
+      output_type_constraint_{output_type_constraint}, conversion_context_{std::move(conversion_context)},
+      identity_{std::move(identity)},
+      schedule_on_start_{schedule_on_start},
       pass_time_series_values_{pass_time_series_values}, deduplicate_wiring_{deduplicate_wiring},
-      generator_{generator}, queue_mode_{queue_mode}, output_type_constraint_{output_type_constraint} {}
+      generator_{generator}, queue_mode_{queue_mode} {}
 
 PythonNodeDefinition PythonNodeDefinition::retain_function() const {
     return PythonNodeDefinition{signature_, identity_, schedule_on_start_, retain_callback(weak_function_),
@@ -704,7 +709,7 @@ PythonNodeDefinition PythonNodeDefinition::retain_function() const {
                                 retain_callback(weak_invalidation_function_), invalidation_arguments_,
                                 state_factory_, deduplicate_wiring_,
                                 weak_requirement_function_ ? weak_requirement_function_->lock() : requirement_function_,
-                                generator_, queue_mode_, output_type_constraint_};
+                                generator_, queue_mode_, output_type_constraint_, conversion_context_};
 }
 
 RequirementResult PythonNodeDefinition::requirement(const WiringArguments &arguments) const {
@@ -819,7 +824,10 @@ PythonNodeDefinition::CompiledData PythonNodeDefinition::compile(const ResolvedS
         parameter_conversions.push_back({mode});
     }
 
-    auto result = CompiledData{};
+    auto conversions = conversion_context_ == nullptr
+                           ? scalar_conversions()
+                           : scalar_conversions().with_context(*conversion_context_);
+    auto result = CompiledData{std::move(conversions)};
     result.function = retained_function_ ? retained_function_ : retain_callback(weak_function_);
     result.start_function = retained_start_function_ ? retained_start_function_ : retain_callback(weak_start_function_);
     result.stop_function = retained_stop_function_ ? retained_stop_function_ : retain_callback(weak_stop_function_);

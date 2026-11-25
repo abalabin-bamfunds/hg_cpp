@@ -20,6 +20,7 @@
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -111,14 +112,49 @@ struct PythonScalarOperations {
     ScalarToPythonView to_python_view{};
 };
 
+// Scalar presentation overrides selected for one Python node definition.
+class HG_PYTHON_API PythonScalarConversionContext {
+  public:
+    template <typename SemanticClass> void add(PythonScalarOperations operations) {
+        static_assert(std::is_base_of_v<ScalarType, SemanticClass>,
+                      "Python scalar conversion overrides require a ScalarType-derived class");
+        if (operations.from_python != nullptr) {
+            throw std::invalid_argument{"Python scalar conversion contexts may override presentation only"};
+        }
+        if (operations.to_python == nullptr && operations.to_python_view == nullptr) {
+            throw std::invalid_argument{"a Python scalar presentation override must provide an operation"};
+        }
+        add(typeid(SemanticClass), std::move(operations));
+    }
+
+    void merge(const PythonScalarConversionContext &other);
+    bool affects(const Type &type) const;
+    ScalarToPython to_python_handler(const ScalarRuntimeType &runtime_type) const noexcept;
+    ScalarToPythonView to_python_view_handler(const ScalarRuntimeType &runtime_type) const noexcept;
+
+  private:
+    struct Registration {
+        const std::type_info *semantic_class;
+        PythonScalarOperations operations;
+    };
+
+    void add(const std::type_info &semantic_class, PythonScalarOperations operations);
+    void rebuild_dispatch();
+
+    std::vector<Registration> registrations_;
+    std::shared_ptr<ScalarDispatch<PythonScalarOperations>> dispatch_;
+};
+
 // Maps Python classes and scalar types to their Python conversion handlers.
 class HG_PYTHON_API PythonScalarConversions {
+    struct Impl;
+
   public:
     PythonScalarConversions();
     ~PythonScalarConversions();
 
-    PythonScalarConversions(const PythonScalarConversions &) = delete;
-    PythonScalarConversions &operator=(const PythonScalarConversions &) = delete;
+    PythonScalarConversions(const PythonScalarConversions &) = default;
+    PythonScalarConversions &operator=(const PythonScalarConversions &) = default;
 
     template <typename SemanticClass> [[nodiscard]] bool add(PythonScalarOperations operations) {
         static_assert(std::is_base_of_v<ScalarType, SemanticClass>,
@@ -147,6 +183,10 @@ class HG_PYTHON_API PythonScalarConversions {
     [[nodiscard]] const EnumScalarType &add_python_enum(nanobind::handle python_type, const EnumScalarType &type);
     void add_python_schema_template(nanobind::handle python_type, const hg::Schema &scalar_schema,
                                     const hg::Schema &time_series_schema);
+    // Node definitions retain an override context while using the shared converter registry.
+    PythonScalarConversions with_context(PythonScalarConversionContext context) const;
+    void merge_default_context(const PythonScalarConversionContext &context);
+    bool context_affects(const Type &type) const;
     // Releases registry-owned Python references while the GIL is held and all graphs are stopped.
     void release_python_references() noexcept;
     nanobind::object python_schema_class(const hg::Schema &schema) const;
@@ -175,13 +215,17 @@ class HG_PYTHON_API PythonScalarConversions {
     PythonToScalar from_python_handler(const ScalarType &type) const noexcept;
 
   private:
+    PythonScalarConversions(std::shared_ptr<Impl> impl,
+                            std::shared_ptr<const PythonScalarConversionContext> default_context,
+                            std::shared_ptr<const PythonScalarConversionContext> context) noexcept;
     ScalarDispatch<PythonScalarOperations> &operation_dispatch() noexcept;
     const ScalarType &add_python_enum(nanobind::handle python_type);
     static const ScalarRuntimeType &python_enum_runtime_type_for_type(const ScalarType &type);
     static nanobind::object to_python_enum(Scalar<> value, const PythonScalarConversions &conversions);
 
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    std::shared_ptr<Impl> impl_;
+    std::shared_ptr<const PythonScalarConversionContext> default_context_;
+    std::shared_ptr<const PythonScalarConversionContext> context_;
 };
 
 HG_PYTHON_API PythonScalarConversions &scalar_conversions();

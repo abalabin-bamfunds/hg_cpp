@@ -3,8 +3,8 @@
 If your calculations work across rows of nullable data, use the frame extension for
 columns and tables. Scalar columns and frames suit complete snapshots, while their
 incremental forms let rows arrive, change, or disappear independently. The extension
-provides C++ graph APIs and Python `hg_frame.Frame` and `hg_frame.TSF` type
-annotations; see the [build requirements](index.md#frame).
+provides C++ graph APIs and Python `hg_frame.Frame` values and `hg_frame.TSF`
+type annotations; see the [build requirements](index.md#frame).
 
 | Type | Current value | Update |
 | --- | --- | --- |
@@ -69,6 +69,59 @@ count, nulls, and ordered values.
 
 `ColumnView<T>` and `FrameView<Schema>` borrow scalar data during a node invocation.
 An owning `ScalarValue` copied from a mutable frame view retains a snapshot for later use.
+
+## Python frame values
+
+To use Arrow, Polars, or Pandas calculations inside Python nodes, declare the
+input as `TS[Frame[S]]` and select its Python representation. Importing
+`hg_frame` registers the `frame` node option. Set `HG_PYTHON_FRAME_TYPE` before
+importing it to select the process default:
+
+```sh
+export HG_PYTHON_FRAME_TYPE=polars
+```
+
+Supported values are `native`, `arrow`, `polars`, and `pandas`; the default is
+`native`. Set `__hg_node_options__ = {"frame": "polars"}` in a module to select
+its node default. An explicit node option overrides the module setting:
+
+```python
+from hgraph import TS, compute_node, schema
+from hg_frame import Frame
+
+
+@schema
+class Quotes:
+    bid: float
+    ask: float
+
+
+@compute_node(frame="pandas")
+def row_count(value: TS[Frame[Quotes]]) -> TS[int]:
+    return len(value.value)
+```
+
+The representation applies to evaluation and lifecycle callbacks, including
+frames nested in scalar bundles and collections. `run_graph` captures frame outputs using the process
+default. Node settings do not change the captured representation.
+
+| Setting | Python value |
+| --- | --- |
+| `native` | Owning `hg_frame.NativeFrame`, with `size` and `len()` |
+| `arrow` | `pyarrow.Table` |
+| `polars` | `polars.DataFrame` |
+| `pandas` | `pandas.DataFrame` with nullable Arrow dtypes |
+
+Frame inputs accept `NativeFrame`, Arrow C streams, and DataFrame interchange
+providers. Column names and cell types must match the declared schema; input
+columns are reordered to declaration order. `NativeFrame` retains its storage
+after the callback or graph run and exposes an Arrow C stream when built with
+Arrow support.
+
+This conversion requires a flat frame schema. It applies to scalar `Frame[S]`
+values and `TS[Frame[S]]` ticks. `TSF[S]` uses incremental frame updates.
+Arrow, Polars, and Pandas conversion requires `HG_FRAME_BUILD_ARROW=ON`;
+native representation requires only `HG_FRAME_BUILD_PYTHON=ON`.
 
 ## Keyed row updates
 

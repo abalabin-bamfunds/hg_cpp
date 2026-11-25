@@ -1500,6 +1500,12 @@ void bind_core(nb::module_ &module) {
     nb::class_<PythonFeedbackServiceImplementation>(module, "_PythonFeedbackServiceImplementation");
     nb::class_<PythonServiceCatalogue>(module, "_ServiceCatalogue").def(nb::init<>());
     nb::class_<PythonMultiserviceRegistration>(module, "_MultiserviceRegistration");
+    nb::class_<PythonScalarConversionContext>(module, "_PythonScalarConversionContext")
+        .def(nb::init<>())
+        .def("merge", &PythonScalarConversionContext::merge);
+    module.def("_merge_default_python_scalar_conversion_context", [](const PythonScalarConversionContext &context) {
+        scalar_conversions().merge_default_context(context);
+    });
     module.def("_scalar_type",
                [](nb::handle value) { return TypeDescriptor{scalar_conversions().type_from_python(value)}; });
     module.def("_enum_scalar_type", [] { return TypeDescriptor{ENUM::type()}; });
@@ -1989,7 +1995,8 @@ void bind_core(nb::module_ &module) {
                                 std::optional<std::vector<std::size_t>> valid_parameters,
                                 std::vector<std::size_t> all_valid_parameters, const nb::dict &defaults,
                                 std::optional<nb::object> requirement,
-                                std::optional<TypeDescriptor> output_type_constraint) {
+                                std::optional<TypeDescriptor> output_type_constraint,
+                                std::optional<nb::object> conversion_context) {
         const auto callback = [](const std::optional<nb::object> &function,
                                  const std::vector<std::pair<std::string, std::size_t>> &arguments) {
             auto result = PythonNodeDefinition::CallbackDefinition{};
@@ -2022,6 +2029,11 @@ void bind_core(nb::module_ &module) {
         };
         auto signature = make_signature(name, parameters, output, active_parameters, valid_parameters,
                                         all_valid_parameters, true, defaults);
+        auto scalar_context = std::shared_ptr<const PythonScalarConversionContext>{};
+        if (conversion_context && !conversion_context->is_none()) {
+            scalar_context = std::make_shared<const PythonScalarConversionContext>(
+                nb::cast<PythonScalarConversionContext>(*conversion_context));
+        }
         return PythonNodeDefinition{
             std::move(signature),
             schedule_on_start, pass_time_series_values,
@@ -2029,7 +2041,7 @@ void bind_core(nb::module_ &module) {
             callback(stop, stop_arguments), callback(invalidation, invalidation_arguments),
             state_factory.value_or(nb::none()), deduplicate_wiring, generator, queue_mode,
             requirement.value_or(nb::none()),
-            output_type_constraint ? &output_type_constraint->type() : nullptr};
+            output_type_constraint ? &output_type_constraint->type() : nullptr, std::move(scalar_context)};
     });
     module.def("_make_graph", [](std::string name, const std::vector<PythonParameter> &parameters,
                                  std::optional<TypeDescriptor> output, nb::handle function,

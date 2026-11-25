@@ -39,6 +39,13 @@ Guarantee variables use HG's type matching and resolution. Unsupported
 resolved guarantees are rejected explicitly. Provider initialization registers
 the default runtime with HG.
 
+## Python Frame values
+
+Build the optional Python bridge with `HG_FRAME_BUILD_PYTHON=ON`; enable
+`HG_FRAME_BUILD_ARROW=ON` for Arrow, Pandas, and Polars conversion. See the
+[Python Frame guide](../../docs/user/extensions/frame.md#python-frame-values)
+for callback formats and conversion behavior.
+
 ## Dictionary and bundle column groups
 
 A schema can combine fixed columns with several independent dictionary

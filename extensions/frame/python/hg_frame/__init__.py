@@ -1,10 +1,20 @@
 """Python graph support for the HG frame extension."""
 
+import os
 from typing import Any
 
 import hgraph as hg
 
 from . import _hg_frame
+
+
+def _frame_conversion_context(representation: str) -> Any:
+    return _hg_frame._frame_conversion_context(representation)
+
+
+hg._register_node_option_parser(
+    "frame", _frame_conversion_context, default=os.environ.get("HG_PYTHON_FRAME_TYPE", "native")
+)
 
 
 class Frame:
@@ -21,4 +31,7 @@ class TSF(hg.TimeSeries):
         return _hg_frame._frame_series_type(hg._schema_projection(schema, "scalar"))
 
 
-__all__ = ["Frame", "TSF", "_hg_frame"]
+NativeFrame = _hg_frame.NativeFrame
+
+
+__all__ = ["Frame", "TSF", "NativeFrame", "_hg_frame"]

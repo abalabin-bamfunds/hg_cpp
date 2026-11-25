@@ -85,11 +85,14 @@ class HG_PYTHON_API PythonNodeDefinition {
     };
 
     struct CompiledData {
+        explicit CompiledData(PythonScalarConversions conversions) : conversions{std::move(conversions)} {}
+
         Object function;
         Object start_function;
         Object stop_function;
         Object invalidation_function;
         Object state_factory;
+        PythonScalarConversions conversions;
         std::vector<ParameterConversion> parameters;
         CallbackArguments evaluation_arguments;
         CallbackArguments start_arguments;
@@ -126,7 +129,8 @@ class HG_PYTHON_API PythonNodeDefinition {
                          CallbackDefinition invalidation, nanobind::handle state_factory,
                          bool deduplicate_wiring, bool generator, QueueMode queue_mode,
                          nanobind::handle requirement = {},
-                         const Type *output_type_constraint = nullptr);
+                         const Type *output_type_constraint = nullptr,
+                         std::shared_ptr<const PythonScalarConversionContext> conversion_context = {});
 
     const Signature &signature() const noexcept { return signature_->signature; }
     std::span<const Type *const> wiring_parameter_types() const noexcept { return signature_->wiring_parameter_types; }
@@ -159,7 +163,8 @@ class HG_PYTHON_API PythonNodeDefinition {
                          Object stop_function, CallbackArguments stop_arguments, Object invalidation_function,
                          CallbackArguments invalidation_arguments, Object state_factory, bool deduplicate_wiring,
                          Object requirement, bool generator, QueueMode queue_mode,
-                         const Type *output_type_constraint) noexcept;
+                         const Type *output_type_constraint,
+                         std::shared_ptr<const PythonScalarConversionContext> conversion_context) noexcept;
 
     static std::optional<WeakObject> weak_callback(const CallbackDefinition &callback);
     static Object retain_callback(const std::optional<WeakObject> &callback);
@@ -181,6 +186,7 @@ class HG_PYTHON_API PythonNodeDefinition {
     std::optional<WeakObject> weak_requirement_function_;
     Object requirement_function_;
     const Type *output_type_constraint_{};
+    std::shared_ptr<const PythonScalarConversionContext> conversion_context_;
     std::shared_ptr<const char> identity_;
     bool schedule_on_start_;
     bool pass_time_series_values_;

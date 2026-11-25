@@ -1274,6 +1274,26 @@ and generation. When no view callback applies, conversion uses the ordinary
 scalar-to-Python handler. Register callbacks during extension module
 initialization, before affected values are exposed to Python.
 
+Extensions register decorator options with
+`hgraph._register_node_option_parser(name, parser, default=...)`. A parser
+returns a `PythonScalarConversionContext` containing scalar presentation
+overrides. Importing the extension installs its parser and optional process
+default. Core bindings store and apply conversion contexts; the extension owns
+option names, accepted settings, and representation-specific dependencies.
+
+Node decorators combine the defining function's `__hg_node_options__` module
+dictionary with explicit decorator options. Explicit options take precedence.
+The resulting context remains attached to the node definition through generic
+specialization and lifecycle registration. Compiled nodes share the converter
+registry and retain their presentation overrides. Unspecified conversions use
+the process defaults, then the registered scalar handlers. `run_graph` capture
+uses the process defaults.
+
+Presentation overrides apply recursively to nested scalar values. Identity
+caching is bypassed for affected schemas and collections so a representation
+created for one node cannot reach a node that selected another representation.
+Contexts do not override Python-to-scalar conversion.
+
 Native node declarations use `hg::python::PythonObject` to constrain a scalar
 variable to Python-object values. User-defined Python classes represented by
 Python-object scalars match the root `object` bound:

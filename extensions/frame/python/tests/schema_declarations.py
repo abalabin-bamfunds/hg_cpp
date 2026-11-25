@@ -3,7 +3,8 @@ from datetime import date, datetime
 from typing import Annotated, Generic, TypeVar
 
 import hgraph as hg
-from hg_frame import Frame, TSF
+import hg_frame
+from hg_frame import Frame, NativeFrame, TSF
 
 
 @hg.schema
@@ -29,6 +30,7 @@ class TemporalQuote:
 
 assert Frame[TemporalQuote].is_resolved
 assert TSF[TemporalQuote].is_resolved
+assert NativeFrame is hg_frame.NativeFrame
 assert hg.reflection.fields(TemporalQuote) == {"day": date, "timestamp": datetime}
 
 

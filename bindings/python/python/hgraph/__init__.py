@@ -132,7 +132,60 @@ from ._hg import (
     _with_context_input,
     _with_valid_items,
     version,
+    _PythonScalarConversionContext,
+    _merge_default_python_scalar_conversion_context,
 )
+
+_node_option_parsers: dict[str, Callable[[Any], Any]] = {}
+_NO_NODE_OPTION_DEFAULT = object()
+_reserved_node_options = {
+    "function", "active", "valid", "all_valid", "deduplicate", "overloads", "requires", "mode",
+}
+
+
+def _register_node_option_parser(
+    name: str, parser: Callable[[Any], Any], *, default: Any = _NO_NODE_OPTION_DEFAULT,
+) -> None:
+    """Register a Python node decorator option and its optional global default."""
+    if not isinstance(name, str) or not name.isidentifier():
+        raise TypeError("a Python node option name must be an identifier")
+    if not callable(parser):
+        raise TypeError("a Python node option parser must be callable")
+    if name in _reserved_node_options:
+        raise ValueError(f"Python node option {name!r} is already used by a node decorator")
+    if name in _node_option_parsers:
+        raise ValueError(f"Python node option {name!r} is already registered")
+
+    if default is not _NO_NODE_OPTION_DEFAULT:
+        context = parser(default)
+        if not isinstance(context, _PythonScalarConversionContext):
+            raise TypeError(f"Python node option {name!r} parser must return a conversion context")
+        _merge_default_python_scalar_conversion_context(context)
+    _node_option_parsers[name] = parser
+
+
+def _node_conversion_context(callback: Any, options: dict[str, Any]) -> Any:
+    callback_globals = callback.__globals__
+    module_options = callback_globals.get("__hg_node_options__", {})
+    if not isinstance(module_options, dict):
+        raise TypeError("__hg_node_options__ must be a dictionary")
+
+    selected_options = dict(module_options)
+    selected_options.update(options)
+    if not selected_options:
+        return None
+
+    context = _PythonScalarConversionContext()
+    for name, value in selected_options.items():
+        registration = _node_option_parsers.get(name)
+        if registration is None:
+            raise TypeError(f"Python node option {name!r} has no registered parser")
+        parsed = registration(value)
+        if not isinstance(parsed, _PythonScalarConversionContext):
+            raise TypeError(f"Python node option {name!r} parser must return a conversion context")
+        context.merge(parsed)
+
+    return context
 
 class Symbol(str):
     """An interned engine symbol represented as Python text."""
@@ -2024,6 +2077,7 @@ def _define_node(
     active: tuple[str, ...] | None = None, valid: tuple[str, ...] | None = None,
     all_valid: tuple[str, ...] | None = None,
     requires: Any = None,
+    conversion_context: Any = None,
 ) -> NodeDefinition:
     if not isinstance(deduplicate, bool):
         raise TypeError("deduplicate must be a bool")
@@ -2145,7 +2199,7 @@ def _define_node(
             state_factory, deduplicate, generator,
             queue_mode if queue_mode is not None else QueueMode.standard,
             active_indices, valid_indices, all_valid_indices, _definition_defaults(signature, parameters), requires,
-            output_constraint,
+            output_constraint, conversion_context,
         )
         return native_definition, retained_callbacks
 
@@ -2658,6 +2712,7 @@ def compute_node(
     deduplicate: bool = True,
     overloads: OperatorDefinition | _Operator | None = None,
     requires: Any = None,
+    **options: Any,
 ) -> Any:
     """Declare an input-driven node with optional input activity and validity selection."""
     _validate_overload_operator(overloads)
@@ -2666,6 +2721,7 @@ def compute_node(
         definition = _define_node(
             callback, active=active, valid=valid, all_valid=all_valid,
             deduplicate=deduplicate, requires=requires,
+            conversion_context=_node_conversion_context(callback, options),
         )
         if overloads is not None:
             _register_operator_overload(overloads, definition)
@@ -2680,11 +2736,12 @@ def sink_node(
     deduplicate: bool = True,
     overloads: OperatorDefinition | _Operator | None = None,
     requires: Any = None,
+    **options: Any,
 ) -> Any:
     """Declare an outputless input-driven node with optional input activity and validity selection."""
     node_decorator = compute_node(
         active=active, valid=valid, all_valid=all_valid, deduplicate=deduplicate,
-        overloads=overloads, requires=requires,
+        overloads=overloads, requires=requires, **options,
     )
 
     def decorate(callback: Any) -> NodeDefinition:
@@ -2778,6 +2835,7 @@ def node(
     deduplicate: bool = True,
     overloads: OperatorDefinition | _Operator | None = None,
     requires: Any = None,
+    **options: Any,
 ) -> Any:
     """Declare a scalar-or-time-series node with optional input activity and validity selection."""
     _validate_overload_operator(overloads)
@@ -2786,7 +2844,7 @@ def node(
         definition = _define_node(
             callback, schedule_on_start=True, scalar_or_time_series_inputs=True,
             active=active, valid=valid, all_valid=all_valid, deduplicate=deduplicate,
-            requires=requires,
+            requires=requires, conversion_context=_node_conversion_context(callback, options),
         )
         if overloads is not None:
             _register_operator_overload(overloads, definition)
@@ -2795,7 +2853,7 @@ def node(
     return decorate if function is None else decorate(function)
 
 
-def source_node(function: Any = None, *, deduplicate: bool = True) -> Any:
+def source_node(function: Any = None, *, deduplicate: bool = True, **options: Any) -> Any:
     """Declare a source that evaluates at graph start and can schedule later evaluations."""
     def decorate(callback: Any) -> NodeDefinition:
         signature = inspect.signature(callback)
@@ -2816,6 +2874,7 @@ def source_node(function: Any = None, *, deduplicate: bool = True) -> Any:
 
         return _define_node(
             callback, schedule_on_start=True, source=True, deduplicate=deduplicate,
+            conversion_context=_node_conversion_context(callback, options),
         )
 
     return decorate if function is None else decorate(function)
@@ -2823,6 +2882,7 @@ def source_node(function: Any = None, *, deduplicate: bool = True) -> Any:
 
 def queue(
     function: Any = None, *, mode: QueueMode = QueueMode.standard, deduplicate: bool = True,
+    **options: Any,
 ) -> Any:
     """Declare a push queue node whose start callback writes its output ticks."""
     if not isinstance(mode, QueueMode):
@@ -2831,12 +2891,13 @@ def queue(
     def decorate(callback: Any) -> NodeDefinition:
         if not callable(callback):
             raise TypeError("@queue requires a callable start callback")
-        return _define_node(callback, source=True, queue_mode=mode, deduplicate=deduplicate)
+        return _define_node(callback, source=True, queue_mode=mode, deduplicate=deduplicate,
+                            conversion_context=_node_conversion_context(callback, options))
 
     return decorate if function is None else decorate(function)
 
 
-def generator(function: Any = None, *, deduplicate: bool = True) -> Any:
+def generator(function: Any = None, *, deduplicate: bool = True, **options: Any) -> Any:
     """Declare a pull source that yields ``(datetime | timedelta, delta)`` pairs."""
     def decorate(callback: Any) -> NodeDefinition:
         if not inspect.isgeneratorfunction(callback):
@@ -2864,7 +2925,8 @@ def generator(function: Any = None, *, deduplicate: bool = True) -> Any:
         output_type = _native_type(output)
         if not output_type.is_time_series:
             raise TypeError("Python generators must return a TS[...] value")
-        return _define_node(callback, generator=True, deduplicate=deduplicate)
+        return _define_node(callback, generator=True, deduplicate=deduplicate,
+                            conversion_context=_node_conversion_context(callback, options))
 
     return decorate if function is None else decorate(function)
 
