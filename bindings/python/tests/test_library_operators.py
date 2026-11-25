@@ -9,6 +9,18 @@ import pytest
 import hgraph as hg
 
 
+def test_tick_serialisation_operators_are_exported():
+    assert hg.operators.serialise.name == "serialise"
+    assert hg.operators.deserialise.name == "deserialise"
+    assert hg.operators.deserialise[hg.TS[int]].name == "deserialise"
+
+    @hg.graph
+    def encode(value: hg.TS[int]) -> None:
+        hg.operators.serialise(value)
+
+    hg.run_graph(encode, [1, 2])
+
+
 def test_add_operator_accepts_double_scalars_and_time_series():
     @hg.graph
     def scalar_add() -> hg.TS[float]:

@@ -8,6 +8,7 @@
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
+#include <hg/util/buffer.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -72,6 +73,36 @@ TEST_CASE("deserialise selects native tick encoding by named wiring argument",
 
     CHECK(run_graph(round_trip, {1, 2, literal::INVALID, literal::SKIP, 3})
               .equals({1, 2, literal::INVALID, literal::SKIP, 3}));
+}
+
+TEST_CASE("native deserialise rejects trailing bytes after a tick",
+          "[feature:operator][feature:time-series-storage][series:value][encoding:native]") {
+    const auto append_trailing = node([](In<TS<List<buffer>>> input, Out<TS<List<buffer>>> output) {
+        auto buffers = std::vector<buffer>{};
+        const auto input_buffers = input.value_view();
+        buffers.reserve(input_buffers.size() + 1);
+        for (auto index = std::size_t{}; index < input_buffers.size(); ++index) {
+            buffers.push_back(input_buffers[index].value());
+        }
+
+        auto storage = buffer::contiguous(1);
+        auto trailing = storage;
+        auto writer = util::buffer_writer{std::move(storage)};
+        writer.write_bytes(std::array{std::byte{0xff}});
+        writer.commit();
+        buffers.push_back(std::move(trailing));
+        output.set_value(ScalarValue<List<buffer>>{std::move(buffers)});
+    });
+    const auto decode = [append_trailing](wp<TS<i64>> value) {
+        const auto encoded = operators::serialise(value, "encoding"_n = operators::native_tick)
+                                 .as<TSB<operators::SerialisedMessage>>();
+        const auto message = bundle<operators::ReceivedMessage>(
+            "buffers"_n = append_trailing(encoded->buffers),
+            "symbols"_n = operators::nothing[type<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>>]());
+        return operators::deserialise[type<TS<i64>>](message, "encoding"_n = operators::native_tick);
+    };
+
+    CHECK_THROWS_AS(run_graph(decode, {42}), std::invalid_argument);
 }
 
 TEST_CASE("native deserialise preserves opaque owning list items without a wire codec",

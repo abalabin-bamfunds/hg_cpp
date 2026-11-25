@@ -41,6 +41,8 @@ rshift = _native.rshift
 round = _native.round
 sign = _native.sign
 convert = _native.convert
+serialise = _native.serialise
+deserialise = _native.deserialise
 combine = _native.combine
 collect = _native.collect
 emit = _native.emit
@@ -170,6 +172,8 @@ __all__ = [
     "collapse_keys",
     "uncollapse_keys",
     "convert",
+    "serialise",
+    "deserialise",
     "combine",
     "collect",
     "count",

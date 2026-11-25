@@ -316,6 +316,8 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "sign", operators::sign);
     export_operator(operators_module, "round", operators::round);
     export_operator(operators_module, "convert", operators::convert);
+    export_operator(operators_module, "serialise", operators::serialise);
+    export_operator(operators_module, "deserialise", operators::deserialise);
     export_operator(operators_module, "combine", operators::combine);
     export_operator(operators_module, "collect", operators::collect);
     export_operator(operators_module, "emit", operators::emit);
