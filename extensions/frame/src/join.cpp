@@ -764,11 +764,12 @@ class JoinState {
                     const auto field_index = definition.keys[index];
                     visit_cell_type(*definition.schema->field(field_index).type, [&](auto cell) {
                         using Cell = typename decltype(cell)::type;
-                        if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, string> ||
+                        if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, date_t> ||
+                                      std::same_as<Cell, date_time_t> || std::same_as<Cell, string> ||
                                       std::same_as<Cell, symbol>)
                             configure_join_key_column<Cell>(columns[index], field_index, memory);
                         else
-                            throw WiringError{"frame::join matching columns must be i64, string, or symbol"};
+                            throw WiringError{"frame::join matching columns must be i64, date_t, date_time_t, string, or symbol"};
                     });
                     ++configured;
                 }

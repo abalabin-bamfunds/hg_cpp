@@ -67,12 +67,13 @@ using row_id_t = std::uint32_t;
 inline constexpr auto no_row = std::numeric_limits<row_id_t>::max();
 template <typename T>
 concept cell_type = std::same_as<T, bool> || std::same_as<T, i64> || std::same_as<T, double> ||
-                    std::same_as<T, string> || std::same_as<T, symbol>;
+                    std::same_as<T, date_t> || std::same_as<T, date_time_t> || std::same_as<T, string> ||
+                    std::same_as<T, symbol>;
 template <typename T>
 concept numeric_cell_type = std::same_as<T, i64> || std::same_as<T, double>;
 template <typename T> using cell_value_t = typename scalar_storage_traits<T>::value_type;
 template <typename T> using cell_stored_t = typename scalar_storage_traits<T>::stored_type;
-inline constexpr auto column_cell_storage_size = std::max(sizeof(i64), sizeof(double));
+inline constexpr auto column_cell_storage_size = std::max({sizeof(i64), sizeof(double), sizeof(date_t), sizeof(date_time_t)});
 inline constexpr auto column_value_block_bytes = std::size_t{32} * 1024;
 
 template <typename Function> decltype(auto) visit_cell_type(const Type &type, Function &&function) {
@@ -111,7 +112,8 @@ template <cell_type T> struct ColumnBatchSource {
     std::size_t first_position{};
 };
 template <cell_type T>
-inline constexpr bool source_backed_column_type = std::same_as<T, string> || std::same_as<T, symbol>;
+inline constexpr bool source_backed_column_type = std::same_as<T, date_t> || std::same_as<T, date_time_t> ||
+                                                  std::same_as<T, string> || std::same_as<T, symbol>;
 template <cell_type T>
 using column_batch_source_t = std::conditional_t<source_backed_column_type<T>, ColumnBatchSource<T>, std::monostate>;
 
@@ -692,11 +694,9 @@ template <> class ColumnView<void> {
   public:
     ColumnView() = default;
     ColumnView(hg::details::FieldProbe &probe) noexcept { probe.record(this); }
-    ColumnView(const ColumnView<bool> &view) : value_{view} {}
-    ColumnView(const ColumnView<i64> &view) : value_{view} {}
-    ColumnView(const ColumnView<double> &view) : value_{view} {}
-    ColumnView(const ColumnView<string> &view) : value_{view} {}
-    ColumnView(const ColumnView<symbol> &view) : value_{view} {}
+    template <typename T>
+        requires hg::frame::cell_type<T>
+    ColumnView(const ColumnView<T> &view) : value_{view} {}
 
     const ScalarType &cell_type() const {
         return std::visit(
@@ -744,8 +744,8 @@ template <> class ColumnView<void> {
     }
 
   private:
-    std::variant<std::monostate, ColumnView<bool>, ColumnView<i64>, ColumnView<double>, ColumnView<string>,
-                 ColumnView<symbol>> value_;
+    std::variant<std::monostate, ColumnView<bool>, ColumnView<i64>, ColumnView<double>, ColumnView<date_t>,
+                 ColumnView<date_time_t>, ColumnView<string>, ColumnView<symbol>> value_;
 };
 
 template <typename T> struct ColumnStorage {
@@ -3284,4 +3284,6 @@ template <details::scalar_variable T> struct scalar_storage_traits<frame::Column
 extern template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<i64>>();
 extern template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<double>>();
 extern template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<bool>>();
+extern template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<date_t>>();
+extern template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<date_time_t>>();
 } // namespace hg

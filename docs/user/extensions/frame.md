@@ -23,9 +23,16 @@ Python objects. `hg.TSB[S]` uses the time-series schema role, so one signature
 cannot use that same `TypeVar` with either frame type or as a scalar value
 type. See the [schema-role rules](../guide/advanced-graphs/guarantees.md#generic-signatures).
 
-Cell types are `bool`, `i64`, `double`, `string`, and `symbol`. Every column permits
-null cells. Null means a present cell without a value; it differs from a removed row
-and from an invalid time series. An empty string is a valid value.
+Cell types are `bool`, `i64`, `double`, `string`, `symbol`, `date_t`, and
+`date_time_t`. Every column permits null cells. Null means a present cell without
+a value; it differs from a removed row and from an invalid time series. An empty
+string is a valid value.
+
+For date and timestamp columns, use HG's `date_t` and `date_time_t` scalar types.
+Dates have day resolution; datetimes have microsecond resolution. Python schemas
+use `datetime.date` and `datetime.datetime`; datetime values must be timezone-naive.
+Comparisons require matching cell types. Date and datetime columns support keys,
+grouping, counts, and minimum and maximum reductions.
 
 For column names that change during evaluation, a schema can contain `Dict<K, V>`
 fields and nested `Bundle<S>` fields. Their leaves remain columns with the same
@@ -137,8 +144,9 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 ::::::
 
 
-Keys can contain `i64`, `string`, or `symbol` cells, including nulls. Duplicate live
-keys are rejected. A patch supplies every key field and cannot change the key.
+Keys can contain `i64`, `string`, `symbol`, `date_t`, or `date_time_t` cells,
+including nulls. Duplicate live keys are rejected. A patch supplies every key
+field and cannot change the key.
 Remove the old row and insert the new key to change it.
 
 ## Appending rows
@@ -185,7 +193,7 @@ the existing library operators:
 | `sum_(numeric_column)` | Sum of non-null cells in `TSC<i64>` or `TSC<double>` |
 | `frame::count_non_null(column)` | Number of non-null cells in any supported column type |
 | `mean(numeric_column)` | Mean of non-null cells, as `TS<double>` |
-| `min_(numeric_column)` / `max_(numeric_column)` | Minimum or maximum non-null cell, preserving the cell type |
+| `min_(column)` / `max_(column)` | Minimum or maximum non-null numeric, date, or datetime cell, preserving the cell type |
 | `valid(value)` | Whether the root time series is valid |
 | `all_valid(value)` | Whether the root and, for a frame, each immediate column are valid |
 | `count(value)` | Number of root ticks |

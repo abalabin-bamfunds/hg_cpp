@@ -9,8 +9,10 @@
 #include <fmt/format.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -33,6 +35,11 @@ template <template <typename, auto...> typename Field> struct BooleanArrowRows {
 template <template <typename, auto...> typename Field> struct TextArrowRows {
     Field<string> name;
     Field<symbol> venue;
+};
+
+template <template <typename, auto...> typename Field> struct TemporalArrowRows {
+    Field<date_t> day;
+    Field<date_time_t> timestamp;
 };
 
 template <template <typename, auto...> typename Field> struct KeyedTextSymbolArrowRows {
@@ -1225,6 +1232,142 @@ void test_arrow_frame_key_validation() {
             "Arrow import missed a duplicate behind a distinct colliding composite key");
 }
 
+void test_arrow_temporal_columns() {
+    const auto before_epoch_day = date_t{} - std::chrono::days{1};
+    const auto after_epoch_day = date_t{} + std::chrono::days{20'000};
+    const auto before_epoch_timestamp = date_time_t{std::chrono::microseconds{-1}};
+    const auto after_epoch_timestamp = date_time_t{std::chrono::microseconds{1'704'153'600'123'456}};
+    auto date_builder = arrow::Date32Builder{};
+    require(date_builder.Append(0).ok() &&
+                date_builder.Append(static_cast<std::int32_t>((before_epoch_day - date_t{}).count())).ok() &&
+                date_builder.AppendNull().ok() &&
+                date_builder.Append(static_cast<std::int32_t>((after_epoch_day - date_t{}).count())).ok() &&
+                date_builder.Append(0).ok(),
+            "could not build sliced Arrow date values");
+    auto date_array = std::shared_ptr<arrow::Array>{};
+    require(date_builder.Finish(&date_array).ok(), "could not finish Arrow date array");
+
+    const auto timestamp_type = arrow::timestamp(arrow::TimeUnit::MICRO);
+    auto timestamp_builder = arrow::TimestampBuilder{timestamp_type, arrow::default_memory_pool()};
+    require(timestamp_builder.Append(0).ok() &&
+                timestamp_builder.Append(before_epoch_timestamp.time_since_epoch().count()).ok() &&
+                timestamp_builder.AppendNull().ok() &&
+                timestamp_builder.Append(after_epoch_timestamp.time_since_epoch().count()).ok() &&
+                timestamp_builder.Append(0).ok(),
+            "could not build sliced Arrow timestamp values");
+    auto timestamp_array = std::shared_ptr<arrow::Array>{};
+    require(timestamp_builder.Finish(&timestamp_array).ok(), "could not finish Arrow timestamp array");
+
+    auto sliced_dates = date_array->Slice(1, 3);
+    auto sliced_timestamps = timestamp_array->Slice(1, 3);
+    auto date_chunks = arrow::ChunkedArray::Make({sliced_dates->Slice(0, 1), sliced_dates->Slice(1, 2)},
+                                                  arrow::date32());
+    auto timestamp_chunks = arrow::ChunkedArray::Make({sliced_timestamps->Slice(0, 1),
+                                                       sliced_timestamps->Slice(1, 2)}, timestamp_type);
+    require(date_chunks.ok() && timestamp_chunks.ok(), "could not construct sliced Arrow temporal chunks");
+    auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("day", arrow::date32(), true), arrow::field("timestamp", timestamp_type, true)}),
+        std::vector<std::shared_ptr<arrow::ChunkedArray>>{std::move(date_chunks).ValueUnsafe(),
+                                                          std::move(timestamp_chunks).ValueUnsafe()});
+    auto imported_result = from_arrow<TemporalArrowRows>(table);
+    require(imported_result.ok(), "Arrow frame import rejected date32 or timestamp[us]");
+    auto imported = std::move(imported_result).ValueUnsafe();
+    const auto imported_view = imported.view();
+    const auto frame = Scalar<Frame<TemporalArrowRows>>::from(imported_view).value();
+    require(frame.size() == 3 && frame.columns().day.cell(0) == before_epoch_day &&
+                !frame.columns().day.cell(1) && frame.columns().day.cell(2) == after_epoch_day &&
+                frame.columns().timestamp.cell(0) == before_epoch_timestamp &&
+                !frame.columns().timestamp.cell(1) && frame.columns().timestamp.cell(2) == after_epoch_timestamp,
+            "Arrow frame import changed sliced temporal values, nulls, or pre-epoch values");
+
+    auto inferred_result = from_arrow(table);
+    require(inferred_result.ok(), "schema-inferred Arrow frame import rejected temporal columns");
+    auto inferred = std::move(inferred_result).ValueUnsafe();
+    const auto inferred_view = inferred.view();
+    const auto inferred_frame = Scalar<Frame<hg::SCHEMA>>::from(inferred_view).value();
+    const auto inferred_day = inferred_frame.column("day").view<date_t>();
+    const auto inferred_timestamp = inferred_frame.column("timestamp").view<date_time_t>();
+    require(inferred_frame.schema().field(0).type == std::addressof(cpp_scalar_type<date_t>()) &&
+                inferred_frame.schema().field(1).type == std::addressof(cpp_scalar_type<date_time_t>()) &&
+                inferred_day.cell(0) == before_epoch_day && inferred_timestamp.cell(2) == after_epoch_timestamp,
+            "schema-inferred Arrow frame lost temporal field types or values");
+
+    auto borrowed_result = borrow_arrow(frame);
+    auto copied_result = copy_to_arrow(frame);
+    require(borrowed_result.ok() && copied_result.ok(), "Arrow temporal frame export failed");
+    const auto borrowed = std::move(borrowed_result).ValueUnsafe();
+    const auto copied = std::move(copied_result).ValueUnsafe();
+    require(borrowed->column(0)->type()->Equals(*arrow::date32()) &&
+                borrowed->column(1)->type()->Equals(*timestamp_type) &&
+                copied->column(0)->type()->Equals(*arrow::date32()) &&
+                copied->column(1)->type()->Equals(*timestamp_type) && borrowed->column(0)->num_chunks() == 2 &&
+                borrowed->column(1)->num_chunks() == 2 && copied->column(0)->num_chunks() == 1 &&
+                copied->column(1)->num_chunks() == 1,
+            "Arrow temporal exports changed physical types or chunk layout");
+    const auto &copied_days = static_cast<const arrow::Date32Array &>(*copied->column(0)->chunk(0));
+    const auto &copied_timestamps = static_cast<const arrow::TimestampArray &>(*copied->column(1)->chunk(0));
+    require(copied_days.Value(0) == -1 && copied_days.IsNull(1) && copied_days.Value(2) == 20'000 &&
+                copied_timestamps.Value(0) == -1 && copied_timestamps.IsNull(1) &&
+                copied_timestamps.Value(2) == after_epoch_timestamp.time_since_epoch().count(),
+            "Arrow temporal exports changed pre-epoch values or validity");
+
+    auto memory = allocator{};
+    const auto typed_frame = Scalar<Frame<TemporalArrowRows>>::from(imported_view);
+    auto native_snapshot = ScalarValue<Frame<TemporalArrowRows>>{typed_frame, memory};
+    table.reset();
+    date_array.reset();
+    timestamp_array.reset();
+    sliced_dates.reset();
+    sliced_timestamps.reset();
+    imported = ScalarValue<>{i64{0}};
+    inferred = ScalarValue<>{i64{0}};
+    const auto native_frame = native_snapshot.view().value();
+    require(&native_snapshot.runtime_type() == &cpp_scalar_runtime_type<Frame<TemporalArrowRows>>() &&
+                native_frame.columns().day.cell(0) == before_epoch_day &&
+                native_frame.columns().timestamp.cell(2) == after_epoch_timestamp,
+            "native temporal frame copy retained its Arrow source or changed values");
+    auto native_export_result = copy_to_arrow(native_frame);
+    require(native_export_result.ok(), "native temporal frame export failed after releasing its Arrow source");
+    const auto native_export = std::move(native_export_result).ValueUnsafe();
+    const auto &native_export_days = static_cast<const arrow::Date32Array &>(*native_export->column(0)->chunk(0));
+    const auto &native_export_timestamps =
+        static_cast<const arrow::TimestampArray &>(*native_export->column(1)->chunk(0));
+    require(native_export_days.Value(0) == -1 && native_export_days.IsNull(1) &&
+                native_export_days.Value(2) == 20'000 && native_export_timestamps.Value(0) == -1 &&
+                native_export_timestamps.IsNull(1) &&
+                native_export_timestamps.Value(2) == after_epoch_timestamp.time_since_epoch().count(),
+            "native temporal frame export changed source values or validity");
+
+    const auto wrong_unit = arrow::timestamp(arrow::TimeUnit::MILLI);
+    auto wrong_unit_builder = arrow::TimestampBuilder{wrong_unit, arrow::default_memory_pool()};
+    require(wrong_unit_builder.Append(1).ok(), "could not build timestamp[ms] input");
+    auto wrong_unit_array = std::shared_ptr<arrow::Array>{};
+    require(wrong_unit_builder.Finish(&wrong_unit_array).ok(), "could not finish timestamp[ms] input");
+    const auto wrong_unit_result =
+        from_arrow<date_time_t>(arrow::ChunkedArray::Make({wrong_unit_array}, wrong_unit).ValueOrDie());
+    require(wrong_unit_result.status().IsTypeError(), "date_time_t import did not report timestamp[ms] as a type error");
+
+    const auto zoned_type = arrow::timestamp(arrow::TimeUnit::MICRO, "UTC");
+    auto zoned_builder = arrow::TimestampBuilder{zoned_type, arrow::default_memory_pool()};
+    require(zoned_builder.Append(1).ok(), "could not build timezone-aware timestamp input");
+    auto zoned_array = std::shared_ptr<arrow::Array>{};
+    require(zoned_builder.Finish(&zoned_array).ok(), "could not finish timezone-aware timestamp input");
+    const auto zoned_result =
+        from_arrow<date_time_t>(arrow::ChunkedArray::Make({zoned_array}, zoned_type).ValueOrDie());
+    require(zoned_result.status().IsTypeError(), "date_time_t import did not report a timezone as a type error");
+
+    using DateRep = date_t::duration::rep;
+    if constexpr (std::numeric_limits<DateRep>::digits > std::numeric_limits<std::int32_t>::digits) {
+        const auto outside_date32 = static_cast<DateRep>(static_cast<std::int64_t>(
+                                                              std::numeric_limits<std::int32_t>::max()) + 1);
+        auto out_of_range_dates = Column<date_t>{std::vector<std::optional<date_t>>{
+            date_t{std::chrono::days{outside_date32}}}};
+        const auto out_of_range_result = copy_to_arrow(out_of_range_dates.view());
+        require(out_of_range_result.status().IsCapacityError(),
+                "Arrow date export did not report a value outside date32 range as a capacity error");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1251,4 +1394,5 @@ int main() {
     test_arrow_scalar_owners();
     test_inherited_arrow_frame_fields();
     test_arrow_frame_key_validation();
+    test_arrow_temporal_columns();
 }

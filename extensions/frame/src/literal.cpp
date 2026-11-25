@@ -195,7 +195,7 @@ void construct_grouped_frame_literal(const Schema &schema,
         std::destroy_at(storage);
         memory.deallocate_bytes(allocation, layout.size, layout.alignment);
     }};
-    const auto time = EvaluationTime{};
+    const auto time = MIN_DT + EvaluationTime::duration{1};
     storage->clear(time, memory);
     auto cells = std::vector<details::FrameLiteralCell>{};
     details::initialize_frame_literal_cells(layout, cells);

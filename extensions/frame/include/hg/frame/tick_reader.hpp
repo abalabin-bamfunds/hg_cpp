@@ -16,6 +16,7 @@ enum class FrameTickOperation : std::uint8_t { add, tick, remove };
 
 // monostate means the field was not changed. An empty optional means it changed to null.
 using FrameTickCell = std::variant<std::monostate, std::optional<bool>, std::optional<i64>, std::optional<double>,
+                                   std::optional<date_t>, std::optional<date_time_t>,
                                    std::optional<std::string_view>, std::optional<symbol>>;
 
 class HG_FRAME_EXPORT FrameTickVisitor {

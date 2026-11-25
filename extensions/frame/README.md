@@ -1,8 +1,8 @@
 # HG frame extension
 
 `hg_frame` is a separate HG extension. It adds nullable Boolean, numeric, string,
-and symbol columns, frames with HG schemas, and native incremental column storage through
-HG's public type, node, and runtime extension points.
+symbol, date, and datetime columns, frames with HG schemas, and native incremental
+column storage through HG's public type, node, and runtime extension points.
 
 - `hg::frame::Column<hg::i64>` is an immutable owning scalar.
 - `Frame<Schema>` is an immutable owning scalar with named columns.
@@ -13,18 +13,21 @@ HG's public type, node, and runtime extension points.
   columns as child `TSC` values. Dictionary and bundle schema fields expose
   nested column groups through ordinary `TSD` and `TSB` inputs.
 
-The current cell types are `bool`, `i64`, `double`, `string`, and `symbol`. `TSC` and `TSF` use
-ordinary outputs by default. Both support borrowed views; `TSC` and `TSF` also
-support computed outputs. `TSF` supports borrowed projections and row filters. The
+The current cell types are `bool`, `i64`, `double`, `string`, `symbol`, `date_t`,
+and `date_time_t`. `TSC` and `TSF` use ordinary outputs by default. Both support
+borrowed views and computed outputs. `TSF` supports borrowed projections and row filters. The
 optional Arrow adapter supports scalar and frame imports and exports for
-all five cell types. Boolean values
-use packed bits in native storage and Arrow Boolean
-arrays; validity remains separate. Gather-copy export produces one dense chunk.
+all supported cell types. Boolean values use packed bits in native storage and
+Arrow Boolean arrays; validity remains separate. Gather-copy export produces one dense chunk.
 Matching `i64` and `double` operands support arithmetic and comparisons through
 deferred expressions and block evaluation. Arithmetic includes explicit column
 conversion; comparisons return nullable `TSC<bool>` and propagate nulls.
 String and symbol operands support equality and inequality with matching cell
 types. Text conversion and string-producing expression kernels are not implemented.
+Dates and datetimes use HG's scalar types: `date_t` stores whole days and
+`date_time_t` stores microsecond-resolution timestamps. Matching temporal operands
+support all six comparisons. Date and datetime columns also support keys, grouping,
+pivot axes, counts, and minimum and maximum reductions.
 Algorithms retain previous contributions in node state; see
 [removal lifetime](docs/design/compaction.md#removal-lifetime).
 
@@ -105,7 +108,8 @@ deferred pending representative pipeline measurements. Capacity trimming is
 not implemented.
 
 Schemas can declare an ordered key with `hg::frame::key_metadata<...>()`.
-Key columns must have `i64`, `string`, or `symbol` cells. Floating-point key columns are rejected.
+Key columns must have `i64`, `string`, `symbol`, `date_t`, or `date_time_t` cells.
+Floating-point key columns are rejected.
 Native TSF storage rejects duplicate live keys and changes to key columns. Key
 values may be null, including in composite keys. A removed row's key remains
 available through its removal cycle; removing and re-adding the same key in one
@@ -493,7 +497,8 @@ and [tick-count](../../docs/development/design/library.md#counting-and-one-event
 
 ## Column reductions
 
-`hg::operators::sum_`, `mean`, `min_`, and `max_` accept numeric columns.
+`hg::operators::sum_` and `mean` accept numeric columns. `min_` and `max_`
+also accept date and datetime columns and preserve their cell type.
 `hg::frame::count_non_null` accepts every supported column cell type. Link
 `hg::frame` and include `<hg/frame/tsc.hpp>` and `<hg/library/operators.hpp>`.
 
@@ -669,9 +674,9 @@ These APIs are extension-facing. Graph authors use HG operators and `Expression`
 
 `ColumnBlockFunction<RESULT, ARGS...>` declares a unary or binary block callback.
 Each operand selects a supported cell type. Results support `bool`, `i64`,
-`double`, and `symbol`; string-producing callbacks are not implemented. An
-operand is a `ColumnOperandBatch<T>` containing an aligned column batch or a
-scalar read value broadcast. `value(position)` returns the scalar read value
+`double`, `symbol`, `date_t`, and `date_time_t`; string-producing callbacks are not
+implemented. An operand is a `ColumnOperandBatch<T>` containing an aligned column
+batch or a scalar read value broadcast. `value(position)` returns the scalar read value
 for either representation. The callback receives a row-ID span and writes a
 `MutableColumnBatch<RESULT>` supplied by the evaluator. It must set every output
 validity bit and write every valid result. The callback defines null behavior.
@@ -813,9 +818,8 @@ A scalar assignment broadcasts over the source's visible rows. A scalar tick
 fills all current rows; otherwise, only added rows are filled. Source cell
 changes alone do not publish the broadcast column. Invalidating either required
 input invalidates the broadcast column; revalidation fills all current rows.
-Broadcasting supports `bool`, `i64`, `double`, `string`, and `symbol`, using
-their exact cell types without implicit promotion. Concrete and runtime schemas,
-including schemas with no fields, use the same nodes.
+Broadcasting supports every frame cell type without implicit promotion.
+Concrete and runtime schemas, including schemas with no fields, use the same nodes.
 String batch writes copy text into each result cell; broadcasting currently
 uses this write path.
 
@@ -1115,6 +1119,14 @@ gathering because of fragmentation.
 | `bool`, `i64`, `double` | `bool`, `int64`, `float64` | Same type, owned buffers |
 | `string` | `string_view` | `large_string` |
 | `symbol` | `dictionary<int32, string_view>` | `dictionary<int32, large_string>` |
+| `date_t` | `date32`, owned count buffers | Same type, owned buffers |
+| `date_time_t` | `timestamp[us]`, owned count buffers | Same type, owned buffers |
+
+Temporal imports retain Arrow buffers and construct chrono values when read.
+Temporal exports convert chrono values to integer counts, including borrowed
+exports. Dates outside the signed 32-bit day range return `CapacityError`.
+Datetime arrays must use microseconds and have no timezone; cast other Arrow
+timestamp types explicitly before importing.
 
 String borrowing builds Arrow descriptors and payload buffer records. Values
 up to 12 bytes are stored inside the descriptors; longer payloads are borrowed.
@@ -1137,11 +1149,11 @@ including when the source is already Arrow-backed. It initializes value bytes
 at numeric and Boolean null positions. The result remains valid after source mutation or
 destruction and can be passed outside the graph.
 
-Imports accept CPU Boolean, `int64`, `float64`, `string`, `large_string`, and
-`string_view` arrays, including sliced and chunked arrays. Symbols require a
-dictionary with integer indices and one of the supported string types as its
-categories. Inferred Frame schemas map string arrays to `string` and text
-dictionaries to `symbol`.
+Imports accept CPU Boolean, `int64`, `float64`, `date32`, timezone-free
+`timestamp[us]`, `string`, `large_string`, and `string_view` arrays, including
+sliced and chunked arrays. Symbols require a dictionary with integer indices and
+one of the supported string types as its categories. Inferred Frame schemas map string arrays to `string` and text
+dictionaries to `symbol`, `date32` to `date_t`, and `timestamp[us]` to `date_time_t`.
 Explicit Frame schemas must match the table's names, order, and types.
 Inferred schemas preserve field order and reject duplicate names. Arrow field
 nullability describes cells; every HG schema column is present. Concrete-schema

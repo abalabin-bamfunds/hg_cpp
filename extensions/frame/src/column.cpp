@@ -97,7 +97,7 @@ const auto registered_native_column_operations = []<typename... T>() {
                            .add<NativeColumnSeriesRuntimeType<T>>(
                                hg::frame::details::column_series_queue_operations())), ...);
     return true;
-}.operator()<bool, hg::i64, double, hg::string, hg::symbol>();
+}.operator()<bool, hg::i64, double, hg::date_t, hg::date_time_t, hg::string, hg::symbol>();
 
 template <hg::frame::cell_type T>
 class ColumnViewSeriesRuntimeType final : public hg::frame::ColumnSeriesRuntimeType<T> {
@@ -427,6 +427,8 @@ void frame::NativeColumn<T>::replay_copy_tick(WireTickReadContext &reader, Evalu
 template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<i64>>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<double>>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<bool>>();
+template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<date_t>>();
+template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<date_time_t>>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<string>>();
 template const ScalarRuntimeType &cpp_scalar_runtime_type<frame::Column<symbol>>();
 
@@ -521,34 +523,48 @@ const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type(con
 template const TimeSeriesType &frame::column_time_series_type<i64>(TimeSeriesGuarantee);
 template const TimeSeriesType &frame::column_time_series_type<double>(TimeSeriesGuarantee);
 template const TimeSeriesType &frame::column_time_series_type<bool>(TimeSeriesGuarantee);
+template const TimeSeriesType &frame::column_time_series_type<date_t>(TimeSeriesGuarantee);
+template const TimeSeriesType &frame::column_time_series_type<date_time_t>(TimeSeriesGuarantee);
 template const TimeSeriesType &frame::column_time_series_type<string>(TimeSeriesGuarantee);
 template const TimeSeriesType &frame::column_time_series_type<symbol>(TimeSeriesGuarantee);
 template const TimeSeriesRuntimeType &frame::column_time_series_runtime_type<i64>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_time_series_runtime_type<double>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_time_series_runtime_type<bool>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_time_series_runtime_type<date_t>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_time_series_runtime_type<date_time_t>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_time_series_runtime_type<string>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_time_series_runtime_type<symbol>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type<i64>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type<double>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type<bool>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type<date_t>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type<date_time_t>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type<string>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_view_time_series_runtime_type<symbol>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type<i64>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type<double>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type<bool>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type<date_t>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type<date_time_t>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type<string>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_binding_view_time_series_runtime_type<symbol>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<i64>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<double>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<bool>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<date_t>(const TimeSeriesType &);
+template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<date_time_t>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<string>(const TimeSeriesType &);
 template const TimeSeriesRuntimeType &frame::column_computed_time_series_runtime_type<symbol>(const TimeSeriesType &);
 template void frame::NativeColumn<bool>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<date_t>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<date_time_t>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<i64>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<double>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<string>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<symbol>::replay_copy_tick(NativeTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<bool>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<date_t>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
+template void frame::NativeColumn<date_time_t>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<i64>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<double>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);
 template void frame::NativeColumn<string>::replay_copy_tick(WireTickReadContext &, EvaluationTime, allocator);

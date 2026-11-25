@@ -55,6 +55,10 @@ template <typename Context> Cell read_encoded_cell(Context &reader, const Scalar
         return read_encoded_cell<Context, i64>(reader, owners);
     if (std::addressof(type) == std::addressof(cpp_scalar_type<double>()))
         return read_encoded_cell<Context, double>(reader, owners);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_t>()))
+        return read_encoded_cell<Context, date_t>(reader, owners);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_time_t>()))
+        return read_encoded_cell<Context, date_time_t>(reader, owners);
     if (std::addressof(type) == std::addressof(cpp_scalar_type<string>()))
         return read_encoded_cell<Context, string>(reader, owners);
     if (std::addressof(type) == std::addressof(cpp_scalar_type<symbol>()))
@@ -119,6 +123,10 @@ inline Cell read_frame_cell(util::buffer_reader &reader, const ScalarType &type)
         return read_cell<i64>(reader);
     if (std::addressof(type) == std::addressof(cpp_scalar_type<double>()))
         return read_cell<double>(reader);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_t>()))
+        return read_cell<date_t>(reader);
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_time_t>()))
+        return read_cell<date_time_t>(reader);
     if (std::addressof(type) == std::addressof(cpp_scalar_type<string>()))
         return read_cell<string>(reader);
     if (std::addressof(type) == std::addressof(cpp_scalar_type<symbol>()))
@@ -139,6 +147,14 @@ inline void discard_cell(util::buffer_reader &reader, const ScalarType &type) {
     }
     if (std::addressof(type) == std::addressof(cpp_scalar_type<double>())) {
         static_cast<void>(reader.read_raw<double>());
+        return;
+    }
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_t>())) {
+        static_cast<void>(reader.read_raw<date_t>());
+        return;
+    }
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_time_t>())) {
+        static_cast<void>(reader.read_raw<date_time_t>());
         return;
     }
     if (std::addressof(type) == std::addressof(cpp_scalar_type<string>())) {
@@ -233,6 +249,10 @@ inline Cell cell_from_key(const KeyValue &key, const ScalarType &type) {
     if (std::holds_alternative<std::monostate>(key)) {
         if (std::addressof(type) == std::addressof(cpp_scalar_type<i64>()))
             return std::optional<i64>{};
+        if (std::addressof(type) == std::addressof(cpp_scalar_type<date_t>()))
+            return std::optional<date_t>{};
+        if (std::addressof(type) == std::addressof(cpp_scalar_type<date_time_t>()))
+            return std::optional<date_time_t>{};
         if (std::addressof(type) == std::addressof(cpp_scalar_type<string>()))
             return std::optional<std::string_view>{};
         if (std::addressof(type) == std::addressof(cpp_scalar_type<symbol>()))
@@ -245,6 +265,10 @@ inline Cell cell_from_key(const KeyValue &key, const ScalarType &type) {
                 return std::monostate{};
             else if constexpr (std::same_as<Value, i64>)
                 return std::optional<i64>{value};
+            else if constexpr (std::same_as<Value, date_t>)
+                return std::optional<date_t>{value};
+            else if constexpr (std::same_as<Value, date_time_t>)
+                return std::optional<date_time_t>{value};
             else if constexpr (std::same_as<Value, symbol>)
                 return std::optional<symbol>{value};
             else
@@ -269,6 +293,16 @@ inline void read_key(util::buffer_reader &reader, const NativeFrameLayout &layou
         }
         if (std::addressof(type) == std::addressof(cpp_scalar_type<i64>())) {
             const auto value = read_cell<i64>(reader);
+            key.emplace_back(value ? KeyValue{*value} : KeyValue{std::monostate{}});
+            continue;
+        }
+        if (std::addressof(type) == std::addressof(cpp_scalar_type<date_t>())) {
+            const auto value = read_cell<date_t>(reader);
+            key.emplace_back(value ? KeyValue{*value} : KeyValue{std::monostate{}});
+            continue;
+        }
+        if (std::addressof(type) == std::addressof(cpp_scalar_type<date_time_t>())) {
+            const auto value = read_cell<date_time_t>(reader);
             key.emplace_back(value ? KeyValue{*value} : KeyValue{std::monostate{}});
             continue;
         }

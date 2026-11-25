@@ -18,25 +18,27 @@ namespace hg::frame {
 
 ScalarValue<> category_key(const ScalarType &type, const std::optional<Scalar<>> &value) {
     return visit_cell_type(type, [&]<typename T>(std::type_identity<T>) -> ScalarValue<> {
-        if constexpr (std::same_as<T, i64> || std::same_as<T, string> || std::same_as<T, symbol>) {
+        if constexpr (std::same_as<T, i64> || std::same_as<T, date_t> || std::same_as<T, date_time_t> ||
+                      std::same_as<T, string> || std::same_as<T, symbol>) {
             if (value)
                 return ScalarValue<>{category_key<T>(Scalar<T>::from(*value).value())};
             return ScalarValue<>{category_key<T>(std::nullopt)};
         } else {
-            throw std::invalid_argument{"pivot categories require i64, string, or symbol cells"};
+            throw std::invalid_argument{"pivot categories require i64, date_t, date_time_t, string, or symbol cells"};
         }
     });
 }
 
 ScalarValue<> category_key(const ScalarType &type, const std::optional<Scalar<>> &value, allocator memory) {
     return visit_cell_type(type, [&]<typename T>(std::type_identity<T>) -> ScalarValue<> {
-        if constexpr (std::same_as<T, i64> || std::same_as<T, string> || std::same_as<T, symbol>) {
+        if constexpr (std::same_as<T, i64> || std::same_as<T, date_t> || std::same_as<T, date_time_t> ||
+                      std::same_as<T, string> || std::same_as<T, symbol>) {
             using Category = NullableCategory<T>;
             if (value)
                 return ScalarValue<>{bundle<Category::template Schema>(memory, Scalar<T>::from(*value))};
             return ScalarValue<>{bundle<Category::template Schema>(memory)};
         } else {
-            throw std::invalid_argument{"pivot categories require i64, string, or symbol cells"};
+            throw std::invalid_argument{"pivot categories require i64, date_t, date_time_t, string, or symbol cells"};
         }
     });
 }
@@ -78,10 +80,11 @@ std::optional<Scalar<>> key_scalar(const KeyValue &cell) {
 
 const ScalarType &category_type(const ScalarType &type) {
     return visit_cell_type(type, []<typename T>(std::type_identity<T>) -> const ScalarType & {
-        if constexpr (std::same_as<T, i64> || std::same_as<T, string> || std::same_as<T, symbol>)
+        if constexpr (std::same_as<T, i64> || std::same_as<T, date_t> || std::same_as<T, date_time_t> ||
+                      std::same_as<T, string> || std::same_as<T, symbol>)
             return cpp_scalar_type<Bundle<NullableCategory<T>::template Schema>>();
         else
-            throw WiringError{"pivot axes require i64, string, or symbol columns"};
+            throw WiringError{"pivot axes require i64, date_t, date_time_t, string, or symbol columns"};
     });
 }
 
@@ -154,9 +157,10 @@ void validate_axes(const Schema &schema, std::span<const util::symbol> axes) {
         if (std::ranges::find(axes.first(index), axes[index]) != axes.begin() + index)
             throw WiringError{"pivot repeats an axis column '" + std::string{axes[index].text()} + "'"};
         const auto *scalar = type_cast<ScalarType>(field->type);
-        if (scalar == nullptr || (scalar != &cpp_scalar_type<i64>() && scalar != &cpp_scalar_type<string>() &&
-                                  scalar != &cpp_scalar_type<symbol>()))
-            throw WiringError{"pivot axes require top-level i64, string, or symbol columns: '" +
+        if (scalar == nullptr || (scalar != &cpp_scalar_type<i64>() && scalar != &cpp_scalar_type<date_t>() &&
+                                  scalar != &cpp_scalar_type<date_time_t>() &&
+                                  scalar != &cpp_scalar_type<string>() && scalar != &cpp_scalar_type<symbol>()))
+            throw WiringError{"pivot axes require top-level i64, date_t, date_time_t, string, or symbol columns: '" +
                               std::string{axes[index].text()} + "'"};
     }
 }

@@ -74,7 +74,7 @@ class WireTickReadContext;
 namespace hg::frame {
 
 // Erased key cells are used only by extension storage operations and retained removal deltas.
-using KeyValue = std::variant<std::monostate, i64, symbol, ScalarValue<string>>;
+using KeyValue = std::variant<std::monostate, i64, date_t, date_time_t, symbol, ScalarValue<string>>;
 
 inline std::size_t key_value_hash(const KeyValue &key) {
     return std::visit(
@@ -567,8 +567,8 @@ struct FrameColumnGather {
 // Copies field and batch metadata; the batch values and any source reader remain borrowed for the call.
 struct FrameColumnBatch {
     std::size_t field_index{};
-    std::variant<ColumnBatch<bool>, ColumnBatch<i64>, ColumnBatch<double>, ColumnBatch<string>, ColumnBatch<symbol>>
-        values;
+    std::variant<ColumnBatch<bool>, ColumnBatch<i64>, ColumnBatch<double>, ColumnBatch<date_t>,
+                 ColumnBatch<date_time_t>, ColumnBatch<string>, ColumnBatch<symbol>> values;
     std::optional<std::span<const std::size_t>> positions{};
 };
 
@@ -796,32 +796,12 @@ struct FrameReadStorage {
         const auto binding = column(index);
         if (binding.cell_type == nullptr || binding.bind_column_view == nullptr)
             throw std::logic_error{"frame column has no readable cell type"};
-        if (binding.cell_type == std::addressof(cpp_scalar_type<bool>())) {
-            auto result = ColumnView<bool>{};
+        return visit_cell_type(*binding.cell_type, [&](auto identity) {
+            using Cell = typename decltype(identity)::type;
+            auto result = ColumnView<Cell>{};
             binding.bind_column_view(binding.payload, std::addressof(result));
             return ColumnView<>{result};
-        }
-        if (binding.cell_type == std::addressof(cpp_scalar_type<i64>())) {
-            auto result = ColumnView<i64>{};
-            binding.bind_column_view(binding.payload, std::addressof(result));
-            return ColumnView<>{result};
-        }
-        if (binding.cell_type == std::addressof(cpp_scalar_type<double>())) {
-            auto result = ColumnView<double>{};
-            binding.bind_column_view(binding.payload, std::addressof(result));
-            return ColumnView<>{result};
-        }
-        if (binding.cell_type == std::addressof(cpp_scalar_type<string>())) {
-            auto result = ColumnView<string>{};
-            binding.bind_column_view(binding.payload, std::addressof(result));
-            return ColumnView<>{result};
-        }
-        if (binding.cell_type == std::addressof(cpp_scalar_type<symbol>())) {
-            auto result = ColumnView<symbol>{};
-            binding.bind_column_view(binding.payload, std::addressof(result));
-            return ColumnView<>{result};
-        }
-        throw std::invalid_argument{"frame column has an unsupported cell type"};
+        });
     }
     const util::index<> *modified_at(std::size_t index) const noexcept {
         if (modified_column != nullptr)
@@ -1166,7 +1146,8 @@ struct FrameViewBinding {
 
 struct FrameViewColumnInput : FrameViewColumnSource {
     using Storage = std::variant<ColumnStorage<bool>, ColumnStorage<i64>, ColumnStorage<double>,
-                                 ColumnStorage<string>, ColumnStorage<symbol>>;
+                                 ColumnStorage<date_t>, ColumnStorage<date_time_t>, ColumnStorage<string>,
+                                 ColumnStorage<symbol>>;
     Storage storage;
 };
 
@@ -1633,22 +1614,11 @@ FrameColumnReadBinding frame_view_column_binding(const void *context, std::size_
                     *static_cast<const Schema<FrameViewColumn> *>(payload));
                 const auto &column = std::get<Index>(columns);
                 const auto &cell_type = column.cell_type();
-                if (std::addressof(cell_type) == std::addressof(cpp_scalar_type<bool>()))
-                    return {std::addressof(cell_type), std::addressof(column),
-                            &bind_generic_frame_view_column<bool>, nullptr};
-                if (std::addressof(cell_type) == std::addressof(cpp_scalar_type<i64>()))
-                    return {std::addressof(cell_type), std::addressof(column),
-                            &bind_generic_frame_view_column<i64>, nullptr};
-                if (std::addressof(cell_type) == std::addressof(cpp_scalar_type<double>()))
-                    return {std::addressof(cell_type), std::addressof(column),
-                            &bind_generic_frame_view_column<double>, nullptr};
-                if (std::addressof(cell_type) == std::addressof(cpp_scalar_type<string>()))
-                    return {std::addressof(cell_type), std::addressof(column),
-                            &bind_generic_frame_view_column<string>, nullptr};
-                if (std::addressof(cell_type) == std::addressof(cpp_scalar_type<symbol>()))
-                    return {std::addressof(cell_type), std::addressof(column),
-                            &bind_generic_frame_view_column<symbol>, nullptr};
-                throw std::invalid_argument{"frame column has an unsupported cell type"};
+                return visit_cell_type(cell_type, [&](auto identity) {
+                    using Value = typename decltype(identity)::type;
+                    return FrameColumnReadBinding{std::addressof(cell_type), std::addressof(column),
+                                                  &bind_generic_frame_view_column<Value>, nullptr};
+                });
             } else {
                 return {std::addressof(cpp_scalar_type<Cell>()), payload,
                         &bind_frame_view_column<Schema, Index>, nullptr};
@@ -2908,17 +2878,11 @@ void bind_frame_computed_storage(void *destination, const void *native, const Na
 
 inline FrameColumnReadBinding runtime_frame_column_binding(const ColumnView<> &column) {
     const auto &type = column.cell_type();
-    if (std::addressof(type) == std::addressof(cpp_scalar_type<bool>()))
-        return {std::addressof(type), std::addressof(column), &bind_runtime_frame_column_view<bool>, nullptr};
-    if (std::addressof(type) == std::addressof(cpp_scalar_type<i64>()))
-        return {std::addressof(type), std::addressof(column), &bind_runtime_frame_column_view<i64>, nullptr};
-    if (std::addressof(type) == std::addressof(cpp_scalar_type<double>()))
-        return {std::addressof(type), std::addressof(column), &bind_runtime_frame_column_view<double>, nullptr};
-    if (std::addressof(type) == std::addressof(cpp_scalar_type<string>()))
-        return {std::addressof(type), std::addressof(column), &bind_runtime_frame_column_view<string>, nullptr};
-    if (std::addressof(type) == std::addressof(cpp_scalar_type<symbol>()))
-        return {std::addressof(type), std::addressof(column), &bind_runtime_frame_column_view<symbol>, nullptr};
-    throw std::invalid_argument{"frame column has an unsupported cell type"};
+    return visit_cell_type(type, [&](auto identity) {
+        using Cell = typename decltype(identity)::type;
+        return FrameColumnReadBinding{std::addressof(type), std::addressof(column),
+                                      &bind_runtime_frame_column_view<Cell>, nullptr};
+    });
 }
 
 } // namespace details
@@ -5518,6 +5482,7 @@ namespace hg::frame::details {
 class HG_FRAME_EXPORT FrameOutput {
   public:
     using CellValue = std::variant<std::optional<bool>, std::optional<i64>, std::optional<double>,
+                                   std::optional<date_t>, std::optional<date_time_t>,
                                    std::optional<std::string_view>, std::optional<symbol>, ScalarData>;
 
     explicit FrameOutput(TimeSeriesOutputBinding binding) noexcept : binding_{std::move(binding)} {}
@@ -5936,6 +5901,7 @@ class FrameViewOutputImplementation {
         if (index >= output.layout->fields.size() || !output.is_computed(index))
             throw std::invalid_argument{"frame output field is not declared computed"};
         auto value = std::variant<std::optional<bool>, std::optional<i64>, std::optional<double>,
+                                  std::optional<date_t>, std::optional<date_time_t>,
                                   std::optional<std::string_view>, std::optional<symbol>>{};
         const void *cell = nullptr;
         if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<bool>()))
@@ -5944,10 +5910,14 @@ class FrameViewOutputImplementation {
             cell = std::addressof(value.emplace<1>());
         else if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<double>()))
             cell = std::addressof(value.emplace<2>());
-        else if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<string>()))
+        else if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<date_t>()))
             cell = std::addressof(value.emplace<3>());
-        else if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<symbol>()))
+        else if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<date_time_t>()))
             cell = std::addressof(value.emplace<4>());
+        else if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<string>()))
+            cell = std::addressof(value.emplace<5>());
+        else if (output.layout->schema->field(index).type == std::addressof(cpp_scalar_type<symbol>()))
+            cell = std::addressof(value.emplace<6>());
         else
             throw std::invalid_argument{"computed frame schema has an unsupported cell type"};
         if (output.set_computed(index, id, cell, binding_->context().evaluation_time(), binding_->allocator())) {

@@ -6,7 +6,9 @@
 #include <hg/run_graph.hpp>
 
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <concepts>
 #include <limits>
 #include <optional>
 
@@ -134,6 +136,85 @@ TEST_CASE("TSC integer mean widens values before accumulation",
     const auto maximum = static_cast<double>(std::numeric_limits<i64>::max());
 
     CHECK(run_graph(graph, std::array<i64, 4>{0, 1, 2, 3}).equals<double>({maximum, maximum, std::nullopt, maximum}));
+}
+
+template <typename T> struct TemporalSourceState {
+    row_id_t first{no_row};
+    row_id_t second{no_row};
+    row_id_t third{no_row};
+};
+
+template <typename T> struct TemporalSource {
+    In<TS<i64>> tick;
+    State<TemporalSourceState<T>> state;
+    Out<TSC<T>> output;
+
+    static T value(i64 offset) {
+        if constexpr (std::same_as<T, date_t>)
+            return date_t{} + std::chrono::days{static_cast<std::chrono::days::rep>(offset)};
+        else
+            return date_time_t{std::chrono::microseconds{offset}};
+    }
+
+    void evaluate() const {
+        switch (*tick) {
+        case 0:
+            state->first = output.add(value(2));
+            state->second = output.add(std::nullopt);
+            state->third = output.add(value(1));
+            return;
+        case 1:
+            output.set(state->first, value(4));
+            output.set(state->second, value(3));
+            return;
+        case 2:
+            output.set(state->first, std::nullopt);
+            CHECK(output.erase(state->third));
+            return;
+        case 3:
+            output.set(state->second, std::nullopt);
+            return;
+        case 4:
+            output.invalidate();
+            return;
+        case 5:
+            output.clear();
+            output.add(value(5));
+            return;
+        default:
+            return;
+        }
+    }
+};
+
+template <typename T> void check_temporal_reductions() {
+    const auto source = node<TemporalSource<T>>();
+    const auto ticks = std::array<i64, 6>{0, 1, 2, 3, 4, 5};
+    const auto count_graph = [&](wp<TS<i64>> tick) -> wp<TS<i64>> {
+        return frame::count_non_null(source(tick)).template as<TS<i64>>();
+    };
+    const auto min_graph = [&](wp<TS<i64>> tick) -> wp<TS<T>> {
+        return operators::min_(source(tick)).template as<TS<T>>();
+    };
+    const auto max_graph = [&](wp<TS<i64>> tick) -> wp<TS<T>> {
+        return operators::max_(source(tick)).template as<TS<T>>();
+    };
+    const auto low = TemporalSource<T>::value(1);
+    const auto middle = TemporalSource<T>::value(3);
+    const auto high = TemporalSource<T>::value(4);
+    const auto final = TemporalSource<T>::value(5);
+
+    CHECK((run_graph(count_graph, ticks).template equals<i64>({2, 3, 1, 0, std::nullopt, 1})));
+    CHECK((run_graph(min_graph, ticks).template equals<T>({low, low, middle, std::nullopt, std::nullopt, final})));
+    CHECK((run_graph(max_graph, ticks).template equals<T>({TemporalSource<T>::value(2), high, middle, std::nullopt,
+                                                           std::nullopt, final})));
+}
+
+TEST_CASE("standalone temporal counts and extrema apply updates and recover after invalidation",
+          "[feature:operator][series:value][scalar:date][scalar:evaluation-time][transition:update]"
+          "[transition:removal][transition:invalidation][transition:revalidation]") {
+    check_temporal_reductions<date_t>();
+    check_temporal_reductions<date_time_t>();
 }
 
 TEST_CASE("registered standalone reducers reuse row deltas and recover after invalidation",

@@ -438,6 +438,12 @@ if (!exported.ok()) {
 auto table = *exported;
 ```
 
-The adapter supports Boolean, int64, float64, text, and dictionary-encoded symbol
-columns with nulls. Explicit frame schemas must match Arrow field names, order, and
-types. Inferred schemas map text to `string` and text dictionaries to `symbol`.
+The adapter supports Boolean, int64, float64, `date32`, timezone-free `timestamp[us]`,
+text, and dictionary-encoded symbol columns with nulls. Explicit frame schemas
+must match Arrow field names, order, and types. Inferred schemas map text to
+`string`, text dictionaries to `symbol`,
+`date32` to `date_t`, and `timestamp[us]` to `date_time_t`. Temporal imports retain
+the Arrow buffers and construct chrono values when read. Temporal exports allocate
+integer count buffers, including through `borrow_arrow`. Dates outside the
+signed 32-bit day range fail export. Cast timestamps with other units or a
+timezone before importing them.

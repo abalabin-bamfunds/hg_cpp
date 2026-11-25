@@ -12,8 +12,8 @@ the [frame extension](index.md#frame).
 ## Selecting and calculating columns
 
 To calculate from a frame field, select its typed column with
-`select_column<"name">(frame)` and use arithmetic or comparisons on matching numeric
-columns. A constant or `TS<T>` can supply a shared value for every row:
+`select_column<"name">(frame)` and use arithmetic or comparisons on its cells.
+A constant or `TS<T>` can supply a shared value for every row:
 
 ```cpp
 auto bid = select_column<"bid">(quotes);
@@ -25,7 +25,8 @@ auto total = operators::sum_(midpoint);
 Integer and double operands must match; mixed arithmetic requires an explicit
 conversion. Division returns double. A null operand produces a null arithmetic or
 comparison result. String and symbol columns support equality and inequality with
-matching types.
+matching types. Date and datetime columns support all six comparisons with matching
+types, including scalar and time series operands.
 
 ```cpp
 auto as_double = operators::convert[type<TSC<double>>](size_column);

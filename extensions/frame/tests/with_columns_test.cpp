@@ -3,12 +3,14 @@
 #include <hg/frame/expression.hpp>
 #include <hg/frame/frame.hpp>
 #include <hg/graph.hpp>
+#include <hg/library.hpp>
 #include <hg/operators.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/scalar/list/scalar.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -22,6 +24,14 @@ using namespace hg::literals;
 template <template <typename, auto...> typename Field> struct Quotes {
     Field<i64> id;
     Field<double> price;
+};
+
+template <template <typename, auto...> typename Field> struct TemporalExpressionRows {
+    Field<i64> id;
+    Field<date_t> day;
+    Field<date_time_t> timestamp;
+
+    static SchemaMetadata metadata() { return key_metadata<"id">(); }
 };
 
 template <template <typename, auto...> typename Field> struct KeyedQuotes {
@@ -801,6 +811,121 @@ TEST_CASE("with_columns refills a scalar broadcast when filtered row membership 
     CHECK(observations[3].values == std::vector<std::optional<i64>>{5});
 }
 
+TEST_CASE("date and datetime comparisons use scalar and time-series operands in frame expressions",
+          "[feature:frame][feature:with_columns][feature:filter][scalar:date][scalar:evaluation-time]"
+          "[transition:update][transition:addition][transition:removal]") {
+    const auto before_epoch_day = date_t{} - std::chrono::days{1};
+    const auto after_epoch_day = date_t{} + std::chrono::days{20'000};
+    const auto before_epoch_timestamp = date_time_t{std::chrono::microseconds{-1}};
+    const auto after_epoch_timestamp = date_time_t{std::chrono::microseconds{1'704'153'600'123'456}};
+    const auto graph = [](wp<TSF<TemporalExpressionRows>> source, wp<TS<date_t>> day_limit,
+                          wp<TS<date_time_t>> time_limit) {
+        const auto values = frame::with_columns(source, "before_epoch"_n = col("day") < date_t{},
+                                                "before_day_limit"_n = col("day") < day_limit,
+                                                "before_time_limit"_n = col("timestamp") < time_limit);
+        return frame::filter(frame::filter(values, col("before_day_limit")), col("before_time_limit"));
+    };
+    const auto source = input<TSF<TemporalExpressionRows>>({
+        literal::TimeSeriesLiteral{},
+        {{{"id", i64{1}}, {"day", before_epoch_day}, {"timestamp", before_epoch_timestamp}}},
+        {{{"id", i64{2}}, {"day", after_epoch_day}, {"timestamp", after_epoch_timestamp}}},
+        literal::SKIP,
+        {{{"id", i64{1}}, {"timestamp", NULL_VALUE}}},
+        {literal::REMOVE({{"id", i64{2}}})},
+    });
+    const auto day_limits = std::array{date_t{} + std::chrono::days{0}, date_t{} + std::chrono::days{0},
+                                       date_t{} + std::chrono::days{20'001}, date_t{} - std::chrono::days{2},
+                                       date_t{} + std::chrono::days{20'001}, date_t{} + std::chrono::days{20'001}};
+    const auto time_limits = std::array{date_time_t{std::chrono::microseconds{0}},
+                                        date_time_t{std::chrono::microseconds{0}},
+                                        after_epoch_timestamp + std::chrono::microseconds{1},
+                                        after_epoch_timestamp + std::chrono::microseconds{2},
+                                        after_epoch_timestamp + std::chrono::microseconds{2},
+                                        after_epoch_timestamp + std::chrono::microseconds{2}};
+
+    const auto result = run_graph(graph, source, day_limits, time_limits);
+    INFO(result);
+    CHECK(result.equals({
+        literal::TimeSeriesLiteral{},
+        {{{"id", i64{1}}, {"day", before_epoch_day}, {"timestamp", before_epoch_timestamp},
+          {"before_epoch", true}, {"before_day_limit", true}, {"before_time_limit", true}}},
+        {{{"id", i64{1}}, {"before_day_limit", true}, {"before_time_limit", true}},
+         {{"id", i64{2}}, {"day", after_epoch_day}, {"timestamp", after_epoch_timestamp},
+          {"before_epoch", false}, {"before_day_limit", true}, {"before_time_limit", true}}},
+        {literal::REMOVE({{"id", i64{1}}}), literal::REMOVE({{"id", i64{2}}})},
+        {{{"id", i64{2}}, {"day", after_epoch_day}, {"timestamp", after_epoch_timestamp},
+          {"before_epoch", false}, {"before_day_limit", true}, {"before_time_limit", true}}},
+        {literal::REMOVE({{"id", i64{2}}})},
+    }));
+}
+
+TEST_CASE("date and datetime frame expressions implement every comparison",
+          "[feature:frame][feature:with_columns][scalar:date][scalar:evaluation-time]") {
+    const auto graph = [](wp<TSF<TemporalExpressionRows>> source) {
+        return frame::with_columns(
+            source,
+            "day_eq"_n = col("day") == date_t{}, "day_ne"_n = col("day") != date_t{},
+            "day_lt"_n = col("day") < date_t{}, "day_le"_n = col("day") <= date_t{},
+            "day_gt"_n = col("day") > date_t{}, "day_ge"_n = col("day") >= date_t{},
+            "time_eq"_n = col("timestamp") == date_time_t{}, "time_ne"_n = col("timestamp") != date_time_t{},
+            "time_lt"_n = col("timestamp") < date_time_t{}, "time_le"_n = col("timestamp") <= date_time_t{},
+            "time_gt"_n = col("timestamp") > date_time_t{}, "time_ge"_n = col("timestamp") >= date_time_t{});
+    };
+    const auto before_day = date_t{} - std::chrono::days{1};
+    const auto after_day = date_t{} + std::chrono::days{1};
+    const auto before_time = date_time_t{std::chrono::microseconds{-1}};
+    const auto after_time = date_time_t{std::chrono::microseconds{1}};
+    const auto source = input<TSF<TemporalExpressionRows>>({
+        {{{"id", i64{1}}, {"day", before_day}, {"timestamp", before_time}},
+         {{"id", i64{2}}, {"day", date_t{}}, {"timestamp", date_time_t{}}},
+         {{"id", i64{3}}, {"day", after_day}, {"timestamp", after_time}}},
+    });
+
+    CHECK(run_graph(graph, source).equals({
+        {{{"id", i64{1}}, {"day", before_day}, {"timestamp", before_time}, {"day_eq", false}, {"day_ne", true},
+          {"day_lt", true}, {"day_le", true}, {"day_gt", false}, {"day_ge", false}, {"time_eq", false},
+          {"time_ne", true}, {"time_lt", true}, {"time_le", true}, {"time_gt", false}, {"time_ge", false}},
+         {{"id", i64{2}}, {"day", date_t{}}, {"timestamp", date_time_t{}}, {"day_eq", true}, {"day_ne", false},
+          {"day_lt", false}, {"day_le", true}, {"day_gt", false}, {"day_ge", true}, {"time_eq", true},
+          {"time_ne", false}, {"time_lt", false}, {"time_le", true}, {"time_gt", false}, {"time_ge", true}},
+         {{"id", i64{3}}, {"day", after_day}, {"timestamp", after_time}, {"day_eq", false}, {"day_ne", true},
+          {"day_lt", false}, {"day_le", false}, {"day_gt", true}, {"day_ge", true}, {"time_eq", false},
+          {"time_ne", true}, {"time_lt", false}, {"time_le", false}, {"time_gt", true}, {"time_ge", true}}},
+    }));
+}
+
+TEST_CASE("with_columns broadcasts date literals and datetime time series",
+          "[feature:frame][feature:with_columns][scalar:date][scalar:evaluation-time][transition:update]") {
+    const auto graph = [](wp<TSF<TemporalExpressionRows>> source, wp<TS<date_time_t>> current_time) {
+        return frame::with_columns(source, "fixed_day"_n = date_t{} + std::chrono::days{12},
+                                   "current_time"_n = current_time);
+    };
+    const auto day = date_t{} - std::chrono::days{1};
+    const auto source = input<TSF<TemporalExpressionRows>>({
+        {{{"id", i64{1}}, {"day", day}, {"timestamp", date_time_t{}}}}, literal::SKIP,
+    });
+    const auto times = std::array{date_time_t{std::chrono::microseconds{1}},
+                                  date_time_t{std::chrono::microseconds{2}}};
+
+    CHECK(run_graph(graph, source, times).equals({
+        {{{"id", i64{1}}, {"day", day}, {"timestamp", date_time_t{}},
+          {"fixed_day", date_t{} + std::chrono::days{12}}, {"current_time", times[0]}}},
+        {{{"id", i64{1}}, {"current_time", times[1]}}},
+    }));
+}
+
+TEST_CASE("temporal arithmetic and mixed temporal comparisons fail during wiring",
+          "[feature:frame][feature:expression][scalar:date][scalar:evaluation-time][error:wiring]") {
+    auto wiring = GraphWiring{};
+    const auto context = WiringContext{wiring};
+    const auto source_node = node([](Out<TSF<TemporalExpressionRows>>) {});
+    const auto source = source_node();
+
+    CHECK_THROWS_AS(bind_expression(source, col("day") + date_t{}), WiringError);
+    CHECK_THROWS_AS(bind_expression(source, col("day") < col("timestamp")), WiringError);
+    static_cast<void>(context);
+}
+
 TEST_CASE("with_columns invalidates and refills a TS broadcast input",
           "[feature:frame][feature:with_columns][transition:validity]") {
     struct Observation {
@@ -859,7 +984,7 @@ TEST_CASE("with_columns reports unsupported scalar and TS cell types as wiring e
     });
     REQUIRE(scalar_error);
     CHECK(std::string_view{scalar_error->what()}.contains(
-        "frame::with_columns supports only bool, i64, double, string, or symbol values"));
+        "frame::with_columns supports only bool, i64, double, date_t, date_time_t, string, or symbol values"));
 
     const auto unsupported_series_node = node([](Out<TS<List<i64>>>) {});
     const auto unsupported_series = unsupported_series_node();
@@ -868,7 +993,7 @@ TEST_CASE("with_columns reports unsupported scalar and TS cell types as wiring e
     });
     REQUIRE(series_error);
     CHECK(std::string_view{series_error->what()}.contains(
-        "frame::with_columns supports only bool, i64, double, string, or symbol values"));
+        "frame::with_columns supports only bool, i64, double, date_t, date_time_t, string, or symbol values"));
     static_cast<void>(context);
 }
 

@@ -13,7 +13,7 @@
 namespace hg::frame {
 namespace {
 
-template <numeric_cell_type CELL, bool Minimum> class ExtremaAggregation {
+template <cell_type CELL, bool Minimum> class ExtremaAggregation {
     struct Entry {
         row_id_t row;
         CELL value;
@@ -230,6 +230,9 @@ const ScalarDispatch<AggregationFunctionAdapter> &min_aggregation_kernels() {
     static const auto registered = [&] {
         static_cast<void>(register_aggregation_function<i64, i64, ExtremaAggregation<i64, true>>(kernels));
         static_cast<void>(register_aggregation_function<double, double, ExtremaAggregation<double, true>>(kernels));
+        static_cast<void>(register_aggregation_function<date_t, date_t, ExtremaAggregation<date_t, true>>(kernels));
+        static_cast<void>(register_aggregation_function<date_time_t, date_time_t,
+                                                         ExtremaAggregation<date_time_t, true>>(kernels));
         return true;
     }();
     static_cast<void>(registered);
@@ -241,6 +244,9 @@ const ScalarDispatch<AggregationFunctionAdapter> &max_aggregation_kernels() {
     static const auto registered = [&] {
         static_cast<void>(register_aggregation_function<i64, i64, ExtremaAggregation<i64, false>>(kernels));
         static_cast<void>(register_aggregation_function<double, double, ExtremaAggregation<double, false>>(kernels));
+        static_cast<void>(register_aggregation_function<date_t, date_t, ExtremaAggregation<date_t, false>>(kernels));
+        static_cast<void>(register_aggregation_function<date_time_t, date_time_t,
+                                                         ExtremaAggregation<date_time_t, false>>(kernels));
         return true;
     }();
     static_cast<void>(registered);

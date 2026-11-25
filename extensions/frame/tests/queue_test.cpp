@@ -243,7 +243,8 @@ TEST_CASE("keyed TSF queues retry a reinsert after a canceled add and ignore key
 }
 
 TEST_CASE("native TSC queues append nullable cells for every frame cell type",
-          "[feature:frame][series:tsc][queue][scalar:bool][scalar:i64][scalar:double][scalar:string][scalar:symbol]") {
+          "[feature:frame][series:tsc][queue][scalar:bool][scalar:i64][scalar:double][scalar:string][scalar:symbol]"
+          "[scalar:date][scalar:evaluation-time]") {
     struct Snapshot {
         bool integer_valid{};
         EvaluationTime integer_last_updated{MIN_DT};
@@ -252,10 +253,12 @@ TEST_CASE("native TSC queues append nullable cells for every frame cell type",
         std::vector<std::optional<double>> doubles;
         std::vector<std::optional<std::string>> strings;
         std::vector<std::optional<symbol>> symbols;
+        std::vector<std::optional<date_t>> dates;
+        std::vector<std::optional<date_time_t>> date_times;
     };
 
     const auto long_text = std::string(320, 's');
-    auto accepted = std::array<bool, 7>{};
+    auto accepted = std::array<bool, 9>{};
     const auto booleans = queue<TSC<bool>>(start = [&](Queue output) {
         accepted[0] = output.write(literal::TimeSeriesLiteral{true, false, NULL_VALUE});
     });
@@ -274,10 +277,19 @@ TEST_CASE("native TSC queues append nullable cells for every frame cell type",
     const auto symbols = queue<TSC<symbol>>(start = [&](Queue output) {
         accepted[6] = output.write(literal::TimeSeriesLiteral{symbol{"first"}, NULL_VALUE, symbol{"third"}});
     });
+    const auto dates = queue<TSC<date_t>>(start = [&](Queue output) {
+        accepted[7] = output.write(literal::TimeSeriesLiteral{
+            date_t{} - std::chrono::days{1}, date_t{}, NULL_VALUE});
+    });
+    const auto date_times = queue<TSC<date_time_t>>(start = [&](Queue output) {
+        accepted[8] = output.write(literal::TimeSeriesLiteral{date_time_t{std::chrono::microseconds{-1}},
+                                                              date_time_t{}, NULL_VALUE});
+    });
     auto snapshots = std::vector<Snapshot>{};
     const auto observe = node([&](In<TSC<bool>, optional> bool_input, In<TSC<i64>, optional> integer_input,
                                   In<TSC<double>, optional> double_input, In<TSC<string>, optional> string_input,
-                                  In<TSC<symbol>, optional> symbol_input, In<TS<i64>> cycle,
+                                  In<TSC<symbol>, optional> symbol_input, In<TSC<date_t>, optional> date_input,
+                                  In<TSC<date_time_t>, optional> date_time_input, In<TS<i64>> cycle,
                                   Out<TS<i64>> output) {
         auto snapshot = Snapshot{.integer_valid = integer_input.valid(),
                                  .integer_last_updated = integer_input.last_updated()};
@@ -293,11 +305,13 @@ TEST_CASE("native TSC queues append nullable cells for every frame cell type",
             return cell ? std::optional<std::string>{*cell} : std::nullopt;
         });
         collect(symbol_input, snapshot.symbols, [](auto cell) { return cell; });
+        collect(date_input, snapshot.dates, [](auto cell) { return cell; });
+        collect(date_time_input, snapshot.date_times, [](auto cell) { return cell; });
         snapshots.push_back(std::move(snapshot));
         output.set(*cycle);
     });
     const auto graph = [&](wp<TS<i64>> cycle) {
-        return observe(booleans(), integers(), doubles(), strings(), symbols(), cycle);
+        return observe(booleans(), integers(), doubles(), strings(), symbols(), dates(), date_times(), cycle);
     };
 
     const auto result = run_graph(graph, input<TS<i64>>({0, 1, 2, 3}));
@@ -315,6 +329,14 @@ TEST_CASE("native TSC queues append nullable cells for every frame cell type",
     }));
     CHECK(std::ranges::any_of(snapshots, [](const auto &snapshot) {
         return snapshot.symbols == std::vector<std::optional<symbol>>{symbol{"first"}, std::nullopt, symbol{"third"}};
+    }));
+    CHECK(std::ranges::any_of(snapshots, [](const auto &snapshot) {
+        return snapshot.dates == std::vector<std::optional<date_t>>{
+                                     date_t{} - std::chrono::days{1}, date_t{}, std::nullopt};
+    }));
+    CHECK(std::ranges::any_of(snapshots, [](const auto &snapshot) {
+        return snapshot.date_times == std::vector<std::optional<date_time_t>>{
+                                         date_time_t{std::chrono::microseconds{-1}}, date_time_t{}, std::nullopt};
     }));
     const auto first_integer = std::ranges::find_if(snapshots, [](const auto &snapshot) {
         return snapshot.integer_valid &&

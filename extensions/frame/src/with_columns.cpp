@@ -301,7 +301,7 @@ void validate_cell_type(const Type &type) {
     try {
         static_cast<void>(frame::visit_cell_type(type, []<typename Cell>(std::type_identity<Cell>) { return true; }));
     } catch (const std::invalid_argument &) {
-        throw WiringError{"frame::with_columns supports only bool, i64, double, string, or symbol values"};
+        throw WiringError{"frame::with_columns supports only bool, i64, double, date_t, date_time_t, string, or symbol values"};
     }
 }
 

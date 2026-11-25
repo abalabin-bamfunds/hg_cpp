@@ -240,6 +240,7 @@ struct FrameFieldLayout {
         publish_child(value, path.front(), time, memory);
     }
     void snapshot(void *value, FrameFieldView source, std::size_t size, allocator memory) const {
+        const auto time = MIN_DT + EvaluationTime::duration{1};
         if (is_column()) {
             visit_cell_type(*scalar, [&]<typename T>(std::type_identity<T>) {
                 const auto input = static_cast<const ColumnSeriesRuntimeType<T> &>(source.runtime_type())
@@ -254,17 +255,17 @@ struct FrameFieldLayout {
         }
         if (dictionary != nullptr) {
             source.for_each_key([&](const ScalarData &key) {
-                const auto [id, inserted] = insert(value, key, MIN_DT, memory);
+                const auto [id, inserted] = insert(value, key, time, memory);
                 const auto item = runtime->item(value, id);
                 children.front()->snapshot(item.value, source.at(key), size, memory);
-                publish_child(value, id, MIN_DT, memory);
+                publish_child(value, id, time, memory);
             });
             return;
         }
         for (auto index = item_id_t{}; index != children.size(); ++index) {
             const auto item = runtime->item(value, index);
             children[index]->snapshot(item.value, source.field(index), size, memory);
-            publish_child(value, index, MIN_DT, memory);
+            publish_child(value, index, time, memory);
         }
     }
     void erase_row(void *value, row_id_t slot, row_id_t id, EvaluationTime time, allocator memory) const {

@@ -150,7 +150,20 @@ inline bool is_symbol_type(const arrow::DataType &type) noexcept {
 }
 
 template <arrow_cell_type T> arrow::Status check_chunked_buffers(const std::shared_ptr<arrow::ChunkedArray> &column) {
-    if constexpr (std::same_as<T, string> || std::same_as<T, symbol>) {
+    if constexpr (std::same_as<T, date_t>) {
+        if (!column || !column->type()->Equals(*arrow::date32()))
+            return arrow::Status::TypeError("Arrow date column must use date32");
+        for (const auto &chunk : column->chunks())
+            ARROW_RETURN_NOT_OK(check_cpu_buffers(chunk));
+        return arrow::Status::OK();
+    } else if constexpr (std::same_as<T, date_time_t>) {
+        const auto expected_type = arrow::timestamp(arrow::TimeUnit::MICRO);
+        if (!column || !column->type()->Equals(*expected_type))
+            return arrow::Status::TypeError("Arrow datetime column must use timezone-free timestamp[us]");
+        for (const auto &chunk : column->chunks())
+            ARROW_RETURN_NOT_OK(check_cpu_buffers(chunk));
+        return arrow::Status::OK();
+    } else if constexpr (std::same_as<T, string> || std::same_as<T, symbol>) {
         if (!column)
             return arrow::Status::Invalid("Arrow column is null");
         if constexpr (std::same_as<T, string>) {
@@ -303,6 +316,16 @@ template <arrow_cell_type T> class ArrowColumnReadSource final : public ColumnRe
             const auto &dictionary = static_cast<const arrow::DictionaryArray &>(array);
             const auto value_index = dictionary.GetValueIndex(static_cast<std::int64_t>(position));
             return reader.symbols[static_cast<std::size_t>(value_index)];
+        } else if constexpr (std::same_as<T, date_t>) {
+            const auto &array = *static_cast<const arrow::Array *>(context);
+            const auto *values = array.data()->buffers[1]->data_as<std::int32_t>();
+            const auto day = values[static_cast<std::size_t>(array.offset()) + position];
+            return date_t{std::chrono::days{static_cast<std::chrono::days::rep>(day)}};
+        } else if constexpr (std::same_as<T, date_time_t>) {
+            const auto &array = *static_cast<const arrow::Array *>(context);
+            const auto *values = array.data()->buffers[1]->data_as<std::int64_t>();
+            const auto microseconds = values[static_cast<std::size_t>(array.offset()) + position];
+            return date_time_t{std::chrono::microseconds{microseconds}};
         }
     }
 
@@ -384,62 +407,116 @@ arrow::Result<std::shared_ptr<arrow::Array>> make_array(const ColumnBatch<T> &ba
     return arrow::MakeArray(data);
 }
 
+template <typename ArrowValue> class FixedWidthArrayBuilder {
+  public:
+    explicit FixedWidthArrayBuilder(std::size_t size) : expected_size_{size} {
+        if (size > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max() / sizeof(ArrowValue))) {
+            status_ = arrow::Status::CapacityError("Arrow value buffer exceeds the signed 64-bit size limit");
+            return;
+        }
+        values_.resize(size);
+        validity_.resize(size / 8 + (size % 8 != 0), 0);
+    }
+
+    template <arrow_cell_type T, typename Convert>
+    void append(const ColumnBatch<T> &batch, Convert &&convert) {
+        if (!status_.ok())
+            return;
+        if (batch.size > expected_size_ - position_) {
+            status_ = arrow::Status::Invalid("column batches exceed the column view length");
+            return;
+        }
+        for (auto offset = std::size_t{}; offset != batch.size; ++offset, ++position_) {
+            if (!batch.is_valid(offset)) {
+                ++null_count_;
+                continue;
+            }
+            if (!batch.has_values()) {
+                status_ = arrow::Status::Invalid("column batch has valid cells without a value buffer");
+                return;
+            }
+            auto value = std::invoke(convert, batch.value_at(offset));
+            if (!value.ok()) {
+                status_ = value.status();
+                return;
+            }
+            values_[position_] = std::move(value).ValueUnsafe();
+            arrow::bit_util::SetBit(validity_.data(), static_cast<std::int64_t>(position_));
+        }
+    }
+
+    arrow::Result<std::shared_ptr<arrow::Array>> finish(const std::shared_ptr<arrow::DataType> &type) {
+        ARROW_RETURN_NOT_OK(status_);
+        if (position_ != expected_size_)
+            return arrow::Status::Invalid("column batch lengths do not match the column view");
+        std::shared_ptr<arrow::Buffer> validity;
+        if (null_count_ != 0)
+            validity = arrow::Buffer::FromVector(std::move(validity_));
+        auto values = arrow::Buffer::FromVector(std::move(values_));
+        return arrow::MakeArray(arrow::ArrayData::Make(type, static_cast<std::int64_t>(expected_size_),
+                                                       {std::move(validity), std::move(values)}, null_count_));
+    }
+
+  private:
+    std::size_t expected_size_;
+    std::size_t position_{};
+    std::vector<ArrowValue> values_;
+    std::vector<std::uint8_t> validity_;
+    std::int64_t null_count_{};
+    arrow::Status status_ = arrow::Status::OK();
+};
+
 template <arrow_numeric_cell_type T>
 arrow::Result<std::shared_ptr<arrow::ChunkedArray>> export_column(const ColumnView<T> &column, bool copy_values) {
     ARROW_RETURN_NOT_OK(check_length(column.size()));
     if (copy_values) {
         if constexpr (!std::same_as<T, bool>) {
-            if (column.size() > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max() / sizeof(T)))
-                return arrow::Status::CapacityError("Arrow value buffer exceeds the signed 64-bit size limit");
-        }
-
-        using DenseValue = std::conditional_t<std::same_as<T, bool>, std::uint8_t, T>;
-        auto dense_values = std::vector<DenseValue>{};
-        if constexpr (std::same_as<T, bool>)
-            dense_values.resize(column.size() / 8 + (column.size() % 8 != 0));
-        else
-            dense_values.resize(column.size());
-        auto validity_bytes = std::vector<std::uint8_t>(column.size() / 8 + (column.size() % 8 != 0), 0);
-        auto position = std::size_t{};
-        auto null_count = std::int64_t{};
-        auto status = arrow::Status::OK();
-        column.batches([&](const auto &batch) {
-            if (!status.ok())
-                return;
-            if (batch.size > column.size() - position) {
-                status = arrow::Status::Invalid("column batches exceed the column view length");
-                return;
-            }
-            for (auto offset = std::size_t{}; offset != batch.size; ++offset, ++position) {
-                if (!batch.is_valid(offset)) {
-                    ++null_count;
-                    continue;
-                }
-                if (!batch.has_values()) {
-                    status = arrow::Status::Invalid("column batch has valid cells without a value buffer");
+            auto builder = FixedWidthArrayBuilder<T>{column.size()};
+            column.batches([&](const auto &batch) {
+                builder.append(batch, [](T value) -> arrow::Result<T> { return value; });
+            });
+            ARROW_ASSIGN_OR_RAISE(auto array, builder.finish(data_type<T>()));
+            return arrow::ChunkedArray::Make({std::move(array)}, data_type<T>());
+        } else {
+            auto dense_values = std::vector<std::uint8_t>(column.size() / 8 + (column.size() % 8 != 0), 0);
+            auto validity_bytes = std::vector<std::uint8_t>(column.size() / 8 + (column.size() % 8 != 0), 0);
+            auto position = std::size_t{};
+            auto null_count = std::int64_t{};
+            auto status = arrow::Status::OK();
+            column.batches([&](const auto &batch) {
+                if (!status.ok())
+                    return;
+                if (batch.size > column.size() - position) {
+                    status = arrow::Status::Invalid("column batches exceed the column view length");
                     return;
                 }
-                if constexpr (std::same_as<T, bool>) {
+                for (auto offset = std::size_t{}; offset != batch.size; ++offset, ++position) {
+                    if (!batch.is_valid(offset)) {
+                        ++null_count;
+                        continue;
+                    }
+                    if (!batch.has_values()) {
+                        status = arrow::Status::Invalid("column batch has valid cells without a value buffer");
+                        return;
+                    }
                     if (batch.value_at(offset))
                         arrow::bit_util::SetBit(dense_values.data(), static_cast<std::int64_t>(position));
-                } else {
-                    dense_values[position] = batch.value_at(offset);
+                    arrow::bit_util::SetBit(validity_bytes.data(), static_cast<std::int64_t>(position));
                 }
-                arrow::bit_util::SetBit(validity_bytes.data(), static_cast<std::int64_t>(position));
-            }
-        });
-        ARROW_RETURN_NOT_OK(status);
-        if (position != column.size())
-            return arrow::Status::Invalid("column batch lengths do not match the column view");
+            });
+            ARROW_RETURN_NOT_OK(status);
+            if (position != column.size())
+                return arrow::Status::Invalid("column batch lengths do not match the column view");
 
-        std::shared_ptr<arrow::Buffer> validity;
-        if (null_count != 0)
-            validity = arrow::Buffer::FromVector(std::move(validity_bytes));
-        auto values = arrow::Buffer::FromVector(std::move(dense_values));
-        auto array = arrow::MakeArray(arrow::ArrayData::Make(
-            data_type<T>(), static_cast<std::int64_t>(column.size()),
-            {std::move(validity), std::move(values)}, null_count));
-        return arrow::ChunkedArray::Make({std::move(array)}, data_type<T>());
+            std::shared_ptr<arrow::Buffer> validity;
+            if (null_count != 0)
+                validity = arrow::Buffer::FromVector(std::move(validity_bytes));
+            auto values = arrow::Buffer::FromVector(std::move(dense_values));
+            auto array = arrow::MakeArray(arrow::ArrayData::Make(
+                data_type<T>(), static_cast<std::int64_t>(column.size()),
+                {std::move(validity), std::move(values)}, null_count));
+            return arrow::ChunkedArray::Make({std::move(array)}, data_type<T>());
+        }
     }
 
     auto chunks = std::vector<std::shared_ptr<arrow::Array>>{};
@@ -461,6 +538,72 @@ arrow::Result<std::shared_ptr<arrow::ChunkedArray>> export_column(const ColumnVi
     if (result.ValueUnsafe()->length() != static_cast<std::int64_t>(column.size()))
         return arrow::Status::Invalid("column batch lengths do not match the column view");
     return std::move(result).ValueUnsafe();
+}
+
+template <typename T>
+    requires(std::same_as<T, date_t> || std::same_as<T, date_time_t>)
+using temporal_arrow_value_t = std::conditional_t<std::same_as<T, date_t>, std::int32_t, std::int64_t>;
+
+template <typename T>
+    requires(std::same_as<T, date_t> || std::same_as<T, date_time_t>)
+std::shared_ptr<arrow::DataType> temporal_data_type() {
+    if constexpr (std::same_as<T, date_t>)
+        return arrow::date32();
+    else
+        return arrow::timestamp(arrow::TimeUnit::MICRO);
+}
+
+template <typename T>
+    requires(std::same_as<T, date_t> || std::same_as<T, date_time_t>)
+arrow::Result<temporal_arrow_value_t<T>> temporal_value(const cell_value_t<T> &value) {
+    using ArrowValue = temporal_arrow_value_t<T>;
+    if constexpr (std::same_as<T, date_t>) {
+        const auto days = value.time_since_epoch().count();
+        if (!std::in_range<ArrowValue>(days))
+            return arrow::Status::CapacityError("date_t value is outside Arrow date32 range");
+        return static_cast<ArrowValue>(days);
+    } else {
+        return value.time_since_epoch().count();
+    }
+}
+
+template <typename T>
+    requires(std::same_as<T, date_t> || std::same_as<T, date_time_t>)
+arrow::Result<std::shared_ptr<arrow::ChunkedArray>> export_column(const ColumnView<T> &column, bool copy_values) {
+    ARROW_RETURN_NOT_OK(check_length(column.size()));
+    auto chunks = std::vector<std::shared_ptr<arrow::Array>>{};
+    auto position = std::size_t{};
+    auto status = arrow::Status::OK();
+    if (copy_values) {
+        using ArrowValue = temporal_arrow_value_t<T>;
+        auto builder = FixedWidthArrayBuilder<ArrowValue>{column.size()};
+        column.batches([&](const auto &batch) { builder.append(batch, &temporal_value<T>); });
+        ARROW_ASSIGN_OR_RAISE(auto array, builder.finish(temporal_data_type<T>()));
+        return arrow::ChunkedArray::Make({std::move(array)}, temporal_data_type<T>());
+    }
+
+    column.batches([&](const auto &batch) {
+        if (!status.ok())
+            return;
+        if (batch.size > column.size() - position) {
+            status = arrow::Status::Invalid("column batches exceed the column view length");
+            return;
+        }
+        using ArrowValue = temporal_arrow_value_t<T>;
+        auto builder = FixedWidthArrayBuilder<ArrowValue>{batch.size};
+        builder.append(batch, &temporal_value<T>);
+        auto result = builder.finish(temporal_data_type<T>());
+        if (!result.ok()) {
+            status = result.status();
+            return;
+        }
+        position += batch.size;
+        chunks.push_back(std::move(result).ValueUnsafe());
+    });
+    ARROW_RETURN_NOT_OK(status);
+    if (position != column.size())
+        return arrow::Status::Invalid("column batch lengths do not match the column view");
+    return arrow::ChunkedArray::Make(std::move(chunks), temporal_data_type<T>());
 }
 
 template <typename IsValid, typename GetValue>
@@ -775,6 +918,7 @@ const ArrowScalarRuntime<Column<T>, ArrowColumnReadSource<T>, ColumnView<T>> &co
 
 using ArrowRuntimeFrameColumn =
     std::variant<ArrowColumnReadSource<bool>, ArrowColumnReadSource<i64>, ArrowColumnReadSource<double>,
+                 ArrowColumnReadSource<date_t>, ArrowColumnReadSource<date_time_t>,
                  ArrowColumnReadSource<string>, ArrowColumnReadSource<symbol>>;
 
 class ArrowRuntimeFrameStorage {
@@ -858,6 +1002,10 @@ inline arrow::Status validate_frame(const std::shared_ptr<arrow::Table> &table, 
             status = check_chunked_buffers<i64>(table->column(static_cast<int>(index)));
         } else if (field.type == std::addressof(cpp_scalar_type<double>())) {
             status = check_chunked_buffers<double>(table->column(static_cast<int>(index)));
+        } else if (field.type == std::addressof(cpp_scalar_type<date_t>())) {
+            status = check_chunked_buffers<date_t>(table->column(static_cast<int>(index)));
+        } else if (field.type == std::addressof(cpp_scalar_type<date_time_t>())) {
+            status = check_chunked_buffers<date_time_t>(table->column(static_cast<int>(index)));
         } else if (field.type == std::addressof(cpp_scalar_type<string>())) {
             status = check_chunked_buffers<string>(table->column(static_cast<int>(index)));
         } else if (field.type == std::addressof(cpp_scalar_type<symbol>())) {
@@ -947,13 +1095,21 @@ inline arrow::Result<ScalarValue<>> from_arrow(std::shared_ptr<arrow::Table> tab
             cell_type = std::addressof(cpp_scalar_type<bool>());
         else if (field->type()->id() == arrow::Type::DOUBLE)
             cell_type = std::addressof(cpp_scalar_type<double>());
+        else if (field->type()->id() == arrow::Type::DATE32)
+            cell_type = std::addressof(cpp_scalar_type<date_t>());
+        else if (field->type()->id() == arrow::Type::TIMESTAMP) {
+            const auto expected_type = arrow::timestamp(arrow::TimeUnit::MICRO);
+            if (!field->type()->Equals(*expected_type))
+                return arrow::Status::TypeError("frame datetime import requires timezone-free timestamp[us]");
+            cell_type = std::addressof(cpp_scalar_type<date_time_t>());
+        }
         else if (arrow_details::is_string_type(field->type()->id()))
             cell_type = std::addressof(cpp_scalar_type<string>());
         else if (arrow_details::is_symbol_type(*field->type()))
             cell_type = std::addressof(cpp_scalar_type<symbol>());
         else
             return arrow::Status::TypeError(
-                "Arrow frame import supports boolean, int64, float64, string, and symbol fields");
+                "Arrow frame import supports boolean, int64, float64, date32, timestamp[us], string, and symbol fields");
         fields.push_back({util::symbol{field->name()}, cell_type, false});
     }
 

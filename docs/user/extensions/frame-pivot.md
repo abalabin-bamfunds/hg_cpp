@@ -47,8 +47,9 @@ the deepest selected level. With no column axes, the named field is the measure
 Bundle itself. Aggregates at every level consume source rows directly, so a mean
 uses source contributions rather than averaging child means.
 
-Axes must be top-level `i64`, `string`, or `symbol` columns. Calculate other axes
-with [`with_columns`](frame-expressions.md#adding-or-replacing-columns) first.
+Axes must be top-level `i64`, `string`, `symbol`, `date_t`, or `date_time_t`
+columns. Calculate other axes with
+[`with_columns`](frame-expressions.md#adding-or-replacing-columns) first.
 `fixed_columns` retains named source columns; when grouping, each must be a row
 axis. Top-level `measures` adds named aggregate columns outside the hierarchies.
 Every measure in grouped mode must be an explicit aggregate. The supported

@@ -83,6 +83,8 @@ void register_comparison(Operator &operation, std::string_view name) {
 const auto registered = [] {
     register_column_block_function<bool, i64, i64>();
     register_column_block_function<bool, double, double>();
+    register_column_block_function<bool, date_t, date_t>();
+    register_column_block_function<bool, date_time_t, date_time_t>();
     register_column_block_function<bool, string, string>();
     register_column_block_function<bool, symbol, symbol>();
 
@@ -100,6 +102,20 @@ const auto registered = [] {
     register_comparison<double, std::greater<>>(operators::gt, "double_greater");
     register_comparison<double, std::greater_equal<>>(operators::ge, "double_greater_equal");
 
+    register_comparison<date_t, std::equal_to<>>(operators::eq, "date_equal");
+    register_comparison<date_t, std::not_equal_to<>>(operators::ne, "date_not_equal");
+    register_comparison<date_t, std::less<>>(operators::lt, "date_less");
+    register_comparison<date_t, std::less_equal<>>(operators::le, "date_less_equal");
+    register_comparison<date_t, std::greater<>>(operators::gt, "date_greater");
+    register_comparison<date_t, std::greater_equal<>>(operators::ge, "date_greater_equal");
+
+    register_comparison<date_time_t, std::equal_to<>>(operators::eq, "date_time_equal");
+    register_comparison<date_time_t, std::not_equal_to<>>(operators::ne, "date_time_not_equal");
+    register_comparison<date_time_t, std::less<>>(operators::lt, "date_time_less");
+    register_comparison<date_time_t, std::less_equal<>>(operators::le, "date_time_less_equal");
+    register_comparison<date_time_t, std::greater<>>(operators::gt, "date_time_greater");
+    register_comparison<date_time_t, std::greater_equal<>>(operators::ge, "date_time_greater_equal");
+
     register_comparison<string, std::equal_to<>>(operators::eq, "string_equal");
     register_comparison<string, std::not_equal_to<>>(operators::ne, "string_not_equal");
     register_comparison<symbol, std::equal_to<>>(operators::eq, "symbol_equal");
@@ -112,17 +128,17 @@ const auto registered = [] {
                                                       details::MIXED_COMPARABLE_SCALAR,
                                                       details::MIXED_COMPARABLE_SERIES>>();
     register_overloads<details::MixedBinaryOverloads<operators::lt, details::ExpressionOperation::lt,
-                                                      details::MIXED_NUMERIC_SCALAR,
-                                                      details::MIXED_NUMERIC_SERIES>>();
+                                                      details::MIXED_ORDERED_SCALAR,
+                                                      details::MIXED_ORDERED_SERIES>>();
     register_overloads<details::MixedBinaryOverloads<operators::le, details::ExpressionOperation::le,
-                                                      details::MIXED_NUMERIC_SCALAR,
-                                                      details::MIXED_NUMERIC_SERIES>>();
+                                                      details::MIXED_ORDERED_SCALAR,
+                                                      details::MIXED_ORDERED_SERIES>>();
     register_overloads<details::MixedBinaryOverloads<operators::gt, details::ExpressionOperation::gt,
-                                                      details::MIXED_NUMERIC_SCALAR,
-                                                      details::MIXED_NUMERIC_SERIES>>();
+                                                      details::MIXED_ORDERED_SCALAR,
+                                                      details::MIXED_ORDERED_SERIES>>();
     register_overloads<details::MixedBinaryOverloads<operators::ge, details::ExpressionOperation::ge,
-                                                      details::MIXED_NUMERIC_SCALAR,
-                                                      details::MIXED_NUMERIC_SERIES>>();
+                                                      details::MIXED_ORDERED_SCALAR,
+                                                      details::MIXED_ORDERED_SERIES>>();
     return true;
 }();
 

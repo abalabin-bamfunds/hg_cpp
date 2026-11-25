@@ -72,6 +72,7 @@ void format_column(Scalar<> value, fmt::format_context &context) {
 }
 
 using FrameColumn = std::variant<ColumnSeriesView<bool>, ColumnSeriesView<i64>, ColumnSeriesView<double>,
+                                 ColumnSeriesView<date_t>, ColumnSeriesView<date_time_t>,
                                  ColumnSeriesView<string>, ColumnSeriesView<symbol>>;
 
 FrameColumn bind_column_series(const FrameReadStorage &storage, std::size_t index) {
@@ -390,6 +391,10 @@ void format_serialized_cell(util::buffer_reader &reader, const ScalarType &type,
         format_scalar_value(reader.read_raw<i64>(), context);
     } else if (std::addressof(type) == std::addressof(cpp_scalar_type<double>())) {
         format_scalar_value(reader.read_raw<double>(), context);
+    } else if (std::addressof(type) == std::addressof(cpp_scalar_type<date_t>())) {
+        format_scalar_value(reader.read_raw<date_t>(), context);
+    } else if (std::addressof(type) == std::addressof(cpp_scalar_type<date_time_t>())) {
+        format_scalar_value(reader.read_raw<date_time_t>(), context);
     } else if (std::addressof(type) == std::addressof(cpp_scalar_type<string>())) {
         const auto value = reader.peek<ScalarValue<>>().view();
         format_scalar(value, context);
@@ -406,6 +411,10 @@ void format_key_cell(const std::monostate &, fmt::format_context &context) { wri
 void format_key_cell(i64 value, fmt::format_context &context) {
     format_scalar_value(value, context);
 }
+
+void format_key_cell(date_t value, fmt::format_context &context) { format_scalar_value(value, context); }
+
+void format_key_cell(date_time_t value, fmt::format_context &context) { format_scalar_value(value, context); }
 
 void format_key_cell(symbol value, fmt::format_context &context) {
     format_scalar_value(value, context);

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <iterator>
 #include <limits>
@@ -95,6 +96,15 @@ template <template <typename, auto...> typename Field> struct Trades {
     Field<i64> size;
     Field<double> price;
     Field<string> note;
+
+    static SchemaMetadata metadata() { return key_metadata<"id">(); }
+};
+
+template <template <typename, auto...> typename Field> struct TemporalTrades {
+    Field<i64> id;
+    Field<date_t> day;
+    Field<date_t> expiry;
+    Field<date_time_t> timestamp;
 
     static SchemaMetadata metadata() { return key_metadata<"id">(); }
 };
@@ -201,6 +211,53 @@ TEST_CASE("grouped numeric reductions update incrementally and ignore null cells
          literal::REMOVE({{"venue", symbol{"Y"}}})},
         {{{"venue", symbol{"X"}}, {"rows", i64{2}}, {"mean", 7.0}, {"minimum", i64{6}},
           {"maximum", i64{8}}, {"low_price", 2.0}, {"high_price", 3.0}}},
+    }));
+}
+
+TEST_CASE("temporal grouping and extrema handle nulls, updates, and removals",
+          "[feature:operator][feature:group-by][scalar:date][scalar:evaluation-time]"
+          "[transition:update][transition:removal]") {
+    const auto graph = [](wp<TSF<TemporalTrades>> trades) {
+        return frame::group_by(trades, "day").agg(
+            "rows"_n = operators::len_(col("timestamp")),
+            "valid_times"_n = frame::count_non_null(col("timestamp")),
+            "first_expiry"_n = operators::min_(col("expiry")),
+            "last_expiry"_n = operators::max_(col("expiry")),
+            "first_time"_n = operators::min_(col("timestamp")),
+            "last_time"_n = operators::max_(col("timestamp")));
+    };
+    const auto first_day = date_t{} - std::chrono::days{1};
+    const auto second_day = date_t{} + std::chrono::days{20'000};
+    const auto first_timestamp = date_time_t{std::chrono::microseconds{-1}};
+    const auto second_timestamp = date_time_t{std::chrono::microseconds{123}};
+    const auto updates = input<TSF<TemporalTrades>>({
+        literal::TimeSeriesLiteral{},
+        {{{"id", i64{1}}, {"day", first_day}, {"expiry", date_t{} + std::chrono::days{10}},
+          {"timestamp", first_timestamp}},
+         {{"id", i64{2}}, {"day", first_day}, {"expiry", date_t{} + std::chrono::days{5}},
+          {"timestamp", NULL_VALUE}},
+         {{"id", i64{3}}, {"day", second_day}, {"expiry", date_t{} + std::chrono::days{30}},
+          {"timestamp", NULL_VALUE}}},
+        {{{"id", i64{2}}, {"expiry", date_t{} + std::chrono::days{20}}, {"timestamp", second_timestamp}}},
+        {literal::REMOVE({{"id", i64{1}}})},
+        {literal::REMOVE({{"id", i64{2}}})},
+    });
+
+    CHECK(run_graph(graph, updates).equals({
+        literal::TimeSeriesLiteral{},
+        {{{"day", first_day}, {"rows", i64{2}}, {"valid_times", i64{1}},
+          {"first_expiry", date_t{} + std::chrono::days{5}}, {"last_expiry", date_t{} + std::chrono::days{10}},
+          {"first_time", first_timestamp}, {"last_time", first_timestamp}},
+         {{"day", second_day}, {"rows", i64{1}}, {"valid_times", i64{0}},
+          {"first_expiry", date_t{} + std::chrono::days{30}}, {"last_expiry", date_t{} + std::chrono::days{30}},
+          {"first_time", NULL_VALUE}, {"last_time", NULL_VALUE}}},
+        {{{"day", first_day}, {"rows", i64{2}}, {"valid_times", i64{2}},
+          {"first_expiry", date_t{} + std::chrono::days{10}}, {"last_expiry", date_t{} + std::chrono::days{20}},
+          {"first_time", first_timestamp}, {"last_time", second_timestamp}}},
+        {{{"day", first_day}, {"rows", i64{1}}, {"valid_times", i64{1}},
+          {"first_expiry", date_t{} + std::chrono::days{20}}, {"last_expiry", date_t{} + std::chrono::days{20}},
+          {"first_time", second_timestamp}, {"last_time", second_timestamp}}},
+        {literal::REMOVE({{"day", first_day}})},
     }));
 }
 

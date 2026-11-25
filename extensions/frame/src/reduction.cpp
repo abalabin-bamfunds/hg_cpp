@@ -159,6 +159,8 @@ void register_count_non_null_reductions() {
     add_reduction_overload<bool, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<i64, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<double, i64>(count_non_null, count_non_null_aggregation_kernels());
+    add_reduction_overload<date_t, i64>(count_non_null, count_non_null_aggregation_kernels());
+    add_reduction_overload<date_time_t, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<string, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<symbol, i64>(count_non_null, count_non_null_aggregation_kernels());
 }
@@ -172,8 +174,12 @@ const auto registered = [] {
     add_reduction_overload<double, double>(operators::mean, mean_aggregation_kernels());
     add_reduction_overload<i64, i64>(operators::min_, min_aggregation_kernels());
     add_reduction_overload<double, double>(operators::min_, min_aggregation_kernels());
+    add_reduction_overload<date_t, date_t>(operators::min_, min_aggregation_kernels());
+    add_reduction_overload<date_time_t, date_time_t>(operators::min_, min_aggregation_kernels());
     add_reduction_overload<i64, i64>(operators::max_, max_aggregation_kernels());
     add_reduction_overload<double, double>(operators::max_, max_aggregation_kernels());
+    add_reduction_overload<date_t, date_t>(operators::max_, max_aggregation_kernels());
+    add_reduction_overload<date_time_t, date_time_t>(operators::max_, max_aggregation_kernels());
     return true;
 }();
 

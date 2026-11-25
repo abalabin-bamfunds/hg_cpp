@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Annotated, Generic, TypeVar
 
 import hgraph as hg
@@ -18,6 +19,28 @@ class Trade:
 @hg.schema
 class Other:
     label: str
+
+
+@hg.schema
+class TemporalQuote:
+    day: date
+    timestamp: datetime
+
+
+assert Frame[TemporalQuote].is_resolved
+assert TSF[TemporalQuote].is_resolved
+assert hg.reflection.fields(TemporalQuote) == {"day": date, "timestamp": datetime}
+
+
+@dataclass(frozen=True)
+class PlainTemporalQuote:
+    day: date
+    timestamp: datetime
+
+
+assert Frame[PlainTemporalQuote].is_resolved
+assert TSF[PlainTemporalQuote].is_resolved
+assert list(hg.reflection.fields(PlainTemporalQuote).items()) == [("day", date), ("timestamp", datetime)]
 
 
 assert Frame[Quote].is_resolved

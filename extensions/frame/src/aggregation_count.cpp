@@ -89,6 +89,8 @@ const ScalarDispatch<AggregationFunctionAdapter> &count_non_null_aggregation_ker
         static_cast<void>(register_aggregation_function<i64, bool, CountNonNullAggregation<bool>>(kernels));
         static_cast<void>(register_aggregation_function<i64, i64, CountNonNullAggregation<i64>>(kernels));
         static_cast<void>(register_aggregation_function<i64, double, CountNonNullAggregation<double>>(kernels));
+        static_cast<void>(register_aggregation_function<i64, date_t, CountNonNullAggregation<date_t>>(kernels));
+        static_cast<void>(register_aggregation_function<i64, date_time_t, CountNonNullAggregation<date_time_t>>(kernels));
         static_cast<void>(register_aggregation_function<i64, string, CountNonNullAggregation<string>>(kernels));
         static_cast<void>(register_aggregation_function<i64, symbol, CountNonNullAggregation<symbol>>(kernels));
         return true;
@@ -103,6 +105,8 @@ const ScalarDispatch<AggregationFunctionAdapter> &row_count_aggregation_kernels(
         static_cast<void>(register_aggregation_function<i64, bool, RowCountAggregation>(kernels));
         static_cast<void>(register_aggregation_function<i64, i64, RowCountAggregation>(kernels));
         static_cast<void>(register_aggregation_function<i64, double, RowCountAggregation>(kernels));
+        static_cast<void>(register_aggregation_function<i64, date_t, RowCountAggregation>(kernels));
+        static_cast<void>(register_aggregation_function<i64, date_time_t, RowCountAggregation>(kernels));
         static_cast<void>(register_aggregation_function<i64, string, RowCountAggregation>(kernels));
         static_cast<void>(register_aggregation_function<i64, symbol, RowCountAggregation>(kernels));
         return true;

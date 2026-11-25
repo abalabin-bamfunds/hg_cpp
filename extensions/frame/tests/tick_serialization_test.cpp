@@ -8,6 +8,7 @@
 #include <hg/time_series/tick_serializer.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <concepts>
@@ -48,6 +49,13 @@ template <template <typename, auto...> typename Field> struct BoundaryRows {
     Field<string> text;
 
     static SchemaMetadata metadata() { return key_metadata<"id">(); }
+};
+
+template <template <typename, auto...> typename Field> struct TemporalWireRows {
+    Field<date_t> day;
+    Field<date_time_t> timestamp;
+
+    static SchemaMetadata metadata() { return key_metadata<"day">(); }
 };
 
 struct WireCellRow {
@@ -175,6 +183,58 @@ TEST_CASE("wire serialization round-trips a standalone TSC",
     CHECK(run_graph(round_trip, source)
               .equals({{}, {{"first", i64{10}}, {"second", NULL_VALUE}}, {{"third", i64{20}}},
                        literal::INVALID, {}, {{"fourth", i64{30}}}}));
+}
+
+TEST_CASE("wire serialization round-trips date and datetime frame cells",
+          "[feature:operator][feature:time-series-storage][series:tsf][schema:named]"
+          "[scalar:date][scalar:evaluation-time][transition:update][transition:addition][transition:removal]") {
+    const auto before_epoch_day = date_t{} - std::chrono::days{1};
+    const auto after_epoch_day = date_t{} + std::chrono::days{20'000};
+    const auto before_epoch_timestamp = date_time_t{std::chrono::microseconds{-1}};
+    const auto after_epoch_timestamp = date_time_t{std::chrono::microseconds{1'704'153'600'123'456}};
+    const auto round_trip = [](wp<TSF<TemporalWireRows>> value) {
+        const auto encoded = operators::serialise(value).as<TSB<operators::SerialisedMessage>>();
+        const auto message = bundle<operators::ReceivedMessage>(
+            "buffers"_n = encoded->buffers,
+            "symbols"_n = operators::nothing[type<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>>]());
+        return operators::deserialise[type<TSF<TemporalWireRows>>](message).as<TSF<TemporalWireRows>>();
+    };
+    struct NativeRoundTrip {
+        In<TSF<TemporalWireRows>> input;
+        Out<TSF<TemporalWireRows>> output;
+
+        void evaluate(EvaluationContext *context) const {
+            auto buffer = util::buffer::contiguous(1024);
+            auto writer = TimeSeriesTickWriter{buffer};
+            if (!writer.write(input, context->evaluation_time()))
+                throw std::runtime_error{"could not retain temporal frame tick"};
+            auto reader = TimeSeriesTickReader{buffer, input.runtime_type().type()};
+            if (!reader.replay(output))
+                throw std::runtime_error{"could not replay temporal frame tick"};
+        }
+    };
+    const auto native_round_trip = node<NativeRoundTrip>();
+    const auto source = input<TSF<TemporalWireRows>>(
+        {literal::TimeSeriesLiteral{},
+         {{{"day", before_epoch_day}, {"timestamp", before_epoch_timestamp}}},
+         {{{"day", before_epoch_day}, {"timestamp", NULL_VALUE}}},
+         {{{"day", after_epoch_day}, {"timestamp", after_epoch_timestamp}}},
+         {literal::REMOVE({{"day", before_epoch_day}})}});
+
+    CHECK(run_graph(round_trip, source).equals({
+        literal::TimeSeriesLiteral{},
+        {{{"day", before_epoch_day}, {"timestamp", before_epoch_timestamp}}},
+        {{{"day", before_epoch_day}, {"timestamp", NULL_VALUE}}},
+        {{{"day", after_epoch_day}, {"timestamp", after_epoch_timestamp}}},
+        {literal::REMOVE({{"day", before_epoch_day}})},
+    }));
+    CHECK(run_graph(native_round_trip, source).equals({
+        literal::TimeSeriesLiteral{},
+        {{{"day", before_epoch_day}, {"timestamp", before_epoch_timestamp}}},
+        {{{"day", before_epoch_day}, {"timestamp", NULL_VALUE}}},
+        {{{"day", after_epoch_day}, {"timestamp", after_epoch_timestamp}}},
+        {literal::REMOVE({{"day", before_epoch_day}})},
+    }));
 }
 
 TEST_CASE("wire serialization replays frame row remapping exchanges",

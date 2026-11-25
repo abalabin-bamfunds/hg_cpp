@@ -88,9 +88,11 @@ std::vector<std::size_t> frame_key_fields(const hg::Schema &schema) {
         if (field == nullptr)
             throw std::invalid_argument{"frame key metadata names a missing column"};
         if (field->type->is_resolved() && field->type != std::addressof(cpp_scalar_type<hg::i64>()) &&
+            field->type != std::addressof(cpp_scalar_type<hg::date_t>()) &&
+            field->type != std::addressof(cpp_scalar_type<hg::date_time_t>()) &&
             field->type != std::addressof(cpp_scalar_type<string>()) &&
             field->type != std::addressof(cpp_scalar_type<symbol>()))
-            throw std::invalid_argument{"frame key columns must have i64, string, or symbol cell types"};
+            throw std::invalid_argument{"frame key columns must have i64, date_t, date_time_t, string, or symbol cell types"};
 
         const auto field_index = static_cast<std::size_t>(field - schema.fields().data());
         if (std::ranges::find(result, field_index) != result.end())
@@ -165,7 +167,7 @@ bool frame_schema_matches(const SchemaType &parameter, const SchemaType &argumen
     return true;
 }
 
-using FrameKeyCell = std::variant<std::monostate, i64, std::string_view, symbol>;
+using FrameKeyCell = std::variant<std::monostate, i64, date_t, date_time_t, std::string_view, symbol>;
 
 template <cell_type T> struct KeyColumnBatches {
     std::vector<typename ColumnView<T>::Batch> batches;
@@ -191,8 +193,9 @@ template <cell_type T> struct KeyColumnBatches {
     }
 };
 
-using ErasedKeyColumnBatches =
-    std::variant<KeyColumnBatches<i64>, KeyColumnBatches<string>, KeyColumnBatches<symbol>>;
+using ErasedKeyColumnBatches = std::variant<KeyColumnBatches<i64>, KeyColumnBatches<date_t>,
+                                            KeyColumnBatches<date_time_t>, KeyColumnBatches<string>,
+                                            KeyColumnBatches<symbol>>;
 
 template <cell_type T> KeyColumnBatches<T> key_column_batches(const FrameReadStorage &source, std::size_t index) {
     const auto binding = source.column(index);
@@ -217,7 +220,9 @@ template <cell_type T> KeyColumnBatches<T> key_column_batches(const FrameReadSto
 ErasedKeyColumnBatches key_column_batches(const FrameReadStorage &source, std::size_t index) {
     const auto binding = source.column(index);
     return visit_cell_type(*binding.cell_type, [&]<typename Cell>(std::type_identity<Cell>) -> ErasedKeyColumnBatches {
-        if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, string> || std::same_as<Cell, symbol>)
+        if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, date_t> ||
+                      std::same_as<Cell, date_time_t> || std::same_as<Cell, string> ||
+                      std::same_as<Cell, symbol>)
             return ErasedKeyColumnBatches{key_column_batches<Cell>(source, index)};
         else
             throw std::invalid_argument{"frame key has an unsupported cell type"};
@@ -390,7 +395,9 @@ template <cell_type Cell> NativeFrameFieldLayout make_native_frame_field_layout(
         .install_snapshot_column = &install_frame_snapshot_column<Cell>,
     };
 
-    if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, string> || std::same_as<Cell, symbol>) {
+    if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, date_t> ||
+                  std::same_as<Cell, date_time_t> || std::same_as<Cell, string> ||
+                  std::same_as<Cell, symbol>) {
         result.hash_key_value = [](const void *value) noexcept {
             const auto &cell = *static_cast<const std::optional<cell_value_t<Cell>> *>(value);
             return cell ? scalar_storage_traits<Cell>::hash(*cell) : null_key_hash;

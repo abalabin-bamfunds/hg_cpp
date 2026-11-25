@@ -104,9 +104,12 @@ ResolvedJoinDefinition resolve_join_columns(std::span<const Schema *const> schem
                 throw WiringError{"frame::join matching columns must have the same scalar type" + context};
             type = source_type;
             if (type != std::addressof(cpp_scalar_type<i64>()) &&
+                type != std::addressof(cpp_scalar_type<date_t>()) &&
+                type != std::addressof(cpp_scalar_type<date_time_t>()) &&
                 type != std::addressof(cpp_scalar_type<string>()) &&
                 type != std::addressof(cpp_scalar_type<symbol>()))
-                throw WiringError{"frame::join matching columns must be i64, string, or symbol" + context};
+                throw WiringError{"frame::join matching columns must be i64, date_t, date_time_t, string, or symbol" +
+                                  context};
             if (std::ranges::find(input.matching, component_index, &JoinMatchingColumn::component) !=
                 input.matching.end())
                 throw WiringError{"frame::join matching component '" + std::string{component.name.text()} +

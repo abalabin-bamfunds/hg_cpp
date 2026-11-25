@@ -114,7 +114,8 @@ struct GroupedFrameTick {
                         change.key.emplace_back();
                     else if constexpr (std::same_as<Cell, string>)
                         change.key.emplace_back(ScalarValue<string>{*cell, memory});
-                    else if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, symbol>)
+                    else if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, date_t> ||
+                                       std::same_as<Cell, date_time_t> || std::same_as<Cell, symbol>)
                         change.key.emplace_back(*cell);
                 });
             }

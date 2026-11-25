@@ -35,8 +35,9 @@ using Negate = ColumnBlockFunction<double, double>;
 
 The implementation supports unary and binary callbacks. Add, subtract,
 multiply, and divide use matching `i64` or `double` operands. Division returns
-`double`. All six comparisons use matching `i64` or `double` operands and
-produce nullable Boolean columns. Explicit conversion supports `i64` to
+`double`. All six comparisons use matching `i64`, `double`, `date_t`, or
+`date_time_t` operands and produce nullable Boolean columns. String and symbol
+operands support equality and inequality. Explicit conversion supports `i64` to
 `double` and `double` to `i64`. Operand types must match the selected HG
 overload; arithmetic does not implicitly promote mixed types.
 

@@ -88,7 +88,9 @@ JoinMatcher::JoinMatcher(const JoinMatchPlan &plan, allocator memory)
             const auto source_column = definition.matching[column].column;
             visit_cell_type(*definition.schema->field(source_column).type, [&](auto cell) {
                 using Cell = typename decltype(cell)::type;
-                if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, string> || std::same_as<Cell, symbol>)
+                if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, date_t> ||
+                              std::same_as<Cell, date_time_t> || std::same_as<Cell, string> ||
+                              std::same_as<Cell, symbol>)
                     configure_join_key_column<Cell>(input.columns[column], source_column, memory_);
             });
             assert(input.columns[column].values != nullptr);

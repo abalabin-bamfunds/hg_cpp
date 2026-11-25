@@ -95,7 +95,7 @@ const auto registered_literal_operations = []<typename... T>() {
     static_cast<void>(ScalarDispatch<ScalarLiteralOperations>::instance().add<RuntimeSchemaFrameScalarRuntime>(
         ScalarLiteralOperations{&construct_arrow_frame_literal}));
     return true;
-}.operator()<bool, i64, double, string, symbol>();
+}.operator()<bool, i64, double, date_t, date_time_t, string, symbol>();
 
 } // namespace
 

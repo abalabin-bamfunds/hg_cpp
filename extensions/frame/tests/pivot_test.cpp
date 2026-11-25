@@ -3,6 +3,8 @@
 #include <hg/library.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/try_except.hpp>
+#include <array>
+#include <chrono>
 #include <unordered_map>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
@@ -404,6 +406,50 @@ TEST_CASE("pivot resolves runtime schemas and selected column prefixes below ful
     CHECK(run_graph(graph, input(frame_series_type(schema, TimeSeriesGuarantee::ordinary), {
         {{{"venue", symbol{"X"}}, {"side", "buy"}, {"size", i64{3}}},
          {{"venue", symbol{"X"}}, {"side", "sell"}, {"size", i64{4}}}}
+    })).equals<i64>({7}));
+}
+
+TEST_CASE("pivot uses date and datetime category keys in a runtime-defined schema",
+          "[feature:pivot][feature:operator][declaration:runtime][scalar:date][scalar:evaluation-time]") {
+    const auto fields = std::array{SchemaField{symbol{"day"}, &cpp_scalar_type<date_t>()},
+                                  SchemaField{symbol{"timestamp"}, &cpp_scalar_type<date_time_t>()},
+                                  SchemaField{symbol{"value"}, &cpp_scalar_type<i64>()}};
+    const auto &schema = anonymous_schema(fields);
+    const auto day = date_t{} - std::chrono::days{1};
+    const auto timestamp = date_time_t{std::chrono::microseconds{-1}};
+    const auto other_day = date_t{} + std::chrono::days{20'000};
+    const auto other_timestamp = date_time_t{std::chrono::microseconds{123}};
+    const auto read = node([&](In<TSF<RESULT>> input, Out<TS<i64>> output) {
+        const auto categories = input.extension_descriptor().field(symbol{"categories"}).field("children");
+        const auto day_key = category_key<date_t>(day);
+        const auto day_category = categories.at(day_key.view());
+        const auto timestamp_key = category_key<date_time_t>(timestamp);
+        const auto timestamp_category =
+            day_category.field("children").at(timestamp_key.view());
+        const auto first_total = timestamp_category.field("total").template column<i64>().cell(0);
+
+        const auto other_day_key = category_key<date_t>(other_day);
+        const auto other_day_category = categories.at(other_day_key.view());
+        const auto other_timestamp_key = category_key<date_time_t>(other_timestamp);
+        const auto other_timestamp_category =
+            other_day_category.field("children").at(other_timestamp_key.view());
+        const auto second_total = other_timestamp_category.field("total").template column<i64>().cell(0);
+
+        REQUIRE(first_total == 3);
+        REQUIRE(second_total == 4);
+        output.set(*first_total + *second_total);
+    });
+    const auto graph = [&](wp<TSF<SCHEMA>> source) {
+        return read(frame::pivot(source, PivotSpecification{
+            .rows = pivot_rows({}, {0}, "level"),
+            .columns = {pivot_columns("categories", {"day", "timestamp"}, {2},
+                                      "total"_n = operators::sum_(col("value")))}}));
+    };
+
+    CHECK(run_graph(graph, input(frame_series_type(schema, TimeSeriesGuarantee::ordinary), {
+        {{{"day", day}, {"timestamp", timestamp}, {"value", i64{3}}},
+         {{"day", date_t{} + std::chrono::days{20'000}},
+          {"timestamp", date_time_t{std::chrono::microseconds{123}}}, {"value", i64{4}}}},
     })).equals<i64>({7}));
 }
 

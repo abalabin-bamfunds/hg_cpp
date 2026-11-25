@@ -13,9 +13,13 @@ namespace hg::frame::details {
 
 using MIXED_NUMERIC_SCALAR = ScalarVariable<"FRAME_MIXED_NUMERIC_SCALAR", i64, double, Expression>;
 using MIXED_BOOLEAN_SCALAR = ScalarVariable<"FRAME_MIXED_BOOLEAN_SCALAR", bool, Expression>;
-using MIXED_COMPARABLE_CELL = ScalarVariable<"FRAME_MIXED_COMPARABLE_CELL", i64, double, string, symbol>;
+using MIXED_COMPARABLE_CELL =
+    ScalarVariable<"FRAME_MIXED_COMPARABLE_CELL", i64, double, date_t, date_time_t, string, symbol>;
 using MIXED_COMPARABLE_SCALAR =
-    ScalarVariable<"FRAME_MIXED_COMPARABLE_SCALAR", i64, double, string, symbol, Expression>;
+    ScalarVariable<"FRAME_MIXED_COMPARABLE_SCALAR", i64, double, date_t, date_time_t, string, symbol, Expression>;
+using MIXED_ORDERED_CELL = ScalarVariable<"FRAME_MIXED_ORDERED_CELL", i64, double, date_t, date_time_t>;
+using MIXED_ORDERED_SCALAR =
+    ScalarVariable<"FRAME_MIXED_ORDERED_SCALAR", i64, double, date_t, date_time_t, Expression>;
 
 template <template <typename, auto...> typename Field> struct MixedOneBindingSchema {
     Field<TS<Expression, TimeSeriesGuarantee::const_>> expression;
@@ -55,6 +59,7 @@ using MIXED_NUMERIC_SERIES = Union<"FRAME_MIXED_NUMERIC_SERIES", TSC<operators::
 using MIXED_BOOLEAN_SERIES = Union<"FRAME_MIXED_BOOLEAN_SERIES", TSC<operators::BOOL>, TS<operators::BOOL>>;
 using MIXED_COMPARABLE_SERIES =
     Union<"FRAME_MIXED_COMPARABLE_SERIES", TSC<MIXED_COMPARABLE_CELL>, TS<MIXED_COMPARABLE_CELL>>;
+using MIXED_ORDERED_SERIES = Union<"FRAME_MIXED_ORDERED_SERIES", TSC<MIXED_ORDERED_CELL>, TS<MIXED_ORDERED_CELL>>;
 
 template <ExpressionOperation Operation, typename ScalarDeclaration, typename Series> struct ScalarSeriesGraph {
     Scalar<ScalarDeclaration> scalar;

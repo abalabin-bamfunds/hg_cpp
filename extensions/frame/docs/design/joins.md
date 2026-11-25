@@ -9,7 +9,7 @@ forwards to that operator. Declared and wiring-time schemas use the same node co
 Wiring resolves both schemas, matching columns, output columns, and output runtime
 type. Equality joins require `on`, or corresponding `left_on` and `right_on`
 columns. Cross joins accept no matching columns. Corresponding matching columns
-must have the same scalar type: `i64`, `string`, or `symbol`. Conversions are
+must have the same scalar type: `i64`, `string`, `symbol`, `date_t`, or `date_time_t`. Conversions are
 explicit. Payload columns support every frame cell type.
 
 Matching columns are independent of declared frame keys. Wiring proves matching

@@ -105,9 +105,10 @@ To group by a combination of fields, pass their names in key order, for example
 collection. To group by a calculated value, add it with
 [`with_columns`](frame-expressions.md#adding-or-replacing-columns) first.
 
-Grouping supports `i64`, `string`, and `symbol` columns. Null grouping cells compare
-equal. The result schema contains the grouping fields, followed by the aggregate
-fields in assignment order. Its ordered key tuple consists of the grouping fields.
+Grouping supports `i64`, `string`, `symbol`, `date_t`, and `date_time_t` columns.
+Null grouping cells compare equal. The result schema contains the grouping fields,
+followed by the aggregate fields in assignment order. Its ordered key tuple consists
+of the grouping fields.
 Both declared C++ schemas and schemas defined during wiring are supported.
 
 ## Changing calculation parameters
@@ -217,9 +218,10 @@ expressions in the same `.agg(...)` call:
 | `operators::min_(col("size"))` | Minimum non-null cell, preserving the cell type |
 | `operators::max_(col("size"))` | Maximum non-null cell, preserving the cell type |
 
-Counts accept all supported cell types. Mean, minimum, and maximum accept `i64`
-and `double`. A group containing only null cells has zero non-null cells and null
-mean, minimum, and maximum fields. Its row count still includes every row.
+Counts accept all supported cell types. Mean accepts `i64` and `double`.
+Minimum and maximum also accept `date_t` and `date_time_t`, preserving their type.
+A group containing only null cells has zero non-null cells and null mean,
+minimum, and maximum fields. Its row count still includes every row.
 
 Mean converts integer contributions to `double` before accumulation and uses the
 [numeric sum rules](#numeric-sum-rules). Its denominator counts all non-null cells,

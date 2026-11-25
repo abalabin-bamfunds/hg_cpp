@@ -470,6 +470,12 @@ template hg::details::ReferenceSample *create_sampled_column<i64>(const TimeSeri
 template hg::details::ReferenceSample *create_sampled_column<double>(const TimeSeriesType &, ResolvedTimeSeries,
                                                                       ResolvedTimeSeries, EvaluationTime,
                                                                       allocator &);
+template hg::details::ReferenceSample *create_sampled_column<date_t>(const TimeSeriesType &, ResolvedTimeSeries,
+                                                                      ResolvedTimeSeries, EvaluationTime,
+                                                                      allocator &);
+template hg::details::ReferenceSample *create_sampled_column<date_time_t>(const TimeSeriesType &,
+                                                                          ResolvedTimeSeries, ResolvedTimeSeries,
+                                                                          EvaluationTime, allocator &);
 template hg::details::ReferenceSample *create_sampled_column<string>(const TimeSeriesType &, ResolvedTimeSeries,
                                                                       ResolvedTimeSeries, EvaluationTime,
                                                                       allocator &);

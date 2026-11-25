@@ -45,8 +45,9 @@ auto enriched = frame::join(
     "how"_n = "left");
 ```
 
-Matching columns must have equal cell types. Integer, string, and symbol matching
-columns are supported. Convert columns before joining if their types differ.
+Matching columns must have equal cell types. Integer, string, symbol, date, and
+datetime matching columns are supported. Convert columns before joining if their
+types differ.
 Output payloads support all frame cell types.
 
 `on`, `left_on`, and `right_on` accept one name or a BG `List<string>` or
@@ -122,7 +123,8 @@ all source columns in schema order, emitting same-named matching keys only once.
 An explicit empty bundle selects no matching columns or no payload columns,
 respectively. Every matching name must occur in `keys`; every output-key
 component must have at least one source. Matching cell types must agree and be
-integer, string, or symbol. Aliases must make all payload output names unique.
+integer, string, symbol, date, or datetime. Aliases must make all payload output
+names unique.
 
 A missing matching column imposes no constraint. A present null matches a present
 null and differs from every concrete value. Each result contains compatible

@@ -16,6 +16,7 @@
 namespace hg::frame::details {
 
 using FrameLiteralCell = std::variant<std::optional<bool>, std::optional<i64>, std::optional<double>,
+                                      std::optional<date_t>, std::optional<date_time_t>,
                                       std::optional<std::string_view>, std::optional<symbol>>;
 
 inline void initialize_frame_literal_cells(const NativeFrameLayout &layout, std::vector<FrameLiteralCell> &cells) {
@@ -36,6 +37,14 @@ inline const void *frame_literal_cell_pointer(const FrameLiteralCell &cell) {
 inline KeyValue frame_literal_key_value(const FrameLiteralCell &cell, const ScalarType &type) {
     if (std::addressof(type) == std::addressof(cpp_scalar_type<i64>())) {
         const auto &value = std::get<std::optional<i64>>(cell);
+        return value ? KeyValue{*value} : KeyValue{std::monostate{}};
+    }
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_t>())) {
+        const auto &value = std::get<std::optional<date_t>>(cell);
+        return value ? KeyValue{*value} : KeyValue{std::monostate{}};
+    }
+    if (std::addressof(type) == std::addressof(cpp_scalar_type<date_time_t>())) {
+        const auto &value = std::get<std::optional<date_time_t>>(cell);
         return value ? KeyValue{*value} : KeyValue{std::monostate{}};
     }
     if (std::addressof(type) == std::addressof(cpp_scalar_type<string>())) {
@@ -143,7 +152,8 @@ inline std::vector<KeyValue> read_literal_key(std::span<const literal::ScalarLit
             const auto value = read_literal_cell<Cell>(*fields[index]);
             if constexpr (std::same_as<Cell, string>)
                 key.push_back(value ? KeyValue{ScalarValue<string>{*value}} : KeyValue{std::monostate{}});
-            else if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, symbol>)
+            else if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, date_t> ||
+                               std::same_as<Cell, date_time_t> || std::same_as<Cell, symbol>)
                 key.push_back(value ? KeyValue{*value} : KeyValue{std::monostate{}});
             else
                 throw std::invalid_argument{"frame key has an unsupported cell type"};

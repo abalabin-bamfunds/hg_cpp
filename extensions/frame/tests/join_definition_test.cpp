@@ -127,7 +127,7 @@ TEST_CASE("join column resolution reports invalid matching types and column mapp
     check_matching({{symbol{"account"}, {{0, symbol{"id"}}, {1, symbol{"venue"}}}}},
                    "must have the same scalar type (matching component 'account', source 'venue' in input 1)");
     for (const auto column : {"price", "active"}) {
-        const auto message = "must be i64, string, or symbol (matching component 'account', source '" +
+        const auto message = "must be i64, date_t, date_time_t, string, or symbol (matching component 'account', source '" +
                              std::string{column} + "' in input 0)";
         check_matching({{symbol{"account"}, {{0, symbol{column}}}}}, message);
     }

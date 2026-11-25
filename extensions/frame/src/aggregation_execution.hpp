@@ -393,7 +393,9 @@ inline GroupingColumn grouping_column(const Schema &schema, util::symbol name) {
     const auto index = static_cast<std::size_t>(field - schema.fields().data());
     return visit_cell_type(static_cast<const ScalarType &>(*field->type),
         [&]<typename Cell>(std::type_identity<Cell>) -> GroupingColumn {
-            if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, string> || std::same_as<Cell, symbol>) {
+            if constexpr (std::same_as<Cell, i64> || std::same_as<Cell, date_t> ||
+                          std::same_as<Cell, date_time_t> || std::same_as<Cell, string> ||
+                          std::same_as<Cell, symbol>) {
                 return {
                     index,
                     [](const TimeSeriesInputData &data) {

@@ -205,6 +205,7 @@ class RowHistoryMatcher {
 };
 
 using FrameColumnView = std::variant<ColumnSeriesView<bool>, ColumnSeriesView<i64>, ColumnSeriesView<double>,
+                                     ColumnSeriesView<date_t>, ColumnSeriesView<date_time_t>,
                                      ColumnSeriesView<string>, ColumnSeriesView<symbol>>;
 
 std::vector<FrameColumnView> bind_frame_columns(const FrameReadStorage &storage) {

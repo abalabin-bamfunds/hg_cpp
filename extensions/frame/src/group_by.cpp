@@ -481,9 +481,11 @@ void validate_grouping(const Schema &schema, std::span<const util::symbol> names
             throw WiringError{"frame::group_by contains a repeated column name"};
         const auto &type = *field->type;
         if (std::addressof(type) != std::addressof(cpp_scalar_type<i64>()) &&
+            std::addressof(type) != std::addressof(cpp_scalar_type<date_t>()) &&
+            std::addressof(type) != std::addressof(cpp_scalar_type<date_time_t>()) &&
             std::addressof(type) != std::addressof(cpp_scalar_type<string>()) &&
             std::addressof(type) != std::addressof(cpp_scalar_type<symbol>()))
-            throw WiringError{"frame::group_by supports only i64, string, or symbol columns"};
+            throw WiringError{"frame::group_by supports only i64, date_t, date_time_t, string, or symbol columns"};
     }
 }
 

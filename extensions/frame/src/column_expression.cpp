@@ -553,6 +553,10 @@ WiringPoint materialize_column_expression(WiringPoint result) {
         return materialize_column_expression_impl<i64>(result);
     if (cell_type == std::addressof(cpp_scalar_type<double>()))
         return materialize_column_expression_impl<double>(result);
+    if (cell_type == std::addressof(cpp_scalar_type<date_t>()))
+        return materialize_column_expression_impl<date_t>(result);
+    if (cell_type == std::addressof(cpp_scalar_type<date_time_t>()))
+        return materialize_column_expression_impl<date_time_t>(result);
     if (cell_type == std::addressof(cpp_scalar_type<bool>()))
         return materialize_column_expression_impl<bool>(result);
     if (cell_type == std::addressof(cpp_scalar_type<symbol>()))

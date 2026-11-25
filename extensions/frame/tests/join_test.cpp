@@ -43,6 +43,21 @@ template <template <typename, auto...> typename Field> struct RightRows {
     static SchemaMetadata metadata() { return key_metadata<"group">(); }
 };
 
+template <template <typename, auto...> typename Field> struct TemporalJoinLeftRows {
+    Field<i64> id;
+    Field<date_t> day;
+    Field<date_time_t> timestamp;
+
+    static SchemaMetadata metadata() { return key_metadata<"id">(); }
+};
+
+template <template <typename, auto...> typename Field> struct TemporalJoinRightRows {
+    Field<date_time_t> timestamp;
+    Field<i64> value;
+
+    static SchemaMetadata metadata() { return key_metadata<"timestamp">(); }
+};
+
 template <template <typename, auto...> typename Field> struct FanoutRightRows {
     Field<i64> id;
     Field<i64> group;
@@ -216,6 +231,29 @@ TEST_CASE("left join preserves left row keys while switching right contributors"
     CHECK(result.equals({
         {{{"id", i64{1}}, {"group", i64{10}}, {"price", 4.0}, {"bid", 3.0}}},
         {{{"id", i64{1}}, {"group", i64{20}}, {"bid", 5.0}}},
+    }));
+}
+
+TEST_CASE("frame join matches datetime keys and preserves date columns",
+          "[feature:operator][scalar:date][scalar:evaluation-time]") {
+    const auto first_day = date_t{} - std::chrono::days{1};
+    const auto second_day = date_t{} + std::chrono::days{20'000};
+    const auto matched_time = date_time_t{std::chrono::microseconds{-1}};
+    const auto unmatched_time = date_time_t{std::chrono::microseconds{123}};
+    const auto graph = [](wp<TSF<TemporalJoinLeftRows>> left, wp<TSF<TemporalJoinRightRows>> right) {
+        return frame::join(left, right, "on"_n = "timestamp", "how"_n = "left");
+    };
+    const auto left = input<TSF<TemporalJoinLeftRows>>({
+        {{{"id", i64{1}}, {"day", first_day}, {"timestamp", matched_time}},
+         {{"id", i64{2}}, {"day", second_day}, {"timestamp", unmatched_time}}},
+    });
+    const auto right = input<TSF<TemporalJoinRightRows>>({
+        {{{"timestamp", matched_time}, {"value", i64{99}}}},
+    });
+
+    CHECK(run_graph(graph, left, right).equals({
+        {{{"id", i64{1}}, {"day", first_day}, {"timestamp", matched_time}, {"value", i64{99}}},
+         {{"id", i64{2}}, {"day", second_day}, {"timestamp", unmatched_time}, {"value", NULL_VALUE}}},
     }));
 }
 
