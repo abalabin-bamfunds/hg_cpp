@@ -143,7 +143,7 @@ bool frame_schema_matches(const SchemaType &parameter, const SchemaType &argumen
             return false;
 
         if (parameter_schema->named() && argument_schema->named() &&
-            !argument_schema->derives_from(*parameter_schema))
+            !argument_schema->derives_from(*parameter_schema) && !parameter_schema->match(*argument_schema, trial))
             return false;
 
         for (const auto &field : parameter_schema->fields()) {

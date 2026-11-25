@@ -16,7 +16,10 @@ annotations; see the [build requirements](index.md#frame).
 In Python graph signatures, `hg_frame.Frame[S]` and `hg_frame.TSF[S]` use the
 scalar schema role and can share one `TypeVar`. An unbounded `TypeVar` is
 also a schema variable in these annotations; elsewhere it remains a scalar
-type variable. `hg.TSB[S]` uses the time-series schema role, so one signature
+type variable. `S` may be an `@hgraph.schema` declaration or a dataclass. A
+dataclass-bounded or dataclass-constrained `TypeVar` is also supported.
+Dataclass values in ordinary scalar annotations such as `hg.TS[Model]` remain
+Python objects. `hg.TSB[S]` uses the time-series schema role, so one signature
 cannot use that same `TypeVar` with either frame type or as a scalar value
 type. See the [schema-role rules](../guide/advanced-graphs/guarantees.md#generic-signatures).
 

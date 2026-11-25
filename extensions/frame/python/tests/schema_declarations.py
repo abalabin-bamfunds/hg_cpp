@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Annotated, Generic, TypeVar
 
 import hgraph as hg
@@ -90,6 +91,177 @@ else:
     raise AssertionError("Frame accepted a TypeVar that is not bounded by schemas")
 
 
+@dataclass(frozen=True)
+class TimedValueBase[ITEM]:
+    timestamp: ITEM
+
+
+@dataclass(frozen=True)
+class TimedValue(TimedValueBase[str]):
+    value: float
+
+
+@dataclass(frozen=True)
+class OtherValue:
+    label: str
+
+
+@dataclass(frozen=True)
+class DerivedTimedValue(TimedValue):
+    source: str
+
+
+assert Frame[TimedValue].is_resolved
+assert not Frame[TimedValue].is_time_series
+assert list(hg.reflection.fields(TimedValue).items()) == [("timestamp", str), ("value", float)]
+assert list(hg.reflection.fields(TimedValueBase[int]).items()) == [("timestamp", int)]
+assert list(hg.reflection.fields(DerivedTimedValue).items()) == [
+    ("timestamp", str),
+    ("value", float),
+    ("source", str),
+]
+
+
+@hg.graph
+def timed_value_identity(value: hg.TS[TimedValue]) -> hg.TS[TimedValue]:
+    return value
+
+
+timed_value = TimedValue("12:00", 4.5)
+timed_value_result = hg.run_graph(timed_value_identity, [timed_value])
+assert len(timed_value_result) == 1 and timed_value_result[0] is timed_value
+
+DATA_CLASS_SCHEMA = TypeVar("DATA_CLASS_SCHEMA", bound=TimedValue)
+assert not Frame[DATA_CLASS_SCHEMA].is_time_series
+assert hg._type_accepts(Frame[DATA_CLASS_SCHEMA], Frame[TimedValue])
+assert hg._type_accepts(Frame[DATA_CLASS_SCHEMA], Frame[DerivedTimedValue])
+assert not hg._type_accepts(Frame[DATA_CLASS_SCHEMA], Frame[OtherValue])
+assert hg._type_accepts(TSF[DATA_CLASS_SCHEMA], TSF[TimedValue])
+assert hg._type_accepts(TSF[DATA_CLASS_SCHEMA], TSF[DerivedTimedValue])
+assert not hg._type_accepts(TSF[DATA_CLASS_SCHEMA], TSF[OtherValue])
+assert hg._type_accepts(hg.TSB[DATA_CLASS_SCHEMA], hg.TSB[TimedValue])
+assert not hg._type_accepts(hg.TSB[DATA_CLASS_SCHEMA], hg.TSB[OtherValue])
+
+
+def dataclass_tsb_then_frame(series: hg.TSB[DATA_CLASS_SCHEMA], frame: Frame[DATA_CLASS_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+def dataclass_frame_then_tsb(frame: Frame[DATA_CLASS_SCHEMA], series: hg.TSB[DATA_CLASS_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+DATA_CLASS_CHOICE = TypeVar("DATA_CLASS_CHOICE", TimedValue, OtherValue)
+assert hg._type_accepts(Frame[DATA_CLASS_CHOICE], Frame[TimedValue])
+assert hg._type_accepts(Frame[DATA_CLASS_CHOICE], Frame[OtherValue])
+assert not hg._type_accepts(Frame[DATA_CLASS_CHOICE], Frame[Quote])
+assert hg._type_accepts(TSF[DATA_CLASS_CHOICE], TSF[TimedValue])
+assert hg._type_accepts(hg.TSB[DATA_CLASS_CHOICE], hg.TSB[OtherValue])
+
+# Ordinary scalar annotations keep dataclasses as Python-owned scalar types.
+assert not hg._native_type(DATA_CLASS_SCHEMA).is_schema
+assert hg._type_accepts(hg.TS[DATA_CLASS_SCHEMA], hg.TS[TimedValue])
+
+
+def expect_scalar_schema_role_conflict(function):
+    try:
+        hg.graph(function)
+    except ValueError as error:
+        assert "both a scalar type and a schema type" in str(error)
+    else:
+        raise AssertionError(f"{function.__name__} accepted conflicting scalar and schema roles")
+
+
+def dataclass_value_then_frame(value: hg.TS[DATA_CLASS_SCHEMA], frame: Frame[DATA_CLASS_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+def frame_then_dataclass_value(frame: Frame[DATA_CLASS_SCHEMA], value: hg.TS[DATA_CLASS_SCHEMA]) -> hg.TS[int]:
+    return 0
+
+
+expect_scalar_schema_role_conflict(dataclass_value_then_frame)
+expect_scalar_schema_role_conflict(frame_then_dataclass_value)
+
+
+@dataclass(frozen=True)
+class DataclassBox[BOX_ITEM]:
+    item: BOX_ITEM
+
+
+assert Frame[DataclassBox[int]] != Frame[DataclassBox[str]]
+assert hg.reflection.fields(DataclassBox[int]) == {"item": int}
+assert not hg._type_accepts(Frame[DataclassBox[int]], Frame[DataclassBox[str]])
+
+GENERIC_DATA_CLASS = TypeVar("GENERIC_DATA_CLASS", bound=DataclassBox[int])
+assert hg._type_accepts(Frame[GENERIC_DATA_CLASS], Frame[DataclassBox[int]])
+assert not hg._type_accepts(Frame[GENERIC_DATA_CLASS], Frame[DataclassBox[str]])
+
+BOX_VALUE = TypeVar("BOX_VALUE")
+
+
+@hg.graph
+def generic_box_pair(
+    first: hg.TS[Frame[DataclassBox[BOX_VALUE]]],
+    second: hg.TS[Frame[DataclassBox[BOX_VALUE]]],
+) -> hg.TS[Frame[DataclassBox[BOX_VALUE]]]:
+    return first
+
+
+box_pair_signature = hg.reflection.parsed_signature(generic_box_pair)
+generic_box_input = box_pair_signature.input_types["first"]
+assert not generic_box_input.is_resolved
+assert hg._type_accepts(generic_box_input, hg.TS[Frame[DataclassBox[int]]])
+assert hg._type_accepts(generic_box_input, hg.TS[Frame[DataclassBox[str]]])
+
+
+@hg.graph
+def matching_box_pair(
+    first: hg.TS[Frame[DataclassBox[int]]],
+    second: hg.TS[Frame[DataclassBox[int]]],
+) -> hg.TS[Frame[DataclassBox[int]]]:
+    return generic_box_pair(first, second)
+
+
+@hg.graph
+def mismatching_box_pair(
+    first: hg.TS[Frame[DataclassBox[int]]],
+    second: hg.TS[Frame[DataclassBox[str]]],
+) -> hg.TS[Frame[DataclassBox[int]]]:
+    return generic_box_pair(first, second)
+
+
+assert hg.run_graph(matching_box_pair, hg.ticks([]), hg.ticks([])) == [None]
+try:
+    hg.run_graph(mismatching_box_pair, hg.ticks([]), hg.ticks([]))
+except (TypeError, ValueError):
+    pass
+else:
+    raise AssertionError("generic Frame dataclass inputs accepted different field type arguments")
+
+
+@hg.graph
+def generic_dataclass_frame_identity(value: hg.TS[Frame[DATA_CLASS_SCHEMA]]) -> hg.TS[Frame[DATA_CLASS_SCHEMA]]:
+    return value
+
+
+specialized_dataclass_frame_identity = generic_dataclass_frame_identity[hg.TS[Frame[TimedValue]]]
+dataclass_frame_signature = hg.reflection.parsed_signature(specialized_dataclass_frame_identity)
+assert dataclass_frame_signature.input_types["value"] == hg.TS[Frame[TimedValue]]
+assert dataclass_frame_signature.output_type == hg.TS[Frame[TimedValue]]
+specialized_derived_frame_identity = generic_dataclass_frame_identity[hg.TS[Frame[DerivedTimedValue]]]
+derived_frame_signature = hg.reflection.parsed_signature(specialized_derived_frame_identity)
+assert derived_frame_signature.input_types["value"] == hg.TS[Frame[DerivedTimedValue]]
+
+
+@hg.graph
+def nested_dataclass_frame_identity(value: hg.TS[Frame[TimedValue]]) -> hg.TS[Frame[TimedValue]]:
+    return generic_dataclass_frame_identity(value)
+
+
+assert hg.run_graph(nested_dataclass_frame_identity, hg.ticks([])) == [None]
+
+
 def expect_schema_role_conflict(function):
     try:
         hg.graph(function)
@@ -97,6 +269,10 @@ def expect_schema_role_conflict(function):
         assert "both a scalar schema and a time-series schema" in str(error)
     else:
         raise AssertionError(f"{function.__name__} accepted conflicting schema roles")
+
+
+expect_schema_role_conflict(dataclass_tsb_then_frame)
+expect_schema_role_conflict(dataclass_frame_then_tsb)
 
 
 ROLE_SCHEMA = TypeVar("ROLE_SCHEMA", Quote, Trade)

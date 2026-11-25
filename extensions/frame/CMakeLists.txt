@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.31)
 project(hg_frame LANGUAGES CXX)
 
 include(CTest)
+include(GNUInstallDirs)
 
 option(HG_FRAME_BUILD_ARROW "Build the optional Arrow adapter" OFF)
 option(HG_FRAME_BUILD_BENCHMARKS "Build optional frame benchmarks" OFF)
@@ -57,15 +58,38 @@ add_library(hg::frame ALIAS hg_frame)
 target_compile_features(hg_frame PUBLIC cxx_std_23)
 target_link_libraries(hg_frame PUBLIC hg::hg hg::library)
 target_compile_definitions(hg_frame PRIVATE HG_FRAME_BUILDING_LIBRARY)
-set_target_properties(hg_frame PROPERTIES CXX_EXTENSIONS OFF)
-if(NOT EMSCRIPTEN)
+if(APPLE)
+    set(frame_library_install_rpath "@loader_path")
+elseif(WIN32)
+    set(frame_library_install_rpath "")
+else()
+    set(frame_library_install_rpath "$ORIGIN")
+endif()
+set_target_properties(
+    hg_frame
+    PROPERTIES
+        CXX_EXTENSIONS OFF
+        INSTALL_RPATH "${frame_library_install_rpath}"
+        INSTALL_RPATH_USE_LINK_PATH FALSE
+)
+if(WIN32)
     set_target_properties(hg_frame PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 target_include_directories(
     hg_frame
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
+
+install(
+    TARGETS hg_frame
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+)
+install(DIRECTORY include/ DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 
 if(HG_FRAME_BUILD_ARROW)
     find_package(Arrow CONFIG REQUIRED)
@@ -93,10 +117,13 @@ if(HG_FRAME_BUILD_PYTHON)
     configure_file(python/hg_frame/__init__.py "${frame_python_package_dir}/__init__.py" COPYONLY)
     if(APPLE)
         set(frame_python_build_rpath "@loader_path/../..;@loader_path/../../hg")
+        set(frame_python_install_rpath "@loader_path/../${CMAKE_INSTALL_LIBDIR}")
     elseif(WIN32)
         set(frame_python_build_rpath "")
+        set(frame_python_install_rpath "")
     else()
         set(frame_python_build_rpath "$ORIGIN/../..;$ORIGIN/../../hg")
+        set(frame_python_install_rpath "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
     endif()
     set_target_properties(
         _hg_frame
@@ -104,6 +131,8 @@ if(HG_FRAME_BUILD_PYTHON)
             LIBRARY_OUTPUT_DIRECTORY "${frame_python_package_dir}"
             RUNTIME_OUTPUT_DIRECTORY "${frame_python_package_dir}"
             BUILD_RPATH "${frame_python_build_rpath}"
+            INSTALL_RPATH "${frame_python_install_rpath}"
+            INSTALL_RPATH_USE_LINK_PATH FALSE
     )
 
     if(WIN32)
@@ -116,6 +145,12 @@ if(HG_FRAME_BUILD_PYTHON)
         )
     endif()
 
+    install(TARGETS _hg_frame LIBRARY DESTINATION hg_frame RUNTIME DESTINATION hg_frame)
+    install(FILES python/hg_frame/__init__.py DESTINATION hg_frame)
+    if(WIN32)
+        install(FILES $<TARGET_RUNTIME_DLLS:_hg_frame> DESTINATION hg_frame)
+    endif()
+
     if(BUILD_TESTING)
         set(frame_python_import_environment
             "PYTHONPATH=path_list_prepend:${CMAKE_CURRENT_BINARY_DIR}/python"
@@ -123,6 +158,9 @@ if(HG_FRAME_BUILD_PYTHON)
         if(TARGET hg_python)
             get_target_property(hg_python_binary_dir hg_python BINARY_DIR)
             list(APPEND frame_python_import_environment "PYTHONPATH=path_list_prepend:${hg_python_binary_dir}")
+        elseif(DEFINED hg_DIR)
+            get_filename_component(frame_hg_prefix "${hg_DIR}/../../.." ABSOLUTE)
+            list(APPEND frame_python_import_environment "PYTHONPATH=path_list_prepend:${frame_hg_prefix}")
         endif()
 
         foreach(import_order IN ITEMS frame_first hg_first)

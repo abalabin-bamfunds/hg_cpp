@@ -2265,6 +2265,22 @@ def _is_schema_declaration(annotation: Any) -> bool:
     return isinstance(annotation, type) and "_native_time_series_schema" in annotation.__dict__
 
 
+def _is_dataclass_schema_annotation(annotation: Any) -> bool:
+    origin = get_origin(annotation) or annotation
+    return (
+        isinstance(origin, type)
+        and _is_dataclass(origin)
+        and not _is_schema_declaration(origin)
+    )
+
+
+def _dataclass_schema_typevar_alternatives(annotation: TypeVar) -> tuple[Any, ...] | None:
+    candidates = _type_variable_candidates(annotation)
+    if candidates and all(_is_dataclass_schema_annotation(candidate) for candidate in candidates):
+        return candidates
+    return None
+
+
 def _schema_projection(annotation: Any, projection: str) -> _Type:
     global _schema_marker
 
@@ -2284,15 +2300,22 @@ def _schema_projection(annotation: Any, projection: str) -> _Type:
 
     if isinstance(annotation, TypeVar):
         alternatives = _schema_typevar_alternatives(annotation)
+        dataclass_alternatives = None
+        if alternatives is None:
+            dataclass_alternatives = _dataclass_schema_typevar_alternatives(annotation)
+            alternatives = dataclass_alternatives
         if alternatives is None and (annotation.__bound__ is not None or annotation.__constraints__):
-            raise TypeError(f"TypeVar {annotation.__name__!r} must be bounded by schema declarations")
+            raise TypeError(
+                f"TypeVar {annotation.__name__!r} must be bounded by schema declarations or dataclasses"
+            )
         if alternatives is None:
             alternatives = ()
         projections = _schema_type_variables.setdefault(annotation, {})
         descriptor = projections.get(projection)
         if descriptor is None:
             role_identity = next(iter(projections.values()), None)
-            if role_identity is None and not annotation.__constraints__ and annotation.__bound__ is None:
+            has_no_bounds = not annotation.__constraints__ and annotation.__bound__ is None
+            if role_identity is None and (has_no_bounds or dataclass_alternatives is not None):
                 role_identity = _native_type(annotation)
             descriptor = _schema_variable_type(
                 annotation.__name__,
@@ -2303,14 +2326,19 @@ def _schema_projection(annotation: Any, projection: str) -> _Type:
             _type_variable_annotations[descriptor] = annotation
         return descriptor
 
-    if not _is_schema_declaration(annotation):
-        raise TypeError("a schema type argument requires a schema declaration")
-    if projection == "scalar":
-        scalar_schema = annotation.__dict__.get("_native_schema")
-        if scalar_schema is None:
-            raise TypeError("this schema declaration has no scalar projection")
-        return scalar_schema
-    return annotation._native_time_series_schema
+    if _is_schema_declaration(annotation):
+        if projection == "scalar":
+            scalar_schema = annotation.__dict__.get("_native_schema")
+            if scalar_schema is None:
+                raise TypeError("this schema declaration has no scalar projection")
+            return scalar_schema
+        return annotation._native_time_series_schema
+
+    if _is_dataclass_schema_annotation(annotation):
+        schema = reflection._dataclass_schema(annotation)
+        return schema.scalar_schema if projection == "scalar" else schema.time_series_schema
+
+    raise TypeError("a schema type argument requires a schema declaration or dataclass")
 
 
 def _schema_type(annotation: Any) -> _Type:

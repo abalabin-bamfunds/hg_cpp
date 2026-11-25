@@ -8,7 +8,7 @@ its own build requirements and provides types and operations for its use case.
 | --- | --- | --- | --- |
 | [Adaptors](stream.md) | Stream payloads, statuses, messages, and origins | Supported | Supported |
 | [Web](web.md) | HTTP services, requests, authentication, and WebSocket connections | [HTTP](web.md) and [WebSocket](websocket.md) | HTTP and WebSocket |
-| [Frame](frame.md) | Nullable columns, keyed tables, row updates, expressions, and grouped totals | — | Supported |
+| [Frame](frame.md) | Nullable columns, keyed tables, row updates, expressions, and grouped totals | Optional type declarations | Supported |
 
 The web extension uses [services](../reference/services.md) to connect transport
 implementations to graph code. Its examples use the realtime engine because network
@@ -16,6 +16,8 @@ events arrive in wall-clock time.
 
 The frame extension adds scalar and time series types. Its examples use
 `run_graph` with literal inputs, as in [changing inputs](../guide/graphs/updates.md).
+The optional Python module exposes `hg_frame.Frame` and `hg_frame.TSF` for
+declaration and wiring. It does not convert Python frame values.
 
 ## Build requirements
 
@@ -78,3 +80,20 @@ cmake --build build --config Release
 
 The native frame implementation requires no Arrow installation. The optional
 [Arrow adapter](frame-nodes.md#arrow-interchange) adds that dependency.
+
+To install the optional Python declarations, build against an installed HG SDK
+that includes Python support, then install the extension into that SDK prefix:
+
+```sh
+cmake -S extensions/frame -B build/frame-python \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DCMAKE_PREFIX_PATH=/path/to/hg-sdk -DHG_FRAME_BUILD_PYTHON=ON \
+  -DCMAKE_INSTALL_PREFIX=/path/to/hg-sdk
+cmake --build build/frame-python --config Release
+cmake --install build/frame-python --config Release
+PYTHONPATH=/path/to/hg-sdk python -c 'import hg_frame; import hgraph'
+```
+
+The install prefix must be the same prefix as the HG SDK so the frame module
+and library resolve the HG shared libraries. Use the SDK's Python environment
+to build and import the module.

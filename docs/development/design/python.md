@@ -93,10 +93,13 @@ types. For example, `TypeVar("BUNDLE", bound=TSB[TS_SCHEMA])` accepts bundles
 with different schemas and rejects `TS[int]`.
 
 A TypeVar bounded or constrained by `@schema` declarations represents a schema.
-An unbounded TypeVar also represents a schema in schema positions such as
-`Bundle[S]`, `TSB[S]`, `Frame[S]`, and `TSF[S]`; elsewhere it remains a
-scalar type variable. A signature cannot use one TypeVar as both a scalar value
-type and a schema type, or as both a scalar schema and a time-series schema.
+A TypeVar bounded or constrained by dataclass declarations represents a schema
+in `TSB[S]`, `Frame[S]`, and `TSF[S]`. The dataclass remains a Python-owned
+scalar type in ordinary positions such as `TS[S]`. An unbounded TypeVar also
+represents a schema in schema positions such as `Bundle[S]`, `TSB[S]`,
+`Frame[S]`, and `TSF[S]`; elsewhere it remains a scalar type variable. A
+signature cannot use one TypeVar as both a scalar value type and a schema
+type, or as both a scalar schema and a time-series schema.
 `type[S]` uses the schema binding selected by the other occurrences of `S` in
 the signature. Matching uses the same native type map as scalar and
 whole-time-series variables. Each descriptor retains its own TypeMap binding

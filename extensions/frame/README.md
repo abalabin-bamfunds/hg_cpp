@@ -1225,14 +1225,19 @@ Tests require Catch2 3.
 HG_INSTALL_PREFIX=/path/to/hg-release-install
 cmake -S extensions/frame -B extensions/frame/build-installed \
   -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_TESTING=OFF \
   -DCMAKE_PREFIX_PATH="$HG_INSTALL_PREFIX" \
-  -DBUILD_TESTING=ON
+  -DCMAKE_INSTALL_PREFIX="$HG_INSTALL_PREFIX"
 cmake --build extensions/frame/build-installed -j12
-ctest --test-dir extensions/frame/build-installed --output-on-failure
+cmake --install extensions/frame/build-installed
+PYTHONPATH="$HG_INSTALL_PREFIX" python -c 'import hg_frame; import hgraph'
 ```
 
 Add `-DHG_FRAME_BUILD_PYTHON=ON` to that configure command to build the Python
-module. The installed HG package must have been built with Python support.
+module. The installed HG package must have been built with Python support. The
+module stays optional when the extension is built without that option. Set
+`CMAKE_INSTALL_PREFIX` to the HG prefix to install the frame library, headers,
+and enabled Python package beside the HG Python package and shared libraries.
 
 Enable Arrow support with `-DHG_FRAME_BUILD_ARROW=ON` and add the Arrow
 installation prefix to `CMAKE_PREFIX_PATH`:

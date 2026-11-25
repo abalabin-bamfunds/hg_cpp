@@ -13,6 +13,7 @@ class _DataclassSchema:
     __slots__ = (
         "fields",
         "time_series_fields",
+        "scalar_schema",
         "time_series_schema",
         "constructor_signature",
         "constructor_annotations",
@@ -22,12 +23,14 @@ class _DataclassSchema:
         self,
         fields: dict[str, Any],
         time_series_fields: dict[str, _Type],
+        scalar_schema: _Type,
         time_series_schema: _Type,
         constructor_signature: Signature,
         constructor_annotations: dict[str, Any],
     ) -> None:
         self.fields = fields
         self.time_series_fields = time_series_fields
+        self.scalar_schema = scalar_schema
         self.time_series_schema = time_series_schema
         self.constructor_signature = constructor_signature
         self.constructor_annotations = constructor_annotations
@@ -239,7 +242,7 @@ def _dataclass_schema(cls: Any) -> _DataclassSchema:
     except (NameError, TypeError):
         constructor_annotations = {}
     result = _DataclassSchema(
-        field_types, time_series_fields, time_series_schema, signature(origin), constructor_annotations
+        field_types, time_series_fields, scalar_schema, time_series_schema, signature(origin), constructor_annotations
     )
     if template_arguments:
         _generic_dataclass_schemas[cls] = result

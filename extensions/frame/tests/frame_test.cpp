@@ -2085,6 +2085,33 @@ void test_frame_scalar_views_and_snapshots() {
     require(&generic_frame_type.resolve(frame_type_map) == &concrete_frame_type,
             "generic frame schema did not resolve to the captured schema");
 
+    using GENERIC_FRAME_CELL = ScalarVariable<"FRAME_TEMPLATE_CELL">;
+    using GENERIC_FRAME_UNUSED = ScalarVariable<"FRAME_TEMPLATE_UNUSED">;
+    const auto template_primary = new_runtime_schema_id();
+    const auto generic_template_fields = std::array{
+        SchemaField{util::symbol{"value"}, &GENERIC_FRAME_CELL::type()}};
+    const auto &generic_template_schema = schema(
+        util::symbol{"GenericFrame"},
+        TemplateSchemaIdentity{template_primary, {&GENERIC_FRAME_CELL::type(), &GENERIC_FRAME_UNUSED::type()}},
+        nullptr, generic_template_fields);
+    const auto generic_integer_fields = std::array{SchemaField{util::symbol{"value"}, &int64_type()}};
+    const auto &integer_string_schema = schema(
+        util::symbol{"GenericFrame"}, TemplateSchemaIdentity{template_primary, {&int64_type(), &string_type()}},
+        nullptr, generic_integer_fields);
+    const auto &integer_double_schema = schema(
+        util::symbol{"GenericFrame"}, TemplateSchemaIdentity{template_primary, {&int64_type(), &double_type()}},
+        nullptr, generic_integer_fields);
+    const auto &generic_template_frame = frame_type(generic_template_schema);
+    const auto &integer_string_frame = frame_type(integer_string_schema);
+    const auto &integer_double_frame = frame_type(integer_double_schema);
+    auto generic_template_type_map = TypeMap{};
+    require(generic_template_frame.match(integer_string_frame, generic_template_type_map),
+            "a partial generic frame schema did not match its template specialization");
+    require(!generic_template_frame.match(integer_double_frame, generic_template_type_map),
+            "a partial generic frame schema ignored a template argument unused by fields");
+    require(generic_template_frame.match(integer_string_frame, generic_template_type_map),
+            "a failed partial generic frame match changed the captured template arguments");
+
     const auto anonymous_fields = std::array{SchemaField{util::symbol{"value"}, &cpp_scalar_type<i64>()}};
     const auto &anonymous_schema = hg::anonymous_schema(anonymous_fields);
     require(&anonymous_schema == &hg::anonymous_schema(anonymous_fields),
