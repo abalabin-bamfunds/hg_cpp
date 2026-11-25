@@ -118,6 +118,7 @@ Additional maintained programs:
 | Program | Workload and execution |
 | --- | --- |
 | [Python high-count map](../../bindings/python/benchmarks/high_count_map.py) | Python callbacks and library arithmetic; use a matching Release extension |
+| [Python map and reduce](../../bindings/python/benchmarks/map_reduce.py) | Repeated 10,000-key dictionary ticks, measured with `EvaluationProfiler`; [hgraph 0.5 comparison](../../benchmarks/hgraph_05_high_count_map/map_reduce.py) uses lifecycle timing. Both accept `--count`, `--iterations`, and `--changing-values`. |
 | [Python dictionary mappings](../../bindings/python/benchmarks/dict_mapping.py) | Lazy mappings, eager conversion, lookup, traversal, materialization, wrapper and buffer sizes |
 | [hgraph comparative suite](../../bindings/python/benchmarks/hgraph_suite/README.md) | Timing and RSS for matched HG and hgraph workloads; `compare.py` takes both interpreters |
 | [Wakeup control](../../benchmarks/wakeup_latency_control.cpp) | Semaphore and engine wakeup controls; standalone C++23, `-O3 -DNDEBUG -pthread -Iinclude` |
