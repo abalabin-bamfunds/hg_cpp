@@ -30,6 +30,25 @@ occupancy and storage capacity do not.
 normal type map. A generic consumer can declare
 `In<TSW<SCALAR, PERIOD, MIN_PERIOD>>`.
 
+Python generic consumers use the corresponding `WindowSize` parameters:
+
+```python
+@hgraph.graph
+def forward[T](value: hgraph.TSW[
+    T,
+    hgraph.WindowSize[hgraph.PERIOD],
+    hgraph.WindowSize[hgraph.MIN_PERIOD],
+]) -> hgraph.TSW[
+    T,
+    hgraph.WindowSize[hgraph.PERIOD],
+    hgraph.WindowSize[hgraph.MIN_PERIOD],
+]:
+    return value
+```
+
+The same period variables bind count and duration windows through ordinary type
+matching. Repeated uses must agree on both mode and value.
+
 ## Validity and readiness
 
 The first observation makes the window valid. Count readiness requires the

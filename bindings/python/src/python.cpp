@@ -238,6 +238,17 @@ WindowPeriod window_period_from_python(nb::handle value) {
     return WindowPeriod{duration};
 }
 
+WindowPeriodParameter window_period_parameter_from_python(nb::handle value) {
+    const auto hgraph = nb::module_::import_("hgraph");
+    if (value.ptr() == hgraph.attr("PERIOD").ptr()) {
+        return WindowPeriodParameter{static_cast<WindowPeriod>(hg::PERIOD)};
+    }
+    if (value.ptr() == hgraph.attr("MIN_PERIOD").ptr()) {
+        return WindowPeriodParameter{static_cast<WindowPeriod>(hg::MIN_PERIOD)};
+    }
+    return WindowPeriodParameter{window_period_from_python(value)};
+}
+
 TypeMap type_map_from_type_arguments(std::span<const TypeDescriptor> parameters,
                                      std::span<const TypeDescriptor> arguments) {
     if (parameters.size() != arguments.size()) {
@@ -372,10 +383,19 @@ class SignatureTypeSubstitutionCollector {
                           std::move(schema_variable_targets_)};
     }
 
+    auto collect_variables(const Type &type) {
+        visit(type);
+        return std::move(variable_targets_);
+    }
+
   private:
     void visit(const Type &type) {
+        if (dynamic_cast<const Variable *>(&type) != nullptr) {
+            add_variable_target(type);
+        }
         if (const auto *type_scalar = type_cast<TypeScalarType>(&type)) {
             const auto &target = type_scalar->type();
+            add_variable_target(target);
             add_type_scalar_target(target);
             add_schema_variable_target(target);
             if (dynamic_cast<const TypeVariableType<ScalarType> *>(&target) != nullptr ||
@@ -401,6 +421,7 @@ class SignatureTypeSubstitutionCollector {
     void visit_owned_schema(const SchemaType &schema, SchemaTypeRole role) {
         if (const auto *variable = dynamic_cast<const TypeVariableType<SchemaType> *>(&schema)) {
             schema_variables_.emplace_back(TypeDescriptor{*variable}, role == SchemaTypeRole::scalar);
+            add_variable_target(*variable);
             add_schema_variable_target(schema);
             return;
         }
@@ -431,12 +452,20 @@ class SignatureTypeSubstitutionCollector {
         }
     }
 
+    void add_variable_target(const Type &type) {
+        if (dynamic_cast<const Variable *>(&type) != nullptr && variable_targets_seen_.insert(&type).second) {
+            variable_targets_.emplace_back(type);
+        }
+    }
+
     std::unordered_set<const Type *> visited_;
     std::unordered_set<const Type *> type_scalar_targets_seen_;
     std::unordered_set<const Type *> schema_variable_targets_seen_;
+    std::unordered_set<const Type *> variable_targets_seen_;
     std::vector<std::pair<TypeDescriptor, bool>> schema_variables_;
     std::vector<TypeDescriptor> type_scalar_targets_;
     std::vector<TypeDescriptor> schema_variable_targets_;
+    std::vector<TypeDescriptor> variable_targets_;
 };
 
 bool has_annotation_modifiers(const TypeDescriptor &argument) noexcept {
@@ -1487,6 +1516,9 @@ void bind_core(nb::module_ &module) {
     module.def("_signature_type_variables", [](const TypeDescriptor &value) {
         return SignatureTypeSubstitutionCollector{}.collect(value.type());
     });
+    module.def("_type_variables_in_type", [](const TypeDescriptor &value) {
+        return SignatureTypeSubstitutionCollector{}.collect_variables(value.type());
+    });
     module.def("_resolve_types", [](const std::vector<TypeDescriptor> &values,
                                     const std::vector<std::pair<TypeDescriptor, TypeDescriptor>> &substitutions) {
         auto type_map = TypeMap{};
@@ -1637,8 +1669,8 @@ void bind_core(nb::module_ &module) {
             throw std::invalid_argument{"TSW[...] requires a scalar item annotation"};
         }
         return TypeDescriptor{time_series_window_type(
-            *scalar, WindowPeriodParameter{window_period_from_python(period)},
-            WindowPeriodParameter{window_period_from_python(minimum)},
+            *scalar, window_period_parameter_from_python(period),
+            window_period_parameter_from_python(minimum),
             GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
     module.def("_reference_type", [](const TypeDescriptor &value) {

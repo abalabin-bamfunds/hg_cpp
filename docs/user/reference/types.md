@@ -84,6 +84,11 @@ zero through the period. C++ generic consumers use
 `In<TSW<SCALAR, PERIOD, MIN_PERIOD>>`. Ordinary duration outputs cannot mutate
 history; `to_window()` owns its history and expiry schedule.
 
+Python generic consumers use `hgraph.WindowSize[hgraph.PERIOD]` and
+`hgraph.WindowSize[hgraph.MIN_PERIOD]` in the corresponding `TSW[...]`
+annotation. Both variables bind count and duration windows through normal type
+matching, including when a generic graph returns the window.
+
 See [window literals and deltas](literals.md#recorded-results) for test inputs and
 expected output changes.
 

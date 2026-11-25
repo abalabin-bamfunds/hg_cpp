@@ -138,6 +138,11 @@ type. It uses native `TypeOf<T>` matching. An explicit type value contributes
 type mappings and must agree with other arguments and specialization.
 `type[TS[T]]` follows the same rules for a complete time series type.
 
+Python 3.12 `type` aliases can name scalar, collection, schema, and time-series
+annotations. A parameterized alias substitutes its declared type parameters
+through nested Python annotations and native descriptors before signature
+capture. An alias must provide every declared type argument.
+
 Declare `= hgraph.AUTO_RESOLVE` so callers can omit a type-valued parameter.
 Native wiring resolves its value from other arguments, specialization, or a
 declared native variable resolver. Failure to resolve its type is a wiring

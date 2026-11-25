@@ -23,12 +23,29 @@ and C++ nodes:
 | `datetime.timedelta` | `timedelta_t` | Signed 64-bit microseconds |
 | `tuple[T, ...]` | `List<T>` | Homogeneous immutable scalar sequence |
 | `tuple[A, B]` | `Tuple<A, B>` | Fixed heterogeneous scalar sequence |
-| `dict[K, V]` | `Dict<K, V>` | Scalar key/value dictionary |
+| `dict[K, V]`, `Mapping[K, V]` | `Dict<K, V>` | Scalar key/value dictionary |
 | `frozenset[T]` | `Set<T>` | Immutable scalar set |
 
 Python mutable `list[T]` annotations are unsupported. Use `tuple[T, ...]`; conversion
 accepts tuples and lists when the expected type is known, owns the stored value, and
 returns immutable tuples. Optional tuple items are unsupported.
+
+`Mapping[K, V]`, `MutableMapping[K, V]`, and `frozendict[K, V]` annotations
+select the same native dictionary scalar as `dict[K, V]`. The declared key and
+value types control graph matching and conversion. Mapping values are stored as
+native dictionary snapshots.
+
+Python 3.12 type aliases can name scalar, collection, and time-series annotations.
+Generic aliases substitute their type parameters throughout nested annotations:
+
+```python
+type Price = float
+type PriceMap[KEY] = dict[KEY, Price]
+
+@hgraph.compute_node
+def count_prices(values: hgraph.TS[PriceMap[str]]) -> hgraph.TS[int]:
+    return len(values.value)
+```
 
 Python node, graph, and operator calls use the receiving collection declaration
 to resolve collection arguments. For example, `(1, 2)` supplies a homogeneous

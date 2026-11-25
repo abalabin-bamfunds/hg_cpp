@@ -9,7 +9,12 @@ import inspect
 import keyword
 import types
 import unicodedata
-from collections.abc import Callable, Iterable as IterableABC
+from collections.abc import (
+    Callable,
+    Iterable as IterableABC,
+    Mapping as MappingABC,
+    MutableMapping as MutableMappingABC,
+)
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum as _PythonEnum
@@ -119,6 +124,7 @@ from ._hg import (
     _clear_python_type_annotations,
     _type_scalar_type,
     _signature_type_variables,
+    _type_variables_in_type,
     _resolve_types,
     _type_variable_type,
     _type_accepts,
@@ -459,9 +465,11 @@ class TSS(TimeSeries, Generic[_SCALAR_T]):
 
 
 class WindowSize:
-    """A count or duration used to declare a TSW window period."""
+    """A concrete or generic period used to declare a TSW window."""
 
     def __class_getitem__(cls, size: Any) -> Any:
+        if size is PERIOD or size is MIN_PERIOD:
+            return size
         if isinstance(size, timedelta):
             if size < timedelta(0):
                 raise ValueError("a TSW duration cannot be negative")
@@ -697,6 +705,7 @@ def _make_schema_specialization(origin: type, scalar_schema: _Type | None, time_
 
 
 def _validate_schema_annotation(schema_type: Any, name: str) -> type:
+    schema_type = reflection._resolve_type_alias(schema_type)
     dataclass_origin = get_origin(schema_type) or schema_type
     if (
         name == "TSB"
@@ -729,7 +738,7 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
 
     fields = []
     for field_name, annotation in direct_annotations.items():
-        resolved = resolved_annotations.get(field_name, annotation)
+        resolved = reflection._resolve_type_alias(resolved_annotations.get(field_name, annotation))
         union_arguments = get_args(resolved)
         if len(union_arguments) == 2 and type(None) in union_arguments:
             recursive_type = next(value for value in union_arguments if value is not type(None))
@@ -866,6 +875,8 @@ class _TypeVariable:
 
 SIZE = _TypeVariable("SIZE")
 TS_SCHEMA = _TypeVariable("TS_SCHEMA")
+PERIOD = _TypeVariable("PERIOD")
+MIN_PERIOD = _TypeVariable("MIN_PERIOD")
 
 
 class _AutoResolve:
@@ -883,6 +894,7 @@ def _is_auto_resolve(value: Any) -> bool:
 
 
 def _is_type_argument_value(value: Any) -> bool:
+    value = reflection._resolve_type_alias(value)
     return value is AUTO_RESOLVE or isinstance(value, (_Type, type)) or get_origin(value) is not None
 
 
@@ -896,6 +908,7 @@ def _has_type_argument_modifiers(value: _Type) -> bool:
 
 
 def _has_type_argument_annotation_modifiers(value: Any) -> bool:
+    value = reflection._resolve_type_alias(value)
     if get_origin(value) is Annotated:
         arguments = get_args(value)
         metadata = arguments[1:]
@@ -2262,10 +2275,12 @@ def _type_variable_candidates(annotation: TypeVar) -> tuple[Any, ...]:
 
 
 def _is_schema_declaration(annotation: Any) -> bool:
+    annotation = reflection._resolve_type_alias(annotation)
     return isinstance(annotation, type) and "_native_time_series_schema" in annotation.__dict__
 
 
 def _is_dataclass_schema_annotation(annotation: Any) -> bool:
+    annotation = reflection._resolve_type_alias(annotation)
     origin = get_origin(annotation) or annotation
     return (
         isinstance(origin, type)
@@ -2283,6 +2298,8 @@ def _dataclass_schema_typevar_alternatives(annotation: TypeVar) -> tuple[Any, ..
 
 def _schema_projection(annotation: Any, projection: str) -> _Type:
     global _schema_marker
+
+    annotation = reflection._resolve_type_alias(annotation)
 
     if projection not in ("scalar", "time_series"):
         raise ValueError("schema projection must be 'scalar' or 'time_series'")
@@ -2438,6 +2455,7 @@ def _time_series_typevar_alternatives(annotation: TypeVar) -> tuple[Any, ...] | 
 
 
 def _native_type(annotation: Any) -> Any:
+    annotation = reflection._resolve_type_alias(annotation)
     if isinstance(annotation, _Type):
         return annotation
     if annotation is TS_SCHEMA:
@@ -2545,6 +2563,19 @@ def _native_type(annotation: Any) -> Any:
             return _tuple_scalar_type(item_types)
         except ValueError as error:
             raise TypeError(str(error)) from error
+    if annotation in (MappingABC, MutableMappingABC):
+        raise TypeError("mapping annotations must specify key and value types")
+    is_mapping = origin in (dict, MappingABC, MutableMappingABC) or (
+        isinstance(origin, type)
+        and origin.__name__ == "frozendict"
+        and origin.__module__.split(".", maxsplit=1)[0] == "frozendict"
+    )
+    if is_mapping:
+        arguments = get_args(annotation)
+        if len(arguments) != 2:
+            raise TypeError("mapping annotations must specify key and value types")
+        key_type, value_type = arguments
+        return _dict_scalar_type(_native_type(key_type), _native_type(value_type))
     if isinstance(annotation, type):
         if "_native_schema" in annotation.__dict__:
             if "_schema_template_parameters" in annotation.__dict__ and "_schema_origin" not in annotation.__dict__:
@@ -2555,9 +2586,6 @@ def _native_type(annotation: Any) -> Any:
         if "_native_time_series_schema" in annotation.__dict__:
             raise TypeError("a TSB-only schema cannot be used as a scalar type")
         return _scalar_type(annotation)
-    if origin is dict:
-        key_type, value_type = get_args(annotation)
-        return _dict_scalar_type(_native_type(key_type), _native_type(value_type))
     if origin is not None and isinstance(origin, type):
         annotations = get_args(annotation)
         parameters = tuple(getattr(origin, "__parameters__", ()))
@@ -3011,6 +3039,7 @@ __all__ = [
     "EvaluationProfilerNodeView",
     "EvaluationProfilerNodeRange",
     "MIN_DT",
+    "MIN_PERIOD",
     "Feedback",
     "Queue",
     "QueueMode",
@@ -3039,6 +3068,7 @@ __all__ = [
     "INVALID",
     "NodeDefinition",
     "NodeError",
+    "PERIOD",
     "MultiserviceRegistration",
     "ordinary",
     "operator",

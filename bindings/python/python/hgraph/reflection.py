@@ -3,7 +3,20 @@
 from dataclasses import InitVar, _FIELD_CLASSVAR, _FIELD_INITVAR, is_dataclass
 from inspect import Signature, getattr_static, signature
 from types import MappingProxyType, UnionType
-from typing import Annotated, Any, Mapping, NamedTuple, Optional, Union, get_args, get_origin, get_type_hints
+from typing import (
+    Annotated,
+    Any,
+    Iterable,
+    Mapping,
+    NamedTuple,
+    Optional,
+    TypeAliasType,
+    TypeVar,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 from weakref import WeakKeyDictionary
 
 from ._hg import _Type, WiringPoint as _WiringPoint, _wiring_point_type
@@ -49,6 +62,34 @@ def _clear_python_schema_caches() -> None:
     _time_series_bundle_schemas.clear()
 
 
+def _resolve_type_alias(annotation: Any) -> Any:
+    """Resolve PEP 695 aliases, preserving substitutions in native descriptors."""
+    seen_aliases = set()
+    while True:
+        origin = get_origin(annotation)
+        if isinstance(annotation, TypeAliasType):
+            alias = annotation
+            arguments = ()
+        elif isinstance(origin, TypeAliasType):
+            alias = origin
+            arguments = get_args(annotation)
+        else:
+            return annotation
+
+        if alias in seen_aliases:
+            raise TypeError(f"recursive type alias {alias.__name__!r} is not supported")
+        seen_aliases.add(alias)
+
+        parameters = alias.__type_params__
+        if len(parameters) != len(arguments):
+            if parameters:
+                raise TypeError(f"generic type alias {alias.__name__!r} requires concrete type arguments")
+            if arguments:
+                raise TypeError(f"type alias {alias.__name__!r} does not accept type arguments")
+
+        annotation = _substitute_typevars(alias.__value__, dict(zip(parameters, arguments)))
+
+
 class ParsedSignature(NamedTuple):
     """Native-normalized inputs and output for a Python node or graph definition."""
 
@@ -71,6 +112,29 @@ def parsed_signature(definition: Any) -> ParsedSignature:
 
 
 def _substitute_typevars(annotation: Any, substitutions: dict[Any, Any]) -> Any:
+    if isinstance(annotation, _Type):
+        from . import _resolve_types
+
+        native_substitutions = _native_type_substitutions(substitutions, (annotation,))
+        return _resolve_types([annotation], native_substitutions)[0] if native_substitutions else annotation
+
+    if isinstance(annotation, type) and "_schema_origin" in annotation.__dict__:
+        from . import _make_schema_specialization, _resolve_types
+
+        scalar_schema = annotation.__dict__.get("_native_schema")
+        time_series_schema = annotation.__dict__["_native_time_series_schema"]
+        schema_types = [time_series_schema] if scalar_schema is None else [scalar_schema, time_series_schema]
+        native_substitutions = _native_type_substitutions(substitutions, schema_types)
+        if native_substitutions:
+            schema_origin = annotation.__dict__["_schema_origin"]
+            if scalar_schema is None:
+                resolved = _resolve_types([time_series_schema], native_substitutions)
+                time_series_schema = resolved[0]
+            else:
+                resolved = _resolve_types([scalar_schema, time_series_schema], native_substitutions)
+                scalar_schema, time_series_schema = resolved
+            return _make_schema_specialization(schema_origin, scalar_schema, time_series_schema)
+
     try:
         if annotation in substitutions:
             return substitutions[annotation]
@@ -97,7 +161,40 @@ def _substitute_typevars(annotation: Any, substitutions: dict[Any, Any]) -> Any:
         raise TypeError(f"cannot substitute type variables in annotation {annotation!r}") from error
 
 
+def _native_type_substitutions(
+    substitutions: dict[Any, Any], native_types: Iterable[_Type]
+) -> list[tuple[_Type, _Type]]:
+    from . import (
+        _native_type,
+        _native_type_variables,
+        _schema_projection,
+        _schema_projection_role,
+        _type_variables_in_type,
+    )
+
+    sources = set()
+    for native_type in native_types:
+        sources.update(_type_variables_in_type(native_type))
+
+    native_substitutions = []
+    for variable, value in substitutions.items():
+        if not isinstance(variable, TypeVar):
+            raise TypeError("generic annotations must use TypeVar parameters")
+        for source in _native_type_variables(variable):
+            if source not in sources:
+                continue
+            if source.is_schema:
+                native_value = _schema_projection(value, _schema_projection_role(source))
+            else:
+                native_value = _native_type(value)
+            if not isinstance(native_value, _Type):
+                raise TypeError("generic type alias arguments must resolve to native types")
+            native_substitutions.append((source, native_value))
+    return native_substitutions
+
+
 def _time_series_field_type(annotation: Any, native_type: _Type) -> _Type:
+    annotation = _resolve_type_alias(annotation)
     if native_type.is_time_series:
         return native_type
 

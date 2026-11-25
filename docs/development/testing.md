@@ -949,6 +949,12 @@ For each reusable node and graph, test:
   specialization classes, native scalar and TSB resolution, request/reply
   services, class preservation after inferred specialization, constrained schema
   variables, and whole-time-series variables bounded by a bundle category
+- PEP 695 scalar, time-series, nested and parameterized aliases, transitive
+  substitution in schemas and signatures, and rejection of unresolved generic aliases
+- `Mapping`, `MutableMapping` and `frozendict` annotations resolving to native
+  dictionaries, with native type identity and declared key/value checking
+- generic TSW count and duration period variables, minimum-period inference,
+  repeated-variable consistency, output propagation, and count/duration mismatch
 - homogeneous scalar tuple annotations, nested and generic items, immutable
   Python materialization, expected-type sequence conversion and ownership,
   and rejection of mutable sequence annotations
