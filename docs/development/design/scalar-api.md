@@ -283,9 +283,12 @@ the destination's C++ class is private to its implementation.
 
 Wiring checks ordinary compatibility before attempting a registered conversion.
 It considers the scalar declarations allowed by the receiving parameter and
-looks up each source/destination pair. `infer` contributes candidate-local type
-mappings and reports whether the conversion applies. A destination can remain
-generic until other fixed arguments supply its missing mappings.
+looks up each source/destination pair. Wiring matches arguments that need no
+registered conversion before attempting conversions, so their type mappings are
+available to inference regardless of parameter order. `infer` contributes
+candidate-local type mappings and reports whether the conversion applies. A
+destination can remain generic until other fixed arguments supply its missing
+mappings.
 
 An operation record can provide `infer_type(source_type, destination, type_map)`
 to infer from the source's concrete type. A Boolean result reports a conclusive

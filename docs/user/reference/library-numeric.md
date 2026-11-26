@@ -33,8 +33,9 @@ to match an overload.
 | `and_`, `or_`, `not_` | `bool` |
 
 Generic `eq` and `ne` overloads accept two time series of the same equality-comparable
-scalar type. Scalar-only and mixed scalar/time-series calls for compound, collection,
-and extension types are not yet supplied.
+scalar type. Each operand can also be a scalar of that type. When a scalar requires
+registered inference to determine its type, another operand or an explicit type argument
+can supply the needed type information.
 
 Integer arithmetic wraps at `i64` width. Negation and absolute value of the minimum
 integer return that same minimum value. Floating-point arithmetic uses native C++

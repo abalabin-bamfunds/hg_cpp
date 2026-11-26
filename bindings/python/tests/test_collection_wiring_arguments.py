@@ -128,6 +128,122 @@ def test_generic_node_infers_list_item_type_from_python_tuple():
     assert hg.run_graph(graph) == [(12, 13)]
 
 
+def test_generic_node_infers_raw_collection_from_a_typed_sibling():
+    VALUE = TypeVar("VALUE")
+
+    @hg.compute_node
+    def equal(left: hg.TS[VALUE], right: hg.TS[VALUE]) -> hg.TS[bool]:
+        return left.value == right.value
+
+    @hg.graph
+    def graph(right: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        return equal((12, 13), right)
+
+    assert hg.run_graph(graph, [(12, 13), (1, 2)]) == [True, False]
+
+
+def test_generic_equality_infers_tuple_constants_from_time_series_in_either_order():
+    @hg.graph
+    def equal_time_series_first(value: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        return hg.operators.eq(value, (1, 2))
+
+    @hg.graph
+    def equal_constant_first(value: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        return hg.operators.eq((1, 2), value)
+
+    @hg.graph
+    def unequal_time_series_first(value: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        return hg.operators.ne(value, (1, 2))
+
+    @hg.graph
+    def unequal_constant_first(value: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        return hg.operators.ne((1, 2), value)
+
+    values = [(1, 2), (3,)]
+    assert hg.run_graph(equal_time_series_first, values) == [True, False]
+    assert hg.run_graph(equal_constant_first, values) == [True, False]
+    assert hg.run_graph(unequal_time_series_first, values) == [False, True]
+    assert hg.run_graph(unequal_constant_first, values) == [False, True]
+
+    @hg.graph
+    def explicit_scalar_only() -> hg.TS[bool]:
+        return hg.operators.eq[tuple[int, ...]]((1, 2), (1, 2))
+
+    assert hg.run_graph(explicit_scalar_only) == [True]
+
+
+def test_generic_equality_infers_dictionary_constants_from_time_series_in_either_order():
+    @hg.graph
+    def equal_time_series_first(value: hg.TS[dict[str, int]]) -> hg.TS[bool]:
+        return hg.operators.eq(value, {"a": 1})
+
+    @hg.graph
+    def equal_constant_first(value: hg.TS[dict[str, int]]) -> hg.TS[bool]:
+        return hg.operators.eq({"a": 1}, value)
+
+    @hg.graph
+    def unequal_time_series_first(value: hg.TS[dict[str, int]]) -> hg.TS[bool]:
+        return hg.operators.ne(value, {"a": 1})
+
+    @hg.graph
+    def unequal_constant_first(value: hg.TS[dict[str, int]]) -> hg.TS[bool]:
+        return hg.operators.ne({"a": 1}, value)
+
+    values = [{"a": 1}, {"a": 2}]
+    assert hg.run_graph(equal_time_series_first, values) == [True, False]
+    assert hg.run_graph(equal_constant_first, values) == [True, False]
+    assert hg.run_graph(unequal_time_series_first, values) == [False, True]
+    assert hg.run_graph(unequal_constant_first, values) == [False, True]
+
+
+def test_generic_equality_infers_empty_and_nested_tuple_constants():
+    @hg.graph
+    def empty_right(value: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        return hg.operators.eq(value, ())
+
+    @hg.graph
+    def empty_left(value: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        return hg.operators.eq((), value)
+
+    @hg.graph
+    def nested_right(value: hg.TS[tuple[tuple[int, ...], ...]]) -> hg.TS[bool]:
+        return hg.operators.eq(value, ((1, 2), ()))
+
+    @hg.graph
+    def nested_left(value: hg.TS[tuple[tuple[int, ...], ...]]) -> hg.TS[bool]:
+        return hg.operators.eq(((1, 2), ()), value)
+
+    assert hg.run_graph(empty_right, [(), (1,)]) == [True, False]
+    assert hg.run_graph(empty_left, [(), (1,)]) == [True, False]
+    nested_values = [((1, 2), ()), ((3,),)]
+    assert hg.run_graph(nested_right, nested_values) == [True, False]
+    assert hg.run_graph(nested_left, nested_values) == [True, False]
+
+
+@pytest.mark.parametrize("constant_first", [False, True])
+def test_generic_tuple_equality_rejects_incompatible_constant_items(constant_first: bool):
+    @hg.graph
+    def graph(value: hg.TS[tuple[int, ...]]) -> hg.TS[bool]:
+        if constant_first:
+            return hg.operators.eq((1, "bad"), value)
+        return hg.operators.eq(value, (1, "bad"))
+
+    with pytest.raises(ValueError):
+        hg.run_graph(graph, [(1, 2)])
+
+
+@pytest.mark.parametrize("constant_first", [False, True])
+def test_generic_dictionary_equality_rejects_incompatible_constant_items(constant_first: bool):
+    @hg.graph
+    def graph(value: hg.TS[dict[str, int]]) -> hg.TS[bool]:
+        if constant_first:
+            return hg.operators.eq({"a": "bad"}, value)
+        return hg.operators.eq(value, {"a": "bad"})
+
+    with pytest.raises(ValueError):
+        hg.run_graph(graph, [{"a": 1}])
+
+
 @pytest.mark.parametrize("values", [(1.5, 2), (2, 1.5)])
 def test_generic_node_rejects_mixed_python_scalar_types(values):
     ITEM = TypeVar("ITEM")

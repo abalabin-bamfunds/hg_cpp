@@ -565,10 +565,10 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
     }
     if (has_scalar_inference_arguments ||
         std::ranges::any_of(prepared_arguments.arguments, &WiringArgument::is_literal)) {
-        for (auto index = std::size_t{}; index < fixed_count; ++index) {
+        const auto directly_match_argument = [&](std::size_t index) {
             const auto &argument = prepared_arguments.arguments[index];
             if (argument.is_literal() || !argument.present()) {
-                continue;
+                return;
             }
 
             auto candidate_type_map = literal_type_map.copy();
@@ -594,9 +594,23 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
                     directly_matched_arguments[index] = 1;
                 }
             }
+        };
+
+        for (auto index = std::size_t{}; index < fixed_count; ++index) {
+            if (has_scalar_inference(prepared_arguments.arguments[index])) {
+                continue;
+            }
+            directly_match_argument(index);
         }
 
         if (has_scalar_inference_arguments) {
+            for (auto index = std::size_t{}; index < fixed_count; ++index) {
+                if (!has_scalar_inference(prepared_arguments.arguments[index])) {
+                    continue;
+                }
+                directly_match_argument(index);
+            }
+
             for (auto index = std::size_t{}; index < fixed_count; ++index) {
                 const auto &argument = prepared_arguments.arguments[index];
                 if (!argument.is_scalar() || !argument.present() || directly_matched_arguments[index] != 0) {

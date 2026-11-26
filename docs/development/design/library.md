@@ -56,8 +56,9 @@ last output value. This policy does not apply to duration division, `floordiv`, 
 `mod`.
 
 Generic `eq` and `ne` overloads accept two time series of the same
-equality-comparable scalar type. Scalar-only and mixed scalar/time-series
-calls for compound, collection, and extension types are not yet supplied.
+equality-comparable scalar type. Each operand can also be a scalar of that type.
+When a scalar requires registered inference to determine its type, another
+operand or an explicit type argument can supply the needed type information.
 
 Timestamp subtraction produces a duration. Timestamp minus duration produces a
 timestamp. Integer, timestamp, and duration arithmetic wraps at the underlying integer
