@@ -1,11 +1,15 @@
 #include <hg/library.hpp>
 #include <hg/run_graph.hpp>
+#include <hg/scalar/dispatch.hpp>
 #include <hg/scalar/format.hpp>
+#include <hg/scalar/format_operations.hpp>
+#include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/testing/test_wiring.hpp>
 #include <hg/util/scope_exit.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <fmt/format.h>
 
@@ -88,6 +92,76 @@ TEST_CASE("str_ accepts scalar time-series values",
           "[feature:operator][series:value][scalar:string][scalar:i64]") {
     const auto render = [](wp<TS<i64>> value) { return operators::str_(value); };
     CHECK(hg::run_graph(render, std::array<i64, 2>{7, -2}).equals<string>({"7", "-2"}));
+}
+
+namespace {
+
+using TestExtension = Opaque<i64>;
+
+void format_test_extension(Scalar<> value, fmt::format_context &context) {
+    const auto extension = scalar_cast<TestExtension>(value);
+    context.advance_to(fmt::format_to(context.out(), "extension({})", *extension));
+}
+
+void register_test_extension_formatter() {
+    static const auto registered = ScalarDispatch<ScalarFormatOperations>::instance().add(
+        cpp_scalar_runtime_type<TestExtension>(), ScalarFormatOperations{&format_test_extension});
+    REQUIRE(registered);
+}
+
+} // namespace
+
+TEST_CASE("str_ and format_ use registered formatters for extension scalars",
+          "[feature:operator][series:value][scalar:string][scalar:opaque]") {
+    register_test_extension_formatter();
+
+    const auto scalar = ScalarValue<TestExtension>{i64{42}};
+    const auto stringify_scalar = [&] { return operators::str_(scalar.view()); };
+    const auto format_scalar = [&] { return operators::format_("{}", scalar.view()); };
+    const auto format_named_scalar = [&] { return operators::format_("{value}", "value"_n = scalar.view()); };
+
+    CHECK(hg::run_graph(stringify_scalar).equals<string>({"extension(42)"}));
+    CHECK(hg::run_graph(format_scalar).equals<string>({"extension(42)"}));
+    CHECK(hg::run_graph(format_named_scalar).equals<string>({"extension(42)"}));
+
+    const auto make_extension = node([](In<TS<i64>> value, Out<TS<TestExtension>> output) {
+        output.set_value(ScalarValue<TestExtension>{*value});
+    });
+    const auto stringify_series = [&](wp<TS<i64>> value) { return operators::str_(make_extension(value)); };
+    const auto format_series = [&](wp<TS<i64>> value) {
+        return operators::format_("{}", make_extension(value));
+    };
+    const auto format_named_series = [&](wp<TS<i64>> value) {
+        return operators::format_("{value}", "value"_n = make_extension(value));
+    };
+    const auto input = std::array<i64, 2>{7, -2};
+
+    CHECK(hg::run_graph(stringify_series, input).equals<string>({"extension(7)", "extension(-2)"}));
+    CHECK(hg::run_graph(format_series, input).equals<string>({"extension(7)", "extension(-2)"}));
+    CHECK(hg::run_graph(format_named_series, input).equals<string>({"extension(7)", "extension(-2)"}));
+}
+
+TEST_CASE("string formatting recursively formats extension values in scalar collections",
+          "[feature:operator][scalar:string][scalar:list][scalar:opaque]") {
+    register_test_extension_formatter();
+
+    auto memory = allocator{};
+    const auto values = ScalarValue<List<TestExtension>>{std::array<i64, 2>{1, 2}, memory};
+    const auto stringify = [&] { return operators::str_(values.view()); };
+    const auto format = [&] { return operators::format_("{}", values.view()); };
+
+    CHECK(hg::run_graph(stringify).equals<string>({"[extension(1), extension(2)]"}));
+    CHECK(hg::run_graph(format).equals<string>({"[extension(1), extension(2)]"}));
+}
+
+TEST_CASE("string formatting reports extension scalars without registered formatters",
+          "[feature:operator][scalar:string][scalar:opaque]") {
+    const auto scalar = ScalarValue<Opaque<bool>>{true};
+    const auto stringify = [&] { return operators::str_(scalar.view()); };
+    const auto format = [&] { return operators::format_("{}", scalar.view()); };
+
+    CHECK_THROWS_WITH(hg::run_graph(stringify), Catch::Matchers::ContainsSubstring("no scalar formatter registered"));
+    CHECK_THROWS_WITH(hg::run_graph(format), Catch::Matchers::ContainsSubstring("no scalar formatter registered"));
 }
 
 TEST_CASE("str_ propagates scalar and time-series guarantees",

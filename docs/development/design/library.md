@@ -770,7 +770,10 @@ a required input invalidates the result. Ordinary inputs can publish equal
 results on separate ticks. Unicode operations use ICU, linked by `hg::library`.
 
 `str_(value)` returns Python-style text for built-in scalar values and nested
-scalar collections. It rejects unsupported scalar extension types.
+scalar collections. Extension scalar values use their registered
+`ScalarFormatOperations` formatter, including when they appear inside a
+collection. `format_` uses the same formatter for extension scalar arguments.
+See the [scalar formatting contract](scalar-api.md#scalar-formatting).
 `format_(pattern, *values, **named)` uses `{fmt}` format strings and preserves
 argument types for format specifications. It evaluates scalar-only calls at
 graph start. The pattern and every formatting argument must be valid.

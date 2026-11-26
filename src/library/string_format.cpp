@@ -222,10 +222,8 @@ void append_repr(std::string &result, Scalar<SCALAR> value, bool quote_strings) 
             }
             result.push_back('}');
         },
-        [&](const Scalar<ENUM> *item) {
-            fmt::format_to(std::back_inserter(result), "{}", Scalar<>::from(*item));
-        },
-        [&](const auto *) { throw std::invalid_argument{"str_ does not support this scalar type"}; }, ddv::noop);
+        [&](const Scalar<ENUM> *item) { fmt::format_to(std::back_inserter(result), "{}", Scalar<>::from(*item)); },
+        [&](const Scalar<> *extension) { fmt::format_to(std::back_inserter(result), "{}", *extension); }, ddv::noop);
 }
 
 std::string scalar_text(Scalar<SCALAR> value, bool quote_strings = false) {

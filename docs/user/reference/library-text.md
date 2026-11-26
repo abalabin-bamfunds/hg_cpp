@@ -21,7 +21,7 @@ and the following query operators:
 | `text[index]` | One code point as a string; out-of-range access fails |
 | `substr(text, start, end)` | Half-open code-point range; omitted end means through the end |
 | `lower(text)`, `upper(text)`, `casefold(text)` | Unicode case mapping, independent of locale |
-| `str_(value)` | Python-style representation of a supported built-in scalar or scalar collection |
+| `str_(value)` | Python-style representation of built-in scalar and collection values |
 
 Negative positions count from the end. Substring bounds clamp to the available
 code points; reversed bounds produce empty text. Character operations reject
@@ -109,6 +109,8 @@ To produce a message from changing graph values, use `format_(pattern, *values, 
 with `{fmt}` format specifications. The pattern
 and formatting arguments must be valid. Scalar-only calls evaluate at graph start.
 C++ named arguments use `"name"_n = value` with `hg::literals` imported.
+`str_` and `format_` use registered scalar formatters for extension values,
+including extension scalars nested in scalar collections.
 
 To display a message as the graph runs, use `print_(pattern, *values, **named)`.
 It writes formatted text followed by a newline and has no output.
