@@ -837,7 +837,9 @@ inline arrow::Result<std::shared_ptr<arrow::ChunkedArray>> export_column(const C
     });
 }
 
-template <bool CopyValues, template <template <typename, auto...> typename> typename Schema>
+enum class FrameExport { borrow, copy, ipc };
+
+template <FrameExport Mode, template <template <typename, auto...> typename> typename Schema>
 arrow::Result<std::shared_ptr<arrow::Table>> export_runtime_frame(const FrameView<Schema> &frame) {
     ARROW_RETURN_NOT_OK(check_length(frame.size()));
     auto fields = std::vector<std::shared_ptr<arrow::Field>>{};
@@ -853,8 +855,13 @@ arrow::Result<std::shared_ptr<arrow::Table>> export_runtime_frame(const FrameVie
     for (auto index = std::size_t{}; index != schema.field_count(); ++index) {
         const auto &field = schema.field(index);
         const auto source = frame.column(index);
-        auto column = std::shared_ptr<arrow::ChunkedArray>{};
-        ARROW_ASSIGN_OR_RAISE(column, export_column(source, CopyValues));
+        ARROW_ASSIGN_OR_RAISE(auto column, visit_cell_type(source.cell_type(), [&](auto identity) {
+            using T = typename decltype(identity)::type;
+            constexpr auto copy_values = Mode == FrameExport::copy ||
+                                         (Mode == FrameExport::ipc &&
+                                          (std::same_as<T, string> || std::same_as<T, symbol>));
+            return export_column(source.template view<T>(), copy_values);
+        }));
         if (column->length() != static_cast<std::int64_t>(frame.size()))
             return arrow::Status::Invalid("frame column length does not match the frame row count");
         fields.push_back(arrow::field(std::string{field.name.text()}, column->type(), true));
@@ -1042,13 +1049,13 @@ inline arrow::Result<std::shared_ptr<arrow::ChunkedArray>> copy_to_arrow(const C
 
 template <template <template <typename, auto...> typename> typename Schema>
 arrow::Result<std::shared_ptr<arrow::Table>> borrow_arrow(const FrameView<Schema> &frame) {
-    return arrow_details::export_runtime_frame<false>(frame);
+    return arrow_details::export_runtime_frame<arrow_details::FrameExport::borrow>(frame);
 }
 
 // Each copied frame column contains one dense, owned chunk, even when the source has multiple batches.
 template <template <template <typename, auto...> typename> typename Schema>
 arrow::Result<std::shared_ptr<arrow::Table>> copy_to_arrow(const FrameView<Schema> &frame) {
-    return arrow_details::export_runtime_frame<true>(frame);
+    return arrow_details::export_runtime_frame<arrow_details::FrameExport::copy>(frame);
 }
 
 // Imports retain the supplied Arrow arrays. Their buffers must remain alive through those Arrow owners; importing

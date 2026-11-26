@@ -1171,6 +1171,38 @@ Each imported scalar retains its Arrow owners; the caller must supply buffers
 whose lifetime those owners manage. Importing a borrowed export does not
 extend the HG source lifetime. Use `copy_to_arrow` to retain that data.
 
+To serialize a frame snapshot, include `<hg/frame/arrow_ipc.hpp>` and call
+`to_arrow_ipc(frame_view, options)`. It returns `arrow::Result<std::string>`
+containing one contiguous Arrow IPC stream. The optional
+`arrow::ipc::IpcWriteOptions` argument accepts Arrow's LZ4 frame and ZSTD
+codecs; the default writes an uncompressed stream.
+
+IPC export borrows numeric and Boolean value buffers while Arrow writes the
+stream into the returned string. The source must remain valid and unchanged
+until the call returns. Strings and symbol dictionary categories use
+`large_utf8` buffers. Validity, dictionary indices, missing value buffers,
+slice alignment, and compression can require temporary buffers. The returned
+string owns its bytes and remains valid after source mutation or destruction.
+The operation exports current rows; TSF updates and removals are not included.
+
+Preserving numeric chunk boundaries creates more record batches. Highly
+fragmented columns can produce larger streams and encode more slowly than
+`copy_to_arrow` followed by Arrow serialization, especially with compression.
+
+Enable `HG_FRAME_BUILD_BENCHMARKS` with Arrow support to build
+`hg_frame_arrow_ipc_benchmark`. Its `--rows`, `--iterations`, and
+`--codec raw|lz4|zstd` arguments select the snapshot encoding workload.
+`--implementation borrowed|copy` selects the direct writer or the
+`copy_to_arrow` and Arrow-buffer-to-string implementation in the same binary.
+`--chunk-rows N` prepares packed Arrow columns with chunk lengths starting at
+`N` and increasing by column index. Input preparation runs before measurement;
+the default `0` uses the native frame directly.
+
+JSONL output reports mean encoding time, output bytes, output string capacity,
+and the Arrow pool's process-lifetime peak allocation, including input
+preparation and round-trip verification. The pool figure excludes native frame
+storage and `std::string` allocations; it is not process memory use.
+
 Arrow-backed scalar reads use the same `ColumnView` and `FrameView` interfaces
 as native storage. An erased owning scalar copy preserves the Arrow runtime.
 A typed owning scalar copy follows HG's canonical storage traits and copies

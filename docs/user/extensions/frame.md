@@ -123,6 +123,18 @@ values and `TS[Frame[S]]` ticks. `TSF[S]` uses incremental frame updates.
 Arrow, Polars, and Pandas conversion requires `HG_FRAME_BUILD_ARROW=ON`;
 native representation requires only `HG_FRAME_BUILD_PYTHON=ON`.
 
+## C++ Arrow IPC streams
+
+To send a frame snapshot to an Arrow IPC consumer, call
+`to_arrow_ipc(frame_view, options)` from `<hg/frame/arrow_ipc.hpp>`. When adding
+the extension source to a CMake project, build with `HG_FRAME_BUILD_ARROW=ON`
+and link `hg::frame_arrow`. The function returns
+`arrow::Result<std::string>` with an owning contiguous IPC stream. The source
+must remain valid and unchanged until serialization returns; the string can
+outlive the frame. The optional `arrow::ipc::IpcWriteOptions` selects
+compression, including LZ4 frame or ZSTD. The stream contains a frame snapshot,
+not incremental `TSF` updates or removals.
+
 ## Keyed row updates
 
 If application keys identify records, use a keyed `TSF` so updates can insert or patch
