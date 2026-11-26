@@ -203,6 +203,9 @@ For an empty TSL, pass a typed empty pack as `"values"_n = tsl<TS<i64>>()`.
 Free TSL and TSB items alias the supplied time series and retain their normal
 validity and change information. These forms add no copying node or owned item values.
 The requested guarantees must be compatible with the free collection.
+TSB construction uses the result schema's declaration order, including inherited
+fields. Omitted fields bind to typed `nothing` series. Unknown field names and
+incompatible supplied field types are wiring errors.
 Validity requirements are opt-in: a consuming node declares `all_valid` when
 it needs every immediate item to be valid. Collection materialization follows
 the normal [free-collection wiring rules](graph-wiring.md).

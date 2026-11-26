@@ -1097,6 +1097,9 @@ defines scalar compatibility, including multiple inheritance; a derived value
 retains its actual Python object when stored through a base annotation. Existing
 built-in mappings and explicit extension registrations take precedence during
 type inference.
+A Python-object destination also accepts compatible values that have native
+scalar mappings. For example, `dict[str, object]` retains Python floats as Python
+objects.
 Qualified type names use the class's module and qualified name recorded at
 registration. Parameterized types append their arguments' qualified names.
 

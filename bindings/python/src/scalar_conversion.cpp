@@ -3549,16 +3549,28 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
     }
 
     if (const auto found = impl_->python_object_types.find(&type); found != impl_->python_object_types.end()) {
-        const auto &actual_type = type_from_python(
-            value.type());
+        const auto &actual_type = type_from_python(value.type());
         const auto *expected_object_type = static_cast<const PythonObjectScalarType *>(&type);
-        const auto accepts_value = expected_object_type->accepts_python_value_type(actual_type);
+        const auto actual_is_python_object_type = typeid(actual_type) == typeid(PythonObjectScalarType);
+        auto accepts_value = false;
+        if (actual_is_python_object_type) {
+            accepts_value = expected_object_type->accepts_python_value_type(actual_type);
+        } else {
+            const auto expected_python_class = python_object_class(type);
+            const auto is_instance = PyObject_IsInstance(value.ptr(), expected_python_class.ptr());
+            if (is_instance < 0) {
+                nanobind::raise_python_error();
+            }
+            accepts_value = is_instance != 0;
+        }
         if (!accepts_value) {
             PyErr_SetString(PyExc_TypeError, "Python object is not an instance of the annotated scalar class");
             nanobind::raise_python_error();
         }
 
-        const auto runtime = expected_object_type->is_specialized() ? found : impl_->python_object_types.find(&actual_type);
+        const auto runtime = actual_is_python_object_type && !expected_object_type->is_specialized()
+                                 ? impl_->python_object_types.find(&actual_type)
+                                 : found;
         if (runtime == impl_->python_object_types.end()) {
             PyErr_SetString(PyExc_TypeError, "Python object has no compatible scalar storage");
             nanobind::raise_python_error();

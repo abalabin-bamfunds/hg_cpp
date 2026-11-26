@@ -669,6 +669,13 @@ It constructs a fixed TSL from positional time series or a TSB from named time s
 Items alias the supplied sources and retain their validity and change information.
 For these forms, supply the result type explicitly; C++ uses `combine[type<OUT>]`.
 
+For a TSB, the result schema defines the fields and their declaration order,
+including inherited fields. Omitted fields use typed [`nothing()`](sources.md#nothing).
+For example, construct a bundle with only its `bid` field supplied using
+`combine[TSB[Quote]](bid=bid)` or `combine[type<TSB<Quote>>]("bid"_n = bid)` in C++.
+Supplied scalar fields become constants. Unknown field names and incompatible
+field types fail during wiring.
+
 To group fields stored in separate dictionaries by key, pass their TSB to
 `combine(columns)`. Every field must be a TSD with the same key type, and the
 bundle must contain at least one field. The inferred result is a TSD of bundles

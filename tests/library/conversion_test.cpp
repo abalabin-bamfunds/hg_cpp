@@ -806,6 +806,102 @@ TEST_CASE("combine rejects missing, incompatible, and optional required Bundle f
     });
 }
 
+template <template <typename, auto...> typename Field>
+struct ConversionPartialSeriesRecord : schema_extends<ConversionSeriesRecord, Field> {
+    Field<TS<string>> label;
+    Field<TSB<CombineNestedValue>> nested;
+};
+
+TEST_CASE("combine fills omitted TSB fields in declaration order and lifts scalar fields",
+          "[feature:operator][feature:wiring][series:tsb][schema:named]") {
+    const auto combine = [](wp<TS<i64>> count) {
+        return operators::combine[type<TSB<ConversionPartialSeriesRecord>>]("label"_n = "hi", "count"_n = count);
+    };
+
+    const auto actual = hg::run_graph(combine, {1, 2});
+    CHECK(actual.equals({{{"count", 1}, {"label", "hi"}}, {{"count", 2}}}));
+}
+
+TEST_CASE("combine rejects unknown TSB fields after receiving every declared field",
+          "[feature:operator][feature:wiring][series:tsb][schema:named]") {
+    const auto integer_source = node([] { return i64{1}; });
+
+    const auto double_source = node([] { return 2.0; });
+
+    CHECK_THROWS_WITH(testing::test_wiring([&] {
+                          (void)operators::combine[type<TSB<ConversionSeriesRecord>>](
+                              "ratio"_n = double_source(), "count"_n = integer_source(), "extra"_n = true);
+                      }),
+                      Catch::Matchers::ContainsSubstring("combine received unknown TSB field 'extra'"));
+}
+
+TEST_CASE("combine accepts a TSB with every field omitted",
+          "[feature:operator][feature:wiring][series:tsb][schema:named][guarantee:ordinary]") {
+    const auto all_missing = [] { return operators::combine[type<TSB<ConversionSeriesRecord>>](); };
+
+    CHECK(hg::run_graph(all_missing).event_count() == 0);
+}
+
+template <template <typename, auto...> typename Field>
+struct ConversionConstSeriesRecord {
+    Field<TS<i64, TimeSeriesGuarantee::const_>> fixed;
+    Field<TS<double>> supplied;
+};
+
+TEST_CASE("combine rejects an omitted TSB field when nothing cannot meet its guarantee",
+          "[feature:operator][feature:wiring][series:tsb][schema:named][guarantee:const]") {
+    const auto double_source = node([] { return 2.0; });
+
+    CHECK_THROWS_WITH(testing::test_wiring([&] {
+                          (void)operators::combine[type<TSB<ConversionConstSeriesRecord>>](
+                              "supplied"_n = double_source());
+                      }),
+                      Catch::Matchers::ContainsSubstring("cannot fill TSB field 'fixed' with nothing"));
+}
+
+template <template <typename, auto...> typename Field>
+struct ConversionReferenceSeriesRecord {
+    Field<TS<i64>> count;
+    Field<REF<TS<i64>>> reference;
+};
+
+TEST_CASE("combine fills an omitted TSB reference field with a reference to its invalid target",
+          "[feature:operator][feature:reference][series:tsb][schema:named][guarantee:final]") {
+    const auto inspect = node([](In<REF<TS<i64>>> reference, In<TS<i64>, optional> target, i64 count) {
+        return reference.valid() && static_cast<bool>(reference.value()) && !target.valid() && count > 0;
+    });
+    const auto combine = [&](wp<TS<i64>> count) {
+        const auto value = operators::combine[type<TSB<ConversionReferenceSeriesRecord>>]("count"_n = count)
+                               .as<TSB<ConversionReferenceSeriesRecord>>();
+        return inspect(value->reference, value->reference, count);
+    };
+
+    CHECK(hg::run_graph(combine, {1, 2}).equals<bool>({true, true}));
+}
+
+TEST_CASE("combine preserves the requested TSB root guarantee",
+          "[feature:operator][feature:wiring][series:tsb][schema:named][guarantee:const]") {
+    const auto integer_source = node([] { return i64{1}; });
+
+    CHECK_THROWS_WITH(testing::test_wiring([&] {
+                          (void)operators::combine[type<TSB<ConversionSeriesRecord, TimeSeriesGuarantee::const_>>](
+                              "ratio"_n = 2.0, "count"_n = integer_source());
+                      }),
+                      Catch::Matchers::ContainsSubstring("TSB guarantee supported by its inputs"));
+}
+
+TEST_CASE("combine reports an incompatible TSB field type",
+          "[feature:operator][feature:wiring][series:tsb][schema:named]") {
+    const auto integer_source = node([] { return i64{1}; });
+
+    CHECK_THROWS_WITH(testing::test_wiring([&] {
+                          (void)operators::combine[type<TSB<ConversionSeriesRecord>>](
+                              "count"_n = integer_source(), "ratio"_n = integer_source());
+                      }),
+                      Catch::Matchers::ContainsSubstring(
+                          "combine field 'ratio': expected TS<double>, received TS<i64, const>"));
+}
+
 TEST_CASE("combine builds scalar Lists from required and optional arguments",
           "[feature:operator][feature:validity][scalar:list][scalar:integer][validity:optional]"
           "[transition:update][transition:invalidation][transition:revalidation]") {

@@ -59,6 +59,14 @@ def test_combine_captures_mixed_scalars_and_time_series_in_a_tsl():
     assert hg.run_graph(combine_named, [2.5, 3.5]) == [9.5, 10.5]
 
 
+def test_combine_fills_omitted_tsb_fields():
+    @hg.graph
+    def combine() -> hg.TSB[SeriesRecord]:
+        return hg.operators.combine[hg.TSB[SeriesRecord]](count=7)
+
+    assert hg.run_graph(combine) == [{"count": 7}]
+
+
 def test_combine_builds_scalar_lists_with_required_and_optional_values():
     @hg.graph
     def combine(required: hg.TS[int], optional: hg.TS[int]) -> hg.TS[tuple[int, ...]]:

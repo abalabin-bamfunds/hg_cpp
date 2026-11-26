@@ -57,6 +57,68 @@ def test_python_object_defaults_resolve_inside_list_and_bundle_scalars():
     assert result[0].value is first
 
 
+def test_python_object_mapping_values_preserve_builtin_and_generic_identity():
+    class Base:
+        pass
+
+    class Derived(Base):
+        pass
+
+    class Box[VALUE]:
+        def __init__(self, value):
+            self.value = value
+
+    price = 1.25
+    derived = Derived()
+    generic = Box[int](7)
+    values = {"price": price, "derived": derived, "generic": generic}
+
+    @hg.graph
+    def mapping_identity(value: hg.TS[dict[str, object]]) -> hg.TS[dict[str, object]]:
+        return value
+
+    @hg.graph
+    def native_float(value: hg.TS[float]) -> hg.TS[float]:
+        return value + 1.0
+
+    @hg.graph
+    def derived_type(value: hg.TS[dict[str, object]]) -> hg.TS[str]:
+        return native_concrete_type_name(value["derived"])
+
+    result = hg.run_graph(mapping_identity, [values])[0]
+    assert result["price"] is price
+    assert result["derived"] is derived
+    assert result["generic"] is generic
+    assert hg.run_graph(native_float, [price]) == [2.25]
+    assert hg.run_graph(derived_type, [values]) == ["Derived"]
+
+
+def test_python_object_mapping_values_reach_object_nodes_and_outputs():
+    price = 1.25
+
+    @hg.compute_node
+    def select_price(value: hg.TS[dict[str, object]]) -> hg.TS[object]:
+        return value.value["price"]
+
+    @hg.graph
+    def graph(value: hg.TS[dict[str, object]]) -> hg.TS[object]:
+        return select_price(value)
+
+    assert hg.run_graph(graph, [{"price": price}])[0] is price
+
+
+def test_python_object_mapping_rejects_incompatible_concrete_values():
+    class Price:
+        pass
+
+    @hg.graph
+    def graph(value: hg.TS[dict[str, Price]]) -> hg.TS[dict[str, Price]]:
+        return value
+
+    with pytest.raises(TypeError, match="not an instance of the annotated scalar class"):
+        hg.run_graph(graph, [{"price": 1.25}])
+
+
 def test_python_object_scalar_types_report_value_covariance():
     class Base:
         pass

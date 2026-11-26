@@ -40,6 +40,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -74,8 +75,31 @@ using SERIES_SCHEMA = BundleSchemaVariableDeclaration<"CONVERSION_SERIES_SCHEMA"
 inline constexpr auto combine_tsl_graph =
     [](wp<TSL<TS_T, SIZE, G>, "values"_n, var_args, optional> values) { return values.as<OUT>(); };
 
-inline constexpr auto combine_tsb_graph =
-    [](wp<TSB<COMBINE_SCHEMA, G>, "values"_n, var_kwargs, optional> values) { return values.as<OUT>(); };
+inline constexpr auto combine_tsb_graph = [](const WiringArguments &arguments,
+                                             wp<TSB<COMBINE_SCHEMA, G>, "values"_n, var_kwargs, optional> values)
+    -> wp<OUT> {
+    const auto &output_type = type_cast<TimeSeriesBundleType>(arguments.resolved_output_type()->target_type());
+    const auto &input_type = type_cast<TimeSeriesBundleType>(values.type().target_type());
+    if (input_type.item_count() == output_type.item_count()) {
+        return static_cast<WiringPoint>(values).as<OUT>();
+    }
+
+    auto fields = std::vector<WiringArgument>{};
+    fields.reserve(output_type.item_count());
+
+    for (auto index = std::size_t{}; index < output_type.item_count(); ++index) {
+        const auto name = output_type.item_name(index);
+        const auto input_index = input_type.find_item_index(name);
+        auto argument = input_index
+                            ? hg::details::time_series_bundle_argument(values, *input_index)
+                            : WiringArgument{operators::nothing[hg::type<TS_T> = output_type.item_type(index)]()};
+        argument.set_name(name);
+        argument.clear_variadic_capture_mode();
+        fields.push_back(std::move(argument));
+    }
+
+    return wp<OUT>{hg::details::make_free_time_series_bundle(fields, output_type)};
+};
 
 struct combine_columns_impl {
     In<TSB<COMBINE_COLUMNS_INPUT_SCHEMA>, optional> columns;
@@ -515,10 +539,53 @@ struct conversion_overloads {
 
     static RequirementResult require_combine_tsb(const WiringArguments &arguments) {
         const auto &requested = *arguments.resolved_output_type();
-        const auto &captured = TSB<COMBINE_SCHEMA, G>::type().resolve(arguments.type_map());
-        if (!requested.accepts(captured)) {
-            return reject("combine requires a compatible explicit TSB result type");
+        const auto *requested_bundle = type_cast<TimeSeriesBundleType>(&requested.target_type());
+        if (requested_bundle == nullptr) {
+            return reject("combine requires a TSB result type, received " + std::string{requested.format_name()});
         }
+
+        const auto &captured = TSB<COMBINE_SCHEMA, G>::type().resolve(arguments.type_map());
+        const auto &captured_bundle = type_cast<TimeSeriesBundleType>(captured);
+
+        for (auto index = std::size_t{}; index < captured_bundle.item_count(); ++index) {
+            if (!requested_bundle->find_item_index(captured_bundle.item_name(index))) {
+                return reject("combine received unknown TSB field '" +
+                              std::string{captured_bundle.item_name(index).text()} + "'");
+            }
+        }
+
+        if (requested.accepts(captured)) {
+            return accept;
+        }
+
+        for (auto index = std::size_t{}; index < requested_bundle->item_count(); ++index) {
+            const auto name = requested_bundle->item_name(index);
+            const auto input_index = captured_bundle.find_item_index(name);
+            if (!input_index) {
+                const auto &nothing_type = requested_bundle->item_type(index)
+                                               .dereferenced_type()
+                                               .with_guarantee(TimeSeriesGuarantee::final);
+                if (!requested_bundle->item_type(index).accepts(nothing_type)) {
+                    return reject("combine cannot fill TSB field '" + std::string{name.text()} +
+                                  "' with nothing under its requested guarantee");
+                }
+                continue;
+            }
+
+            const auto &expected = requested_bundle->item_type(index);
+            const auto &supplied = captured_bundle.item_type(*input_index);
+            if (!expected.accepts(supplied)) {
+                return reject("combine field '" + std::string{name.text()} + "': expected " +
+                              std::string{expected.format_name()} + ", received " +
+                              std::string{supplied.format_name()});
+            }
+        }
+
+        const auto &captured_root = requested_bundle->with_guarantee(captured_bundle.guarantee());
+        if (!requested.accepts(captured_root)) {
+            return reject("combine requires a TSB guarantee supported by its inputs");
+        }
+
         return accept;
     }
 
