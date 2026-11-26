@@ -8,7 +8,7 @@ def test_scalar_dictionary_keys_reconcile_and_values_preserve_duplicates():
 
     @hg.graph
     def value_count(value: hg.TS[dict[int, int]]) -> hg.TS[int]:
-        return hg.operators.len_(hg.operators.values_(value))
+        return hg.operators.len_(hg.operators.values(value))
 
     @hg.compute_node
     def sum_values(values: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
@@ -16,7 +16,7 @@ def test_scalar_dictionary_keys_reconcile_and_values_preserve_duplicates():
 
     @hg.graph
     def value_sum(value: hg.TS[dict[int, int]]) -> hg.TS[int]:
-        return sum_values(hg.operators.values_(value))
+        return sum_values(hg.operators.values(value))
 
     updates = [{1: 7, 2: 7}, {2: 7, 3: 7}, {}]
     assert hg.run_graph(keys, updates) == [
@@ -31,11 +31,11 @@ def test_scalar_dictionary_keys_reconcile_and_values_preserve_duplicates():
 def test_tsd_values_snapshot_valid_items_and_distinct_values():
     @hg.graph
     def value_count(values: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
-        return hg.operators.len_(hg.operators.values_(values))
+        return hg.operators.len_(hg.operators.values(values))
 
     @hg.graph
     def distinct_values(values: hg.TSD[int, hg.TS[int]]) -> hg.TSS[int]:
-        return hg.operators.values_[hg.TSS[int]](values)
+        return hg.operators.values[hg.TSS[int]](values)
 
     @hg.compute_node
     def sum_values(values: hg.TS[tuple[int, ...]]) -> hg.TS[int]:
@@ -43,7 +43,9 @@ def test_tsd_values_snapshot_valid_items_and_distinct_values():
 
     @hg.graph
     def value_sum(values: hg.TSD[int, hg.TS[int]]) -> hg.TS[int]:
-        return sum_values(hg.operators.values_(values))
+        return sum_values(
+            hg.operators.convert[hg.TS[tuple[int, ...]]](hg.operators.values(values))
+        )
 
     updates = [
         {1: 10, 2: 10, 3: 20},
@@ -69,14 +71,14 @@ def test_tsd_values_handle_item_and_root_validity_transitions():
         current = hg.operators.if_then_else(
             selected, values, hg.operators.nothing[hg.TSD[int, hg.TS[int]]]()
         )
-        return hg.operators.len_(hg.operators.values_(current))
+        return hg.operators.len_(hg.operators.values(current))
 
     @hg.graph
     def distinct_values(selected: hg.TS[bool], values: hg.TSD[int, hg.TS[int]]) -> hg.TSS[int]:
         current = hg.operators.if_then_else(
             selected, values, hg.operators.nothing[hg.TSD[int, hg.TS[int]]]()
         )
-        return hg.operators.values_[hg.TSS[int]](current)
+        return hg.operators.values[hg.TSS[int]](current)
 
     selected = [True, True, True, True, True, False, True]
     updates = [
@@ -88,7 +90,7 @@ def test_tsd_values_handle_item_and_root_validity_transitions():
         None,
         None,
     ]
-    assert hg.run_graph(value_count, selected, updates) == [2, 1, 0, 1, 0, None, 0]
+    assert hg.run_graph(value_count, selected, updates) == [2, 2, 2, 2, 1, None, 1]
     assert hg.run_graph(distinct_values, selected, updates) == [
         hg.SetDelta(added={10}),
         None,

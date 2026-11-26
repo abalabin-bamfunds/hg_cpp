@@ -2,6 +2,7 @@
 #include "utf8.hpp"
 
 #include <hg/graph.hpp>
+#include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_error.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/node.hpp>
@@ -29,11 +30,12 @@ namespace {
 using namespace hg::literals;
 
 inline constexpr auto G = guarantee_variable<"G">;
+inline constexpr auto GR = guarantee_variable<"GR">;
 using K = ScalarVariable<"K", Hashable>;
 using VALUE = ScalarVariable<"COLLECTION_VALUE">;
 using HASHABLE_VALUE = ScalarVariable<"COLLECTION_HASHABLE_VALUE", EqualityComparable, Hashable>;
 
-struct collection_overloads {
+struct collection_length_overloads {
     // Length.
     overload<len_> len_tss{
         [](In<TSS<SCALAR, G>> value, Out<TS<i64, G>> output) { output.set(static_cast<i64>(value.size())); }};
@@ -75,26 +77,28 @@ struct collection_overloads {
         }};
     overload<len_> len_string{[](std::string_view value) { return static_cast<i64>(Utf8View{value}.length()); }};
     overload<len_> len_symbol{[](symbol value) { return static_cast<i64>(Utf8View{value}.length()); }};
+};
 
+struct collection_overloads {
     // Collection values.
     static RequirementResult require_values_list_output(const WiringArguments &arguments) {
         const auto *requested = requested_output(arguments);
         const auto *resolved = arguments.resolved_output_type();
         return requested == nullptr || resolved == nullptr || requested->accepts(*resolved)
                    ? accept
-                   : reject("values_ requires an output type compatible with the collection values");
+                   : reject("values requires an output type compatible with the collection values");
     }
 
     static RequirementResult require_values_set_output(const WiringArguments &arguments) {
         const auto *requested = requested_output(arguments);
         const auto *resolved = arguments.resolved_output_type();
         if (requested == nullptr || resolved == nullptr || !requested->accepts(*resolved)) {
-            return reject("TSD values_ requires an explicitly selected compatible TSS result");
+            return reject("TSD values requires an explicitly selected compatible TSS result");
         }
         return accept;
     }
 
-    overload<values_> values_scalar_dict{node(
+    overload<values> values_scalar_dict{node(
         eval = [](In<TS<Dict<K, VALUE>, G>> dictionary, Out<TS<List<VALUE>, G>> output) {
             auto values = std::vector<Scalar<VALUE>>{};
             const auto dictionary_values = dictionary.value_view();
@@ -110,18 +114,31 @@ struct collection_overloads {
         return requested == nullptr || *requested == nullptr ? nullptr : type_cast<TimeSeriesType>(*requested);
     }
 
-    overload<values_> values_tsd_list{graph(
-        require = require_values_list_output, [](wp<TSD<K, TS<VALUE, G>, G>> dictionary) {
-            static const auto snapshot = node(
-                eval = [](In<TSD<K, TS<VALUE, G>, G>, valid_items> dictionary,
-                          Out<TS<List<VALUE>, G>> output) {
-                    auto values = std::vector<Scalar<VALUE>>{};
-                    values.reserve(dictionary.size());
-                    dictionary.for_each_value([&](const auto &item) { values.push_back(item.value_view()); });
-                    output.set(values);
-                });
-            return snapshot(valid_items(dictionary));
-        })};
+    overload<values> values_tsd_tsl{graph([](wp<TSD<K, TS_T, G>> dictionary) {
+        const auto &type = type_cast<TimeSeriesDictionaryType>(dictionary.type().target_type());
+        auto &wiring = WiringContext::current().wiring();
+        const auto values = wiring.output_item(dictionary, values_item_id, type.values_type());
+        return values.as<TSL<TS_T, std::dynamic_extent, G>>();
+    })};
+
+    struct values_tsd_reference_tsl_impl {
+        In<REF<TSD<K, TS_T, G>, GR>, optional> dictionary;
+        In<REF<TSL<TS_T, std::dynamic_extent, G>, GR>, dynamic_binding, optional> values;
+        Out<REF<TSL<TS_T, std::dynamic_extent, G>, GR>> output;
+
+        void evaluate() const {
+            if (!dictionary.valid()) {
+                values.unbind();
+                output.invalidate();
+                return;
+            }
+
+            values.bind(dictionary.values());
+            output.copy(values);
+        }
+    };
+
+    overload<values> values_tsd_reference_tsl{hg::node<values_tsd_reference_tsl_impl>()};
 
     struct values_tsd_set_impl {
         In<TSD<K, TS<HASHABLE_VALUE, G>, G>, valid_items> dictionary;
@@ -215,7 +232,7 @@ struct collection_overloads {
         }
     };
 
-    overload<values_> values_tsd_set{graph(
+    overload<values> values_tsd_set{graph(
         require = require_values_set_output, [](wp<TSD<K, TS<HASHABLE_VALUE, G>, G>> dictionary) {
             static const auto distinct_values = node<values_tsd_set_impl>();
             return distinct_values(valid_items(dictionary));
@@ -731,6 +748,7 @@ struct scalar_collection_getitem_overloads {
 } // namespace
 
 void register_collection_operators() {
+    register_overloads<collection_length_overloads>();
     register_overloads<collection_overloads>();
     register_overloads<scalar_list_overloads>();
     register_overloads<scalar_collection_getitem_overloads>();

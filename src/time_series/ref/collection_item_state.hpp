@@ -95,7 +95,7 @@ struct DereferencedItem {
                                       const TimeSeriesRuntimeType &requested_type) {
         auto selected = Reference{};
         if (base.storage != nullptr) {
-            const auto source_item = base.runtime_type->item(base.storage, id);
+            const auto source_item = base.runtime_type->item(base.last_updated, base.storage, id);
             if (source_item.last_updated.valid() && source_item.value != nullptr) {
                 selected = source_item.runtime_type.reference(source_item.value);
             }

@@ -439,6 +439,30 @@ def test_race_accepts_a_prebuilt_fixed_list_and_preserves_single_input_identity(
     assert hg.run_graph(select_one, [10, hg.INVALID, 20]) == [10, None, 20]
 
 
+def test_race_accepts_one_fixed_list_positionally():
+    @hg.graph
+    def select(values: hg.TSL[hg.TS[int], 1]) -> hg.TS[int]:
+        return hg.operators.race(values)
+
+    assert hg.run_graph(select, [{0: 10}, {0: hg.INVALID}, {0: 20}]) == [10, None, 20]
+
+
+def test_race_accepts_fixed_and_sparse_lists_by_name():
+    @hg.graph
+    def select_fixed(values: hg.TSL[hg.TS[int], 2]) -> hg.TS[int]:
+        return hg.operators.race(values=values)
+
+    @hg.graph
+    def select_sparse(values: hg.TSL[hg.TS[int]]) -> hg.TS[int]:
+        return hg.operators.race(values=values)
+
+    assert hg.run_graph(select_fixed, [{0: 10, 1: 20}, {0: hg.INVALID, 1: 30}]) == [10, 30]
+    assert hg.run_graph(
+        select_sparse,
+        [{100: 10, 5: hg.INVALID}, {5: 20}, {100: hg.REMOVE}, {40: 30}, {40: hg.REMOVE}],
+    ) == [10, None, 20, None, None]
+
+
 def test_race_rejects_no_inputs():
     @hg.graph
     def select() -> hg.TS[int]:

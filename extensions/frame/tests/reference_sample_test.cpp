@@ -94,7 +94,7 @@ TEST_CASE("TSF reference switch samples actual derived fields and shared column 
                     result.nested_field_count = nested_storage.schema->field_count();
                     result.nested_derived_column_type_resolved =
                         nested_item.runtime_type.item_runtime_type(2).type().is_resolved();
-                    const auto bid = nested_item.runtime_type.item(nested_item.value, 2);
+                    const auto bid = nested_item.runtime_type.item(nested_item.last_updated, nested_item.value, 2);
                     const auto bid_input = In<TSC<double>>{
                         TimeSeriesInputData{bid.runtime_type, bid.last_updated, bid.value, true}};
                     if (bid_input.valid() && bid_input.contains(0))

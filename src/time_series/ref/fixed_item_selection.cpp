@@ -57,7 +57,7 @@ FixedItemReferenceInput fixed_item_reference_input(Reference collection, item_id
         return {&initial_time_series_state, nullptr, {}, false};
     }
 
-    if (id != key_set_item_id) {
+    if (id != key_set_item_id && id != values_item_id) {
         const auto *list_type = type_cast<TimeSeriesListType>(&resolved.runtime_type->type());
         const auto sparse = list_type != nullptr && list_type->item_count() == std::dynamic_extent;
         if (!sparse && id >= resolved.runtime_type->item_count(resolved.storage)) {
@@ -65,7 +65,8 @@ FixedItemReferenceInput fixed_item_reference_input(Reference collection, item_id
         }
     }
 
-    const auto &item_runtime_type = resolved.runtime_type->item(resolved.storage, id).runtime_type;
+    const auto &item_runtime_type =
+        resolved.runtime_type->item(resolved.last_updated, resolved.storage, id).runtime_type;
     auto &subscriptions = ReferenceProvider::require(collection).require_component<FixedItemSubscriptions>();
     return subscriptions.input(collection, id, resolved, item_runtime_type);
 }

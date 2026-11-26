@@ -9,6 +9,7 @@
 #include <hg/map.hpp>
 #include <hg/nested.hpp>
 #include <hg/protocol.hpp>
+#include <hg/remote_service_discovery.hpp>
 #include <hg/remote_transports.hpp>
 #include <hg/service_catalogue.hpp>
 #include <hg/switch_argument.hpp>
@@ -139,6 +140,9 @@ symbol remote_service_identity(std::string_view public_name, const Service &serv
 class RemoteServices {
   public:
     HG_LIBRARY_EXPORT RemoteServices();
+
+    // Returns the published service identities without freezing further publication.
+    HG_LIBRARY_EXPORT ScalarValue<List<symbol>> bindings() const;
 
     template <typename... Arguments>
         requires(details::graph_code_argument<Arguments> && ...)
@@ -503,6 +507,54 @@ void remote_service(ServiceCatalogue &catalogue, const Service &service, std::st
     details::register_remote_service(
         catalogue, service, [address = std::string{address}] { return operators::const_(address); },
         public_name, transports, std::forward<Arguments>(arguments)...);
+}
+
+template <typename... Arguments>
+    requires((details::graph_code_argument<Arguments> || details::remote_service_option<Arguments>) && ...)
+void remote_service(ServiceCatalogue &catalogue, const Service &service, std::string_view public_name,
+                    RemoteTransports transports, Arguments &&...arguments) {
+    auto filters = details::remote_service_filters(arguments...);
+    const auto identity = std::apply(
+        [&](auto &...filter_arguments) {
+            return remote_service_identity(public_name, service, filter_arguments...);
+        },
+        filters);
+    details::register_remote_service(catalogue, service,
+                                    [identity] { return discover_service(operators::const_(identity)); },
+                                    public_name, transports, std::forward<Arguments>(arguments)...);
+}
+
+// Registers directory client implementations in a graph's service catalogue.
+inline void register_remote_directory(ServiceCatalogue &catalogue, wp<TS<string>> directory_address,
+                                      RemoteTransports transports) {
+    remote_service(catalogue, discover_service, directory_address, "discover_service", transports, resend_requests);
+    remote_service(catalogue, register_services, directory_address, "register_services", std::move(transports),
+                   resend_requests);
+}
+
+inline void register_remote_directory(ServiceCatalogue &catalogue, std::string_view directory_address,
+                                      RemoteTransports transports) {
+    remote_service(catalogue, discover_service, directory_address, "discover_service", transports, resend_requests);
+    remote_service(catalogue, register_services, directory_address, "register_services", std::move(transports),
+                   resend_requests);
+}
+
+// Publishes the identities declared before this call at the supplied listener address.
+inline auto advertise_services(const RemoteServices &published, wp<TS<string>> advertised_address) {
+    using namespace hg::literals;
+    using namespace hg::operators;
+
+    const auto identities = convert[type<TSS<symbol, TimeSeriesGuarantee::const_>>](const_(published.bindings()))
+                                .as<TSS<symbol, TimeSeriesGuarantee::const_>>();
+    const auto addresses = map([](wp<TS<string>> address) { return address; }, advertised_address,
+                                "__keys__"_n = identities);
+    const auto selected = if_(valid(advertised_address), addresses).as<TSB<if_result>>();
+    const auto registration = getattr(selected, symbol{"true_value"}).as<TSD<symbol, TS<string>>>();
+    return register_services("addresses"_n = registration);
+}
+
+inline auto advertise_services(const RemoteServices &published, std::string_view advertised_address) {
+    return advertise_services(published, operators::const_(std::string{advertised_address}).as<TS<string>>());
 }
 
 } // namespace hg

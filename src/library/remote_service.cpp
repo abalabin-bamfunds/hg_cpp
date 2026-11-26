@@ -195,4 +195,8 @@ namespace hg {
 
 RemoteServices::RemoteServices() : registry_{std::make_shared<details::RemoteServiceRegistry>()} {}
 
+ScalarValue<List<symbol>> RemoteServices::bindings() const {
+    return details::remote_service_bindings(registry_->entries);
+}
+
 } // namespace hg

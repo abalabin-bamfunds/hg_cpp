@@ -47,7 +47,7 @@ class FixedCollectionRepresentationRuntimeType final : public TimeSeriesRuntimeT
 
     std::size_t item_count(const void *) const override { return fields_.size(); }
 
-    ConstItem item(const void *value, item_id_t id) const override;
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override;
 
     MutableItem item(void *, item_id_t) const override {
         throw std::logic_error{"a fixed collection reference representation is immutable"};
@@ -129,10 +129,14 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                     }
                 }
             }
+            if (sample_cleanup_registered_) {
+                provider_->remove_cycle_callback(this);
+            }
             clear_samples();
+            modified_.release(provider_->allocation());
         }};
-        initialize_slots(base);
         const auto evaluation_time = provider.owner().evaluation_time();
+        initialize_slots(base, evaluation_time);
         update_routed_reference_state(evaluation_time);
         if (any_items_valid() && !last_updated_.valid()) {
             last_updated_.publish(evaluation_time);
@@ -164,7 +168,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 const auto &field = runtime_type_->field(id);
                 if (field.mode == FieldMode::routed_reference) {
                     ReferenceProvider::notify_item_bindings(reference(), id, context);
-                    const auto source_item = base.runtime_type->item(base.storage, id);
+                    const auto source_item = base.runtime_type->item(base.last_updated, base.storage, id);
                     const auto item_change = source_item.last_updated.became_valid()
                                                  ? OutputChange::revalidation
                                                  : source_item.last_updated.became_invalid()
@@ -183,7 +187,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                     continue;
                 }
                 if (field.mode == FieldMode::adapted) {
-                    const auto source_item = base.runtime_type->item(base.storage, id);
+                    const auto source_item = base.runtime_type->item(base.last_updated, base.storage, id);
                     const auto item_change = source_item.last_updated.became_valid()
                                                  ? OutputChange::revalidation
                                                  : source_item.last_updated.became_invalid()
@@ -252,7 +256,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             if (base.storage == nullptr) {
                 return {*field.runtime_type, initial_time_series_state, nullptr};
             }
-            return base.runtime_type->item(base.storage, id);
+            return base.runtime_type->item(base.last_updated, base.storage, id);
         }
         if (field.mode == FieldMode::routed_reference) {
             return {*field.runtime_type, routed_reference_state_, &routed_items_[field.state_index]};
@@ -333,7 +337,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
     }
 
   private:
-    void initialize_slots(const ResolvedTimeSeries &base) {
+    void initialize_slots(const ResolvedTimeSeries &base, EvaluationTime evaluation_time) {
         auto routed_count = std::size_t{};
         auto adapted_count = std::size_t{};
         auto dereferenced_count = std::size_t{};
@@ -362,8 +366,19 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             }
             if (field.mode == FieldMode::dereferenced) {
                 dereferenced_items_.emplace_back();
-                dereferenced_items_.back().bind(*provider_, *this, id, *field.runtime_type, base, MIN_DT,
-                                                &notify_target_callback, &publish_item_changes_callback);
+                auto &item = dereferenced_items_.back();
+                if (base.last_updated.time() == evaluation_time &&
+                    base.runtime_type->item_updated(base.last_updated, base.storage, id)) {
+                    track_sample(id, [&](SampledReferenceChange &sample) {
+                        item.revalidate(*provider_, *this, id, *field.runtime_type, base, evaluation_time,
+                                        &notify_target_callback, &publish_item_changes_callback, sample);
+                    });
+                    modified_.set(id, provider_->allocation());
+                    change_time_ = evaluation_time;
+                } else {
+                    item.bind(*provider_, *this, id, *field.runtime_type, base, MIN_DT, &notify_target_callback,
+                              &publish_item_changes_callback);
+                }
             }
         }
     }
@@ -456,7 +471,8 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
             const auto &field = runtime_type_->field(id);
             if (field.mode == FieldMode::routed_reference) {
                 const auto base = ResolvedTimeSeries::resolve(base_reference());
-                if (base.storage == nullptr || !base.runtime_type->item(base.storage, id).last_updated.valid()) {
+                if (base.storage == nullptr || !base.runtime_type->item(base.last_updated, base.storage, id)
+                                                    .last_updated.valid()) {
                     provider_->notify_subscriptions(routed_items_[field.state_index].subscriptions(), context,
                                                     OutputChange::invalidation);
                 }
@@ -496,7 +512,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
         for (auto id = item_id_t{}; id < runtime_type_->item_count(base.storage); ++id) {
             const auto &field = runtime_type_->field(id);
             if (field.mode == FieldMode::routed_reference) {
-                if (base.runtime_type->item(base.storage, id).last_updated.valid()) {
+                if (base.runtime_type->item(base.last_updated, base.storage, id).last_updated.valid()) {
                     provider_->notify_subscriptions(routed_items_[field.state_index].subscriptions(), context,
                                                     OutputChange::revalidation);
                 }
@@ -520,7 +536,7 @@ class FixedCollectionRepresentation final : public ReferenceRepresentation {
                 auto &target = adapted_items_[field.state_index];
                 target.bind(*provider_, *this, id, *field.runtime_type, &notify_target_callback,
                             &publish_item_changes_callback);
-                const auto source_item = base.runtime_type->item(base.storage, id);
+                const auto source_item = base.runtime_type->item(base.last_updated, base.storage, id);
                 target.notify_source(context, source_item.last_updated.valid() ? OutputChange::revalidation
                                                                                : OutputChange::invalidation);
                 modified_.set(id, provider_->allocation());
@@ -576,7 +592,8 @@ const FixedCollectionRepresentation &FixedCollectionRepresentationRuntimeType::r
     return *static_cast<const FixedCollectionRepresentation *>(value);
 }
 
-TimeSeriesRuntimeType::ConstItem FixedCollectionRepresentationRuntimeType::item(const void *value,
+TimeSeriesRuntimeType::ConstItem FixedCollectionRepresentationRuntimeType::item(const TimeSeriesState &,
+                                                                                const void *value,
                                                                                 item_id_t id) const {
     return representation(value).item(id);
 }

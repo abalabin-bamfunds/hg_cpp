@@ -48,7 +48,7 @@ class SampledDictionaryRuntimeType final : public TimeSeriesDictionaryRuntimeTyp
     bool item_modified(const TimeSeriesState &, const void *, item_id_t id) const override;
     bool item_was_valid(const TimeSeriesState &, const void *, item_id_t id) const override;
     std::size_t item_count(const void *value) const override;
-    ConstItem item(const void *value, item_id_t id) const override;
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override;
     MutableItem item(void *, item_id_t) const override;
     void for_each_item_id(const void *value, void *context, ItemIdFunction function) const override;
     bool item_updated(const TimeSeriesState &, const void *, item_id_t id) const override;
@@ -106,8 +106,33 @@ ResolvedTimeSeries SampledDictionary::key_set(Target target) const {
     if (!dictionary.valid() || dictionary.storage == nullptr) {
         return {initial_time_series_state, nullptr, &runtime_type->key_set_runtime_type()};
     }
-    const auto item = runtime_type->item(dictionary.storage, key_set_item_id);
+    const auto item = runtime_type->item(dictionary.last_updated, dictionary.storage, key_set_item_id);
     return {item.last_updated, item.value, &item.runtime_type};
+}
+
+ResolvedTimeSeries SampledDictionary::values(Target target) const {
+    const auto dictionary = target == Target::previous ? previous_source : current_source;
+    const auto *runtime_type = dictionary_runtime_type(dictionary);
+    if (runtime_type == nullptr) {
+        return {};
+    }
+    if (dictionary.storage == nullptr) {
+        return {dictionary.last_updated, nullptr, &runtime_type->values_runtime_type()};
+    }
+    const auto item = runtime_type->item(dictionary.last_updated, dictionary.storage, values_item_id);
+    return {item.last_updated, item.value, &item.runtime_type};
+}
+
+TimeSeriesRuntimeType::ConstItem SampledDictionary::values() const {
+    if (!values_sample) {
+        auto sample_memory = memory;
+        values_sample = SampledReferenceChange::create(runtime_type->values_runtime_type(), values(Target::previous),
+                                                       values(Target::current), sampled_last_updated.time(),
+                                                       sample_memory);
+    }
+    return values_sample ? values_sample.input()
+                         : TimeSeriesRuntimeType::ConstItem{runtime_type->values_runtime_type(),
+                                                           initial_time_series_state, nullptr};
 }
 
 const SampledDictionaryRuntimeType &SampledDictionaryRuntimeType::for_type(const TimeSeriesDictionaryType &type) {
@@ -181,7 +206,8 @@ void SampledDictionary::populate_changes() const {
             auto &callback = *static_cast<CurrentCallback *>(value);
             const auto &sample = *callback.sample;
             const auto key = callback.current_type->key_data(sample.current_source.storage, id);
-            const auto current_item = callback.current_type->item(sample.current_source.storage, id);
+            const auto current_item = callback.current_type->item(sample.current_source.last_updated,
+                                                                  sample.current_source.storage, id);
             const auto previous_id = sample.previous_item_id(key);
             if (previous_id == util::occupancy_index::npos) {
                 sample.added.set(id, sample.memory);
@@ -194,7 +220,8 @@ void SampledDictionary::populate_changes() const {
                 sample.item_id_remappings.push_back({previous_id_value, id});
             }
 
-            const auto previous_item = callback.previous_type->item(sample.previous_source.storage, previous_id);
+            const auto previous_item = callback.previous_type->item(sample.previous_source.last_updated,
+                                                                    sample.previous_source.storage, previous_id);
             if (same_item(current_item, previous_item)) {
                 if (callback.current_type->item_in_range(
                         sample.current_source.last_updated, sample.current_source.storage,
@@ -231,7 +258,8 @@ void SampledDictionary::populate_changes() const {
                 return;
             }
             sample.removed.set(id & ~previous_item_flag, sample.memory);
-            const auto previous_item = callback.previous_type->item(sample.previous_source.storage, id);
+            const auto previous_item = callback.previous_type->item(sample.previous_source.last_updated,
+                                                                    sample.previous_source.storage, id);
             sample.append_child(util::occupancy_index::npos, id, &previous_item, nullptr);
         };
         previous_type->for_each_item_id(previous_source.storage, &callback, record_removal);
@@ -270,6 +298,7 @@ SampledDictionary::~SampledDictionary() {
     if (key_set_sample != nullptr) {
         key_set_sample->release();
     }
+    values_sample.release();
     added.release(memory);
     removed.release(memory);
     updated.release(memory);
@@ -512,7 +541,8 @@ bool SampledDictionaryRuntimeType::item_was_valid(const TimeSeriesState &, const
         }
     }
 
-    const auto item = previous_type->item(sample.previous_source.storage, previous_id);
+    const auto item = previous_type->item(sample.previous_source.last_updated, sample.previous_source.storage,
+                                          previous_id);
     auto last_updated = item.last_updated;
     if (item.runtime_type.is_reference()) {
         const auto previous = ResolvedTimeSeries::resolve(item.runtime_type.reference(item.value));
@@ -540,7 +570,11 @@ std::size_t SampledDictionaryRuntimeType::item_count(const void *value) const {
                : 0;
 }
 
-TimeSeriesRuntimeType::ConstItem SampledDictionaryRuntimeType::item(const void *value, item_id_t id) const {
+TimeSeriesRuntimeType::ConstItem SampledDictionaryRuntimeType::item(const TimeSeriesState &last_updated,
+                                                                     const void *value, item_id_t id) const {
+    if (id == values_item_id) {
+        return static_cast<const SampledDictionary *>(value)->values();
+    }
     const auto &sample = *static_cast<const SampledDictionary *>(value);
     sample.populate_changes();
     if (id == key_set_item_id) {
@@ -553,11 +587,13 @@ TimeSeriesRuntimeType::ConstItem SampledDictionaryRuntimeType::item(const void *
         return lookup->sample.input();
     }
     if (previous) {
-        const auto item = dictionary_runtime_type(sample.previous_source)->item(sample.previous_source.storage, position);
+        const auto item = dictionary_runtime_type(sample.previous_source)
+                              ->item(sample.previous_source.last_updated, sample.previous_source.storage, position);
         return {item.runtime_type, initial_time_series_state, item.value};
     }
 
-    const auto item = dictionary_runtime_type(sample.current_source)->item(sample.current_source.storage, id);
+    const auto item = dictionary_runtime_type(sample.current_source)
+                          ->item(sample.current_source.last_updated, sample.current_source.storage, id);
     if (sample.added.contains(id) || sample.updated.contains(id)) {
         const auto &last_updated = item.last_updated.valid() ? sample.sampled_last_updated : item.last_updated;
         return {item.runtime_type, last_updated, item.value};
@@ -576,9 +612,12 @@ void SampledDictionaryRuntimeType::for_each_item_id(const void *value, void *con
     }
 }
 
-bool SampledDictionaryRuntimeType::item_updated(const TimeSeriesState &, const void *value,
+bool SampledDictionaryRuntimeType::item_updated(const TimeSeriesState &last_updated, const void *value,
                                                 item_id_t id) const {
     const auto &sample = *static_cast<const SampledDictionary *>(value);
+    if (id == values_item_id) {
+        return last_updated.valid() && sample.sampled_last_updated.time() == last_updated.time();
+    }
     sample.populate_changes();
     if (id == key_set_item_id) {
         return sample.added.any() || sample.removed.any();
@@ -610,10 +649,14 @@ void SampledDictionaryRuntimeType::for_each_item_id_remapping(const void *value,
     }
 }
 
-void SampledDictionaryRuntimeType::for_each_updated_item(const TimeSeriesState &, const void *value, void *context,
+void SampledDictionaryRuntimeType::for_each_updated_item(const TimeSeriesState &last_updated, const void *value,
+                                                         void *context,
                                                          ItemIdFunction function) const {
     const auto &sample = *static_cast<const SampledDictionary *>(value);
     sample.populate_changes();
+    if (last_updated.valid() && sample.sampled_last_updated.time() == last_updated.time()) {
+        function(context, values_item_id);
+    }
     if (sample.added.any() || sample.removed.any()) {
         function(context, key_set_item_id);
     }
@@ -627,24 +670,27 @@ bool SampledDictionaryRuntimeType::collection_valid(const void *value) const noe
     return static_cast<const SampledDictionary *>(value)->current_source.valid();
 }
 
-void SampledDictionaryRuntimeType::for_each_modified_item(const TimeSeriesState &, const void *value, EvaluationTime,
+void SampledDictionaryRuntimeType::for_each_modified_item(const TimeSeriesState &last_updated, const void *value,
+                                                          EvaluationTime,
                                                           void *context, ModifiedItemFunction function) const {
     const auto &sample = *static_cast<const SampledDictionary *>(value);
     sample.populate_changes();
+    const auto values = sample.values();
+    function(context, {values_item_id, &values.runtime_type, &values.last_updated, values.value});
     if (sample.added.any() || sample.removed.any()) {
-        const auto keys = item(value, key_set_item_id);
+        const auto keys = item(last_updated, value, key_set_item_id);
         function(context, {key_set_item_id, &keys.runtime_type, &keys.last_updated, keys.value});
     }
     for (const auto id : sample.added) {
-        const auto current = item(value, id);
+        const auto current = item(last_updated, value, id);
         function(context, {id, &current.runtime_type, &current.last_updated, current.value});
     }
     for (const auto id : sample.updated) {
-        const auto current = item(value, id);
+        const auto current = item(last_updated, value, id);
         function(context, {id, &current.runtime_type, &current.last_updated, current.value});
     }
     for (const auto id : sample.removed) {
-        const auto previous = item(value, id | previous_item_flag);
+        const auto previous = item(last_updated, value, id | previous_item_flag);
         function(context,
                  {id | previous_item_flag, &previous.runtime_type, &initial_time_series_state, previous.value});
     }

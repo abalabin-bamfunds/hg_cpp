@@ -151,7 +151,7 @@ The collection overloads support these conversions:
 | `TS<List<K>>` | `TS<Set<K>>` |
 | `TS<Set<K>>` | `TS<List<K>>` or `TSS<K>` |
 | `TSS<K>` | `TS<List<K>>` or `TS<Set<K>>` |
-| Fixed `TSL<TS<V>, N>` | `TS<List<V>>` |
+| `TSL<TS<V>, N>` | `TS<List<V>>` |
 | `TS<Dict<K, V>>` | `TSD<K, TS<V>>` |
 | `TSD<K, TS<V>>` | `TS<Dict<K, V>>` |
 | `TS<Bundle<SCHEMA>>` | Named TSB with matching scalar-valued fields |
@@ -173,8 +173,9 @@ absent optional scalar field invalidates its destination TSB item.
 Bundle-to-TSB conversion resolves field indices during wiring.
 
 Conversions to scalar collections or a scalar Bundle require a valid root and
-valid immediate time series items. Other conversions require a valid source
-value. Conversions propagate the weakest observed input guarantee by default.
+valid immediate time series items. Sparse TSL-to-List conversion includes only
+occupied indices; an empty sparse TSL produces an empty List. Other conversions
+require a valid source value. Conversions propagate the weakest observed input guarantee by default.
 Scalar Dict to TSD conversion can instead request `deduplicated` on the TSD
 root or its items. The scalar Dict input keeps its guarantee; the TSD output
 applies the requested guarantee during normal item mutation. Each requested

@@ -9,6 +9,7 @@
 #include <hg/type/time_series_type.hpp>
 
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -33,6 +34,8 @@ using ReferenceSampleFactory = ReferenceSample *(*)(const TimeSeriesType &, Reso
 class TimeSeriesRuntimeType : public RuntimeType {
   public:
     struct ItemLayout {
+        static constexpr auto parent_last_updated = std::numeric_limits<std::uint32_t>::max();
+
         ItemLayout(const TimeSeriesRuntimeType &runtime_type, std::size_t last_updated_offset,
                    std::size_t value_offset) noexcept
             : runtime_type{runtime_type}, last_updated_offset{static_cast<std::uint32_t>(last_updated_offset)},
@@ -91,7 +94,7 @@ class TimeSeriesRuntimeType : public RuntimeType {
     }
     virtual const TimeSeriesRuntimeType &item_runtime_type(item_id_t id) const { return item_layout(id).runtime_type; }
     virtual std::size_t item_count(const void *) const;
-    virtual ConstItem item(const void *, item_id_t) const;
+    virtual ConstItem item(const TimeSeriesState &last_updated, const void *, item_id_t) const;
     virtual MutableItem item(void *, item_id_t) const;
     virtual void for_each_item_id(const void *, void *, ItemIdFunction) const;
     virtual bool item_updated(const TimeSeriesState &, const void *, item_id_t) const;

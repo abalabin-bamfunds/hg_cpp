@@ -8,6 +8,7 @@
 #include <hg/time_series/tsd/tsd_runtime_type.hpp>
 #include <hg/time_series/tsd/tsd_storage.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
+#include <hg/time_series/tsl/tsl_input.hpp>
 #include <hg/time_series/tss/tss_input.hpp>
 
 #include <functional>
@@ -135,9 +136,21 @@ class In<TSD<K, Item, TimeSeriesProperties...>, Properties...>
             return In<TSS<K>>{TimeSeriesInputData{dictionary_runtime_type().key_set_runtime_type(),
                                                   data_.last_updated_ref(), nullptr, data_.modified()}};
         }
-        const auto item = data_.runtime_type().item(data_.data(), key_set_item_id);
+        const auto item = data_.runtime_type().item(data_.last_updated_ref(), data_.data(), key_set_item_id);
         return In<TSS<K>>{TimeSeriesInputData{item.runtime_type, item.last_updated, item.value,
                                               data_.modified() && item.last_updated.time() == data_.last_updated()}};
+    }
+
+    In<TSL<Item, std::dynamic_extent, TimeSeriesProperties...>> values() const {
+        if (data_.data() == nullptr) {
+            return In<TSL<Item, std::dynamic_extent, TimeSeriesProperties...>>{TimeSeriesInputData{
+                dictionary_runtime_type().values_runtime_type(), data_.last_updated_ref(), nullptr,
+                data_.modified()}};
+        }
+        const auto item = data_.runtime_type().item(data_.last_updated_ref(), data_.data(), values_item_id);
+        return In<TSL<Item, std::dynamic_extent, TimeSeriesProperties...>>{TimeSeriesInputData{
+            item.runtime_type, item.last_updated, item.value,
+            data_.modified() && item.last_updated.time() == data_.last_updated()}};
     }
 
     item_id_t next_item_id(item_id_t start) const {
@@ -423,7 +436,7 @@ class In<TSD<K, Item, TimeSeriesProperties...>, Properties...>
     In<Item> item(const details::ScalarData &key) const { return make_item(require_position(key)); }
 
     [[nodiscard]] In<Item> make_item(std::uint32_t position) const {
-        const auto item = data_.runtime_type().item(data_.data(), position);
+        const auto item = data_.runtime_type().item(data_.last_updated_ref(), data_.data(), position);
         return In<Item>{TimeSeriesInputData{item.runtime_type, item.last_updated, item.value,
                                             data_.modified() && item.last_updated.time() == data_.last_updated()}};
     }

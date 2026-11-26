@@ -5,6 +5,7 @@
 #include <hg/time_series/output_state.hpp>
 #include <hg/time_series/time_series_runtime_type.hpp>
 #include <hg/time_series/tsd/tsd_storage.hpp>
+#include <hg/time_series/tsl/tsl_runtime_type.hpp>
 #include <hg/time_series/tss/tss_runtime_type.hpp>
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/util/occupancy_index.hpp>
@@ -30,30 +31,25 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
   public:
     using TimeSeriesRuntimeType::all_valid;
 
-    enum class ItemRange : std::uint8_t { current, added, updated, modified, removed };
+    using ItemRange = SparseTimeSeriesListRuntimeType::ItemRange;
 
     TimeSeriesDictionaryRuntimeType(const TimeSeriesDictionaryType &type, const ScalarRuntimeType &key,
-                                    const TimeSeriesRuntimeType &item)
-        : TimeSeriesDictionaryRuntimeType{type, key, item, sizeof(time_series_dict_storage),
-                                          alignof(time_series_dict_storage), true,
-                                          key.requires_finalization() || item.requires_finalization(), true} {}
+                                    const TimeSeriesRuntimeType &item);
+    ~TimeSeriesDictionaryRuntimeType() override;
 
   protected:
     TimeSeriesDictionaryRuntimeType(const TimeSeriesDictionaryType &type, const ScalarRuntimeType &key,
                                     const TimeSeriesRuntimeType &item, std::size_t value_size,
                                     std::size_t value_alignment, bool uses_variable_memory,
-                                    bool requires_finalization, bool supports_byte_copy_initialization)
-        : TimeSeriesRuntimeType{type, value_size, value_alignment, uses_variable_memory, requires_finalization,
-                                supports_byte_copy_initialization},
-          key_{&key},
-          keys_{&time_series_set_runtime_type(static_cast<const TimeSeriesSetType &>(type.key_set_type()), key)},
-          item_{&item}, key_layout_{key.size(), key.alignment()}, item_layout_{contained_time_series_layout(item)},
-          item_value_offset_{contained_time_series_value_offset(item)} {}
+                                    bool requires_finalization, bool supports_byte_copy_initialization);
 
   public:
     const ScalarRuntimeType &key_runtime_type() const noexcept { return *key_; }
     const TimeSeriesRuntimeType &key_set_runtime_type() const noexcept { return *keys_; }
     const TimeSeriesRuntimeType &item_runtime_type() const noexcept { return *item_; }
+    const SparseTimeSeriesListRuntimeType &values_runtime_type() const noexcept { return *values_runtime_type_; }
+    ConstItem values_item(const TimeSeriesState &last_updated, const void *value) const;
+    ItemLayout values_item_layout() const;
     ReferenceSampleFactory reference_sample_factory() const noexcept override;
 
     // Engine operations for storage owned by this native dictionary output.
@@ -266,7 +262,7 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
     }
 
     virtual bool item_was_valid(const TimeSeriesState &last_updated, const void *value, item_id_t id) const {
-        const auto &item_state = item(value, id).last_updated;
+        const auto &item_state = item(last_updated, value, id).last_updated;
         if (item_state.time() == last_updated.time()) {
             if (item_state.became_valid()) {
                 return false;
@@ -279,6 +275,9 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
     }
 
     std::optional<ItemLayout> try_item_layout(item_id_t id) const override {
+        if (id == values_item_id) {
+            return values_item_layout();
+        }
         if (id != key_set_item_id) {
             return std::nullopt;
         }
@@ -290,7 +289,10 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
         return static_cast<const time_series_dict_storage *>(value)->key_storage().value.size();
     }
 
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &last_updated, const void *value, item_id_t id) const override {
+        if (id == values_item_id) {
+            return values_item(last_updated, value);
+        }
         const auto &storage = *static_cast<const time_series_dict_storage *>(value);
         if (id == key_set_item_id) {
             return {*keys_, storage.key_storage().last_updated, &storage.key_storage().value};
@@ -300,6 +302,9 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
     }
 
     MutableItem item(void *value, item_id_t id) const override {
+        if (id == values_item_id) {
+            throw std::out_of_range{"time series dictionary values are read-only"};
+        }
         auto &storage = *static_cast<time_series_dict_storage *>(value);
         if (id == key_set_item_id) {
             return {*keys_, storage.key_storage().last_updated, &storage.key_storage().value};
@@ -327,7 +332,7 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
 
         auto id = next_item_id(last_updated, value, ItemRange::current, 0);
         while (id != util::occupancy_index::npos) {
-            if (!item(value, id).last_updated.valid()) {
+            if (!item(last_updated, value, id).last_updated.valid()) {
                 return false;
             }
             id = next_item_id(last_updated, value, ItemRange::current, id + 1);
@@ -344,6 +349,9 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
         if (!last_updated.valid() || storage.change_time() != last_updated.time()) {
             return false;
         }
+        if (id == values_item_id) {
+            return true;
+        }
         if (id == key_set_item_id) {
             return storage.key_storage().last_updated.time() == last_updated.time();
         }
@@ -359,6 +367,7 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
         }
 
         const auto &keys = storage.key_storage().value;
+        function(context, values_item_id);
         if (storage.key_storage().last_updated.time() == last_updated.time()) {
             function(context, key_set_item_id);
         }
@@ -402,6 +411,7 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
 
         if (!last_updated.valid()) {
             function(context, {key_set_item_id, keys_, &last_updated, &storage.key_storage().value});
+            function(context, {values_item_id, &values_runtime_type(), &last_updated, value});
             for (const auto position : keys.live()) {
                 publish_item(position, last_updated);
             }
@@ -413,6 +423,8 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
         if (storage.change_time() != evaluation_time) {
             return;
         }
+
+        function(context, {values_item_id, &values_runtime_type(), &last_updated, value});
 
         if (storage.key_storage().last_updated.time() == evaluation_time) {
             function(context,
@@ -516,6 +528,7 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
     util::runtime_item_layout key_layout_;
     util::runtime_item_layout item_layout_;
     std::size_t item_value_offset_;
+    std::unique_ptr<SparseTimeSeriesListRuntimeType> values_runtime_type_;
 };
 
 const TimeSeriesRuntimeType &time_series_dictionary_runtime_type(const TimeSeriesDictionaryType &type,

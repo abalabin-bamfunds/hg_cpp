@@ -196,9 +196,53 @@ remote_service(catalogue, instance, address, "quotes", transports,
                "venue"_n = symbol{"LSE"});
 ```
 
-The application supplies a `TSD<symbol, TS<string>>` keyed by these identities.
-During outer graph wiring, register its provider once the dictionary wiring point
-is available:
+To populate the directory from publisher graphs, install its shared implementation
+and publish its registration and discovery services:
+
+```cpp
+auto directory = catalogue.register_multiservice(remote_service_directory_impl());
+directory.register_impl(register_services);
+directory.register_impl(discover_service);
+
+auto published = RemoteServices{};
+published.publish("register_services", register_services);
+published.publish("discover_service", discover_service);
+```
+
+Serve `published` through a remote-service handler at the directory's known address.
+In publisher and consumer graphs, configure that address once:
+
+```cpp
+register_remote_directory(catalogue, directory_address, transports);
+```
+
+A publisher calls `advertise_services(published, advertised_address)` after declaring
+its published services. The `TS<string>` advertised address must become valid when
+the listener is ready and become invalid when it stops accepting connections. The
+call returns `TS<bool>` acknowledging registration; the registration remains active
+when the caller ignores that output. Publishers need their own reachable listener
+address as well as the directory address.
+
+Consumers can then register a remote implementation without supplying its address:
+
+```cpp
+remote_service(catalogue, instance, "quotes", transports,
+               "venue"_n = symbol{"LSE"});
+```
+
+The directory selects the first active publisher for each identity. Later publishers
+remain available for failover. Equal validity-start times select the lowest occupied
+slot in the dictionary's values projection. Address updates preserve priority.
+Updates from the selected publisher propagate to consumers. Revalidation starts
+a new validity period. Invalidating or removing the selected address chooses
+another active publisher, or invalidates discovery when none remain. Stopping
+or disconnecting a publisher withdraws its registrations.
+Failure detection follows the transport's disconnect detection; registrations have
+no separate expiry timer. Directory clients resubmit
+registrations and lookup identities after reconnect, including after a directory restart.
+
+For an application-managed directory, supply a `TSD<symbol, TS<string>>` keyed by
+the same identities and register its provider during outer graph wiring:
 
 ```cpp
 catalogue.register_impl(discover_service, remote_service_discovery_impl(addresses));
@@ -208,12 +252,6 @@ An address update selects the new destination. A missing or invalid dictionary
 item invalidates the discovery reply; adding or revalidating the item makes its
 address available again. Existing `retain_replies` and `resend_requests` policies
 apply to the remote implementation.
-
-The directory can itself be remote. Register `discover_service` with a known
-bootstrap address before using its replies as other services' addresses. Both
-registrations can use the same `RemoteTransports`. Connection address requests
-take effect at the next minimum evaluation time; message delivery uses the
-existing connection directly.
 
 ## Feedback implementations
 

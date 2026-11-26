@@ -60,6 +60,9 @@ class time_series_dict_storage {
         return keys.value.insert(
             key, key_runtime_type, key_layout, memory,
             [&](Position position) {
+                if (position > max_dictionary_item_id) {
+                    throw std::length_error{"time series dictionary exceeds the supported item count"};
+                }
                 modified_.grow(position + 1, memory);
                 items_.emplace_at_with(position, item_layout, memory, [&](void *item) {
                     auto *bytes = static_cast<std::byte *>(item);

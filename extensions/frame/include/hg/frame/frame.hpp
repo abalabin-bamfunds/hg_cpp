@@ -3755,7 +3755,7 @@ class RuntimeFrameViewOutputStorage {
             const auto &mapping = assigned_fields[index];
             if (mapping.assigned_index == AssignedFieldMapping::no_index)
                 continue;
-            const auto item = assigned.runtime_type().item(assigned.data(),
+            const auto item = assigned.runtime_type().item(assigned.last_updated_ref(), assigned.data(),
                                                            static_cast<item_id_t>(mapping.assigned_index));
             const auto modified = assigned.modified() && assigned.runtime_type().item_updated(
                                                                assigned.last_updated_ref(), assigned.data(),

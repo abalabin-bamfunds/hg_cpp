@@ -152,11 +152,11 @@ TEST_CASE("keys_(valid_items) follows item validity and dictionary validity",
               .equals<bool>({true, false, true}));
 }
 
-TEST_CASE("keys_ reconciles scalar dictionary membership and values_ preserves duplicate values",
+TEST_CASE("keys_ reconciles scalar dictionary membership and values preserves duplicate values",
           "[feature:operator][series:value][series:tss][scalar:dict][scalar:list][transition:update]") {
     const auto keys = [](wp<TS<Dict<i64, i64>>> dictionary) { return operators::keys_(dictionary); };
     const auto value_count = [](wp<TS<Dict<i64, i64>>> dictionary) {
-        return operators::len_(operators::values_(dictionary));
+        return operators::len_(operators::values(dictionary));
     };
     const auto sum_list = node([](In<TS<List<i64>>> values) {
         const auto items = values.value_view();
@@ -167,7 +167,7 @@ TEST_CASE("keys_ reconciles scalar dictionary membership and values_ preserves d
         return sum;
     });
     const auto value_sum = [&](wp<TS<Dict<i64, i64>>> dictionary) {
-        return sum_list(operators::values_(dictionary));
+        return sum_list(operators::values(dictionary));
     };
 
     CHECK(hg::run_graph(keys, {{{1, 7}, {2, 7}}, {{2, 7}, {3, 7}}, {}})
@@ -178,11 +178,11 @@ TEST_CASE("keys_ reconciles scalar dictionary membership and values_ preserves d
     CHECK(hg::run_graph(value_sum, {{{1, 7}, {2, 7}}, {{2, 7}, {3, 7}}, {}}).equals<i64>({14, 14, 0}));
 }
 
-TEST_CASE("values_ snapshots valid TSD items and tracks distinct values incrementally",
+TEST_CASE("values projects TSD items and tracks distinct values incrementally",
           "[feature:operator][series:tsd][series:value][series:tss][scalar:list][transition:update]"
           "[transition:addition][transition:removal]") {
     const auto value_count = [](wp<TSD<i64, TS<i64>>> dictionary) {
-        return operators::len_(operators::values_(dictionary));
+        return operators::len_(operators::values(dictionary));
     };
     const auto sum_list = node([](In<TS<List<i64>>> values) {
         const auto items = values.value_view();
@@ -193,10 +193,10 @@ TEST_CASE("values_ snapshots valid TSD items and tracks distinct values incremen
         return sum;
     });
     const auto value_sum = [&](wp<TSD<i64, TS<i64>>> dictionary) {
-        return sum_list(operators::values_(dictionary));
+        return sum_list(operators::convert[type<TS<List<i64>>>](operators::values(dictionary)));
     };
     const auto distinct_values = [](wp<TSD<i64, TS<i64>>> dictionary) {
-        return operators::values_[type<TSS<i64>>](dictionary);
+        return operators::values[type<TSS<i64>>](dictionary);
     };
     const auto input = hg::input<TSD<i64, TS<i64>>>(
         {{{1, 10}, {2, 10}, {3, 20}}, {{1, 20}, {3, 10}}, {{2, 20}}, {{3, literal::REMOVE}},
@@ -209,18 +209,18 @@ TEST_CASE("values_ snapshots valid TSD items and tracks distinct values incremen
                        {literal::REMOVED(20)}}));
 }
 
-TEST_CASE("values_ handles TSD item and root validity transitions",
+TEST_CASE("values handles TSD item and root validity transitions",
           "[feature:operator][series:tsd][series:value][series:tss][feature:validity]"
           "[transition:invalidation][transition:revalidation]") {
     const auto value_count = [](wp<TS<bool>> selected, wp<TSD<i64, TS<i64>>> dictionary) {
         const auto current = operators::if_then_else(
             selected, dictionary, operators::nothing[type<TSD<i64, TS<i64>>>]());
-        return operators::len_(operators::values_(current));
+        return operators::len_(operators::values(current));
     };
     const auto distinct_values = [](wp<TS<bool>> selected, wp<TSD<i64, TS<i64>>> dictionary) {
         const auto current = operators::if_then_else(
             selected, dictionary, operators::nothing[type<TSD<i64, TS<i64>>>]());
-        return operators::values_[type<TSS<i64>>](current);
+        return operators::values[type<TSS<i64>>](current);
     };
     const auto selection = hg::input<TS<bool>>({true, true, true, true, true, false, true});
     const auto dictionary = hg::input<TSD<i64, TS<i64>>>(
@@ -228,13 +228,13 @@ TEST_CASE("values_ handles TSD item and root validity transitions",
          {{1, literal::REMOVE}}, literal::SKIP, {}});
 
     CHECK(hg::run_graph(value_count, selection, dictionary).equals<i64>(
-              {2, 1, 0, 1, 0, std::nullopt, 0}));
+              {2, 2, 2, 2, 1, std::nullopt, 1}));
     CHECK(hg::run_graph(distinct_values, selection, dictionary)
               .equals({{10}, literal::SKIP, {literal::REMOVED(10)}, {10}, {literal::REMOVED(10)},
                        literal::INVALID, {}}));
 }
 
-TEST_CASE("values_ follows a selected dictionary reference when its target changes",
+TEST_CASE("values follows a selected dictionary reference when its target changes",
           "[feature:operator][series:tsd][series:reference][scalar:list][transition:update]") {
     const auto sum_list = node([](In<TS<List<i64>>> values) {
         const auto items = values.value_view();
@@ -247,11 +247,12 @@ TEST_CASE("values_ follows a selected dictionary reference when its target chang
     const auto sum_set = [](wp<TSS<i64>> values) { return operators::sum_("values"_n = values); };
     const auto graph = [&](wp<TS<bool>> condition, wp<TSD<i64, TS<i64>>> first,
                            wp<TSD<i64, TS<i64>>> second) {
-        return sum_list(operators::values_(operators::if_then_else(condition, first, second)));
+        return sum_list(operators::convert[type<TS<List<i64>>>](
+            operators::values(operators::if_then_else(condition, first, second))));
     };
     const auto distinct_graph = [&](wp<TS<bool>> condition, wp<TSD<i64, TS<i64>>> first,
                                     wp<TSD<i64, TS<i64>>> second) {
-        return sum_set(operators::values_[type<TSS<i64>>](operators::if_then_else(condition, first, second))
+        return sum_set(operators::values[type<TSS<i64>>](operators::if_then_else(condition, first, second))
                            .as<TSS<i64>>());
     };
 
@@ -263,31 +264,83 @@ TEST_CASE("values_ follows a selected dictionary reference when its target chang
     CHECK(hg::run_graph(distinct_graph, condition, first, second).equals<i64>({10, 100, 10}));
 }
 
-TEST_CASE("values_ adapts dictionary references and follows item invalidation and revalidation",
+TEST_CASE("values adapts dictionary references and follows item invalidation and revalidation",
           "[feature:operator][series:tsd][series:reference][series:value][transition:invalidation]"
           "[transition:revalidation]") {
     const auto make_references = node([](In<REF<TS<i64>>> value, Out<TSD<i64, REF<TS<i64>>>> output) {
         output[1].copy(value);
     });
     const auto count_values = [&](wp<TS<i64>> value) {
-        return operators::len_(operators::values_(make_references(value)));
+        return operators::len_(operators::values(make_references(value)));
     };
     const auto distinct_values = [&](wp<TS<i64>> value) {
-        return operators::values_[type<TSS<i64>>](make_references(value));
+        return operators::values[type<TSS<i64>>](make_references(value));
     };
 
     const auto input = hg::input<TS<i64>>({10, literal::INVALID, 20});
-    CHECK(hg::run_graph(count_values, input).equals<i64>({1, 0, 1}));
+    CHECK(hg::run_graph(count_values, input).equals<i64>({1, 1, 1}));
     CHECK(hg::run_graph(distinct_values, input).equals({{10}, {literal::REMOVED(10)}, {20}}));
 }
 
-TEST_CASE("values_ retains owned string values across dictionary updates",
+TEST_CASE("values follows target-only changes through a dereferenced dictionary",
+          "[feature:operator][series:tsd][series:tsl][series:reference][transition:update]"
+          "[transition:invalidation][transition:revalidation]") {
+    const auto make_references = node([](In<REF<TS<i64>>> value, Out<TSD<i64, REF<TS<i64>>>> output) {
+        output[1].copy(value);
+    });
+    const auto project_values = hg::graph([](wp<TSD<i64, TS<i64>>> dictionary, wp<TS<bool>> condition) {
+        const auto selected = operators::if_then_else(condition, dictionary, dictionary);
+        return operators::sum_("values"_n = opt(operators::values(selected)));
+    });
+    const auto graph = [&](wp<TS<i64>> value) {
+        return project_values(make_references(value), operators::const_(true));
+    };
+
+    CHECK(hg::run_graph(graph, hg::input<TS<i64>>({10, literal::INVALID, 20})).equals<i64>({10, 0, 20}));
+}
+
+TEST_CASE("values defaults to sparse TSL values and routes TSL references",
+          "[feature:operator][feature:graph-compilation][series:tsd][series:tsl][series:reference]") {
+    const auto dictionary_node = node([](Out<TSD<i64, TS<i64>>> output) { output[1].set(10); });
+    auto wiring = GraphWiring{};
+    auto result = WiringPoint{};
+    {
+        auto context = WiringContext{wiring};
+        result = operators::values(dictionary_node());
+    }
+
+    CHECK(&result.type() == &TSL<TS<i64>>::type());
+    result = wiring.complete_pending_wiring(result);
+    wiring.finalize();
+    CHECK(CompiledGraph{wiring}.node_count() == 1);
+
+    const auto direct = [&](wp<TSD<i64, TS<i64>>> dictionary) {
+        return operators::sum_("values"_n = opt(operators::values(dictionary)));
+    };
+    const auto selected = [](wp<TS<bool>> condition, wp<TSD<i64, TS<i64>>> first,
+                             wp<TSD<i64, TS<i64>>> second) {
+        const auto dictionary = operators::if_then_else(condition, first, second);
+        return operators::sum_("values"_n = opt(operators::values(dictionary)));
+    };
+
+    CHECK(hg::run_graph(direct, hg::input<TSD<i64, TS<i64>>>({{{1, 10}, {2, 20}}, {{2, 25}},
+                                                               {{1, literal::REMOVE}, {2, literal::REMOVE}}}))
+              .equals<i64>({30, 35, 0}));
+    CHECK(hg::run_graph(selected, hg::input<TS<bool>>({true, false, false, true}),
+                        hg::input<TSD<i64, TS<i64>>>({{{1, 10}}, literal::SKIP, literal::SKIP,
+                                                      {{1, literal::REMOVE}}}),
+                        hg::input<TSD<i64, TS<i64>>>({{{2, 20}}, {{2, 30}}, {{2, literal::REMOVE}},
+                                                      literal::SKIP}))
+              .equals<i64>({10, 30, 0, 0}));
+}
+
+TEST_CASE("values retains owned string values across dictionary updates",
           "[feature:operator][series:value][scalar:dict][scalar:list][scalar:string][transition:update]") {
     const auto graph = [](wp<TS<Dict<i64, string>>> dictionary) {
-        return operators::join(operators::values_(dictionary), "|");
+        return operators::join(operators::values(dictionary), "|");
     };
     const auto distinct_graph = [](wp<TSD<i64, TS<string>>> dictionary) {
-        return operators::values_[type<TSS<string>>](dictionary);
+        return operators::values[type<TSS<string>>](dictionary);
     };
     const auto first = std::string{"a distinct string value that does not fit in a small string buffer"};
     const auto second = std::string{"another distinct string value that does not fit in a small string buffer"};
@@ -300,7 +353,7 @@ TEST_CASE("values_ retains owned string values across dictionary updates",
     CHECK(actual.equals({{first}, {second}, {literal::REMOVED(first)}, {literal::REMOVED(second)}}));
 }
 
-TEST_CASE("values_ propagates guarantees and rejects incompatible explicit outputs",
+TEST_CASE("values propagates guarantees and rejects incompatible explicit outputs",
           "[feature:operator][feature:wiring][series:tsd][series:tss][scalar:dict][scalar:list]") {
     const auto final_dictionary = node([](Out<TSD<i64, TS<i64, TimeSeriesGuarantee::final>,
                                                    TimeSeriesGuarantee::final>> output) {
@@ -310,33 +363,34 @@ TEST_CASE("values_ propagates guarantees and rejects incompatible explicit outpu
         output[1].set(1);
     });
     const auto scalar_values = [](wp<TS<Dict<i64, i64>>> dictionary) {
-        return operators::values_[type<TS<List<i64>>>](dictionary);
+        return operators::values[type<TS<List<i64>>>](dictionary);
     };
     const auto wrong_scalar_values = [](wp<TS<Dict<i64, i64>>> dictionary) {
-        return operators::values_[type<TS<List<string>>>](dictionary);
+        return operators::values[type<TS<List<string>>>](dictionary);
     };
     const auto wrong_tsd_list = [](wp<TSD<i64, TS<i64>>> dictionary) {
-        return operators::values_[type<TS<List<string>>>](dictionary);
+        return operators::values[type<TS<List<i64>>>](dictionary);
     };
     const auto wrong_tsd_set = [](wp<TSD<i64, TS<i64>>> dictionary) {
-        return operators::values_[type<TSS<string>>](dictionary);
+        return operators::values[type<TSS<string>>](dictionary);
     };
     const auto stronger_tsd_list = [](wp<TSD<i64, TS<i64>>> dictionary) {
-        return operators::values_[type<TS<List<i64>, TimeSeriesGuarantee::final>>](dictionary);
+        return operators::values[type<TS<List<i64>, TimeSeriesGuarantee::final>>](dictionary);
     };
     const auto non_hashable_values = [](wp<TSD<i64, TS<List<i64>>>> dictionary) {
-        return operators::len_(operators::values_(dictionary));
+        return operators::len_(operators::values(dictionary));
     };
     const auto final_list = [&] {
-        const auto values = operators::values_(final_dictionary());
+        const auto values = operators::convert[type<TS<List<i64>, TimeSeriesGuarantee::final>>](
+            operators::values(final_dictionary()));
         CHECK(&values.type() == &TS<List<i64>, TimeSeriesGuarantee::final>::type());
     };
     const auto ordinary_list = [&] {
-        const auto values = operators::values_(final_items_dictionary());
+        const auto values = operators::convert[type<TS<List<i64>>>](operators::values(final_items_dictionary()));
         CHECK(&values.type() == &TS<List<i64>>::type());
     };
     const auto final_set = [&] {
-        const auto values = operators::values_[type<TSS<i64, TimeSeriesGuarantee::final>>](final_dictionary());
+        const auto values = operators::values[type<TSS<i64, TimeSeriesGuarantee::final>>](final_dictionary());
         CHECK(&values.type() == &TSS<i64, TimeSeriesGuarantee::final>::type());
     };
 

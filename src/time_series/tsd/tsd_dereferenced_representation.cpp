@@ -218,7 +218,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             if (base.storage == nullptr) {
                 return {*item_runtime_type_, initial_time_series_state, nullptr};
             }
-            const auto base_item = base_runtime_type(base).item(base.storage, id);
+            const auto base_item = base_runtime_type(base).item(base.last_updated, base.storage, id);
             const auto reference = bindings_.references[id].reference();
             if (!reference && base_runtime_type(base).item_in_range(
                                   base.last_updated, base.storage,
@@ -240,6 +240,9 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
     bool item_updated(const TimeSeriesState &last_updated, item_id_t id) const noexcept override {
         if (!last_updated.valid()) {
             return false;
+        }
+        if (id == values_item_id) {
+            return change_time_ == last_updated.time();
         }
         const auto base = base_time_series();
         if (base.storage == nullptr) {
@@ -321,6 +324,9 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
         if (!last_updated.valid()) {
             return;
         }
+        if (change_time_ == last_updated.time()) {
+            function(context, values_item_id);
+        }
         const auto base = base_time_series();
         if (base.storage == nullptr) {
             return;
@@ -334,7 +340,16 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             runtime_type.for_each_added(last_updated, base.storage, context, function);
             runtime_type.for_each_removed(last_updated, base.storage, context, function);
         } else {
-            runtime_type.for_each_updated_item(last_updated, base.storage, context, function);
+            struct Callback {
+                void *context;
+                TimeSeriesRuntimeType::ItemIdFunction function;
+            } callback{context, function};
+            runtime_type.for_each_updated_item(last_updated, base.storage, &callback, [](void *value, item_id_t id) {
+                auto &callback = *static_cast<Callback *>(value);
+                if (id != values_item_id) {
+                    callback.function(callback.context, id);
+                }
+            });
         }
 
         for (auto id = modified_.first_set(0); id != modified_.size(); id = modified_.first_set(id + 1)) {
@@ -356,6 +371,11 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
     void for_each_modified_item(const TimeSeriesState &last_updated, EvaluationTime evaluation_time, void *context,
                                 TimeSeriesRuntimeType::ModifiedItemFunction function) const override {
         const auto base = base_time_series();
+        if (last_updated.valid() && last_updated.time() != evaluation_time) {
+            return;
+        }
+        const auto &values = dictionary_runtime_type().values_runtime_type();
+        function(context, {values_item_id, &values, &last_updated, this});
         if (base.storage == nullptr) {
             return;
         }
@@ -369,7 +389,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
                 TimeSeriesRuntimeType::ModifiedItemFunction function;
             } callback{this, context, function};
             if (!last_updated.valid()) {
-                const auto key_set = runtime_type.item(base.storage, key_set_item_id);
+                const auto key_set = runtime_type.item(base.last_updated, base.storage, key_set_item_id);
                 function(context, {key_set_item_id, &key_set.runtime_type, &last_updated, key_set.value});
                 runtime_type.for_each_item_id(base.storage, &callback, [](void *value, item_id_t id) {
                     auto &callback = *static_cast<Callback *>(value);
@@ -386,7 +406,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             if (last_updated.time() != evaluation_time) {
                 return;
             }
-            const auto key_set = runtime_type.item(base.storage, key_set_item_id);
+            const auto key_set = runtime_type.item(base.last_updated, base.storage, key_set_item_id);
             if (key_set.last_updated.time() == evaluation_time) {
                 function(context, {key_set_item_id, &key_set.runtime_type, &key_set.last_updated, key_set.value});
             }
@@ -413,7 +433,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
         }
 
         if (!last_updated.valid()) {
-            const auto key_set = runtime_type.item(base.storage, key_set_item_id);
+            const auto key_set = runtime_type.item(base.last_updated, base.storage, key_set_item_id);
             function(context, {key_set_item_id, &key_set.runtime_type, &last_updated, key_set.value});
             for (const auto id : keys.removed()) {
                 const auto previous = item(id);
@@ -426,7 +446,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
         }
 
         if (storage.key_storage().last_updated.time() == evaluation_time) {
-            const auto key_set = runtime_type.item(base.storage, key_set_item_id);
+            const auto key_set = runtime_type.item(base.last_updated, base.storage, key_set_item_id);
             function(context, {key_set_item_id, &key_set.runtime_type, &key_set.last_updated, key_set.value});
         }
         if (storage.change_time() == evaluation_time) {
@@ -563,7 +583,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
     }
 
     TimeSeriesRuntimeType::ConstItem current_base_item(item_id_t id, const ResolvedTimeSeries &base) const {
-        return base_runtime_type(base).item(base.storage, id);
+        return base_runtime_type(base).item(base.last_updated, base.storage, id);
     }
 
     void add_item(item_id_t id, EvaluationTime sample_time, const ResolvedTimeSeries &base,
@@ -614,7 +634,7 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
         const auto base = base_time_series();
         const auto base_item = base.storage == nullptr
                                    ? TimeSeriesRuntimeType::ConstItem{*item_runtime_type_, base.last_updated, nullptr}
-                                   : base_runtime_type(base).item(base.storage, id);
+                                   : base_runtime_type(base).item(base.last_updated, base.storage, id);
         auto &selected_reference = bindings_.references[id];
         const auto reference = selected_reference.reference();
         const auto referenced_item = reference ? ResolvedTimeSeries::resolve(reference) : ResolvedTimeSeries{};

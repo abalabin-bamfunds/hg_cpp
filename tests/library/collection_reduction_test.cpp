@@ -32,6 +32,21 @@ TEST_CASE("TSS reductions read the complete current membership",
     CHECK(run(mean).equals<double>({1.5, 2.0, 3.0, std::nullopt}));
 }
 
+TEST_CASE("min_ reduces date-time TSS values through removal and re-addition",
+          "[feature:operator][series:tss][scalar:evaluation-time][validity:optional]"
+          "[transition:removal][transition:invalidation][transition:revalidation]") {
+    const auto minimum = [](wp<TSS<date_time_t>> values) { return operators::min_(opt(values)); };
+    const auto first = MIN_DT + timedelta_t{1};
+    const auto second = MIN_DT + timedelta_t{2};
+
+    const auto actual = hg::run_graph(
+        minimum, hg::input<TSS<date_time_t>>({{second, first}, {literal::REMOVED(first)},
+                                              {literal::REMOVED(second)}, {second}, literal::INVALID,
+                                              {first}}));
+
+    CHECK(actual.equals<date_time_t>({first, second, std::nullopt, second, std::nullopt, first}));
+}
+
 TEST_CASE("TSD reductions gate invalid items and optional reductions skip them",
           "[feature:operator][series:tsd][scalar:i64][shape:single-node][validity:all-valid]"
           "[validity:optional][transition:invalidation][transition:revalidation][transition:removal]") {

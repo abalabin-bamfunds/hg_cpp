@@ -627,7 +627,8 @@ ResolvedTimeSeries ResolvedTimeSeries::resolve(Reference reference) {
         parent = source_parent->base();
     }
     const auto parent_time_series = ResolvedTimeSeries::resolve(parent);
-    const auto item = parent_time_series.runtime_type->item(parent_time_series.storage, item_reference.item_id());
+    const auto item = parent_time_series.runtime_type->item(parent_time_series.last_updated, parent_time_series.storage,
+                                                            item_reference.item_id());
     return {item.last_updated, item.value, &item.runtime_type};
 }
 

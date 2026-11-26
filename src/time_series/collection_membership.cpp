@@ -73,11 +73,12 @@ struct CollectionView {
     const void *storage;
 };
 
-CollectionView collection_view(const TimeSeriesRuntimeType &runtime_type, const void *storage) {
+CollectionView collection_view(const TimeSeriesRuntimeType &runtime_type, const TimeSeriesState &last_updated,
+                               const void *storage) {
     if (type_cast<TimeSeriesSetType>(&runtime_type.type()) != nullptr) {
         return {static_cast<const TimeSeriesSetRuntimeType &>(runtime_type), storage};
     }
-    const auto item = runtime_type.item(storage, key_set_item_id);
+    const auto item = runtime_type.item(last_updated, storage, key_set_item_id);
     return {static_cast<const TimeSeriesSetRuntimeType &>(item.runtime_type), item.value};
 }
 
@@ -94,7 +95,7 @@ class CollectionMembershipSubscriptions final : public ReferenceProviderComponen
             return {};
         }
 
-        const auto view = collection_view(*resolved.runtime_type, resolved.storage);
+        const auto view = collection_view(*resolved.runtime_type, resolved.last_updated, resolved.storage);
         const auto retained = view.runtime_type.retain_key(const_cast<void *>(view.storage), key, memory_);
         if (retained.runtime_type == nullptr) {
             return {};
@@ -116,7 +117,8 @@ class CollectionMembershipSubscriptions final : public ReferenceProviderComponen
         }
 
         const auto value = resolved.valid()
-                               ? contains(collection, *resolved.runtime_type, resolved.storage, view, key)
+                               ? contains(collection, *resolved.runtime_type, resolved.last_updated, resolved.storage,
+                                          view, key)
                                : false;
         if (release_queue_.capacity() <= membership_count_) {
             release_queue_.reserve(std::max<std::size_t>(release_queue_.capacity() * 2, membership_count_ + 1));
@@ -231,7 +233,7 @@ class CollectionMembershipSubscriptions final : public ReferenceProviderComponen
             return;
         }
 
-        const auto view = collection_view(*resolved.runtime_type, resolved.storage);
+        const auto view = collection_view(*resolved.runtime_type, resolved.last_updated, resolved.storage);
         if (backing_replaced(collection, view)) {
             const auto output_change = change == OutputChange::revalidation ? OutputChange::revalidation
                                                                             : OutputChange::update;
@@ -240,7 +242,8 @@ class CollectionMembershipSubscriptions final : public ReferenceProviderComponen
                 const auto was_valid = membership.last_updated.valid();
                 const auto &owner_type = *collection.identity.retained_runtime_type;
                 const auto key = owner_type.set_key_data(collection.identity.retained_value, membership.id);
-                membership.value = contains(collection, *resolved.runtime_type, resolved.storage, view, key);
+                membership.value = contains(collection, *resolved.runtime_type, resolved.last_updated,
+                                            resolved.storage, view, key);
                 membership.last_updated.publish(context.evaluation_time());
                 membership.subscribers.notify(context, was_valid ? output_change : OutputChange::revalidation);
             }
@@ -302,7 +305,7 @@ class CollectionMembershipSubscriptions final : public ReferenceProviderComponen
     }
 
     bool contains(const ObservedCollection &collection, const TimeSeriesRuntimeType &runtime_type,
-                  const void *storage, CollectionView view, const ScalarData &key,
+                  const TimeSeriesState &last_updated, const void *storage, CollectionView view, const ScalarData &key,
                   item_id_t known_id = util::occupancy_index::npos) const {
         if (!view.runtime_type.set_contains(view.storage, key)) {
             return false;
@@ -318,7 +321,7 @@ class CollectionMembershipSubscriptions final : public ReferenceProviderComponen
         } else if (dictionary.key_live(storage, known_id)) {
             id = known_id;
         }
-        return id != util::occupancy_index::npos && dictionary.item(storage, id).last_updated.valid();
+        return id != util::occupancy_index::npos && dictionary.item(last_updated, storage, id).last_updated.valid();
     }
 
     template <typename Function>
@@ -361,7 +364,8 @@ class CollectionMembershipSubscriptions final : public ReferenceProviderComponen
                  item_id_t known_id = util::occupancy_index::npos) {
         const auto &owner_type = *membership.collection->identity.retained_runtime_type;
         const auto key = owner_type.set_key_data(membership.collection->identity.retained_value, membership.id);
-        const auto value = contains(*membership.collection, runtime_type, resolved.storage, view, key, known_id);
+        const auto value = contains(*membership.collection, runtime_type, resolved.last_updated, resolved.storage,
+                                    view, key, known_id);
         if (!membership.last_updated.valid()) {
             membership.value = value;
             membership.last_updated.publish(context.evaluation_time());

@@ -121,7 +121,7 @@ filter_by = _native.filter_by
 contains_ = _native.contains_
 is_empty = _native.is_empty
 keys_ = _native.keys_
-values_ = _native.values_
+values = _native.values
 index_of = _native.index_of
 keys_where_true = _native.keys_where_true
 bit_or = _native.bit_or
@@ -159,7 +159,7 @@ __all__ = [
     "symmetric_difference",
     "is_empty",
     "keys_",
-    "values_",
+    "values",
     "index_of",
     "keys_where_true",
     "bit_or",

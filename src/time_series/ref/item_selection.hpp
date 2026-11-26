@@ -145,7 +145,7 @@ template <typename Derived, typename RuntimeType> class ItemSelectionSubscriptio
         auto &collection = *entry.collection;
         auto value = Reference{};
         if (resolved.storage != nullptr && derived().contains_item(collection, resolved, entry.id)) {
-            const auto item = collection.view_runtime_type->item(resolved.storage, entry.id);
+            const auto item = collection.view_runtime_type->item(resolved.last_updated, resolved.storage, entry.id);
             if (item.last_updated.valid()) {
                 value = entry.stores_reference() ? item.runtime_type.reference(item.value)
                                                  : Reference{entry.selection.value_item_reference};

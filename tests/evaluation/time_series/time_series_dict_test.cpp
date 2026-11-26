@@ -2,6 +2,7 @@
 #include <hg/node.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/time_series/cpp_runtime_type.hpp>
+#include <hg/time_series/item_id.hpp>
 #include <hg/time_series/ref/ref_storage.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 
@@ -589,6 +590,47 @@ TEST_CASE("an invalid dictionary cursor has no item IDs",
     auto removed_physical_id_count = 0;
     input.for_each_removed_physical_id([&](item_id_t) { ++removed_physical_id_count; });
     CHECK(removed_physical_id_count == 0);
+}
+
+TEST_CASE("a TSD input exposes its values as a sparse TSL",
+          "[feature:collection-change][series:tsd][series:tsl][transition:invalidation]"
+          "[transition:revalidation]") {
+    const auto key2 = i64{2};
+    const auto key3 = i64{3};
+    auto invalid_child_id = util::occupancy_index::npos;
+    const auto inspect = node([&](In<TSD<i64, TS<i64>>, optional> dictionary) {
+        const auto values = dictionary.values();
+        const auto high_id = static_cast<std::size_t>(max_dictionary_item_id) + 1;
+        if (!dictionary.valid()) {
+            return !values.valid() && !values[64].valid() && !values[high_id].valid();
+        }
+
+        auto children_match = true;
+        dictionary.for_each_key([&](const auto &key) {
+            const auto id = dictionary.find_item_id(key);
+            children_match &= values[id].input_data().data() == dictionary[key].input_data().data();
+        });
+        if (dictionary.contains(2)) {
+            const auto id = dictionary.find_item_id(Scalar<i64>::from(key2));
+            const auto child = dictionary[2];
+            children_match &= values[id].valid() == child.valid();
+            if (!child.valid()) {
+                invalid_child_id = id;
+            }
+        }
+        if (dictionary.contains(3)) {
+            const auto id = dictionary.find_item_id(Scalar<i64>::from(key3));
+            children_match &= id == invalid_child_id && values[id].valid() && *values[id] == 30;
+        }
+        return values.input_data().data() == dictionary.input_data().data() && children_match &&
+               !values[64].valid() && !values[high_id].valid();
+    });
+
+    const auto actual = hg::run_graph(
+        inspect, {{{1, 10}, {2, 20}}, {{2, literal::INVALID}}, {{2, literal::REMOVE}}, {{3, 30}},
+                  literal::INVALID, {{4, 40}}});
+
+    CHECK(actual.equals<bool>({true, true, true, true, true, true}));
 }
 
 namespace {

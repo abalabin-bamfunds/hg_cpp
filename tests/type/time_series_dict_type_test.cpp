@@ -43,8 +43,12 @@ TEST_CASE("resolved time series dictionary types are canonical",
     CHECK(&dictionary.key_type() == &int64_type());
     CHECK(&dictionary.value_type() == &value);
     CHECK(&dictionary.key_set_type() == &TSS<i64>::type());
+    CHECK(dictionary.item_count() == 2);
     CHECK(&dictionary.item_type(0) == &dictionary.key_set_type());
-    CHECK_THROWS_AS(dictionary.item_type(1), std::out_of_range);
+    CHECK(dictionary.item_id(0) == key_set_item_id);
+    CHECK(&dictionary.item_type(1) == &dictionary.values_type());
+    CHECK(dictionary.item_id(1) == values_item_id);
+    CHECK_THROWS_AS(dictionary.item_type(2), std::out_of_range);
 }
 
 TEST_CASE("common dictionaries combine item guarantees and retain key types",

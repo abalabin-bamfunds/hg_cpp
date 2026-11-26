@@ -174,7 +174,56 @@ struct stream_overloads {
                 return;
             }
 
-            output.copy(candidates[selected]);
+            const auto selected_reference = candidates[selected].value();
+            if (!output.valid() || output.value() != selected_reference) {
+                output.set_value(selected_reference);
+            }
+        }
+    };
+
+    struct race_sparse_selection_impl {
+        In<TSL<TS_T, SIZE>, optional> values;
+        In<REF<TSL<TS_T, SIZE>>, optional> references;
+        State<Dict<i64, date_time_t>> ages;
+        Out<REF<TS_T>> output;
+
+        void evaluate(EvaluationContext *context) const {
+            if (!values.valid() || !references.valid()) {
+                ages->clear();
+                output.invalidate();
+                return;
+            }
+
+            values.for_each_removed([&](item_id_t id) { (void)ages->erase(static_cast<i64>(id)); });
+            values.for_each_modified([&](item_id_t id) {
+                const auto key = static_cast<i64>(id);
+                if (!values[id].valid()) {
+                    (void)ages->erase(key);
+                } else if (!ages->contains(key)) {
+                    ages->insert_or_assign(key, context->evaluation_time());
+                }
+            });
+
+            auto selected = util::occupancy_index::npos;
+            auto earliest = EvaluationTime::max();
+            for (const auto [id, age] : *ages) {
+                const auto item_id = static_cast<item_id_t>(id);
+                if (selected == util::occupancy_index::npos || age < earliest ||
+                    (age == earliest && item_id < selected)) {
+                    selected = item_id;
+                    earliest = age;
+                }
+            }
+
+            if (selected == util::occupancy_index::npos) {
+                output.invalidate();
+                return;
+            }
+
+            const auto selected_reference = references[selected].value();
+            if (!output.valid() || output.value() != selected_reference) {
+                output.set_value(selected_reference);
+            }
         }
     };
 
@@ -214,6 +263,27 @@ struct stream_overloads {
     };
 
     overload<race> race_impl{graph<race_graph_impl>()};
+
+    struct race_list_graph_impl {
+        wp<TSL<TS_T, SIZE>, "values"_n> values;
+
+        wp<REF<TS_T>> wire() const {
+            const auto &list_type = type_cast<TimeSeriesListType>(values.type().target_type());
+            if (list_type.item_count() == 0) {
+                return wp<REF<TS_T>>{nothing[type<TS_T> = list_type.item_type()]()};
+            }
+            if (list_type.item_count() == std::dynamic_extent) {
+                static const auto sparse_impl = node<race_sparse_selection_impl>();
+                const auto references = wp<REF<TSL<TS_T, SIZE>>, optional>{values};
+                return wp<REF<TS_T>>::from_validated(sparse_impl(values, references));
+            }
+
+            static const auto fixed_graph = graph<race_graph_impl>();
+            return fixed_graph("values"_n = values);
+        }
+    };
+
+    overload<race> race_list_impl{graph<race_list_graph_impl>()};
 
     struct route_by_index_impl {
         In<TS<i64>, optional> index;

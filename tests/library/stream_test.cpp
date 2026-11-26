@@ -772,6 +772,122 @@ TEST_CASE("race uses leftmost input for equal validity start times",
               .equals<i64>({10, 20, 30}));
 }
 
+TEST_CASE("race does not tick when a later candidate starts or updates",
+          "[feature:operator][series:reference][transition:revalidation][transition:update]") {
+    const auto graph = [](wp<TS<i64>> first, wp<TS<i64>> second) {
+        return operators::race(first, second).as<TS<i64>>();
+    };
+
+    CHECK(hg::run_graph(graph, {10, literal::SKIP, literal::SKIP},
+                              {literal::SKIP, 20, 21})
+              .equals<i64>({10, std::nullopt, std::nullopt}));
+}
+
+TEST_CASE("race on one fixed list selects its children",
+          "[feature:operator][series:fixed-tsl][series:reference][transition:invalidation]") {
+    const auto graph = [](wp<TS<i64>> first, wp<TS<i64>> second) {
+        return operators::race(tsl(first, second)).as<TS<i64>>();
+    };
+
+    CHECK(hg::run_graph(graph, {10, literal::INVALID, literal::SKIP},
+                              {literal::INVALID, 20, 21})
+              .equals<i64>({10, 20, 21}));
+}
+
+TEST_CASE("race on an empty fixed list produces no valid result",
+          "[feature:operator][series:fixed-tsl][series:reference][validity:optional]") {
+    const auto graph = [] { return operators::race(tsl<TS<i64>>()); };
+
+    CHECK(hg::run_graph(graph).equals({literal::SKIP}));
+}
+
+TEST_CASE("race on sparse values ignores losing updates and tracks validity periods",
+          "[feature:operator][series:sparse-tsl][series:reference][transition:addition]"
+          "[transition:update][transition:invalidation][transition:revalidation]") {
+    const auto graph = [](wp<TSD<i64, TS<i64>>> dictionary) {
+        return operators::race(operators::values(dictionary));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSD<i64, TS<i64>>>({{{10, 10}}, {{20, 20}}, {{20, 21}},
+                                                         {{10, literal::INVALID}},
+                                                         {{20, literal::INVALID}}, {{10, 30}}}))
+              .equals({10, literal::SKIP, literal::SKIP, 21, literal::INVALID, 30}));
+}
+
+TEST_CASE("race on sparse values breaks equal-age ties by occupied slot after reuse",
+          "[feature:operator][series:sparse-tsl][series:reference][transition:removal]"
+          "[transition:revalidation]") {
+    const auto graph = [](wp<TSD<i64, TS<i64>>> dictionary) {
+        return operators::race(operators::values(dictionary));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSD<i64, TS<i64>>>({{{200, 20}, {100, 10}},
+                                                         {{200, literal::REMOVE}, {100, literal::INVALID}},
+                                                         {{300, 30}, {100, 40}}}))
+              .equals({20, literal::INVALID, 30}));
+}
+
+TEST_CASE("race ignores empty and invalid sparse values",
+          "[feature:operator][series:sparse-tsl][series:reference][validity:optional]"
+          "[transition:addition][transition:invalidation]") {
+    const auto graph = [](wp<TSD<i64, TS<i64>>> dictionary) {
+        return operators::race(operators::values(dictionary));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSD<i64, TS<i64>>>({{}, {{1, literal::INVALID}}, {{1, literal::REMOVE}}}))
+              .equals({literal::SKIP, literal::SKIP, literal::SKIP}));
+}
+
+TEST_CASE("race keeps the oldest valid sparse value when a removed slot is reused",
+          "[feature:operator][series:sparse-tsl][series:reference][transition:addition]"
+          "[transition:removal]") {
+    const auto graph = [](wp<TSD<i64, TS<i64>>> dictionary) {
+        return operators::race(operators::values(dictionary));
+    };
+
+    CHECK(hg::run_graph(graph, input<TSD<i64, TS<i64>>>({{}, {{100, 10}, {200, literal::INVALID}},
+                                                         {{200, 20}}, {{100, literal::REMOVE}},
+                                                         {{300, 30}}, {{300, literal::REMOVE}}}))
+              .equals({literal::SKIP, 10, literal::SKIP, 20, literal::SKIP, literal::SKIP}));
+}
+
+TEST_CASE("race preserves candidate age when a sparse item reference retargets",
+          "[feature:operator][series:sparse-tsl][series:reference][binding:reference-to-reference]"
+          "[transition:update][transition:invalidation][transition:revalidation]") {
+    const auto make_candidates = node([](In<TS<bool>> select_second, In<REF<TS<i64>>> first,
+                                         In<REF<TS<i64>>> second, In<REF<TS<i64>>> fallback,
+                                         Out<TSD<i64, REF<TS<i64>>>> output) {
+        output[100].copy(*select_second ? second : first);
+        output[200].copy(fallback);
+    });
+    const auto graph = [&](wp<TS<bool>> select_second, wp<TS<i64>> first, wp<TS<i64>> second,
+                           wp<TS<i64>> fallback) {
+        return operators::race(operators::values(make_candidates(select_second, first, second, fallback)));
+    };
+
+    CHECK(hg::run_graph(graph, input<TS<bool>>({false, false, true, true, true}),
+                        input<TS<i64>>({10, literal::SKIP, literal::SKIP, literal::SKIP, literal::SKIP}),
+                        input<TS<i64>>({literal::SKIP, literal::SKIP, 30, literal::INVALID, 40}),
+                        input<TS<i64>>({literal::INVALID, 20, 21, 22, 23}))
+              .equals({10, literal::SKIP, 30, 22, 23}));
+}
+
+TEST_CASE("race preserves candidate age across a valid sparse list reference switch",
+          "[feature:operator][series:sparse-tsl][series:reference][binding:reference-to-reference]"
+          "[transition:invalidation][transition:revalidation]") {
+    const auto graph = [&](wp<TS<bool>> route, wp<TSD<i64, TS<i64>>> first,
+                           wp<TSD<i64, TS<i64>>> second) {
+        const auto dictionary = operators::if_then_else(route, second, first);
+        return operators::race("values"_n = operators::values(dictionary));
+    };
+
+    CHECK(hg::run_graph(graph, input<TS<bool>>({false, false, true, true, true}),
+                        input<TSD<i64, TS<i64>>>({{{100, literal::INVALID}, {200, 20}}, {{100, 10}}}),
+                        input<TSD<i64, TS<i64>>>({{{300, 30}, {400, 40}}, literal::SKIP, literal::SKIP,
+                                                  literal::INVALID, {{300, 30}, {400, 40}}}))
+              .equals({20, literal::SKIP, 40, literal::INVALID, 30}));
+}
+
 TEST_CASE("race recovers after all candidates are invalid",
           "[feature:operator][series:reference][validity:optional][transition:invalidation][transition:revalidation]") {
     const auto graph = [](wp<TS<i64>> first, wp<TS<i64>> second) {

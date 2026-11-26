@@ -40,7 +40,7 @@ class TimeSeriesInputData {
             return {runtime_type().item_runtime_type(index), initial_time_series_state, nullptr};
         }
 
-        const auto child = runtime_type().item(data_, index);
+        const auto child = runtime_type().item(last_updated_, data_, index);
         return {child.runtime_type, child.last_updated, child.value,
                 modified() && child.last_updated.time() == last_updated()};
     }

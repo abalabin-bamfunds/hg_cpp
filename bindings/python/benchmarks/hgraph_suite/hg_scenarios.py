@@ -1093,7 +1093,7 @@ def audit_map_transform_std(scale: float):
         m = _audit_mapping_pulse(cycles, 8)
         op.flip(op.convert[TSD[str, TS[int]]](m))
         op.keys_(m)
-        op.values_(m)
+        op.values(m)
 
     return Workload(g, cycles)
 

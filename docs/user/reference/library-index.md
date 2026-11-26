@@ -143,4 +143,4 @@ specify imports and headers.
 | `upper` | [Reference](library-text.md#construction-and-queries) |
 | `valid` | [Reference](library-selection.md#valid) |
 | `valid_items` | [Reference](graph-code.md#optional-arguments) |
-| `values_` | [Reference](library-collections.md#collection-queries) |
+| `values` | [Reference](library-collections.md#collection-queries) |

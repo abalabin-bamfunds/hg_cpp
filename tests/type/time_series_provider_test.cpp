@@ -963,7 +963,7 @@ TEST_CASE("fixed collection samples dispatch to provider child runtimes and rele
     CHECK(&input.runtime_type.type() == &runtime_type.type());
     CHECK(provider::reference_sample_factory_calls == 0);
 
-    const auto item = input.runtime_type.item(input.value, 0);
+    const auto item = input.runtime_type.item(input.last_updated, input.value, 0);
     const auto &item_runtime = provider::series_runtime_type(provider::Series<i64>::type());
     CHECK(provider::reference_sample_factory_calls == 1);
     CHECK(provider::reference_samples_created == 1);

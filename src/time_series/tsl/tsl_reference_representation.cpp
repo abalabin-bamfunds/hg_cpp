@@ -41,7 +41,7 @@ class SparseTslRepresentationRuntimeType final : public SparseTimeSeriesListRunt
     }
 
     std::size_t item_count(const void *value) const override;
-    ConstItem item(const void *value, item_id_t id) const override;
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override;
     MutableItem item(void *, item_id_t) const override;
     void for_each_item_id(const void *value, void *context, ItemIdFunction function) const override;
     bool all_valid(const TimeSeriesState &last_updated, const void *value) const noexcept override;
@@ -427,7 +427,7 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
     void update_item(OutputChangeContext &context, item_id_t id) {
         if (runtime_type_->mode() == ItemMode::routed_reference) {
             const auto base = ResolvedTimeSeries::resolve(base_reference());
-            const auto source_item = base_type(base).item(base.storage, id);
+            const auto source_item = base_type(base).item(base.last_updated, base.storage, id);
             const auto item_change = source_item.last_updated.became_valid()
                                          ? OutputChange::revalidation
                                          : source_item.last_updated.became_invalid()
@@ -440,7 +440,7 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
         }
         if (runtime_type_->mode() == ItemMode::adapted) {
             const auto base = ResolvedTimeSeries::resolve(base_reference());
-            const auto source_item = base_type(base).item(base.storage, id);
+            const auto source_item = base_type(base).item(base.last_updated, base.storage, id);
             const auto item_change = source_item.last_updated.became_valid()
                                          ? OutputChange::revalidation
                                          : source_item.last_updated.became_invalid()
@@ -494,7 +494,7 @@ class SparseTslRepresentation final : public ReferenceRepresentation {
                 return;
             }
             if (runtime_type_->mode() == ItemMode::adapted) {
-                const auto source_item = base_type(base).item(base.storage, id);
+                const auto source_item = base_type(base).item(base.last_updated, base.storage, id);
                 adapted_items_[id].notify_source(context, source_item.last_updated.valid()
                                                           ? OutputChange::revalidation
                                                           : OutputChange::invalidation);
@@ -764,7 +764,8 @@ std::size_t SparseTslRepresentationRuntimeType::item_count(const void *value) co
     return base.storage == nullptr ? 0 : base_type(base).item_count(base.storage);
 }
 
-TimeSeriesRuntimeType::ConstItem SparseTslRepresentationRuntimeType::item(const void *value, item_id_t id) const {
+TimeSeriesRuntimeType::ConstItem SparseTslRepresentationRuntimeType::item(const TimeSeriesState &, const void *value,
+                                                                          item_id_t id) const {
     return representation(value).item(id);
 }
 

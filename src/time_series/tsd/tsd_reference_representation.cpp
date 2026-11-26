@@ -21,7 +21,9 @@ class TimeSeriesDictionaryRepresentationRuntimeType final : public TimeSeriesDic
                                                   const TimeSeriesRuntimeType &item)
         : TimeSeriesDictionaryRuntimeType{type, key, item, 0, 1, false, false, false} {}
 
-    std::optional<ItemLayout> try_item_layout(item_id_t) const override { return std::nullopt; }
+    std::optional<ItemLayout> try_item_layout(item_id_t id) const override {
+        return id == values_item_id ? std::optional{values_item_layout()} : std::nullopt;
+    }
 
     RetainedDictionaryKey retain_key(void *value, const ScalarData &key, allocator &memory) const override {
         const auto &view = representation(value);
@@ -122,14 +124,17 @@ class TimeSeriesDictionaryRepresentationRuntimeType final : public TimeSeriesDic
         return base.storage == nullptr ? 0 : base_runtime_type(base).item_count(base.storage);
     }
 
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &last_updated, const void *value, item_id_t id) const override {
+        if (id == values_item_id) {
+            return values_item(last_updated, value);
+        }
         const auto &view = representation(value);
         if (id != key_set_item_id) {
             return view.item(id);
         }
         const auto base = view.base_time_series();
         return base.storage == nullptr ? ConstItem{key_set_runtime_type(), initial_time_series_state, nullptr}
-                                       : base_runtime_type(base).item(base.storage, id);
+                                       : base_runtime_type(base).item(base.last_updated, base.storage, id);
     }
 
     MutableItem item(void *, item_id_t) const override {

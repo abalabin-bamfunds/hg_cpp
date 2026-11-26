@@ -52,7 +52,7 @@ class SampledFixedCollectionRuntimeType final : public TimeSeriesRuntimeType {
         return static_cast<const TimeSeriesBundleType &>(type()).item_count();
     }
 
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override {
         return static_cast<const SampledFixedCollection *>(value)->item(id);
     }
 
@@ -171,11 +171,13 @@ TimeSeriesRuntimeType::ConstItem SampledFixedCollection::item(item_id_t id) cons
 
     const auto &expected_type = shape.item_runtime_type(id);
     const auto previous_item = previous_source.runtime_type != nullptr && previous_source.storage != nullptr
-                                   ? previous_source.runtime_type->item(previous_source.storage, id)
+                                   ? previous_source.runtime_type->item(previous_source.last_updated,
+                                                                        previous_source.storage, id)
                                    : TimeSeriesRuntimeType::ConstItem{expected_type, previous_source.last_updated,
                                                                       nullptr};
     const auto current_item = current_source.runtime_type != nullptr && current_source.storage != nullptr
-                                  ? current_source.runtime_type->item(current_source.storage, id)
+                                  ? current_source.runtime_type->item(current_source.last_updated,
+                                                                      current_source.storage, id)
                                   : TimeSeriesRuntimeType::ConstItem{expected_type, current_source.last_updated,
                                                                      nullptr};
     const auto previous_child = ResolvedTimeSeries{previous_item.last_updated, previous_item.value,

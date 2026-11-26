@@ -408,7 +408,7 @@ class CompactReduceRuntime {
     template <typename Values> CompactReduceInput compact_item(const Values &values, item_id_t id) const {
         const auto &runtime_type =
             static_cast<const TimeSeriesDictionaryRuntimeType &>(values.runtime_type());
-        const auto item = runtime_type.item(values.data(), id);
+        const auto item = runtime_type.item(values.last_updated_state(), values.data(), id);
         return {item.last_updated, item.last_updated.valid() ? item.value : nullptr, &item.runtime_type};
     }
 
@@ -1160,7 +1160,7 @@ class NestedReduceRuntime {
         }
 
         const auto &runtime_type = static_cast<const TimeSeriesDictionaryRuntimeType &>(items.runtime_type());
-        const auto item = runtime_type.item(items.data(), node.item_id);
+        const auto item = runtime_type.item(items.last_updated_state(), items.data(), node.item_id);
         return item.last_updated.valid() ? item.runtime_type.reference(item.value) : Reference{};
     }
 

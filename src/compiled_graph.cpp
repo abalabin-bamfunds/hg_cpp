@@ -491,9 +491,13 @@ OutputLayout physical_output_layout(std::size_t output, std::span<const WiredOut
 
     const auto parent = physical_output_layout(wired_output.parent, outputs, node_plans);
     const auto item = parent.runtime_type->item_layout(wired_output.item);
+    const auto last_updated_offset = item.last_updated_offset == TimeSeriesRuntimeType::ItemLayout::parent_last_updated
+                                         ? parent.last_updated_offset
+                                         : packed_offset(parent.value_offset + item.last_updated_offset,
+                                                         "runtime storage reaches 1 GiB");
 
     return {
-        packed_offset(parent.value_offset + item.last_updated_offset, "runtime storage reaches 1 GiB"),
+        last_updated_offset,
         packed_offset(parent.value_offset + item.value_offset, "runtime storage reaches 1 GiB"),
         &item.runtime_type,
     };
@@ -989,9 +993,13 @@ void plan_runtime_storage(CompilationPlan &plan) {
                 capture && plan.nodes[i].signature().output != nullptr) {
                 const auto item = node_plan.published_output.runtime_type->item_layout(
                     capture->implementation_output_item);
+                const auto last_updated_offset =
+                    item.last_updated_offset == TimeSeriesRuntimeType::ItemLayout::parent_last_updated
+                        ? node_plan.published_output.last_updated_offset
+                        : packed_offset(node_plan.published_output.value_offset + item.last_updated_offset,
+                                        "runtime storage reaches 1 GiB");
                 node_plan.output = {
-                    packed_offset(node_plan.published_output.value_offset + item.last_updated_offset,
-                                  "runtime storage reaches 1 GiB"),
+                    last_updated_offset,
                     packed_offset(node_plan.published_output.value_offset + item.value_offset,
                                   "runtime storage reaches 1 GiB"),
                     &item.runtime_type,

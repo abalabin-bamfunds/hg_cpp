@@ -47,7 +47,7 @@ class FreeTimeSeriesBundleRuntimeType final : public TimeSeriesRuntimeType {
         return storage.node == nullptr ? 0 : free_bundle_node(storage).input_count();
     }
 
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override {
         const auto &storage = *static_cast<const free_time_series_bundle_storage *>(value);
         if (storage.node == nullptr || id >= free_bundle_node(storage).input_count()) {
             throw std::out_of_range{"time series bundle item index is out of range"};
@@ -111,7 +111,7 @@ class FreeTimeSeriesBundleRuntimeType final : public TimeSeriesRuntimeType {
             return;
         }
         for (const auto index : storage.modified) {
-            const auto item = this->item(value, static_cast<item_id_t>(index));
+            const auto item = this->item(last_updated, value, static_cast<item_id_t>(index));
             function(context, {static_cast<item_id_t>(index), &item.runtime_type, &item.last_updated, item.value});
         }
     }

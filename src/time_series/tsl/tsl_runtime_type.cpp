@@ -42,7 +42,8 @@ std::size_t OwnedSparseTimeSeriesListRuntimeType::item_count(const void *value) 
     return value == nullptr ? 0 : storage(value).size();
 }
 
-TimeSeriesRuntimeType::ConstItem OwnedSparseTimeSeriesListRuntimeType::item(const void *value,
+TimeSeriesRuntimeType::ConstItem OwnedSparseTimeSeriesListRuntimeType::item(const TimeSeriesState &,
+                                                                            const void *value,
                                                                             item_id_t id) const {
     const auto &runtime_type = item_runtime_type(id);
     if (value == nullptr || !storage(value).has_storage(id)) {
@@ -123,7 +124,7 @@ void OwnedSparseTimeSeriesListRuntimeType::for_each_modified_item(const TimeSeri
     const auto &items = storage(value);
     if (!last_updated.valid() && items.change_time != evaluation_time) {
         for (const auto id : items.live) {
-            const auto item = this->item(value, id);
+            const auto item = this->item(last_updated, value, id);
             function(context, {id, &item.runtime_type, &item.last_updated, item.value});
         }
         return;
@@ -133,7 +134,7 @@ void OwnedSparseTimeSeriesListRuntimeType::for_each_modified_item(const TimeSeri
     }
     for (auto id = next_item_id(last_updated, value, ItemRange::modified, 0); id != util::occupancy_index::npos;
          id = next_item_id(last_updated, value, ItemRange::modified, id + 1)) {
-        const auto item = this->item(value, id);
+        const auto item = this->item(last_updated, value, id);
         if (item.value != nullptr) {
             function(context, {id, &item.runtime_type, &item.last_updated, item.value});
         }
@@ -348,7 +349,8 @@ std::size_t FreeFixedTimeSeriesListRuntimeType::item_count(const void *) const {
     return static_cast<const TimeSeriesListType &>(type()).item_count();
 }
 
-TimeSeriesRuntimeType::ConstItem FreeFixedTimeSeriesListRuntimeType::item(const void *value, item_id_t id) const {
+TimeSeriesRuntimeType::ConstItem FreeFixedTimeSeriesListRuntimeType::item(const TimeSeriesState &, const void *value,
+                                                                          item_id_t id) const {
     if (id >= item_count(value)) {
         throw std::out_of_range{"time series list item index is out of range"};
     }
@@ -415,7 +417,7 @@ void FreeFixedTimeSeriesListRuntimeType::for_each_modified_item(
         return;
     }
     for (const auto index : storage.updated) {
-        const auto item = this->item(value, static_cast<item_id_t>(index));
+        const auto item = this->item(last_updated, value, static_cast<item_id_t>(index));
         function(context, {static_cast<item_id_t>(index), &item.runtime_type, &item.last_updated, item.value});
     }
 }

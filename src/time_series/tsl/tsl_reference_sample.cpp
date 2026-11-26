@@ -49,7 +49,7 @@ class SampledSparseTimeSeriesListRuntimeType final : public SparseTimeSeriesList
                    : 0;
     }
 
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override {
         const auto &sample = *static_cast<const SampledSparseTimeSeriesList *>(value);
         sample.populate_changes();
         const auto child = std::ranges::lower_bound(sample.children, id, {}, &SampledSparseTimeSeriesList::Child::id);
@@ -62,7 +62,8 @@ class SampledSparseTimeSeriesListRuntimeType final : public SparseTimeSeriesList
             if (source_type == nullptr || sample.previous_source.storage == nullptr) {
                 return {*item_, initial_time_series_state, nullptr};
             }
-            const auto previous = source_type->item(sample.previous_source.storage, id);
+            const auto previous = source_type->item(sample.previous_source.last_updated,
+                                                    sample.previous_source.storage, id);
             return {previous.runtime_type, initial_time_series_state, previous.value};
         }
 
@@ -70,12 +71,15 @@ class SampledSparseTimeSeriesListRuntimeType final : public SparseTimeSeriesList
         if (source_type == nullptr || sample.current_source.storage == nullptr) {
             return {*item_, initial_time_series_state, nullptr};
         }
-        const auto current = source_type->item(sample.current_source.storage, id);
+        const auto current = source_type->item(sample.current_source.last_updated, sample.current_source.storage, id);
         if (sample.added.contains(id) || sample.updated.contains(id)) {
             const auto *previous_type = sparse_runtime_type(sample.previous_source);
             auto previous_last_updated = initial_time_series_state;
             if (sample.updated.contains(id) && previous_type != nullptr && sample.previous_source.storage != nullptr) {
-                previous_last_updated = previous_type->item(sample.previous_source.storage, id).last_updated;
+                previous_last_updated = previous_type
+                                            ->item(sample.previous_source.last_updated, sample.previous_source.storage,
+                                                   id)
+                                            .last_updated;
             }
             const auto was_valid = previous_last_updated.valid_before(sample.sampled_last_updated.time());
             const auto is_valid = current.last_updated.valid();
@@ -131,20 +135,20 @@ class SampledSparseTimeSeriesListRuntimeType final : public SparseTimeSeriesList
         return static_cast<const SampledSparseTimeSeriesList *>(value)->current_source.valid();
     }
 
-    void for_each_modified_item(const TimeSeriesState &, const void *value, EvaluationTime, void *context,
+    void for_each_modified_item(const TimeSeriesState &last_updated, const void *value, EvaluationTime, void *context,
                                 ModifiedItemFunction function) const override {
         const auto &sample = *static_cast<const SampledSparseTimeSeriesList *>(value);
         sample.populate_changes();
         for (const auto id : sample.added) {
-            const auto current = item(value, id);
+            const auto current = item(last_updated, value, id);
             function(context, {id, &current.runtime_type, &current.last_updated, current.value});
         }
         for (const auto id : sample.updated) {
-            const auto current = item(value, id);
+            const auto current = item(last_updated, value, id);
             function(context, {id, &current.runtime_type, &current.last_updated, current.value});
         }
         for (const auto id : sample.removed) {
-            const auto previous = item(value, id);
+            const auto previous = item(last_updated, value, id);
             function(context, {id, &previous.runtime_type, &initial_time_series_state, previous.value});
         }
     }
@@ -297,7 +301,8 @@ void SampledSparseTimeSeriesList::populate_changes() const {
         current_type->for_each_item_id(current_source.storage, &callback, [](void *context, item_id_t id) {
             const auto &callback = *static_cast<Callback *>(context);
             const auto &sample = *callback.sample;
-            const auto current = sparse_runtime_type(sample.current_source)->item(sample.current_source.storage, id);
+            const auto current = sparse_runtime_type(sample.current_source)
+                                     ->item(sample.current_source.last_updated, sample.current_source.storage, id);
             auto has_previous_item = false;
             auto previous = ResolvedTimeSeries{};
             if (sample.previous_source.last_updated.valid_before(sample.sampled_last_updated.time()) &&
@@ -315,7 +320,8 @@ void SampledSparseTimeSeriesList::populate_changes() const {
                                                     sample.previous_source.last_updated, sample.previous_source.storage,
                                                     SparseTimeSeriesListRuntimeType::ItemRange::removed, id);
                 if (!added_this_cycle && (live || removed_this_cycle)) {
-                    const auto previous_item = callback.previous_type->item(sample.previous_source.storage, id);
+                    const auto previous_item = callback.previous_type->item(
+                        sample.previous_source.last_updated, sample.previous_source.storage, id);
                     previous = {previous_item.last_updated, previous_item.value, &previous_item.runtime_type};
                     has_previous_item = true;
                 }
@@ -362,7 +368,8 @@ void SampledSparseTimeSeriesList::populate_changes() const {
             }
 
             sample.removed.set(id, sample.memory);
-            const auto previous = sparse_runtime_type(sample.previous_source)->item(sample.previous_source.storage, id);
+            const auto previous = sparse_runtime_type(sample.previous_source)
+                                      ->item(sample.previous_source.last_updated, sample.previous_source.storage, id);
             auto sample_memory = sample.memory;
             auto child_sample = SampledReferenceChange::create(
                 sample.runtime_type->item_runtime_type(id),

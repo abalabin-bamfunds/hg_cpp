@@ -482,7 +482,8 @@ NativeFrameSeriesRuntimeType::try_item_layout(item_id_t id) const {
 
 std::size_t NativeFrameSeriesRuntimeType::item_count(const void *) const { return fields_.size(); }
 
-NativeFrameSeriesRuntimeType::ConstItem NativeFrameSeriesRuntimeType::item(const void *value, item_id_t id) const {
+NativeFrameSeriesRuntimeType::ConstItem NativeFrameSeriesRuntimeType::item(const TimeSeriesState &, const void *value,
+                                                                            item_id_t id) const {
     const auto &field = fields_.at(id);
     const auto *bytes = static_cast<const std::byte *>(value);
     return {field.runtime_type, *reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),
@@ -619,7 +620,7 @@ class RuntimeSchemaFrameViewSeriesRuntimeType final : public FrameSeriesRuntimeT
 
     std::optional<ItemLayout> try_item_layout(item_id_t id) const override { return fields_.at(id); }
     std::size_t item_count(const void *) const override { return fields_.size(); }
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override {
         const auto &field = fields_.at(id);
         const auto *bytes = static_cast<const std::byte *>(value);
         return {field.runtime_type, *reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),

@@ -18,7 +18,7 @@ snapshots. Their test APIs and implementation details differ from HG's.
 | --- | --- |
 | Numeric operands | Overload resolution uses exact operand types. It does not implicitly promote an integer operand to double. |
 | Extrema | `mins` and `maxs` retain running extrema; `min_` and `max_` support unary, pairwise, variadic, and collection forms. See the [extrema contract](../user/reference/library-collections.md) for validity and fallback behavior. |
-| Dictionary values | TSD `values_` returns a scalar List by default; the distinct-value TSS form requires an explicit result type. Key membership and valid-item membership are distinct. |
+| Dictionary values | TSD `values` returns a sparse TSL that shares item storage. `convert` produces a scalar List; the distinct-value TSS form requires an explicit result type. Key membership and valid-item membership are distinct. |
 | Conversion | `convert` requires an explicit output time-series type. Supported shapes and guarantees are defined by the library contract. |
 | Higher-order graphs | `map` supports scalar dictionaries and TSD. Dynamic higher-order reduction consumes TSD. Fixed-list operator reductions and scalar collection folds are separate interfaces. |
 | Reduction | A singleton is forwarded directly. The default applies to a valid TSD without valid items; an invalid TSD remains invalid. The reduction operation must be associative and commutative. |

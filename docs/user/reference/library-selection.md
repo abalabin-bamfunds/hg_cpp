@@ -366,12 +366,18 @@ arguments, compose `freeze(until_true(predicate, *args, **kwargs), value)`.
 
 If a selected publisher should stay in use until it becomes unavailable, use
 `race(*values)`. It routes the reference to the valid input whose current
-continuous-validity period started first. If validity starts at the same time, the leftmost input wins. When
-the selected input becomes invalid, the next earliest valid input wins. A valid-to-valid
-reference retarget does not restart the input's validity period. At least one input is
-required; one input is returned without a selection node. Inputs may be supplied as a
-prebuilt fixed list using `race(values=values)` in Python or
-`race("values"_n = values)` in C++. A positional list is one collection candidate.
+continuous-validity period started first. If validity starts at the same time,
+the leftmost input wins. When the selected input becomes invalid, the next
+earliest valid input wins. A valid-to-valid reference retarget does not restart
+the input's validity period. At least one input is required; a statically known
+single candidate is returned without a selection node.
+
+`race(values)` with one fixed or sparse `TSL` races its occupied children.
+Equal validity-start times select the lowest occupied index. An empty list or
+a list with no valid children produces an invalid output. Named list calls use
+`race(values=values)` in Python or `race("values"_n = values)` in C++.
+With multiple arguments, each argument is a whole candidate, including any
+`TSL` arguments.
 
 Keep the earliest valid publisher until it becomes invalid:
 

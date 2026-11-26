@@ -1336,7 +1336,7 @@ FrameFieldView FrameFieldView::field(std::size_t index) const {
     const auto *bundle = type_cast<TimeSeriesBundleType>(&type());
     if (bundle == nullptr || index >= bundle->item_count())
         throw std::invalid_argument{"frame field is not a bundle group with the requested child"};
-    const auto item = runtime_->item(value_, static_cast<item_id_t>(index));
+    const auto item = runtime_->item(state_, value_, static_cast<item_id_t>(index));
     return {item.runtime_type, item.value, item.last_updated};
 }
 
@@ -1358,7 +1358,7 @@ FrameFieldView FrameFieldView::at(const ScalarData &key) const {
     const auto id = dictionary.find_item(value_, key);
     if (id == util::occupancy_index::npos)
         throw std::out_of_range{"frame dictionary group key"};
-    const auto item = dictionary.item(value_, id);
+    const auto item = dictionary.item(state_, value_, id);
     return {item.runtime_type, item.value, item.last_updated};
 }
 

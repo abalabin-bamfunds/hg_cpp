@@ -47,7 +47,7 @@ class TimeSeriesBundleRuntimeTypeBase : public TimeSeriesRuntimeType {
 
     std::size_t item_count(const void *) const final { return fields_.size(); }
 
-    ConstItem item(const void *value, item_id_t id) const final {
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const final {
         const auto &field = fields_.at(id);
         const auto *bytes = static_cast<const std::byte *>(value);
         return {field.runtime_type, *reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),

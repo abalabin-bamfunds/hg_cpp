@@ -50,12 +50,13 @@ TEST_CASE("dictionary runtime items use stable sparse IDs",
     CHECK(runtime_type.item_count(value) == 1);
     CHECK(ids == std::vector<item_id_t>{inserted.position});
 
-    const auto const_item = runtime_type.item(static_cast<const void *>(value), inserted.position);
+    const auto const_item =
+        runtime_type.item(TimeSeriesState{update_time}, static_cast<const void *>(value), inserted.position);
     CHECK(&const_item.runtime_type == &item_runtime_type);
     CHECK(const_item.last_updated.time() == update_time);
     CHECK(*static_cast<const int *>(const_item.value) == 42);
 
-    const auto key_set = runtime_type.item(static_cast<const void *>(value), key_set_item_id);
+    const auto key_set = runtime_type.item(TimeSeriesState{update_time}, static_cast<const void *>(value), key_set_item_id);
     CHECK(key_set.last_updated.time() == update_time);
     CHECK(key_set.value == &storage.key_storage().value);
 
@@ -63,7 +64,7 @@ TEST_CASE("dictionary runtime items use stable sparse IDs",
     runtime_type.for_each_updated_item(
         storage.key_storage().last_updated, value, &updated,
         [](void *context, item_id_t id) { static_cast<std::vector<item_id_t> *>(context)->push_back(id); });
-    CHECK(updated == std::vector<item_id_t>{key_set_item_id, inserted.position});
+    CHECK(updated == std::vector<item_id_t>{values_item_id, key_set_item_id, inserted.position});
 
     runtime_type.destroy_value(value, allocator);
     allocator.deallocate_bytes(value, runtime_type.value_size(), runtime_type.value_alignment());

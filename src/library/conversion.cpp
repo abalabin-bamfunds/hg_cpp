@@ -807,28 +807,26 @@ struct conversion_overloads {
 
     overload<convert, convert_list_to_tsl_impl> convert_list_to_tsl;
 
-    // Copy a fixed TSL snapshot into a scalar list.
+    // Copy the occupied items of a TSL snapshot into a scalar list.
     struct convert_tsl_to_list_impl {
         In<TSL<TS<SCALAR, G>, SIZE, G>, InputValidity::all_valid> value;
         Out<TS<List<SCALAR>, G>> output;
 
         static RequirementResult require(const WiringArguments &arguments) {
-            const auto result = require_convert_result(arguments);
-            if (!result.accepted()) {
-                return result;
-            }
-
-            const auto &source = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
-            const auto *list = type_cast<TimeSeriesListType>(&source.target_type());
-            if (list == nullptr || list->item_count() == std::dynamic_extent) {
-                return reject("convert requires a fixed TSL input");
-            }
-            return accept;
+            return require_convert_result(arguments);
         }
 
         void evaluate() const {
-            auto items = std::views::iota(std::size_t{}, value.size()) |
-                         std::views::transform([&](std::size_t index) { return value[index].value_view(); });
+            if (!value.is_sparse()) {
+                auto items = std::views::iota(std::size_t{}, value.size()) |
+                             std::views::transform([&](std::size_t index) { return value[index].value_view(); });
+                output.set(items);
+                return;
+            }
+
+            auto items = std::vector<Scalar<SCALAR>>{};
+            items.reserve(value.size());
+            value.for_each_value([&](const auto item) { items.push_back(item.value_view()); });
             output.set(items);
         }
     };

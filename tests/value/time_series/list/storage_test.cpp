@@ -76,7 +76,7 @@ TEST_CASE("fixed list runtime items use positional IDs",
     item.last_updated.publish(update_time);
     *static_cast<int *>(item.value) = 42;
 
-    const auto const_item = runtime_type.item(static_cast<const void *>(storage), 1);
+    const auto const_item = runtime_type.item(TimeSeriesState{update_time}, static_cast<const void *>(storage), 1);
     CHECK(&const_item.runtime_type == &cpp_time_series_runtime_type<TS<i64>>());
     CHECK(const_item.last_updated.time() == update_time);
     CHECK(*static_cast<const int *>(const_item.value) == 42);
@@ -126,5 +126,6 @@ TEST_CASE("sparse list storage manages variable item IDs",
     item.last_updated.publish(update_time);
     CHECK(runtime_type.mark_item_modified(value, 100, update_time, false, allocator));
     CHECK(runtime_type.all_valid(TimeSeriesState{update_time}, value));
-    CHECK(*static_cast<const i64 *>(runtime_type.item(static_cast<const void *>(value), 100).value) == 42);
+    CHECK(*static_cast<const i64 *>(
+              runtime_type.item(TimeSeriesState{update_time}, static_cast<const void *>(value), 100).value) == 42);
 }

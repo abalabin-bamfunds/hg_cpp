@@ -27,6 +27,7 @@ the item scalar type. `mean` returns `double` and accumulates in `double`; integ
 [wrapping policy](library-numeric.md#arithmetic).
 
 Fixed-size TSL extrema also accept string, date, timestamp, and duration items.
+To select the earliest timestamp in a `TSS<date_time_t>`, use `min_(values)`.
 
 These reductions also accept numeric `TSW` inputs produced by
 [`to_window`](library-stateful.md#to_window). They calculate over current observations.
@@ -71,7 +72,8 @@ output. An invalid optional collection has no contributing items. These nodes do
 schedule on start; an input change schedules the calculation. Skipped cycles preserve
 the previous result.
 
-Use `min_(values, default_value=fallback)` or `max_(values, default_value=fallback)`
+Numeric collection extrema and fixed-size TSL extrema accept
+`min_(values, default_value=fallback)` or `max_(values, default_value=fallback)`
 to publish a fallback when no valid items contribute. C++ uses
 `min_(values, "default_value"_n = fallback)`. The fallback accepts a scalar or
 time series of the item type. An invalid fallback leaves the empty result invalid.
@@ -162,15 +164,19 @@ To select keys that meet a changing Boolean condition, use `keys_where_true(mask
 It returns the keys whose TSD Boolean items are valid and true.
 It updates when an item becomes false or invalid, or when a key is added or removed.
 
-To pass a dictionary's current values to a list-based calculation, use
-`values_(dictionary)`. For either a scalar dictionary or `TSD<K, TS<V>>`, it returns
-`TS<List<V>>`, represented as `tuple[V, ...]` in Python.
-The scalar list retains duplicates; its order is unspecified.
-For a TSD, the list includes only valid immediate item values. A valid dictionary
-with no valid items produces an empty list.
+`values(dictionary)` exposes a dictionary's values. For `TSD<K, TS_T>`, it returns
+a sparse TSL whose indices are the dictionary's stable item IDs. It shares the
+dictionary's values and includes occupied items whose values are invalid. A direct
+dictionary adds no evaluation node. A dictionary reference uses one node to select a reference
+to the whole list.
 
-If only distinct current values matter, request `values_[TSS[V]](dictionary)` in
-Python or `values_[type<TSS<V>>](dictionary)` in C++ for a TSD. The result contains
+Use `convert[type<TS<List<V>>>](values(dictionary))` in C++ to copy the current
+values into a scalar list. Python uses `convert[TS[tuple[V, ...]]](values(dictionary))`.
+For a scalar dictionary, `values(dictionary)` returns a scalar list directly.
+That list retains duplicate values; its order is unspecified.
+
+If only distinct current values matter, request `values[TSS[V]](dictionary)` in
+Python or `values[type<TSS<V>>](dictionary)` in C++ for a TSD. The result contains
 valid immediate item values, which must support equality comparison and hashing.
 Removing or invalidating one item removes its value only when no other valid item
 holds that value. Changes that
@@ -311,11 +317,11 @@ Count distinct current values, retaining a value until its last contributing key
 
 ```python
 from hgraph import INVALID, REMOVE, TS, TSD, TSS, graph, run_graph
-from hgraph.operators import len_, values_
+from hgraph.operators import len_, values
 
 @graph
 def distinct_count(items: TSD[str, TS[int]]) -> int:
-    return len_(values_[TSS[int]](items))
+    return len_(values[TSS[int]](items))
 
 print(run_graph(distinct_count, [
     {"a": 10, "b": 10},
@@ -351,7 +357,7 @@ using namespace literal;
 using namespace hg::literals;
 
 auto distinct_count(wp<TSD<string, TS<i64>>> items) {
-    return len_(values_[type<TSS<i64>>](items));
+    return len_(values[type<TSS<i64>>](items));
 }
 
 int main() {
@@ -642,7 +648,7 @@ required shape. Numeric conversion is specified in
 | Scalar List | Scalar Set |
 | Scalar Set | Scalar List or TSS |
 | TSS | Scalar List or scalar Set |
-| Fixed TSL | Scalar List |
+| TSL | Scalar List |
 | Scalar Dict | TSD |
 | TSD | Scalar Dict |
 | Scalar Bundle | Matching named TSB |
@@ -657,7 +663,9 @@ item in another List.
 Key and item scalar types must be compatible. Keys and set members require hashing.
 List-to-TSL conversion requires exactly the declared size. Bundle fields match by
 name. Conversion to a scalar collection requires a valid root and valid immediate
-items. The [shape-conversion example](../guide/advanced-graphs/types.md#converting-collection-shapes)
+items. Sparse TSL-to-List conversion packs occupied items into the List and ignores
+unoccupied indices. Every occupied item must be valid; an empty sparse TSL produces
+an empty List. The [shape-conversion example](../guide/advanced-graphs/types.md#converting-collection-shapes)
 shows both languages.
 
 For scalar Dict to TSD conversion, request `deduplicated` on the TSD or its

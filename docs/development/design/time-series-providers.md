@@ -60,6 +60,13 @@ runtime describes storage, construction, destruction, invalidation, and any
 contained time series. Family-specific access and mutation operations belong
 to the provider's runtime interface.
 
+Read-only child access calls `item(parent_state, storage, id)`. It returns the
+child's runtime type, state, and storage. The parent state is supplied separately
+because it is stored outside the parent's value storage. Stored children return
+their own state; a view of the parent's storage can reuse the supplied state.
+For a packed child that shares its parent's state, `ItemLayout::parent_last_updated`
+selects that state; `value_offset` remains relative to the parent's value storage.
+
 A runtime may override `reference_sample_factory()` when dereferencing its
 time series requires a sampled view. HG calls the factory on the runtime
 requested by the receiving input and passes the requested semantic type, the

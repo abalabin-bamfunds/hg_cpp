@@ -945,6 +945,13 @@ struct min_reduction_overloads {
         min_scalar_dict_default_value_optional;
 };
 
+struct min_tss_date_time_reduction_overloads {
+    instantiate_overloads<min_, min_reduction_overloads::min_tss_all_valid_family, date_time_t>
+        min_tss_date_time_all_valid;
+    instantiate_overloads<min_, min_reduction_overloads::min_tss_optional_family, date_time_t>
+        min_tss_date_time_optional;
+};
+
 struct max_scalar_overloads {
     template <typename T> using max_pair_impl = scalar_pair_reduction_impl<T, maximum_view_reducer<T>, required,
                                                                            required>;
@@ -1263,6 +1270,7 @@ void register_collection_reduction_operators() {
     register_overloads<sum_reduction_overloads>();
     register_overloads<min_scalar_overloads>();
     register_overloads<min_reduction_overloads>();
+    register_overloads<min_tss_date_time_reduction_overloads>();
     register_overloads<max_scalar_overloads>();
     register_overloads<max_reduction_overloads>();
     register_overloads<mean_reduction_overloads>();

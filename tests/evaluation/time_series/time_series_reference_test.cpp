@@ -2039,7 +2039,7 @@ TEST_CASE("owned reference subscriber accounting distinguishes internal and exte
     const auto child_key = Scalar<>::from(concrete_child_key);
     const auto child_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(child_key));
     REQUIRE(child_id != util::occupancy_index::npos);
-    const auto child = resolved_owner.runtime_type->item(resolved_owner.storage, child_id);
+    const auto child = resolved_owner.runtime_type->item(resolved_owner.last_updated, resolved_owner.storage, child_id);
     const auto child_reference = child.runtime_type.reference(child.value);
     const auto *child_item = child_reference.get<details::ItemReference>();
     REQUIRE(child_item != nullptr);
@@ -2060,7 +2060,8 @@ TEST_CASE("owned reference subscriber accounting distinguishes internal and exte
     const auto second_child_id =
         owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(second_child_key));
     REQUIRE(second_child_id != util::occupancy_index::npos);
-    const auto second_child = resolved_owner.runtime_type->item(resolved_owner.storage, second_child_id);
+    const auto second_child =
+        resolved_owner.runtime_type->item(resolved_owner.last_updated, resolved_owner.storage, second_child_id);
     const auto second_child_reference = second_child.runtime_type.reference(second_child.value);
     const auto *second_child_item = second_child_reference.get<details::ItemReference>();
     REQUIRE(second_child_item != nullptr);
@@ -2219,7 +2220,8 @@ TEST_CASE("an active item input can release its retention while a passive consum
             static_cast<const details::TimeSeriesDictionaryRuntimeType &>(*resolved_owner.runtime_type);
         const auto item_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(item_key));
         REQUIRE(item_id != util::occupancy_index::npos);
-        const auto item_value = resolved_owner.runtime_type->item(resolved_owner.storage, item_id);
+        const auto item_value =
+            resolved_owner.runtime_type->item(resolved_owner.last_updated, resolved_owner.storage, item_id);
         const auto item_reference = item_value.runtime_type.reference(item_value.value);
         const auto *item = item_reference.get<details::ItemReference>();
         REQUIRE(item != nullptr);
@@ -2313,8 +2315,10 @@ TEST_CASE("failed item retention preserves the old input and rolls back parent u
         const auto second_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(second_key));
         REQUIRE(first_id != util::occupancy_index::npos);
         REQUIRE(second_id != util::occupancy_index::npos);
-        const auto first_item = resolved_owner.runtime_type->item(resolved_owner.storage, first_id);
-        const auto second_item = resolved_owner.runtime_type->item(resolved_owner.storage, second_id);
+        const auto first_item =
+            resolved_owner.runtime_type->item(resolved_owner.last_updated, resolved_owner.storage, first_id);
+        const auto second_item =
+            resolved_owner.runtime_type->item(resolved_owner.last_updated, resolved_owner.storage, second_id);
         const auto first_reference = first_item.runtime_type.reference(first_item.value);
         const auto second_reference = second_item.runtime_type.reference(second_item.value);
         auto *first_item_reference = first_reference.get<details::ItemReference>();
@@ -2443,8 +2447,10 @@ TEST_CASE("rebinding an item input between siblings and to the same item keeps o
         const auto second_id = owner_dictionary.find_item(resolved_owner.storage, details::scalar_data(second_key));
         REQUIRE(first_id != util::occupancy_index::npos);
         REQUIRE(second_id != util::occupancy_index::npos);
-        const auto first_item = resolved_owner.runtime_type->item(resolved_owner.storage, first_id);
-        const auto second_item = resolved_owner.runtime_type->item(resolved_owner.storage, second_id);
+        const auto first_item =
+            resolved_owner.runtime_type->item(resolved_owner.last_updated, resolved_owner.storage, first_id);
+        const auto second_item =
+            resolved_owner.runtime_type->item(resolved_owner.last_updated, resolved_owner.storage, second_id);
         const auto first_reference = first_item.runtime_type.reference(first_item.value);
         const auto second_reference = second_item.runtime_type.reference(second_item.value);
         auto *first_item_reference = first_reference.get<details::ItemReference>();
@@ -2579,7 +2585,8 @@ TEST_CASE("retiring a representation releases its cross-provider item while anot
         const auto nested_item_id =
             a_inner_dictionary.find_item(resolved_a_item.storage, details::scalar_data(nested_key));
         REQUIRE(nested_item_id != util::occupancy_index::npos);
-        const auto nested_item = resolved_a_item.runtime_type->item(resolved_a_item.storage, nested_item_id);
+        const auto nested_item =
+            resolved_a_item.runtime_type->item(resolved_a_item.last_updated, resolved_a_item.storage, nested_item_id);
         const auto b_item_reference = nested_item.runtime_type.reference(nested_item.value);
         auto *b_item = b_item_reference.get<details::ItemReference>();
         REQUIRE(b_item != nullptr);
@@ -2729,7 +2736,7 @@ TEST_CASE("retiring representations preserves survivors and reuses a freed slot"
             const auto key = Scalar<i64>::from(key_value);
             const auto id = dictionary.find_item(resolved.storage, details::scalar_data(key));
             REQUIRE(id != util::occupancy_index::npos);
-            const auto item = dictionary.item(resolved.storage, id);
+            const auto item = dictionary.item(resolved.last_updated, resolved.storage, id);
             const auto item_reference = item.runtime_type.reference(item.value);
             REQUIRE(item_reference.get<details::ItemReference>() != nullptr);
             return item_reference;

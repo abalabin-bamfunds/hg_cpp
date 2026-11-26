@@ -558,7 +558,7 @@ WiringPoint wire_validity_filtered_nested_output(WiringPoint output, const TimeS
     auto reference_argument = WiringArgument{output};
     reference_argument.set_resolution_type(reference_type);
     auto target_argument = WiringArgument{std::move(output)};
-    target_argument.set_resolution_type(target_type);
+    target_argument.set_resolution_type(type.dereferenced_type());
     return static_cast<WiringPoint>(
         validity_filtered_nested_output_node(type_map, std::move(reference_argument), std::move(target_argument)));
 }

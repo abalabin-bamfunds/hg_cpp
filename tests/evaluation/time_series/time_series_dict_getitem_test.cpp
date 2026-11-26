@@ -595,8 +595,8 @@ TEST_CASE("a dereferenced dictionary reports later target changes after adding i
         CHECK(change.runtime_item_updated);
         CHECK(change.modified_ids == std::vector<item_id_t>{change.id});
         CHECK(change.updated_selection_ids == std::vector<item_id_t>{change.id});
-        CHECK(change.updated_ids == std::vector<item_id_t>{change.id});
-        CHECK(change.modified_item_ids == std::vector<item_id_t>{change.id});
+        CHECK(change.updated_ids == std::vector<item_id_t>{values_item_id, change.id});
+        CHECK(change.modified_item_ids == std::vector<item_id_t>{values_item_id, change.id});
         CHECK(change.cursor_ids == std::vector<item_id_t>{change.id});
     }
 }
@@ -638,8 +638,8 @@ TEST_CASE("a dereferenced dictionary reports one update when a stored reference 
     CHECK(change.runtime_item_updated);
     CHECK(change.modified_ids == std::vector<item_id_t>{change.id});
     CHECK(change.updated_selection_ids == std::vector<item_id_t>{change.id});
-    CHECK(change.updated_ids == std::vector<item_id_t>{change.id});
-    CHECK(change.modified_item_ids == std::vector<item_id_t>{change.id});
+    CHECK(change.updated_ids == std::vector<item_id_t>{values_item_id, change.id});
+    CHECK(change.modified_item_ids == std::vector<item_id_t>{values_item_id, change.id});
     CHECK(change.cursor_ids == std::vector<item_id_t>{change.id});
 }
 
@@ -735,9 +735,31 @@ TEST_CASE("a sampled dereferenced dictionary preserves physical IDs and remappin
             }
         }
 
+        const auto values = selected.values();
+        auto added_ids = std::vector<item_id_t>{};
+        auto removed_ids = std::vector<item_id_t>{};
+        auto updated_ids = std::vector<item_id_t>{};
+        values.for_each_added([&](item_id_t id) { added_ids.push_back(id); });
+        values.for_each_removed([&](item_id_t id) { removed_ids.push_back(id); });
+        values.for_each_updated([&](item_id_t id) { updated_ids.push_back(id); });
+        std::ranges::sort(added_ids);
+        std::ranges::sort(removed_ids);
+        std::ranges::sort(updated_ids);
+
+        auto expected_added_ids = std::vector<item_id_t>{};
+        auto expected_updated_ids = std::vector<item_id_t>{};
+        if (*select_second) {
+            second.for_each_id([&](item_id_t id) { expected_updated_ids.push_back(id); });
+        } else {
+            first.for_each_id([&](item_id_t id) { expected_added_ids.push_back(id); });
+        }
+        auto expected_removed_ids = std::vector<item_id_t>{};
+
         const auto remappings_match = actual_remappings == expected_remappings &&
                                       selected.has_item_id_remapping() == !expected_remappings.empty();
-        output.set(remappings_match && actual_removed == expected_removed ? 1 : 0);
+        const auto physical_changes_match = added_ids == expected_added_ids && removed_ids == expected_removed_ids &&
+                                            updated_ids == expected_updated_ids;
+        output.set(remappings_match && actual_removed == expected_removed && physical_changes_match ? 1 : 0);
     });
 
     const auto graph = [&](wp<TS<bool>> select_second, wp<TSD<i64, TS<i64>>> first,
@@ -746,9 +768,10 @@ TEST_CASE("a sampled dereferenced dictionary preserves physical IDs and remappin
         return inspect(select_second, selected, first, second);
     };
 
-    const auto actual = hg::run_graph(graph, {false, true}, {{{10, 1}, {20, 1}, {40, 1}},
-                                                                    {{10, 1}, {20, 1}, {40, 1}}},
-                                            {{{20, 1}, {10, 1}, {30, 1}}, {{20, 1}, {10, 1}, {30, 1}}});
+    const auto actual = hg::run_graph(graph, {false, true}, {{{10, 100}, {20, 200}, {40, 400}},
+                                                                    {{10, 100}, {20, 200}, {40, 400}}},
+                                            {{{20, 201}, {10, 101}, {30, 300}},
+                                             {{20, 201}, {10, 101}, {30, 300}}});
 
     CHECK(actual.equals<i64>({1, 1}));
 }
@@ -1256,6 +1279,13 @@ TEST_CASE("a sampled TSD reports item ID exchanges across a reference rebind",
     const auto inspect = node([](In<TS<bool>> use_second, In<TSD<i64, TS<i64>>> input,
                                  In<TSD<i64, TS<i64>>> first,
                                  In<TSD<i64, TS<i64>>> second, Out<TS<i64>> output) {
+        const auto values = input.values();
+        auto values_match = true;
+        input.for_each_key([&](const auto &key) {
+            const auto id = input.find_item_id(key);
+            values_match &= values[id].valid() && *values[id] == *input[key];
+        });
+
         auto actual = std::vector<std::pair<item_id_t, item_id_t>>{};
         input.for_each_item_id_remapping([&](item_id_t old_id, item_id_t new_id) {
             actual.emplace_back(old_id, new_id);
@@ -1277,7 +1307,7 @@ TEST_CASE("a sampled TSD reports item ID exchanges across a reference rebind",
             }
         }
         const auto valid = actual == expected && input.has_item_id_remapping() == !expected.empty() &&
-                           (!*use_second || expected.size() == 2);
+                           (!*use_second || expected.size() == 2) && values_match;
         output.set(valid ? (*use_second ? 2 : 1) : (*use_second ? 20 : 10));
     });
 
@@ -1526,7 +1556,7 @@ TEST_CASE("sampled dictionary queries work before change enumeration",
         {{{2, 200}, {3, 300}}, {{2, 200}, {3, 300}}, {{2, 200}, {3, 300}}, {{2, 200}, {3, 300}},
          {{2, 200}, {3, 300}}, {{2, 200}, {3, 300}}, {{2, 200}, {3, 300}}, {{2, 200}, {3, 300}}});
 
-    CHECK(actual.equals({1, 1, 1, 1, 1, 4, 4, 1}));
+    CHECK(actual.equals({1, 1, 1, 1, 1, 5, 5, 1}));
 }
 
 TEST_CASE("sampled dictionary modifications include additions but exclude removals",

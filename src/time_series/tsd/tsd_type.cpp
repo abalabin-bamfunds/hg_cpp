@@ -107,11 +107,11 @@ const TimeSeriesType &TimeSeriesDictionaryType::reference_free_type() const {
 }
 
 const TimeSeriesType &TimeSeriesDictionaryType::item_type(std::size_t index) const {
-    if (index != 0) {
-        throw std::out_of_range{"time series dictionary component index is out of range"};
+    switch (index) {
+    case 0: return key_set_type();
+    case 1: return values_type();
+    default: throw std::out_of_range{"time series dictionary component index is out of range"};
     }
-
-    return key_set_type();
 }
 
 const TimeSeriesType &TimeSeriesDictionaryType::with_guarantee(GuaranteeParameter guarantee) const {

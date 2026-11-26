@@ -43,7 +43,7 @@ class OwnedSparseTimeSeriesListRuntimeType final : public SparseTimeSeriesListRu
     std::optional<ItemLayout> try_item_layout(item_id_t) const override { return std::nullopt; }
     const TimeSeriesRuntimeType &item_runtime_type(item_id_t id) const override;
     std::size_t item_count(const void *value) const override;
-    ConstItem item(const void *value, item_id_t id) const override;
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override;
     MutableItem item(void *value, item_id_t id) const override;
     void for_each_item_id(const void *value, void *context, ItemIdFunction function) const override;
     bool item_updated(const TimeSeriesState &last_updated, const void *value, item_id_t id) const override;
@@ -106,7 +106,7 @@ class FixedTimeSeriesListRuntimeType final : public TimeSeriesRuntimeType {
 
     std::size_t item_count(const void *) const override { return list_type().item_count(); }
 
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override {
         const auto field = item_layout(id);
         const auto *bytes = static_cast<const std::byte *>(value);
         return {field.runtime_type, *reinterpret_cast<const TimeSeriesState *>(bytes + field.last_updated_offset),

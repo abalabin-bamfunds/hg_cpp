@@ -268,7 +268,7 @@ std::size_t TimeSeriesRuntimeType::item_count(const void *) const {
     return 0;
 }
 
-TimeSeriesRuntimeType::ConstItem TimeSeriesRuntimeType::item(const void *, item_id_t) const {
+TimeSeriesRuntimeType::ConstItem TimeSeriesRuntimeType::item(const TimeSeriesState &, const void *, item_id_t) const {
     throw std::out_of_range{"time series has no items"};
 }
 
@@ -291,16 +291,18 @@ bool TimeSeriesRuntimeType::all_valid(const TimeSeriesState &last_updated, const
 
     struct CurrentItems {
         const TimeSeriesRuntimeType *runtime_type;
+        const TimeSeriesState *last_updated;
         const void *value;
         bool valid{true};
     };
-    auto current_items = CurrentItems{this, value};
+    auto current_items = CurrentItems{this, &last_updated, value};
     for_each_item_id(value, &current_items, [](void *context, item_id_t id) {
         auto &current_items = *static_cast<CurrentItems *>(context);
         if (!current_items.valid) {
             return;
         }
-        current_items.valid = current_items.runtime_type->item(current_items.value, id).last_updated.valid();
+        current_items.valid =
+            current_items.runtime_type->item(*current_items.last_updated, current_items.value, id).last_updated.valid();
     });
 
     return current_items.valid;
@@ -327,7 +329,7 @@ bool TimeSeriesRuntimeType::all_valid(const TimeSeriesState &last_updated, const
     }
 
     for (auto id = item_id_t{}; id < field_count; ++id) {
-        if (!item(value, id).last_updated.valid()) {
+        if (!item(last_updated, value, id).last_updated.valid()) {
             return false;
         }
     }

@@ -42,6 +42,7 @@ current membership and values.
 | TSS | Set-like `value`, `added()`, `removed()`, `was_added/was_removed` | Current membership and added/removed traversal |
 
 Python fixed TSL and TSB expose `modified_*()` and `valid_*()` traversals.
+C++ TSL inputs expose `is_sparse()` to distinguish fixed and sparse lists.
 
 Sparse TSL traversal visits occupied child time series. C++ provides
 `for_each_value`, `for_each_added_value`, `for_each_updated_value`,

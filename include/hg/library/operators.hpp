@@ -226,7 +226,7 @@ extern HG_LIBRARY_EXPORT
     operator_<auto(COLLECTION, Union<"key", EQUALITY_SCALAR, TS<EQUALITY_SCALAR>>) -> bool> contains_;
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> TS<bool>> is_empty;
 extern HG_LIBRARY_EXPORT operator_<auto(COLLECTION) -> TSS<K>> keys_;
-extern HG_LIBRARY_EXPORT operator_<OUT, auto(COLLECTION) -> OUT> values_;
+extern HG_LIBRARY_EXPORT operator_<OUT, auto(COLLECTION) -> OUT> values;
 extern HG_LIBRARY_EXPORT
     operator_<auto(COLLECTION, Union<"item", EQUALITY_SCALAR, TS<EQUALITY_SCALAR>>) -> i64> index_of;
 extern HG_LIBRARY_EXPORT operator_<auto(TSD<K, TS<bool>>) -> TSS<K>> keys_where_true;

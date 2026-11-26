@@ -330,8 +330,8 @@ TEST_CASE("sparse list full copy preserves membership changes from copy_tick",
         full.for_each_removed([&](item_id_t id) { full_removed_five = full_removed_five || id == 5; });
         auto tick_removed_five = false;
         tick.for_each_removed([&](item_id_t id) { tick_removed_five = tick_removed_five || id == 5; });
-        const auto full_item = full.runtime_type().item(full.data(), 1);
-        const auto tick_item = tick.runtime_type().item(tick.data(), 1);
+        const auto full_item = full.runtime_type().item(full.input_data().last_updated_ref(), full.data(), 1);
+        const auto tick_item = tick.runtime_type().item(tick.input_data().last_updated_ref(), tick.data(), 1);
         const auto current_full_identity = reinterpret_cast<std::uintptr_t>(full_item.value);
         const auto current_tick_identity = reinterpret_cast<std::uintptr_t>(tick_item.value);
         const auto same_identity =

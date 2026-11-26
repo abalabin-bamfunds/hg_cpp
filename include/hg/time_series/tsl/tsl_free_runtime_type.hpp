@@ -24,7 +24,7 @@ class FreeFixedTimeSeriesListRuntimeType final : public TimeSeriesRuntimeType {
         }
         return *item_runtime_type_;
     }
-    ConstItem item(const void *value, item_id_t id) const override;
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override;
     void for_each_item_id(const void *value, void *context, ItemIdFunction function) const override;
     bool item_updated(const TimeSeriesState &last_updated, const void *value,
                       item_id_t id) const noexcept override;

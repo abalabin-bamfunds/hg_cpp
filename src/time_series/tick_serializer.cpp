@@ -918,7 +918,7 @@ class QueueTickInspect {
             if (sparse) {
                 return last_updated.valid() && last_updated.time() == evaluation_time_;
             }
-            return inspect_invalidation(runtime_type, value);
+            return inspect_invalidation(runtime_type, last_updated, value);
         }
         if (sparse && !last_updated.valid() && last_updated.time() == evaluation_time_) {
             return true;
@@ -971,14 +971,15 @@ class QueueTickInspect {
                 continue;
             }
 
-            const auto item = runtime_type.item(value, id);
+            const auto item = runtime_type.item(last_updated, value, id);
             if (inspect(item.runtime_type.type(), item.runtime_type, item.last_updated, item.value, item_header)) {
                 return true;
             }
         }
     }
 
-    bool inspect_invalidation(const TimeSeriesRuntimeType &runtime_type, const void *value) {
+    bool inspect_invalidation(const TimeSeriesRuntimeType &runtime_type, const TimeSeriesState &last_updated,
+                              const void *value) {
         if (value == nullptr) {
             return false;
         }
@@ -996,15 +997,16 @@ class QueueTickInspect {
         struct Context {
             QueueTickInspect *inspector;
             const TimeSeriesRuntimeType *runtime_type;
+            const TimeSeriesState *last_updated;
             const void *value;
             bool conflicts{};
-        } context{this, &runtime_type, value};
+        } context{this, &runtime_type, &last_updated, value};
         runtime_type.for_each_item_id(value, &context, [](void *data, item_id_t id) {
             auto &current = *static_cast<Context *>(data);
             if (current.conflicts) {
                 return;
             }
-            const auto item = current.runtime_type->item(current.value, id);
+            const auto item = current.runtime_type->item(*current.last_updated, current.value, id);
             current.conflicts = current.inspector->inspect_invalidation_item(
                 item.runtime_type.type(), item.runtime_type, item.last_updated, item.value);
         });
@@ -1025,7 +1027,7 @@ class QueueTickInspect {
             if (list != nullptr && list->item_count() == std::dynamic_extent) {
                 return last_updated.valid() && last_updated.time() == evaluation_time_;
             }
-            return inspect_invalidation(runtime_type, value);
+            return inspect_invalidation(runtime_type, last_updated, value);
         }
 
         const auto *operations = queue_dispatch_.find(runtime_type, &TimeSeriesQueueOperations::has_conflicts);
@@ -1113,7 +1115,7 @@ class QueueTickInspect {
                     return;
                 }
 
-                const auto item = runtime_type.item(value, id);
+                const auto item = runtime_type.item(last_updated, value, id);
                 entry_conflicts = inspect(item.runtime_type.type(), item.runtime_type, item.last_updated, item.value,
                                           entry_header);
             });

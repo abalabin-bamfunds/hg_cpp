@@ -34,6 +34,8 @@ struct SampledDictionary final : ReferenceSample {
                                      ResolvedTimeSeries current, EvaluationTime evaluation_time,
                                      allocator &memory);
     ResolvedTimeSeries key_set(Target target) const;
+    ResolvedTimeSeries values(Target target) const;
+    TimeSeriesRuntimeType::ConstItem values() const;
     void retain() noexcept override { ++reference_count; }
     void release() noexcept override;
     TimeSeriesRuntimeType::ConstItem input() const noexcept override;
@@ -52,6 +54,7 @@ struct SampledDictionary final : ReferenceSample {
     mutable std::pmr::vector<Child> children;
     mutable std::pmr::vector<ItemIdRemapping> item_id_remappings;
     mutable SampledSet *key_set_sample{};
+    mutable SampledReferenceChange values_sample;
     allocator memory;
     mutable bool changes_populated{};
 

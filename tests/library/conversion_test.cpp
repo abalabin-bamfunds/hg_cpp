@@ -314,6 +314,24 @@ TEST_CASE("convert copies fixed TSL snapshots into scalar lists",
               .equals<i64>({3, 7}));
 }
 
+TEST_CASE("convert copies occupied sparse TSL items when they are all valid",
+          "[feature:operator][series:sparse-tsl][scalar:list][feature:validity]"
+          "[transition:invalidation][transition:revalidation][transition:removal]") {
+    const auto graph = [&](wp<TS<bool>> selected, wp<TSD<i64, TS<i64>>> dictionary) {
+        const auto current = operators::if_then_else(
+            selected, dictionary, operators::nothing[type<TSD<i64, TS<i64>>>]());
+        return operators::convert[type<TS<List<i64>>>](operators::values(current));
+    };
+
+    const auto selected = hg::input<TS<bool>>({true, true, true, true, true, true, false, true, true});
+    const auto dictionary = hg::input<TSD<i64, TS<i64>>>(
+        {{{1, 10}, {2, 20}, {3, 30}}, {{2, literal::REMOVE}}, {{3, literal::INVALID}}, {{3, 31}},
+         {{3, literal::INVALID}}, {{3, literal::REMOVE}}, literal::SKIP, literal::SKIP, {{1, literal::REMOVE}}});
+    CHECK(hg::run_graph(graph, selected, dictionary)
+              .equals({{10, 20, 30}, {10, 30}, literal::INVALID, {10, 31}, literal::INVALID, {10},
+                       literal::INVALID, {10}, {}}));
+}
+
 TEST_CASE("convert preserves strings through a scalar List and fixed TSL round trip",
           "[feature:operator][series:fixed-tsl][scalar:list][scalar:string]") {
     const auto concatenate = node([](In<TS<List<string>>> input) {
@@ -334,8 +352,8 @@ TEST_CASE("convert preserves strings through a scalar List and fixed TSL round t
     CHECK(hg::run_graph(round_trip).equals<string>({"firstsecond"}));
 }
 
-TEST_CASE("convert supports fixed TSL sizes",
-          "[feature:operator][feature:type-system][series:fixed-tsl]") {
+TEST_CASE("convert supports fixed TSL sizes and sparse TSL inputs",
+          "[feature:operator][feature:type-system][series:fixed-tsl][series:sparse-tsl]") {
     const auto list = node([](Out<TS<List<i64>>>) {});
     const auto empty = node([](Out<TSL<TS<i64>, 0>>) {});
     const auto pair = node([](Out<TSL<TS<i64>, 2>>) {});
@@ -357,9 +375,7 @@ TEST_CASE("convert supports fixed TSL sizes",
     CHECK_THROWS_WITH(
         testing::test_wiring([&] { (void)operators::convert[type<TSL<TS<i64>>>](list()); }),
         Catch::Matchers::ContainsSubstring("convert requires a fixed TSL result"));
-    CHECK_THROWS_WITH(
-        testing::test_wiring([&] { (void)operators::convert[type<TS<List<i64>>>](sparse()); }),
-        Catch::Matchers::ContainsSubstring("convert requires a fixed TSL input"));
+    testing::test_wiring([&] { (void)operators::convert[type<TS<List<i64>>>](sparse()); });
 }
 
 TEST_CASE("convert copies TSS snapshots into scalar sets",

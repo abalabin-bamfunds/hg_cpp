@@ -666,6 +666,8 @@ graph compilation or evaluation.
 - fixed TSL and TSB item-reference adaptation, target-only updates, sampling on
   retargeting, reference and target validity, stable value-item references, and
   nested graph cleanup
+- fixed collection representations created during an update preserve changed
+  reference fields and sample pre-existing nested targets
 - dictionary item selection with scalar and time series keys
 - fixed-list item selection with scalar and time series indices
 - bundle field selection through value and reference fields, including nested graph boundaries
@@ -706,6 +708,9 @@ graph compilation or evaluation.
   and generic collection operations with noncontiguous indices
 - bundle fields and inheritance
 - dictionary key, item, and validity changes
+- direct dictionary values projected to sparse TSL without value copies or evaluation nodes,
+  physical item indices, membership independent of child validity, removal and slot reuse,
+  root invalidation and revalidation, and reference switching across runtime layouts
 - nested dictionary representations and shared key sets
 - output mutation paths and parent notifications
 - literal application through typed and erased outputs, mixed nested collections,
@@ -777,6 +782,9 @@ For each reusable node and graph, test:
   invalidation, revalidation, and recursive output guarantee limits
 - whole-input reference selection, selected-reference retargeting, unchanged
   selections, and unselected-input updates
+- `race` over single fixed and sparse lists, occupied-index ties, empty lists,
+  slot reuse, continuous-validity age, reference retargeting, and whole-list
+  candidates in multi-argument calls
 - arithmetic across scalar and time series arguments, exact type matching,
   integer and temporal wraparound, and borrowed string construction
 - `ln` and `sign`, including the logarithm domain, NaN and signed zero; fixed-width
@@ -850,6 +858,7 @@ For each reusable node and graph, test:
   partial validity, empty results, item removal and replacement, integer limits,
   reference rebinding, free collections, output guarantees, and equal optional
   sums across invalid-to-valid transitions
+- timestamp-set minimum follows additions, removals, empty sets, and revalidation
 - Boolean collection reductions, including all-valid and `opt` overloads,
   empty identities, partial validity, valid-item views, item updates and removals,
   references, free collections, output guarantees, and equal results on ordinary ticks
@@ -1060,6 +1069,10 @@ For each reusable node and graph, test:
 - discovery follows address updates, missing keys, item invalidation, removal, revalidation, and client identity changes
 - discovery replies select remote destinations and follow directory changes through normal connection policies
 - remotely hosted discovery and discovered services share a connection manager without a dependency cycle
+- publisher registrations acknowledge receipt and populate discovery without an application-managed directory
+- duplicate publishers preserve the first active address, update it without changing priority, and fail over on removal or invalidation
+- registration arrival order is independent of client ID allocation; revalidation starts a new validity period
+- publisher stop or disconnect removes only its registrations; reconnect and directory restart resubmit active registrations and lookup identities
 
 ### Adaptors extension
 

@@ -58,6 +58,11 @@ class In<TSL<Item, Size, TimeSeriesProperties...>, Properties...>
         return data_.runtime_type().item_count(data_.data());
     }
 
+    bool is_sparse() const noexcept {
+        return static_cast<const TimeSeriesListType &>(data_.runtime_type().type()).item_count() ==
+               std::dynamic_extent;
+    }
+
     In<Item> operator[](std::size_t index) const {
         if (!std::in_range<item_id_t>(index) || index == key_set_item_id) {
             throw std::out_of_range{"time series list item index is out of range"};
@@ -220,11 +225,6 @@ class In<TSL<Item, Size, TimeSeriesProperties...>, Properties...>
     static constexpr auto variadic_mode = details::variadic_mode<Properties...>();
 
   private:
-    bool is_sparse() const noexcept {
-        return static_cast<const TimeSeriesListType &>(data_.runtime_type().type()).item_count() ==
-               std::dynamic_extent;
-    }
-
     const details::SparseTimeSeriesListRuntimeType &sparse_runtime_type() const noexcept {
         return static_cast<const details::SparseTimeSeriesListRuntimeType &>(data_.runtime_type());
     }

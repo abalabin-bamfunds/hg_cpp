@@ -118,6 +118,40 @@ TEST_CASE("map removes an output item while its result is invalid when valid_ite
     CHECK(observed == std::vector<i64>{1, 0, 2, 0, 2});
 }
 
+TEST_CASE("map valid_items dereferences a deduplicated reference output",
+          "[feature:map][feature:nested-graph][feature:reference][series:tsd]"
+          "[input-guarantee:valid-items][guarantee:deduplicated][transition:invalidation][transition:revalidation]") {
+    const auto reference_output = node([](In<REF<TS<i64, TimeSeriesGuarantee::deduplicated>>, optional> input,
+                                          Out<REF<TS<i64, TimeSeriesGuarantee::deduplicated>,
+                                                  TimeSeriesGuarantee::deduplicated>> output) {
+        output.copy(input);
+    });
+    const auto reference = graph([&](wp<TS<i64, TimeSeriesGuarantee::deduplicated>> value) {
+        return reference_output(value.as<REF<TS<i64, TimeSeriesGuarantee::deduplicated>>>());
+    });
+    const auto build_values = node([](i64 command, Out<TSD<i64, TS<i64, TimeSeriesGuarantee::deduplicated>>> output) {
+        if (command == 1) {
+            output[1].set(10);
+        } else if (command == 2) {
+            output[1].invalidate();
+        } else {
+            output[1].set(20);
+        }
+    });
+    auto observed = std::vector<bool>{};
+    const auto observe = node([&observed](In<TSD<i64, REF<TS<i64, TimeSeriesGuarantee::deduplicated>>>, optional> output) {
+        observed.push_back(output.contains(1));
+    });
+
+    const auto tested = [&](wp<TS<i64>> command) {
+        return observe(map(reference, build_values(command), "__valid_items__"_n = true));
+    };
+
+    hg::run_graph(tested, std::array{1, 2, 3});
+
+    CHECK(observed == std::vector<bool>{true, false, true});
+}
+
 TEST_CASE("map omits an item when its graph output is nothing",
           "[feature:map][feature:operator][feature:nested-graph][series:tsd]"
           "[input-guarantee:valid-items][guarantee:final][validity:optional]") {

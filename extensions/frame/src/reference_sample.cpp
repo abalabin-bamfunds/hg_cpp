@@ -351,7 +351,7 @@ class SampledFrameRuntimeType final : public FrameSeriesRuntimeType {
     std::size_t item_count(const void *value) const override {
         return static_cast<const SampledFrame *>(value)->columns.size();
     }
-    ConstItem item(const void *value, item_id_t id) const override {
+    ConstItem item(const TimeSeriesState &, const void *value, item_id_t id) const override {
         return static_cast<const SampledFrame *>(value)->item(id);
     }
     MutableItem item(void *, item_id_t) const override {
@@ -573,7 +573,7 @@ TimeSeriesRuntimeType::ConstItem SampledFrame::item(item_id_t id) const {
             const auto child = [&](ResolvedTimeSeries source) {
                 const auto item = source.runtime_type == nullptr || source.storage == nullptr
                     ? TimeSeriesRuntimeType::ConstItem{expected, source.last_updated, nullptr}
-                    : source.runtime_type->item(source.storage, id);
+                    : source.runtime_type->item(source.last_updated, source.storage, id);
                 return ResolvedTimeSeries{item.last_updated, item.value, &item.runtime_type};
             };
             auto sample_memory = memory;

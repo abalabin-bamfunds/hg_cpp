@@ -287,6 +287,26 @@ application passes the discovery reply to the runtime-address `remote_service`
 registration. Transport selection and connection sharing remain owned by
 `RemoteTransports`.
 
+`register_services` accepts `TSD<symbol, TS<string>>` and returns a Boolean
+acknowledgement. `remote_service_directory_impl()` implements registration and
+discovery in one multiservice graph. Registrations remain keyed by their service
+client ID, so withdrawing one publisher cannot remove another publisher's entries.
+For each identity, the directory selects the address whose current validity period
+started first. It uses `race(values(publishers))`; equal start times select the
+lowest occupied slot in the dictionary's values projection. An address update
+preserves its selection priority; invalidation and later revalidation start a
+new validity period.
+
+`register_remote_directory` registers remote proxies for both directory services
+at a known bootstrap address, with `resend_requests` enabled. `advertise_services`
+submits the published binding identities at the listener's advertised address.
+The address's validity controls registration lifetime. The address-free
+`remote_service` overload resolves the binding identity through `discover_service`.
+
+Remote stub client removal withdraws a publisher's registrations when its
+connection closes. Failure detection belongs to the transport. The directory
+adds no registration lease or heartbeat protocol.
+
 ## Multiservice implementations
 
 A multiservice graph wires once and can implement several registered service claims.

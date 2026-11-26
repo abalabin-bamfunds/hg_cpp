@@ -75,8 +75,8 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
             return false;
         }
         const auto &runtime_type = base_runtime_type(base);
-        if (id == key_set_item_id) {
-            return runtime_type.item_updated(last_updated, base.storage, id);
+        if (id == values_item_id || id == key_set_item_id) {
+            return runtime_type.item_updated(last_updated, base.storage, key_set_item_id);
         }
         return runtime_type.next_item_id(last_updated, base.storage,
                                          TimeSeriesDictionaryRuntimeType::ItemRange::added, id) == id ||
@@ -128,6 +128,9 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
         }
         const auto &runtime_type = base_runtime_type(base);
         if (runtime_type.item_updated(last_updated, base.storage, key_set_item_id)) {
+            function(context, values_item_id);
+        }
+        if (runtime_type.item_updated(last_updated, base.storage, key_set_item_id)) {
             function(context, key_set_item_id);
         }
         for (auto id = runtime_type.next_item_id(last_updated, base.storage,
@@ -148,12 +151,23 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
 
     void for_each_modified_item(const TimeSeriesState &last_updated, EvaluationTime evaluation_time, void *context,
                                 TimeSeriesRuntimeType::ModifiedItemFunction function) const override {
+        if (!last_updated.valid()) {
+            const auto &values = dictionary_runtime_type().values_runtime_type();
+            function(context, {values_item_id, &values, &last_updated, this});
+            return;
+        }
+        if (last_updated.time() != evaluation_time) {
+            return;
+        }
+
+        const auto &values = dictionary_runtime_type().values_runtime_type();
+        function(context, {values_item_id, &values, &last_updated, this});
         const auto base = base_time_series();
-        if (base.storage == nullptr || !last_updated.valid()) {
+        if (base.storage == nullptr) {
             return;
         }
         const auto &runtime_type = base_runtime_type(base);
-        const auto key_set = runtime_type.item(base.storage, key_set_item_id);
+        const auto key_set = runtime_type.item(base.last_updated, base.storage, key_set_item_id);
         if (key_set.last_updated.time() == evaluation_time) {
             function(context, {key_set_item_id, &key_set.runtime_type, &key_set.last_updated, key_set.value});
         }
@@ -288,7 +302,8 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
 
             self.restore_item(id);
             const auto item = self.base_runtime_type(*callback.base_time_series)
-                                  .item(callback.base_time_series->storage, id);
+                                  .item(callback.base_time_series->last_updated, callback.base_time_series->storage,
+                                        id);
             if (!item.last_updated.valid()) {
                 self.item_valid_.reset(id);
                 return;
@@ -320,7 +335,8 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
         }
 
         auto &memory = provider_->allocation();
-        const auto item = base_runtime_type(base_time_series).item(base_time_series.storage, id);
+        const auto item = base_runtime_type(base_time_series).item(base_time_series.last_updated,
+                                                                   base_time_series.storage, id);
         items_.emplace_at(id, memory, source_reference(id), reference_time);
         positions_.set(id, memory);
         if (item.last_updated.valid()) {
@@ -334,7 +350,8 @@ class TimeSeriesDictionaryReferenceRepresentation final : public TimeSeriesDicti
         }
 
         auto &item = items_[id];
-        const auto item_time_series = base_runtime_type(base_time_series).item(base_time_series.storage, id);
+        const auto item_time_series = base_runtime_type(base_time_series).item(base_time_series.last_updated,
+                                                                               base_time_series.storage, id);
         const auto now_valid = item_time_series.last_updated.valid();
         const auto was_valid = item_valid_.contains(id);
         if (now_valid) {
