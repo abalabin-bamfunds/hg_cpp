@@ -117,6 +117,34 @@ A successful handshake has an empty body. A selected `Sec-WebSocket-Protocol` mu
 have been offered by the client. HTTP and WebSocket routes can share a path. Dictionary
 handlers and response bundles with extra outputs follow the HTTP handler pattern.
 
+### Native C++ binary server
+
+If native C++ code owns each connection, use `BinaryWebSocketServer` from
+`<hg/web/binary_websocket_server.hpp>` instead of a graph route. It accepts one binary
+route and invokes its callbacks on the listener thread:
+
+```cpp
+BinaryWebSocketCallbacks callbacks{
+    .on_open = [&](std::uint64_t id) { /* register the connection */ },
+    .on_message = [&](std::uint64_t id, std::string message) { /* process owning bytes */ },
+    .on_close = [&](std::uint64_t id) { /* release the connection */ },
+};
+BinaryWebSocketServer server{{.host = "127.0.0.1", .port = 0}, "/socket", std::move(callbacks)};
+server.start();
+```
+
+Callbacks must return promptly. Incoming text frames close with code 1003; incoming binary
+messages default to an 8 MiB limit. Call `send(id, std::move(message))` from any thread.
+The `on_message` argument is an owning string; move or copy it to retain it after the
+callback returns.
+`send()` returns `accepted`, `closed`, `queue_full`, or `stopped`. Accepted messages reserve
+bounded per-connection and server queue capacity until the write completes or the
+connection closes. Handle `queue_full` by closing or recovering that connection.
+`close(id)` requests an idempotent transport close. Destruction stops the listener, closes
+its connections, joins its thread, and waits for callbacks to finish. A callback must not
+destroy the server. The listener can also host native HTTP handlers and static files;
+see [native HTTP handlers and static files](web.md#native-http-handlers-and-static-files).
+
 ## Connecting as a client
 
 To exchange messages with a remote WebSocket server, register a client implementation

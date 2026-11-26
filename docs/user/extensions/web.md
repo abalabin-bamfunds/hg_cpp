@@ -119,6 +119,36 @@ Keep each C++ route callable alive through graph compilation and execution. It o
 handler definition. Bind and listen errors fail startup. Stopping the graph closes the
 listener and its connections.
 
+## Native HTTP handlers and static files
+
+If native C++ code owns an HTTP service and binary WebSocket route, use
+`BinaryWebSocketServer` from `<hg/web/binary_websocket_server.hpp>`. Register native HTTP
+prefixes and static directories before starting the listener:
+
+```cpp
+auto server = BinaryWebSocketServer{{.host = "127.0.0.1", .port = 8080}, "/socket", {}};
+server.serve_http("/api", [](NativeHttpRequest request) {
+    return NativeHttpResponse{.headers = {{"Content-Type", "text/plain"}}, .body = request.path};
+});
+server.serve_files("/", "public");
+server.start();
+```
+
+`NativeHttpRequest` owns the method, raw target, decoded path and query pairs, ordered
+headers, body, and peer address and port. `NativeHttpResponse` owns the status, headers,
+and body. The handler receives the request by value and returns its response. Native
+prefixes match complete path components; the longest matching prefix runs before a
+static file route. Handlers run serially on one worker. The server bounds queued and
+executing request data, returns 503 on overload and 500 when a handler throws, and waits
+for an executing handler during destruction. A handler must not destroy the server or
+wait for another handler on the same worker.
+
+Static directories serve regular files for GET and HEAD. A directory request serves
+`index.html`; the server does not list directory contents. Missing files return 404,
+unsupported methods return 405, and paths outside the mounted directory return 403.
+Keep mounted files immutable while they are being served. The server maps GET files and
+writes them in bounded chunks; replace files atomically when updating assets.
+
 ## Request and response values
 
 To read incoming request data or construct a reply, use these value types. Their

@@ -4,6 +4,7 @@
 #include "transport_stream.hpp"
 #include "websocket_payload.hpp"
 
+#include <hg/web/binary_websocket_server.hpp>
 #include <hg/literal/time_series_literal.hpp>
 #include <hg/scalar/bundle/scalar.hpp>
 #include <hg/scalar/bundle/value.hpp>
@@ -17,6 +18,8 @@
 
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
+#include <boost/interprocess/file_mapping.hpp>
+#include <boost/interprocess/mapped_region.hpp>
 #include <boost/system/system_error.hpp>
 #include <boost/url.hpp>
 
@@ -25,13 +28,17 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <charconv>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -142,6 +149,165 @@ struct ActiveResponse {
     std::string header;
 };
 
+std::string normalize_route_prefix(std::string prefix) {
+    if (prefix.empty() || prefix.front() != '/' || prefix.find_first_of("?#%\\:") != std::string::npos ||
+        std::ranges::any_of(prefix, [](unsigned char value) { return value < 32 || value == 127; })) {
+        throw std::invalid_argument{"an HTTP route prefix must be an absolute decoded path"};
+    }
+    if (prefix.find("//") != std::string::npos) {
+        throw std::invalid_argument{"an HTTP route prefix cannot contain empty components"};
+    }
+    if (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
+    for (const auto &component : std::filesystem::path{std::u8string{prefix.begin(), prefix.end()}}) {
+        if (component == "." || component == "..") {
+            throw std::invalid_argument{"an HTTP route prefix cannot contain dot components"};
+        }
+    }
+    return prefix;
+}
+
+bool path_prefix_matches(std::string_view path, std::string_view prefix) {
+    return path.starts_with(prefix) &&
+           (prefix == "/" || path.size() == prefix.size() || path[prefix.size()] == '/');
+}
+
+struct NativeHttpRoute {
+    std::string prefix;
+    NativeHttpHandler handler;
+};
+
+struct StaticFileRoute {
+    std::string prefix;
+    std::filesystem::path directory;
+};
+
+struct ActiveFileResponse {
+    http::response<http::empty_body> header{http::status::ok, 11};
+    http::response_serializer<http::empty_body> serializer{header};
+    boost::interprocess::mapped_region region;
+    std::size_t offset{};
+};
+
+struct NativeWebSocketRouteState : std::enable_shared_from_this<NativeWebSocketRouteState> {
+    struct Connection {
+        bool open{};
+        bool close_requested{};
+        std::size_t pending_messages{};
+        std::size_t pending_bytes{};
+    };
+
+    struct Reservation;
+
+    NativeWebSocketRouteState(std::string route, BinaryWebSocketCallbacks callbacks, BinaryWebSocketLimits limits)
+        : route{std::move(route)}, callbacks{std::move(callbacks)}, limits{limits} {}
+
+    bool add_connection(binary_websocket_connection_id id) {
+        std::lock_guard lock{mutex};
+        if (stopped || connections.size() >= limits.max_connections) return false;
+        return connections.emplace(id, Connection{}).second;
+    }
+
+    bool open_connection(binary_websocket_connection_id id) {
+        std::lock_guard lock{mutex};
+        const auto found = connections.find(id);
+        if (stopped || found == connections.end()) return false;
+        found->second.open = true;
+        return true;
+    }
+
+    struct ReserveResult {
+        BinaryWebSocketSendResult result;
+        std::shared_ptr<Reservation> reservation;
+    };
+
+    ReserveResult reserve(binary_websocket_connection_id id, std::size_t bytes);
+    void release(binary_websocket_connection_id id, std::size_t bytes) noexcept;
+    void remove_connection(binary_websocket_connection_id id) noexcept {
+        std::lock_guard lock{mutex};
+        connections.erase(id);
+    }
+    bool request_close(binary_websocket_connection_id id) noexcept {
+        std::lock_guard lock{mutex};
+        const auto found = connections.find(id);
+        if (stopped || found == connections.end() || !found->second.open || found->second.close_requested) {
+            return false;
+        }
+        found->second.close_requested = true;
+        return true;
+    }
+    void cancel_close_request(binary_websocket_connection_id id) noexcept {
+        std::lock_guard lock{mutex};
+        const auto found = connections.find(id);
+        if (found != connections.end()) found->second.close_requested = false;
+    }
+    void stop() noexcept {
+        std::lock_guard lock{mutex};
+        stopped = true;
+    }
+
+    std::string route;
+    BinaryWebSocketCallbacks callbacks;
+    BinaryWebSocketLimits limits;
+    std::mutex mutex;
+    std::unordered_map<binary_websocket_connection_id, Connection> connections;
+    std::size_t pending_messages{};
+    std::size_t pending_bytes{};
+    bool stopped{};
+};
+
+struct NativeWebSocketRouteState::Reservation {
+    Reservation(std::shared_ptr<NativeWebSocketRouteState> state, binary_websocket_connection_id id,
+                std::size_t bytes)
+        : state{std::move(state)}, id{id}, bytes{bytes} {}
+    ~Reservation() { state->release(id, bytes); }
+
+    std::shared_ptr<NativeWebSocketRouteState> state;
+    binary_websocket_connection_id id;
+    std::size_t bytes;
+};
+
+NativeWebSocketRouteState::ReserveResult NativeWebSocketRouteState::reserve(
+    binary_websocket_connection_id id, std::size_t bytes) {
+    {
+        std::lock_guard lock{mutex};
+        if (stopped) return {BinaryWebSocketSendResult::stopped, {}};
+        const auto found = connections.find(id);
+        if (found == connections.end() || !found->second.open || found->second.close_requested) {
+            return {BinaryWebSocketSendResult::closed, {}};
+        }
+        if (found->second.pending_messages >= limits.max_pending_messages_per_connection ||
+            pending_messages >= limits.max_pending_messages ||
+            bytes > limits.max_pending_bytes_per_connection - found->second.pending_bytes ||
+            bytes > limits.max_pending_bytes - pending_bytes) {
+            return {BinaryWebSocketSendResult::queue_full, {}};
+        }
+        ++found->second.pending_messages;
+        found->second.pending_bytes += bytes;
+        ++pending_messages;
+        pending_bytes += bytes;
+    }
+
+    try {
+        return {BinaryWebSocketSendResult::accepted,
+                std::make_shared<Reservation>(shared_from_this(), id, bytes)};
+    } catch (...) {
+        release(id, bytes);
+        throw;
+    }
+}
+
+void NativeWebSocketRouteState::release(binary_websocket_connection_id id, std::size_t bytes) noexcept {
+    std::lock_guard lock{mutex};
+    assert(pending_messages != 0);
+    --pending_messages;
+    pending_bytes -= bytes;
+    const auto found = connections.find(id);
+    if (found == connections.end()) return;
+    assert(found->second.pending_messages != 0);
+    --found->second.pending_messages;
+    found->second.pending_bytes -= bytes;
+}
+
 class HttpSession final : public std::enable_shared_from_this<HttpSession> {
   public:
     HttpSession(TransportStream socket, ServerImplementation &server)
@@ -152,8 +318,10 @@ class HttpSession final : public std::enable_shared_from_this<HttpSession> {
     void cancel() noexcept;
     void runtime_failure(std::exception_ptr failure) noexcept;
     void write_response(ScalarValue<Bundle<HttpResponse>> response);
-    void await_response(i64 request_id);
+    std::uint64_t await_response(i64 request_id);
+    void write_native_response(std::uint64_t generation, NativeHttpResponse response);
     void send_error(http::status status, std::string body, bool close);
+    void serve_file(const StaticFileRoute &route, std::string_view path, http::verb method);
     TransportStream take_stream() noexcept { return std::move(socket_); }
 
   private:
@@ -165,6 +333,8 @@ class HttpSession final : public std::enable_shared_from_this<HttpSession> {
     void cancel_disconnect_watch() noexcept;
     void cancel_timeout() noexcept;
     void start_response_write_timeout();
+    void write_file_chunk(std::shared_ptr<ActiveFileResponse> response);
+    void finish_file_write(beast::error_code error);
     void finish_request();
     void close_connection(bool graceful_tls = false) noexcept;
     void finish_transport_close() noexcept;
@@ -189,13 +359,20 @@ class WebSocketSession final : public std::enable_shared_from_this<WebSocketSess
   public:
     WebSocketSession(TransportStream socket, ServerImplementation &server, service_client_id_t client_id, i64 id,
                      http::request<http::string_body> request, details::WebSocketPayloadCodec payload_codec);
+    WebSocketSession(TransportStream socket, ServerImplementation &server, i64 id,
+                     http::request<http::string_body> request,
+                     std::shared_ptr<NativeWebSocketRouteState> native_route);
 
     service_client_id_t client_id() const noexcept { return client_id_; }
-    const ScalarType &payload_type() const noexcept { return payload_codec_.payload_type(); }
+    const ScalarType &payload_type() const noexcept { return payload_codec_->payload_type(); }
     ScalarValue<> decode_message(bool binary, std::span<const std::byte> data) const {
-        return payload_codec_.decode(binary, data);
+        return payload_codec_->decode(binary, data);
     }
     void await_response();
+    void accept_native();
+    void enqueue_native_message(std::string message,
+                                std::shared_ptr<NativeWebSocketRouteState::Reservation> reservation);
+    void close_native() noexcept;
     void apply_update(WebSocketResponseUpdate update);
     void close_for_route_removal();
     void close_for_shutdown() noexcept;
@@ -205,10 +382,14 @@ class WebSocketSession final : public std::enable_shared_from_this<WebSocketSess
     struct MessageOperation {
         details::WebSocketPayload value;
     };
+    struct NativeMessageOperation {
+        std::string value;
+        std::shared_ptr<NativeWebSocketRouteState::Reservation> reservation;
+    };
     struct CloseOperation {
         websocket::close_reason reason;
     };
-    using Operation = std::variant<MessageOperation, CloseOperation>;
+    using Operation = std::variant<MessageOperation, NativeMessageOperation, CloseOperation>;
     enum class State { awaiting_response, accepting, open, closing, rejecting, closed };
     enum class DisconnectWatch { inactive, watching, canceling };
 
@@ -232,7 +413,8 @@ class WebSocketSession final : public std::enable_shared_from_this<WebSocketSess
     service_client_id_t client_id_;
     i64 id_;
     http::request<http::string_body> request_;
-    details::WebSocketPayloadCodec payload_codec_;
+    std::optional<details::WebSocketPayloadCodec> payload_codec_;
+    std::shared_ptr<NativeWebSocketRouteState> native_route_;
     beast::flat_buffer read_buffer_;
     asio::steady_timer timeout_;
     std::array<std::byte, 1> peek_buffer_{};
@@ -240,6 +422,7 @@ class WebSocketSession final : public std::enable_shared_from_this<WebSocketSess
     std::optional<ScalarValue<Bundle<HttpResponse>>> pending_response_;
     State state_{State::awaiting_response};
     bool operation_started_{};
+    bool native_opened_{};
     DisconnectWatch disconnect_watch_{DisconnectWatch::inactive};
     bool closing_requested_{};
 };
@@ -301,6 +484,107 @@ class ServerImplementation final {
     }
 
     std::uint16_t port() const noexcept { return port_; }
+
+    void serve_files(std::string prefix, std::filesystem::path directory) {
+        if (started_) throw std::logic_error{"static directories must be registered before the server starts"};
+        prefix = normalize_route_prefix(std::move(prefix));
+        for (const auto &route : static_file_routes_) {
+            if (route.prefix == prefix) throw std::invalid_argument{"a static route prefix is already registered"};
+        }
+        auto error = std::error_code{};
+        directory = std::filesystem::canonical(directory, error);
+        if (error || !std::filesystem::is_directory(directory, error)) {
+            throw std::invalid_argument{"a static root must be an existing directory"};
+        }
+        static_file_routes_.push_back({std::move(prefix), std::move(directory)});
+        std::ranges::sort(static_file_routes_, [](const auto &left, const auto &right) {
+            return left.prefix.size() > right.prefix.size();
+        });
+    }
+
+    void serve_http(std::string prefix, NativeHttpHandler handler) {
+        if (started_) throw std::logic_error{"native HTTP routes must be registered before the server starts"};
+        prefix = normalize_route_prefix(std::move(prefix));
+        if (!handler) throw std::invalid_argument{"a native HTTP handler is required"};
+        for (const auto &route : native_http_routes_) {
+            if (route.prefix == prefix) throw std::invalid_argument{"a native HTTP prefix is already registered"};
+        }
+        if (!http_workers_) http_workers_ = std::make_unique<asio::thread_pool>(1);
+        native_http_routes_.push_back({std::move(prefix), std::move(handler)});
+        std::ranges::sort(native_http_routes_, [](const auto &left, const auto &right) {
+            return left.prefix.size() > right.prefix.size();
+        });
+    }
+
+    void register_native_websocket_route(std::string route, BinaryWebSocketCallbacks callbacks,
+                                         BinaryWebSocketLimits limits) {
+        if (started_) throw std::logic_error{"native WebSocket routes must be registered before the server starts"};
+        if (route.empty() || route.front() != '/' || route.find_first_of("?#") != std::string::npos) {
+            throw std::invalid_argument{"a native WebSocket route must be an absolute path without a query"};
+        }
+        if (native_websocket_route_ || websocket_routes_.contains(route)) {
+            throw std::invalid_argument{"a WebSocket route is already registered"};
+        }
+        if (limits.max_incoming_message_bytes == 0 || limits.max_connections == 0 ||
+            limits.max_pending_messages_per_connection == 0 || limits.max_pending_bytes_per_connection == 0 ||
+            limits.max_pending_messages == 0 || limits.max_pending_bytes == 0) {
+            throw std::invalid_argument{"native WebSocket limits must be positive"};
+        }
+        if (limits.max_pending_messages_per_connection > limits.max_pending_messages ||
+            limits.max_pending_bytes_per_connection > limits.max_pending_bytes) {
+            throw std::invalid_argument{"per-connection WebSocket limits cannot exceed the server limits"};
+        }
+        native_websocket_route_ = std::make_shared<NativeWebSocketRouteState>(std::move(route),
+                                                                             std::move(callbacks), limits);
+    }
+
+    BinaryWebSocketSendResult send_native_websocket(binary_websocket_connection_id id, std::string message) {
+        if (id > static_cast<binary_websocket_connection_id>(std::numeric_limits<i64>::max())) {
+            return BinaryWebSocketSendResult::closed;
+        }
+        if (stopped_.load(std::memory_order_acquire) || !native_websocket_route_) {
+            return BinaryWebSocketSendResult::stopped;
+        }
+
+        auto reserved = native_websocket_route_->reserve(id, message.size());
+        if (reserved.result != BinaryWebSocketSendResult::accepted) return reserved.result;
+
+        try {
+            asio::post(io_, [this, id = static_cast<i64>(id), message = std::move(message),
+                             reservation = std::move(reserved.reservation)]() mutable {
+                const auto found = native_websocket_sessions_.find(id);
+                if (found == native_websocket_sessions_.end()) return;
+                const auto session = found->second;
+                try {
+                    session->enqueue_native_message(std::move(message), std::move(reservation));
+                } catch (...) {
+                    session->runtime_failure(std::current_exception());
+                }
+            });
+        } catch (...) {
+            record_failure(std::current_exception());
+            return BinaryWebSocketSendResult::stopped;
+        }
+        return BinaryWebSocketSendResult::accepted;
+    }
+
+    void close_native_websocket(binary_websocket_connection_id id) noexcept {
+        if (id > static_cast<binary_websocket_connection_id>(std::numeric_limits<i64>::max()) ||
+            stopped_.load(std::memory_order_acquire) || !native_websocket_route_ ||
+            !native_websocket_route_->request_close(id)) {
+            return;
+        }
+
+        try {
+            asio::post(io_, [this, id = static_cast<i64>(id)] {
+                const auto found = native_websocket_sessions_.find(id);
+                if (found != native_websocket_sessions_.end()) found->second->close_native();
+            });
+        } catch (...) {
+            native_websocket_route_->cancel_close_request(id);
+            record_failure(std::current_exception());
+        }
+    }
 
     void record_failure(std::exception_ptr failure) noexcept {
         details::log_runtime_failure("HTTP server runtime failure", failure);
@@ -453,30 +737,73 @@ class ServerImplementation final {
     }
 
     void stop() {
+        stop_listener();
+        // The listener cannot submit more work after it joins. Workers finish before their captures or io_ die.
+        if (http_workers_) http_workers_->join();
+    }
+
+    void stop_listener() {
         if (stopped_.exchange(true, std::memory_order_acq_rel)) {
             if (thread_.joinable()) {
                 thread_.join();
             }
             return;
         }
-        io_.stop();
-        if (thread_.joinable()) {
+        if (!native_websocket_route_) {
+            io_.stop();
+            if (thread_.joinable()) thread_.join();
+            beast::error_code ignored;
+            acceptor_.close(ignored);
+            std::vector<std::shared_ptr<HttpSession>> sessions;
+            sessions.swap(sessions_);
+            for (const auto &session : sessions) session->close_for_shutdown();
+            while (!websocket_sessions_.empty()) {
+                const auto session = websocket_sessions_.begin()->second;
+                session->close_for_shutdown();
+            }
+            sessions_.clear();
+            pending_.clear();
+            websocket_sessions_.clear();
+            return;
+        }
+
+        native_websocket_route_->stop();
+
+        const auto shutdown = [this] {
+            beast::error_code ignored;
+            acceptor_.close(ignored);
+            std::vector<std::shared_ptr<HttpSession>> sessions;
+            sessions.swap(sessions_);
+            for (const auto &session : sessions) session->close_for_shutdown();
+            while (!websocket_sessions_.empty()) {
+                const auto session = websocket_sessions_.begin()->second;
+                session->close_for_shutdown();
+            }
+            while (!native_websocket_sessions_.empty()) {
+                const auto session = native_websocket_sessions_.begin()->second;
+                session->close_for_shutdown();
+            }
+            sessions_.clear();
+            pending_.clear();
+            websocket_sessions_.clear();
+            native_websocket_sessions_.clear();
+            io_.stop();
+        };
+
+        if (!thread_.joinable()) {
+            shutdown();
+            return;
+        }
+
+        try {
+            asio::post(io_, shutdown);
+        } catch (...) {
+            io_.stop();
             thread_.join();
+            shutdown();
+            return;
         }
-        beast::error_code ignored;
-        acceptor_.close(ignored);
-        std::vector<std::shared_ptr<HttpSession>> sessions;
-        sessions.swap(sessions_);
-        for (const auto &session : sessions) {
-            session->close_for_shutdown();
-        }
-        while (!websocket_sessions_.empty()) {
-            const auto session = websocket_sessions_.begin()->second;
-            session->close_for_shutdown();
-        }
-        sessions_.clear();
-        pending_.clear();
-        websocket_sessions_.clear();
+        thread_.join();
     }
 
     void finish_request(i64 id) {
@@ -520,8 +847,10 @@ class ServerImplementation final {
         }
     }
 
+    void finish_native_websocket(i64 id) noexcept { native_websocket_sessions_.erase(id); }
+
     void enqueue(const std::shared_ptr<HttpSession> &session,
-                 const http::request<http::string_body> &request, const ParsedTarget &target,
+                 http::request<http::string_body> request, const ParsedTarget &target,
                  const tcp::endpoint &peer, const RequestHeaders &request_headers) {
         if (stopped_.load(std::memory_order_acquire)) {
             session->close_for_shutdown();
@@ -529,6 +858,16 @@ class ServerImplementation final {
         }
         const auto route = routes_.find(target.path);
         if (route == routes_.end()) {
+            for (const auto &native : native_http_routes_) {
+                if (!path_prefix_matches(target.path, native.prefix)) continue;
+                enqueue_native_http(session, native.handler, std::move(request), target, peer, request_headers);
+                return;
+            }
+            for (const auto &files : static_file_routes_) {
+                if (!path_prefix_matches(target.path, files.prefix)) continue;
+                session->serve_file(files, target.path, request.method());
+                return;
+            }
             session->send_error(http::status::not_found, "Not Found", !request.keep_alive());
             return;
         }
@@ -555,11 +894,108 @@ class ServerImplementation final {
         session->await_response(id);
     }
 
+    void enqueue_native_http(const std::shared_ptr<HttpSession> &session, const NativeHttpHandler &handler,
+                             http::request<http::string_body> request, const ParsedTarget &target,
+                             const tcp::endpoint &peer, const RequestHeaders &request_headers) {
+        auto value = NativeHttpRequest{
+            .method = std::string{request.method_string()},
+            .target = std::string{request.target()},
+            .path = target.path,
+            .query = target.query,
+            .body = std::move(request.body()),
+            .peer_address = peer.address().to_string(),
+            .peer_port = peer.port(),
+        };
+        auto bytes = value.method.size() + value.target.size() + value.path.size() + value.body.size() +
+                     value.peer_address.size();
+        for (const auto &[name, raw_value] : request_headers) {
+            value.headers.emplace_back(name, details::latin1_header_value_as_utf8(raw_value));
+            bytes += value.headers.back().first.size() + value.headers.back().second.size();
+        }
+        for (const auto &[key, parameter] : value.query) bytes += key.size() + parameter.size();
+        constexpr auto max_pending_bytes = std::size_t{16 * 1024 * 1024};
+        if (native_http_pending_ >= 64 || bytes > max_pending_bytes - native_http_pending_bytes_) {
+            session->send_error(http::status::service_unavailable, "Service Unavailable", true);
+            return;
+        }
+        const auto generation = session->await_response(0);
+        ++native_http_pending_;
+        native_http_pending_bytes_ += bytes;
+        try {
+            asio::post(*http_workers_, [this, weak = std::weak_ptr{session}, generation, bytes,
+                                        handler = &handler, value = std::move(value)]() mutable {
+                if (stopped_.load(std::memory_order_acquire)) return;
+                auto response = NativeHttpResponse{};
+                try {
+                    response = (*handler)(std::move(value));
+                } catch (...) {
+                    record_failure(std::current_exception());
+                    response = {.status = 500,
+                                .headers = {{"Cache-Control", "no-store"}},
+                                .body = "Internal Server Error"};
+                }
+                if (stopped_.load(std::memory_order_acquire)) return;
+                try {
+                    asio::post(io_, [this, weak, generation, bytes, response = std::move(response)]() mutable {
+                        --native_http_pending_;
+                        native_http_pending_bytes_ -= bytes;
+                        if (stopped_.load(std::memory_order_acquire)) return;
+                        const auto session = weak.lock();
+                        if (!session) return;
+                        try {
+                            session->write_native_response(generation, std::move(response));
+                        } catch (...) {
+                            session->runtime_failure(std::current_exception());
+                        }
+                    });
+                } catch (...) {
+                    record_failure(std::current_exception());
+                }
+            });
+        } catch (...) {
+            --native_http_pending_;
+            native_http_pending_bytes_ -= bytes;
+            throw;
+        }
+    }
+
     void enqueue_websocket(const std::shared_ptr<HttpSession> &http_session,
                            http::request<http::string_body> request, const ParsedTarget &target,
                            const tcp::endpoint &peer, const RequestHeaders &request_headers) {
         if (stopped_.load(std::memory_order_acquire)) {
             http_session->close_for_shutdown();
+            return;
+        }
+        if (native_websocket_route_ && target.path == native_websocket_route_->route) {
+            if (native_websocket_sessions_.size() >= native_websocket_route_->limits.max_connections) {
+                http_session->send_error(http::status::service_unavailable, "Service Unavailable", true);
+                return;
+            }
+            if (next_id_ == 0 || next_id_ > static_cast<std::uint64_t>(std::numeric_limits<i64>::max())) {
+                next_id_ = 1;
+            }
+            const auto id = static_cast<i64>(next_id_++);
+            if (!native_websocket_route_->add_connection(static_cast<binary_websocket_connection_id>(id))) {
+                http_session->send_error(http::status::service_unavailable, "Service Unavailable", true);
+                return;
+            }
+            auto session = std::shared_ptr<WebSocketSession>{};
+            try {
+                session = std::make_shared<WebSocketSession>(http_session->take_stream(), *this, id,
+                                                             std::move(request), native_websocket_route_);
+                if (!native_websocket_sessions_.emplace(id, session).second) {
+                    throw std::logic_error{"native WebSocket connection ID is already active"};
+                }
+            } catch (...) {
+                native_websocket_route_->remove_connection(static_cast<binary_websocket_connection_id>(id));
+                throw;
+            }
+            session_finished(http_session.get());
+            try {
+                session->accept_native();
+            } catch (...) {
+                session->runtime_failure(std::current_exception());
+            }
             return;
         }
         const auto route = websocket_routes_.find(target.path);
@@ -690,7 +1126,7 @@ class ServerImplementation final {
             }
             return;
         }
-        if (websocket_routes_.contains(route)) {
+        if ((native_websocket_route_ && native_websocket_route_->route == route) || websocket_routes_.contains(route)) {
             throw std::invalid_argument{"a WebSocket route is already registered"};
         }
         const auto [position, inserted] = websocket_route_by_client_.emplace(client_id, std::pair{route, &payload_type});
@@ -797,12 +1233,18 @@ class ServerImplementation final {
         }
     }
 
+    std::vector<StaticFileRoute> static_file_routes_;
+    std::vector<NativeHttpRoute> native_http_routes_;
+    std::unique_ptr<asio::thread_pool> http_workers_;
+    std::size_t native_http_pending_{};
+    std::size_t native_http_pending_bytes_{};
     std::unordered_map<std::string, service_client_id_t> routes_;
     std::unordered_map<service_client_id_t, std::string> route_by_client_;
     std::unordered_map<std::string, WebSocketRoute> websocket_routes_;
     std::unordered_map<service_client_id_t, std::pair<std::string, const ScalarType *>> websocket_route_by_client_;
     Queue output_;
     std::unordered_map<const ScalarType *, WebSocketMessageQueue> websocket_messages_;
+    std::shared_ptr<NativeWebSocketRouteState> native_websocket_route_;
     asio::io_context io_{1};
     std::unique_ptr<ssl::context> tls_context_;
     tcp::acceptor acceptor_;
@@ -812,6 +1254,7 @@ class ServerImplementation final {
     std::uint64_t next_id_{1};
     std::unordered_map<i64, PendingRequest> pending_;
     std::unordered_map<i64, std::shared_ptr<WebSocketSession>> websocket_sessions_;
+    std::unordered_map<i64, std::shared_ptr<WebSocketSession>> native_websocket_sessions_;
     std::vector<std::shared_ptr<HttpSession>> sessions_;
     std::atomic<bool> stopped_{};
     bool started_{};
@@ -1007,10 +1450,10 @@ void HttpSession::on_read(beast::error_code error) {
         server_->enqueue_websocket(shared_from_this(), std::move(request), *target, peer, ordered_headers);
         return;
     }
-    server_->enqueue(shared_from_this(), request, *target, peer, ordered_headers);
+    server_->enqueue(shared_from_this(), std::move(request), *target, peer, ordered_headers);
 }
 
-void HttpSession::await_response(i64 request_id) {
+std::uint64_t HttpSession::await_response(i64 request_id) {
     request_id_ = request_id;
     response_started_ = false;
     ++request_generation_;
@@ -1024,6 +1467,7 @@ void HttpSession::await_response(i64 request_id) {
         }
     }));
     watch_disconnect();
+    return generation;
 }
 
 void HttpSession::watch_disconnect() {
@@ -1091,6 +1535,7 @@ void HttpSession::send_error(http::status status, std::string body, bool close) 
     close_after_response_ = close;
     auto response = std::make_shared<http::response<http::string_body>>(status, 11);
     response->set(http::field::content_type, "text/plain; charset=utf-8");
+    if (status == http::status::method_not_allowed) response->set(http::field::allow, "GET, HEAD");
     const auto body_size = body.size();
     if (!head_request_) {
         response->body() = std::move(body);
@@ -1112,8 +1557,161 @@ void HttpSession::send_error(http::status status, std::string body, bool close) 
     }));
 }
 
+void HttpSession::serve_file(const StaticFileRoute &route, std::string_view path, http::verb method) {
+    if (method != http::verb::get && method != http::verb::head) {
+        send_error(http::status::method_not_allowed, "Method Not Allowed", close_after_response_);
+        return;
+    }
+    if (path.find('\0') != std::string_view::npos || path.find_first_of("\\:") != std::string_view::npos) {
+        send_error(http::status::bad_request, "Invalid File Path", close_after_response_);
+        return;
+    }
+    auto relative = path.substr(route.prefix == "/" ? 1 : route.prefix.size());
+    if (route.prefix != "/" && relative.starts_with('/')) relative.remove_prefix(1);
+    const auto relative_path = std::filesystem::path{std::u8string{relative.begin(), relative.end()}};
+    if (relative_path.has_root_path()) {
+        send_error(http::status::forbidden, "Forbidden", close_after_response_);
+        return;
+    }
+    for (const auto &component : relative_path) {
+        if (component != "..") continue;
+        send_error(http::status::forbidden, "Forbidden", close_after_response_);
+        return;
+    }
+
+    auto error = std::error_code{};
+    auto file = std::filesystem::weakly_canonical(route.directory / relative_path, error);
+    const auto report_filesystem_error = [&] {
+        if (error == std::errc::permission_denied) {
+            send_error(http::status::forbidden, "Forbidden", close_after_response_);
+        } else {
+            send_error(http::status::not_found, "Not Found", close_after_response_);
+        }
+    };
+    if (error) {
+        report_filesystem_error();
+        return;
+    }
+    // Compare complete components so a sibling whose name starts with the root cannot escape containment.
+    const auto contained = [&] {
+        const auto match = std::mismatch(route.directory.begin(), route.directory.end(), file.begin(), file.end());
+        return match.first == route.directory.end();
+    };
+    if (!contained()) {
+        send_error(http::status::forbidden, "Forbidden", close_after_response_);
+        return;
+    }
+    if (std::filesystem::is_directory(file, error)) {
+        file = std::filesystem::weakly_canonical(file / "index.html", error);
+        if (!error && !contained()) {
+            send_error(http::status::forbidden, "Forbidden", close_after_response_);
+            return;
+        }
+    }
+    if (error || !std::filesystem::is_regular_file(file, error)) {
+        report_filesystem_error();
+        return;
+    }
+    const auto file_size = std::filesystem::file_size(file, error);
+    if (error) {
+        report_filesystem_error();
+        return;
+    }
+    if (file_size > std::numeric_limits<std::size_t>::max()) {
+        send_error(http::status::internal_server_error, "File Too Large", close_after_response_);
+        return;
+    }
+    auto response = std::make_shared<ActiveFileResponse>();
+    if (file_size != 0 && !head_request_) {
+        try {
+            const auto mapping = boost::interprocess::file_mapping{file.c_str(), boost::interprocess::read_only};
+            response->region = boost::interprocess::mapped_region{mapping, boost::interprocess::read_only};
+        } catch (const boost::interprocess::interprocess_exception &failure) {
+            if (failure.get_error_code() == boost::interprocess::security_error) {
+                send_error(http::status::forbidden, "Forbidden", close_after_response_);
+            } else if (failure.get_error_code() == boost::interprocess::not_found_error) {
+                send_error(http::status::not_found, "Not Found", close_after_response_);
+            } else {
+                send_error(http::status::internal_server_error, "Could Not Map File", close_after_response_);
+            }
+            return;
+        }
+    }
+    const auto utf8_extension = file.extension().u8string();
+    auto extension = std::string{utf8_extension.begin(), utf8_extension.end()};
+    std::ranges::transform(extension, extension.begin(), [](unsigned char character) {
+        return static_cast<char>(std::tolower(character));
+    });
+    auto mime = std::string_view{"application/octet-stream"};
+    if (extension == ".html" || extension == ".htm") mime = "text/html; charset=utf-8";
+    else if (extension == ".js" || extension == ".mjs") mime = "text/javascript; charset=utf-8";
+    else if (extension == ".css") mime = "text/css; charset=utf-8";
+    else if (extension == ".wasm") mime = "application/wasm";
+    else if (extension == ".json" || extension == ".map") mime = "application/json";
+    else if (extension == ".svg") mime = "image/svg+xml";
+    else if (extension == ".png") mime = "image/png";
+    else if (extension == ".ico") mime = "image/x-icon";
+    else if (extension == ".woff") mime = "font/woff";
+    else if (extension == ".woff2") mime = "font/woff2";
+    else if (extension == ".ttf") mime = "font/ttf";
+    else if (extension == ".otf") mime = "font/otf";
+    response->header.set(http::field::content_type, mime);
+    if (extension == ".html" || extension == ".htm") response->header.set(http::field::cache_control, "no-cache");
+    // Atomic replacement between metadata lookup and open can select a different immutable file.
+    // GET framing must describe the mapping that supplies its bytes.
+    response->header.content_length(head_request_ ? file_size : response->region.get_size());
+    response->header.keep_alive(!close_after_response_);
+    response_started_ = true;
+    start_response_write_timeout();
+    http::async_write_header(socket_, response->serializer,
+                             guarded_callback(shared_from_this(), [response](HttpSession &session,
+                                                                              beast::error_code error, std::size_t) {
+        if (error || session.head_request_ || response->region.get_size() == 0) {
+            session.finish_file_write(error);
+            return;
+        }
+        session.write_file_chunk(response);
+    }));
+}
+
+void HttpSession::write_file_chunk(std::shared_ptr<ActiveFileResponse> response) {
+    constexpr auto chunk_size = std::size_t{256 * 1024};
+    const auto size = std::min(chunk_size, response->region.get_size() - response->offset);
+    const auto *data = static_cast<const std::byte *>(response->region.get_address()) + response->offset;
+    // Each handler owns the mapping until its write completes, including canceled writes during stop/disconnect.
+    asio::async_write(socket_, asio::buffer(data, size),
+                      guarded_callback(shared_from_this(), [response](HttpSession &session,
+                                                                      beast::error_code error, std::size_t written) {
+        response->offset += written;
+        if (error || response->offset == response->region.get_size()) {
+            session.finish_file_write(error);
+            return;
+        }
+        session.write_file_chunk(response);
+    }));
+}
+
+void HttpSession::finish_file_write(beast::error_code error) {
+    cancel_timeout();
+    if (error || close_after_response_) {
+        close_connection(!error && close_after_response_);
+        return;
+    }
+    read_request();
+}
+
+void HttpSession::write_native_response(std::uint64_t generation, NativeHttpResponse response) {
+    if (generation != request_generation_ || response_started_ || transport_closing_ || transport_closed_) return;
+    const auto body = std::span<const std::byte>{reinterpret_cast<const std::byte *>(response.body.data()),
+                                                response.body.size()};
+    auto memory = allocator{};
+    write_response(bundle<HttpResponse>(
+        memory, "status"_n = static_cast<i64>(response.status),
+        "headers"_n = std::span<const std::pair<std::string, std::string>>{response.headers}, "body"_n = body));
+}
+
 void HttpSession::write_response(ScalarValue<Bundle<HttpResponse>> retained_response) {
-    if (response_started_ || request_id_ == 0) {
+    if (response_started_ || transport_closing_ || transport_closed_) {
         return;
     }
     auto active = std::make_shared<ActiveResponse>(std::move(retained_response));
@@ -1288,6 +1886,15 @@ WebSocketSession::WebSocketSession(TransportStream socket, ServerImplementation 
     stream_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
 }
 
+WebSocketSession::WebSocketSession(TransportStream socket, ServerImplementation &server, i64 id,
+                                   http::request<http::string_body> request,
+                                   std::shared_ptr<NativeWebSocketRouteState> native_route)
+    : stream_{std::move(socket)}, server_{&server}, client_id_{}, id_{id}, request_{std::move(request)},
+      native_route_{std::move(native_route)}, timeout_{stream_.get_executor()} {
+    stream_.read_message_max(native_route_->limits.max_incoming_message_bytes);
+    stream_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
+}
+
 void WebSocketSession::runtime_failure(std::exception_ptr failure) noexcept {
     server_->record_failure(failure);
     close_socket();
@@ -1308,6 +1915,36 @@ void WebSocketSession::await_response() {
     }));
     watch_disconnect();
 }
+
+void WebSocketSession::accept_native() {
+    state_ = State::accepting;
+    auto self = shared_from_this();
+    stream_.async_accept(request_, guarded_callback(self, [](WebSocketSession &session, beast::error_code error) {
+        if (error) {
+            session.close_socket();
+            return;
+        }
+        session.state_ = State::open;
+        if (!session.native_route_->open_connection(static_cast<binary_websocket_connection_id>(session.id_))) {
+            session.close_socket();
+            return;
+        }
+        session.native_opened_ = true;
+        if (session.native_route_->callbacks.on_open) {
+            session.native_route_->callbacks.on_open(static_cast<binary_websocket_connection_id>(session.id_));
+        }
+        session.read_message();
+    }));
+}
+
+void WebSocketSession::enqueue_native_message(
+    std::string message, std::shared_ptr<NativeWebSocketRouteState::Reservation> reservation) {
+    if (state_ != State::open || closing_requested_) return;
+    operations_.emplace_back(NativeMessageOperation{std::move(message), std::move(reservation)});
+    run_next_operation();
+}
+
+void WebSocketSession::close_native() noexcept { close_socket(); }
 
 void WebSocketSession::watch_disconnect() {
     if (disconnect_watch_ != DisconnectWatch::inactive || state_ != State::awaiting_response) {
@@ -1620,16 +2257,30 @@ void WebSocketSession::read_message() {
             return;
         }
         const auto binary = session.stream_.got_binary();
-        if (!session.payload_codec_.accepts_frame(binary)) {
+        if (session.native_route_ && !binary) {
+            session.closing_requested_ = true;
+            session.operations_.emplace_back(CloseOperation{websocket::close_code::unknown_data});
+            session.run_next_operation();
+            return;
+        }
+        if (session.payload_codec_ && !session.payload_codec_->accepts_frame(binary)) {
             session.closing_requested_ = true;
             session.operations_.emplace_back(CloseOperation{websocket::close_code::unknown_data});
             session.run_next_operation();
             return;
         }
 
-        const auto data = session.read_buffer_.data();
-        const auto message = std::span<const std::byte>{static_cast<const std::byte *>(data.data()), data.size()};
-        session.server_->enqueue_websocket_message(session.id_, binary, message);
+        if (session.native_route_) {
+            auto message = beast::buffers_to_string(session.read_buffer_.data());
+            if (session.native_route_->callbacks.on_message) {
+                session.native_route_->callbacks.on_message(
+                    static_cast<binary_websocket_connection_id>(session.id_), std::move(message));
+            }
+        } else {
+            const auto data = session.read_buffer_.data();
+            const auto message = std::span<const std::byte>{static_cast<const std::byte *>(data.data()), data.size()};
+            session.server_->enqueue_websocket_message(session.id_, binary, message);
+        }
         session.read_buffer_.consume(session.read_buffer_.size());
         session.read_message();
     }));
@@ -1704,6 +2355,21 @@ void WebSocketSession::run_next_operation() {
         return;
     }
 
+    if (auto *message = std::get_if<NativeMessageOperation>(&operations_.front())) {
+        stream_.binary(true);
+        auto complete = guarded_callback(self, [](WebSocketSession &session, beast::error_code error, std::size_t) {
+            if (error) {
+                session.close_socket();
+                return;
+            }
+            session.operations_.pop_front();
+            session.operation_started_ = false;
+            session.run_next_operation();
+        });
+        stream_.async_write(asio::buffer(message->value), std::move(complete));
+        return;
+    }
+
     auto reason = std::get<CloseOperation>(operations_.front()).reason;
     state_ = State::closing;
     stream_.async_close(reason, guarded_callback(self, [](WebSocketSession &session, beast::error_code) {
@@ -1739,7 +2405,19 @@ void WebSocketSession::finish() noexcept {
     } catch (...) {
     }
     cancel_disconnect_watch();
-    server_->finish_websocket(id_);
+    if (native_route_) {
+        native_route_->remove_connection(static_cast<binary_websocket_connection_id>(id_));
+        if (native_opened_ && native_route_->callbacks.on_close) {
+            try {
+                native_route_->callbacks.on_close(static_cast<binary_websocket_connection_id>(id_));
+            } catch (...) {
+                server_->record_failure(std::current_exception());
+            }
+        }
+        server_->finish_native_websocket(id_);
+    } else {
+        server_->finish_websocket(id_);
+    }
 }
 
 void WebSocketSession::close_socket() noexcept {
@@ -1750,6 +2428,35 @@ void WebSocketSession::close_socket() noexcept {
 }
 
 } // namespace
+
+BinaryWebSocketServer::BinaryWebSocketServer(ServerOptions options, std::string route,
+                                             BinaryWebSocketCallbacks callbacks, BinaryWebSocketLimits limits)
+    : implementation_{std::make_unique<ServerImplementation>(std::move(options), Queue{})} {
+    implementation_->register_native_websocket_route(std::move(route), std::move(callbacks), limits);
+}
+
+BinaryWebSocketServer::~BinaryWebSocketServer() = default;
+
+std::uint16_t BinaryWebSocketServer::port() const noexcept { return implementation_->port(); }
+
+void BinaryWebSocketServer::start() { implementation_->start(); }
+
+void BinaryWebSocketServer::serve_files(std::string route_prefix, std::filesystem::path directory) {
+    implementation_->serve_files(std::move(route_prefix), std::move(directory));
+}
+
+void BinaryWebSocketServer::serve_http(std::string route_prefix, NativeHttpHandler handler) {
+    implementation_->serve_http(std::move(route_prefix), std::move(handler));
+}
+
+BinaryWebSocketSendResult BinaryWebSocketServer::send(binary_websocket_connection_id connection_id,
+                                                      std::string message) {
+    return implementation_->send_native_websocket(connection_id, std::move(message));
+}
+
+void BinaryWebSocketServer::close(binary_websocket_connection_id connection_id) noexcept {
+    implementation_->close_native_websocket(connection_id);
+}
 
 ServerRuntime::ServerRuntime(ServerOptions options, Queue output)
     : implementation_{std::make_unique<ServerImplementation>(std::move(options), std::move(output))} {}

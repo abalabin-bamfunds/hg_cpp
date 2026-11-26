@@ -1098,6 +1098,13 @@ For each reusable node and graph, test:
 - route isolation, empty servers, duplicate routes, and route removal followed by re-registration
 - binary bodies, ordered duplicate headers and query parameters, and peer metadata
 - keep-alive, response framing, HEAD, and status codes that omit bodies
+- native static files and binary WebSockets on the same plain and TLS listener,
+  MIME types, exact large-file bytes, empty files, and HTTP connection reuse
+- static prefix precedence, decoded UTF-8 paths, traversal and symlink containment,
+  method rejection, registration lifetime, and missing files
+- mapped response lifetime across file replacement, disconnect and server stop
+- native HTTP prefix routing, owning request data, response validation, worker isolation,
+  queue count and byte limits, disconnected completions and shutdown
 - request removal after completion or disconnection, late replies, and stop with pending requests
 - independent transport state for repeated runs of one compiled graph
 - Python native schema conversion and request/reply wiring

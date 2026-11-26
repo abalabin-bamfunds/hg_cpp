@@ -5,7 +5,8 @@ incoming requests and completed client responses through engine queues.
 
 Enable the extension with `HG_BUILD_WEB=ON`. Enable `HG_BUILD_PYTHON=ON` to build
 the Python package. Boost.Asio and Boost.Beast provide the server transport;
-Boost.URL parses request targets. OpenSSL provides TLS, and libcurl provides the
+Boost.URL parses request targets, and Boost.Interprocess maps static files.
+OpenSSL provides TLS, and libcurl provides the
 HTTP client transport.
 These dependencies are private to the extension.
 
@@ -92,10 +93,122 @@ HTTP/1.1 requests require one valid `Host` header.
 Request bodies are limited to 8 MiB. Request reads, handler responses, and
 response writes each time out after 30 seconds.
 
+## Native HTTP handlers
+
+Native applications can register small HTTP services without a graph handler:
+
+```cpp
+server.serve_http("/api/status", [](hg::web::NativeHttpRequest request) {
+    return hg::web::NativeHttpResponse{.headers = {{"Content-Type", "text/plain"}}, .body = "ready"};
+});
+```
+
+`BinaryWebSocketServer::serve_http(prefix, handler)` registers a decoded absolute
+prefix before `start()`. Matching respects path components; the longest native
+prefix wins. Exact graph HTTP routes take precedence over native handlers, which
+take precedence over static files. WebSocket upgrades use their existing routes.
+
+`NativeHttpRequest` owns method, original target, decoded path and query pairs,
+ordered headers, body and peer metadata. Header values use UTF-8.
+`NativeHttpResponse` owns status, headers and body and uses the graph HTTP
+response framing and validation rules.
+
+Handlers execute serially on one owned worker. The server admits at most 64
+queued or executing requests and 16 MiB of owning request data. Overload returns
+503; handler exceptions return 500. Disconnects and response deadlines discard
+late completions. Destruction joins executing handlers. A handler must not
+destroy its server or wait for another handler on the same worker.
+
+## Static files
+
+Native applications can serve browser pages and a binary WebSocket route on
+one port. Register page and asset directories before `server.start()`:
+
+```cpp
+server.serve_files("/", "/path/to/pages");
+server.serve_files("/assets", "/path/to/node_modules");
+server.start();
+```
+
+`BinaryWebSocketServer::serve_files(prefix, directory)` mounts a directory on
+the native WebSocket server's HTTP/TLS listener. Registration requires an existing
+directory and a decoded absolute URL prefix without dot or empty components. A trailing slash is accepted. Duplicate
+prefixes and registration after `start()` throw. More specific prefixes take
+precedence; matching respects complete path components. Exact graph HTTP
+routes and native HTTP handlers retain precedence, and WebSocket upgrades use
+their existing routes.
+
+Static routes accept GET and HEAD. Directory requests serve `index.html` and
+never list entries. Missing files and non-regular files return 404. Parent
+traversal, symlinks outside the canonical root and permission failures return 403;
+decoded NUL,
+backslash and colon characters return 400. Unsupported methods return 405
+with `Allow: GET, HEAD`. Mount external asset directories explicitly; an
+outside-root `node_modules` symlink is rejected.
+
+GET maps each nonempty file read-only with Boost.Interprocess and writes directly
+from the mapping in asynchronous blocks of at most 256 KiB. One block per
+response is outstanding. The write callback retains the mapping through
+completion, cancellation and disconnect. HEAD and empty files need no mapped
+region. Content-Length frames each response; blocks do not use HTTP chunked
+transfer encoding. The operating system can share cached file pages across
+requests; the server keeps no mapping cache and allocates no file-sized body
+buffer. TLS uses the same bounded write path.
+
+Assets must remain immutable during transfers. Do not modify or truncate a
+mapped file in place. Replace its directory entry atomically when updating
+assets; existing mappings retain the previous file. Filesystem lookup and
+mapping setup run on the listener thread and suit immutable local assets.
+HTML responses use `Cache-Control: no-cache`. Content types cover HTML,
+JavaScript modules, CSS, Wasm, JSON, SVG, PNG, icons and common font formats;
+other extensions use `application/octet-stream`.
+
 ## WebSocket server
 
 WebSocket server and client APIs are available in C++ and Python. The public API is
 documented in the [WebSocket guide](../../docs/user/extensions/websocket.md).
+
+Native C++ services can own a binary route with `BinaryWebSocketServer` from
+`<hg/web/binary_websocket_server.hpp>`. It uses the same HG web listener,
+WebSocket session, and TLS implementation as the graph routes, with a dedicated
+listener instance:
+
+```cpp
+#include <hg/web/binary_websocket_server.hpp>
+
+#include <cstdint>
+#include <string>
+#include <utility>
+
+hg::web::BinaryWebSocketCallbacks callbacks{
+    .on_open = [&](std::uint64_t id) { /* register the connection */ },
+    .on_message = [&](std::uint64_t id, std::string message) { /* forward owning bytes */ },
+    .on_close = [&](std::uint64_t id) { /* release the connection */ },
+};
+auto server = hg::web::BinaryWebSocketServer{{.host = "127.0.0.1", .port = 0}, "/socket",
+                                              std::move(callbacks)};
+server.start();
+const auto port = server.port();
+```
+
+The server accepts one native route. Its callbacks run on the listener thread
+and must return promptly. A callback exception closes that connection. Incoming
+messages are binary and limited by `max_incoming_message_bytes`; text messages
+are closed with code 1003. `send(id, std::move(bytes))` may run on another
+thread. It returns `accepted` only after reserving per-connection and server
+message and byte capacity before posting the write. That capacity remains
+reserved until the write completes or the connection closes. Handle
+`queue_full` by closing or otherwise recovering the affected connection; the
+server does not silently discard an admitted message while the connection stays
+open. `close(id)` closes the transport immediately, is idempotent, and is not
+constrained by message queue capacity.
+
+The default limits allow 256 connections, 8 MiB per incoming message, 256
+pending messages and 16 MiB per connection, and 4096 pending messages and 64
+MiB across the server. The destructor stops the listener, closes its
+connections, joins its thread, and returns after all callbacks have finished.
+The default bind address is loopback. Set TLS files in `ServerOptions` when the
+route needs HTTPS/WSS.
 
 `websocket_handler(path, graph)` registers a WebSocket route on the HTTP server's
 listener. HTTP and WebSocket routes can use the same path. A WebSocket handler

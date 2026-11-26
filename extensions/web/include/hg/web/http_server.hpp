@@ -4,6 +4,8 @@
 #include <hg/graph/wiring_template.hpp>
 #include <hg/service.hpp>
 #include <hg/service_catalogue.hpp>
+#include <hg/time_series/tsb/tsb_type.hpp>
+#include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/web/export.hpp>
 #include <hg/web/auth.hpp>
 #include <hg/web/types.hpp>

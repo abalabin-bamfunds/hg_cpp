@@ -17,6 +17,7 @@
 #include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/tuple/scalar.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
+#include <hg/web/binary_websocket_server.hpp>
 #include <hg/web/http_server.hpp>
 #include <hg/web/auth.hpp>
 #include <hg/wall_clock.hpp>
@@ -35,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <exception>
 #include <functional>
@@ -800,6 +802,210 @@ TEST_CASE("HTTP and WebSocket routes can share a path and WebSocket route remova
     CHECK(final_message == "last");
     CHECK(extra_values == std::vector<i64>{42});
     CHECK(removed_handshake_status == 404);
+}
+
+TEST_CASE("native binary WebSocket routes bound posted writes and preserve connection events",
+          "[feature:websocket][feature:lifecycle][transition:removal]") {
+    namespace asio = boost::asio;
+    namespace beast = boost::beast;
+    namespace websocket = beast::websocket;
+    using tcp = asio::ip::tcp;
+
+    auto mutex = std::mutex{};
+    auto event = std::condition_variable{};
+    auto connection_id = binary_websocket_connection_id{};
+    auto opened = false;
+    auto closed = false;
+    auto incoming = std::string{};
+    auto send_results = std::vector<BinaryWebSocketSendResult>{};
+    auto server_pointer = static_cast<BinaryWebSocketServer *>(nullptr);
+    auto callbacks = BinaryWebSocketCallbacks{
+        .on_open = [&](binary_websocket_connection_id id) {
+            auto first = server_pointer->send(id, "first");
+            auto second = server_pointer->send(id, "second");
+            auto overflow = server_pointer->send(id, "overflow");
+            {
+                const auto lock = std::lock_guard{mutex};
+                connection_id = id;
+                opened = true;
+                send_results = {first, second, overflow};
+            }
+            event.notify_all();
+        },
+        .on_message = [&](binary_websocket_connection_id id, std::string message) {
+            const auto lock = std::lock_guard{mutex};
+            if (id == connection_id) incoming = std::move(message);
+            event.notify_all();
+        },
+        .on_close = [&](binary_websocket_connection_id id) {
+            const auto lock = std::lock_guard{mutex};
+            if (id == connection_id) closed = true;
+            event.notify_all();
+        },
+    };
+    auto limits = BinaryWebSocketLimits{};
+    limits.max_pending_messages_per_connection = 2;
+    limits.max_pending_messages = 2;
+    limits.max_pending_bytes_per_connection = 32;
+    limits.max_pending_bytes = 32;
+    auto server = BinaryWebSocketServer{{.host = "127.0.0.1", .port = 0}, "/native", std::move(callbacks), limits};
+    server_pointer = &server;
+    server.start();
+
+    auto context = asio::io_context{};
+    auto client = websocket::stream<tcp::socket>{context};
+    client.next_layer().connect({asio::ip::make_address("127.0.0.1"), server.port()});
+    client.handshake("localhost", "/native");
+
+    auto received = std::vector<std::string>{};
+    for (auto index = 0; index != 2; ++index) {
+        auto buffer = beast::flat_buffer{};
+        client.read(buffer);
+        REQUIRE(client.got_binary());
+        received.push_back(beast::buffers_to_string(buffer.data()));
+    }
+    client.binary(true);
+    client.write(asio::buffer("request", 7));
+    {
+        auto lock = std::unique_lock{mutex};
+        REQUIRE(event.wait_for(lock, std::chrono::seconds{5}, [&] { return opened && incoming == "request"; }));
+        CHECK(connection_id != 0);
+        const auto expected_results = std::vector<BinaryWebSocketSendResult>{
+            BinaryWebSocketSendResult::accepted, BinaryWebSocketSendResult::accepted,
+            BinaryWebSocketSendResult::queue_full};
+        CHECK(send_results == expected_results);
+    }
+    CHECK(received == std::vector<std::string>{"first", "second"});
+
+    server.close(connection_id);
+    server.close(connection_id);
+    CHECK(server.send(connection_id, "after close") == BinaryWebSocketSendResult::closed);
+    {
+        auto lock = std::unique_lock{mutex};
+        REQUIRE(event.wait_for(lock, std::chrono::seconds{5}, [&] { return closed; }));
+    }
+}
+
+TEST_CASE("native binary WebSocket routes route two clients and reserve global bytes before posting",
+          "[feature:websocket][feature:lifecycle][transition:removal]") {
+    namespace asio = boost::asio;
+    namespace beast = boost::beast;
+    namespace websocket = beast::websocket;
+    using tcp = asio::ip::tcp;
+
+    auto mutex = std::mutex{};
+    auto event = std::condition_variable{};
+    auto connections = std::vector<binary_websocket_connection_id>{};
+    auto closed_connections = std::vector<binary_websocket_connection_id>{};
+    auto input_messages = std::vector<std::pair<binary_websocket_connection_id, std::string>>{};
+    auto input_send_results = std::vector<BinaryWebSocketSendResult>{};
+    auto trigger_processed = false;
+    auto first_send = BinaryWebSocketSendResult::closed;
+    auto second_send = BinaryWebSocketSendResult::closed;
+    auto server_pointer = static_cast<BinaryWebSocketServer *>(nullptr);
+    auto callbacks = BinaryWebSocketCallbacks{
+        .on_open = [&](binary_websocket_connection_id id) {
+            const auto lock = std::lock_guard{mutex};
+            connections.push_back(id);
+            event.notify_all();
+        },
+        .on_message = [&](binary_websocket_connection_id id, std::string message) {
+            if (message == "trigger") {
+                auto first_id = binary_websocket_connection_id{};
+                auto second_id = binary_websocket_connection_id{};
+                {
+                    const auto lock = std::lock_guard{mutex};
+                    first_id = connections[0];
+                    second_id = connections[1];
+                }
+                auto first_result = server_pointer->send(first_id, "12345678");
+                auto second_result = server_pointer->send(second_id, "x");
+                {
+                    const auto lock = std::lock_guard{mutex};
+                    first_send = first_result;
+                    second_send = second_result;
+                    trigger_processed = true;
+                }
+                event.notify_all();
+                return;
+            }
+
+            auto response = std::string{"r:"} + message;
+            auto result = server_pointer->send(id, std::move(response));
+            {
+                const auto lock = std::lock_guard{mutex};
+                input_messages.emplace_back(id, std::move(message));
+                input_send_results.push_back(result);
+            }
+            event.notify_all();
+        },
+        .on_close = [&](binary_websocket_connection_id id) {
+            const auto lock = std::lock_guard{mutex};
+            closed_connections.push_back(id);
+            event.notify_all();
+        },
+    };
+    auto limits = BinaryWebSocketLimits{};
+    limits.max_pending_bytes_per_connection = 8;
+    limits.max_pending_bytes = 8;
+    auto server = BinaryWebSocketServer{{.host = "127.0.0.1", .port = 0}, "/native", std::move(callbacks), limits};
+    server_pointer = &server;
+    server.start();
+
+    auto context = asio::io_context{};
+    auto first_client = websocket::stream<tcp::socket>{context};
+    first_client.next_layer().connect({asio::ip::make_address("127.0.0.1"), server.port()});
+    first_client.handshake("localhost", "/native");
+    auto second_client = websocket::stream<tcp::socket>{context};
+    second_client.next_layer().connect({asio::ip::make_address("127.0.0.1"), server.port()});
+    second_client.handshake("localhost", "/native");
+    {
+        auto lock = std::unique_lock{mutex};
+        REQUIRE(event.wait_for(lock, std::chrono::seconds{5}, [&] { return connections.size() == 2; }));
+        CHECK(connections[0] != connections[1]);
+    }
+
+    first_client.binary(true);
+    first_client.write(asio::buffer("trigger", 7));
+    {
+        auto lock = std::unique_lock{mutex};
+        REQUIRE(event.wait_for(lock, std::chrono::seconds{5}, [&] { return trigger_processed; }));
+        CHECK(first_send == BinaryWebSocketSendResult::accepted);
+        CHECK(second_send == BinaryWebSocketSendResult::queue_full);
+    }
+    auto first_buffer = beast::flat_buffer{};
+    first_client.read(first_buffer);
+    REQUIRE(first_client.got_binary());
+    CHECK(beast::buffers_to_string(first_buffer.data()) == "12345678");
+
+    first_client.write(asio::buffer("one", 3));
+    auto first_reply = beast::flat_buffer{};
+    first_client.read(first_reply);
+    CHECK(beast::buffers_to_string(first_reply.data()) == "r:one");
+
+    second_client.binary(true);
+    second_client.write(asio::buffer("two", 3));
+    auto second_reply = beast::flat_buffer{};
+    second_client.read(second_reply);
+    CHECK(beast::buffers_to_string(second_reply.data()) == "r:two");
+    {
+        auto lock = std::unique_lock{mutex};
+        REQUIRE(event.wait_for(lock, std::chrono::seconds{5}, [&] { return input_messages.size() == 2; }));
+        const auto expected_messages = std::vector<std::pair<binary_websocket_connection_id, std::string>>{
+            {connections[0], "one"}, {connections[1], "two"}};
+        CHECK(input_messages == expected_messages);
+        CHECK(input_send_results == std::vector<BinaryWebSocketSendResult>{
+                                     BinaryWebSocketSendResult::accepted,
+                                     BinaryWebSocketSendResult::accepted});
+    }
+
+    first_client.close(websocket::close_code::normal);
+    second_client.close(websocket::close_code::normal);
+    {
+        auto lock = std::unique_lock{mutex};
+        REQUIRE(event.wait_for(lock, std::chrono::seconds{5}, [&] { return closed_connections.size() == 2; }));
+        CHECK(closed_connections == connections);
+    }
 }
 
 const auto auth_policy = service<auto(TS<Bundle<HttpServerRequest>>) -> TS<AuthDecision<i64>>>{

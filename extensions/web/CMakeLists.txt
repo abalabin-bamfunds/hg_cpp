@@ -1,14 +1,14 @@
 find_package(CURL 7.85 REQUIRED)
 find_package(OpenSSL REQUIRED)
 
-find_package(Boost 1.87 CONFIG QUIET COMPONENTS system url)
-if(TARGET Boost::headers AND TARGET Boost::url)
-    set(HG_WEB_BOOST_TARGETS Boost::headers Boost::url)
+find_package(Boost 1.87 CONFIG QUIET COMPONENTS system url interprocess)
+if(TARGET Boost::headers AND TARGET Boost::url AND TARGET Boost::interprocess)
+    set(HG_WEB_BOOST_TARGETS Boost::headers Boost::url Boost::interprocess)
     if(TARGET Boost::system)
         list(APPEND HG_WEB_BOOST_TARGETS Boost::system)
     endif()
-elseif(TARGET Boost::boost AND TARGET Boost::url)
-    set(HG_WEB_BOOST_TARGETS Boost::boost Boost::url)
+elseif(TARGET Boost::boost AND TARGET Boost::url AND TARGET Boost::interprocess)
+    set(HG_WEB_BOOST_TARGETS Boost::boost Boost::url Boost::interprocess)
     if(TARGET Boost::system)
         list(APPEND HG_WEB_BOOST_TARGETS Boost::system)
     endif()
@@ -16,7 +16,7 @@ else()
     include(FetchContent)
     set(HG_WEB_BUILD_TESTING ${BUILD_TESTING})
     set(BUILD_TESTING OFF)
-    set(BOOST_INCLUDE_LIBRARIES beast asio system url)
+    set(BOOST_INCLUDE_LIBRARIES beast asio system url interprocess)
     set(BOOST_ENABLE_CMAKE ON)
     set(BOOST_SKIP_INSTALL_RULES ON)
     FetchContent_Declare(
@@ -28,7 +28,7 @@ else()
     set(BUILD_TESTING ${HG_WEB_BUILD_TESTING})
     set(BUILD_TESTING ${HG_WEB_BUILD_TESTING} CACHE BOOL "Build the testing tree." FORCE)
     unset(HG_WEB_BUILD_TESTING)
-    set(HG_WEB_BOOST_TARGETS Boost::beast Boost::asio Boost::system Boost::url)
+    set(HG_WEB_BOOST_TARGETS Boost::beast Boost::asio Boost::system Boost::url Boost::interprocess)
     set_target_properties(boost_url PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 
@@ -155,6 +155,8 @@ if(BUILD_TESTING)
         tests/http_server_test.cpp
         tests/protocol_test.cpp
         tests/test_data.cpp
+        tests/static_files_test.cpp
+        tests/native_http_test.cpp
         tests/websocket_client_test.cpp
     )
     target_compile_features(hg_web_tests PRIVATE cxx_std_23)
