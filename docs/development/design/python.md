@@ -671,6 +671,11 @@ dataclass field order and inherited field selection. It includes stored fields,
 including `init=False`, and descriptor-backed `InitVar[T]` fields as `T`.
 It excludes `ClassVar` and ordinary `InitVar` declarations. Discovery inspects
 descriptors without evaluating them and does not modify the dataclass.
+For multiple dataclass bases, discovery resolves annotations from the selected
+`dataclasses.Field` declarations. It applies generic substitutions along each
+base path and rejects conflicting specializations of a shared generic ancestor.
+It resolves only selected field annotations, so an overridden field does not
+require its discarded base annotation to be supported.
 
 `hgraph.reflection.fields(Model)` returns scalar field annotations;
 `hgraph.reflection.fields(TSB[Model])` returns their time-series annotations.
@@ -692,7 +697,10 @@ Registration and forwarding do not discover fields. A dataclass can therefore
 pass through `TS[Model]` even when HG cannot lift its field annotations. Schema
 discovery, field reflection, and TSB lifting require supported annotations.
 Constructor signatures and Python annotations are cached separately from the
-native schema and Python instance storage.
+native schema and Python instance storage. Constructor annotations come from
+the class that defines the effective `__init__`, with that class's generic
+arguments applied. Custom constructor argument types remain independent of
+field annotations.
 
 ### Generic dataclasses
 

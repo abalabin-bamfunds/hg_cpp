@@ -934,7 +934,10 @@ For each reusable node and graph, test:
 - Python-owned dataclass identity, inherited and slotted fields, TSB lifting,
   lazy native schema backing, descriptor-safe field discovery, optional field
   metadata, forwarding unsupported field annotations, constructor signature
-  binding, InitVars, defaults and factories, invalid-input gating, and ordinary-field conversion;
+  binding, InitVars, defaults and factories, invalid-input gating, ordinary-field conversion,
+  selected Field annotations across multiple inheritance and diamonds, per-base generic substitutions
+  including reused TypeVars, and inherited generic constructor parameter binding that preserves custom
+  constructor annotations and descriptor-backed InitVars;
   generic scalar and TSB inference, nested annotation substitution, shared and
   independent variables, parameter constraints, and incompatible aliases
 - bidirectional string, schema, and shared collection conversion caching: Python

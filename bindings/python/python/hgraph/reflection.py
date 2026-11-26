@@ -49,6 +49,18 @@ class _DataclassSchema:
         self.constructor_annotations = constructor_annotations
 
 
+class _DataclassFieldSource(NamedTuple):
+    owner: type
+    field: Any
+    substitutions: dict[Any, Any]
+
+
+class _DataclassConstructorSource(NamedTuple):
+    owner: type
+    function: Any
+    substitutions: dict[Any, Any]
+
+
 _dataclass_schemas: WeakKeyDictionary[type, _DataclassSchema] = WeakKeyDictionary()
 _generic_dataclass_schemas: dict[Any, _DataclassSchema] = {}
 _generic_dataclass_schema_templates: WeakKeyDictionary[type, _Type] = WeakKeyDictionary()
@@ -209,6 +221,101 @@ def _time_series_field_type(annotation: Any, native_type: _Type) -> _Type:
     return _time_series_type(native_type)
 
 
+def _dataclass_inheritance_substitutions(origin: type, substitutions: dict[Any, Any]) -> dict[type, dict[Any, Any]]:
+    """Resolve each dataclass ancestor's type variables along every inheritance path."""
+    contexts: dict[type, dict[Any, Any]] = {}
+    generic_arguments: dict[type, tuple[Any, ...]] = {}
+
+    def visit(current: type, current_substitutions: dict[Any, Any]) -> None:
+        parameters = tuple(getattr(current, "__parameters__", ()))
+        if parameters:
+            arguments = tuple(current_substitutions.get(parameter, parameter) for parameter in parameters)
+            previous_arguments = generic_arguments.get(current)
+            if previous_arguments is not None and arguments != previous_arguments:
+                raise TypeError(
+                    f"dataclass {origin.__qualname__} inherits conflicting type arguments "
+                    f"for {current.__qualname__}: {previous_arguments!r} and {arguments!r}"
+                )
+            generic_arguments[current] = arguments
+
+        if current in contexts:
+            return
+        contexts[current] = current_substitutions
+
+        for base in current.__bases__:
+            if base is object or not is_dataclass(base):
+                continue
+
+            base_annotation = next(
+                (
+                    candidate
+                    for candidate in current.__dict__.get("__orig_bases__", ())
+                    if get_origin(candidate) is base
+                ),
+                base,
+            )
+            base_annotation = _substitute_typevars(base_annotation, current_substitutions)
+            base_parameters = tuple(getattr(base, "__parameters__", ()))
+            base_arguments = get_args(base_annotation)
+            base_substitutions = dict(zip(base_parameters, base_arguments)) if base_arguments else {}
+            visit(base, base_substitutions)
+
+    visit(origin, substitutions)
+    return contexts
+
+
+def _dataclass_field_source(
+    origin: type, field: Any, substitutions: dict[type, dict[Any, Any]]
+) -> _DataclassFieldSource:
+    for owner in origin.__mro__:
+        if (
+            field.name in owner.__dict__.get("__annotations__", {})
+            and owner.__dict__.get("__dataclass_fields__", {}).get(field.name) is field
+        ):
+            return _DataclassFieldSource(owner, field, substitutions.get(owner, {}))
+    raise TypeError(f"dataclass field {field.name!r} has no declaring dataclass")
+
+
+def _dataclass_field_annotation(source: _DataclassFieldSource) -> Any:
+    owner = source.owner
+    annotation = owner.__dict__.get("__annotations__", {}).get(source.field.name, source.field.type)
+    namespace = type(
+        f"{owner.__name__}FieldAnnotation",
+        (),
+        {"__module__": owner.__module__, "__annotations__": {source.field.name: annotation}},
+    )
+    localns = dict(vars(owner))
+    localns[owner.__name__] = owner
+    for parameter in getattr(owner, "__type_params__", ()):
+        localns[parameter.__name__] = parameter
+    try:
+        resolved = get_type_hints(namespace, include_extras=True, localns=localns)[source.field.name]
+    except (NameError, TypeError) as error:
+        raise TypeError(f"dataclass field annotations for {owner.__qualname__} must resolve") from error
+    return _substitute_typevars(resolved, source.substitutions)
+
+
+def _dataclass_constructor_source(
+    origin: type, substitutions: dict[type, dict[Any, Any]]
+) -> _DataclassConstructorSource:
+    constructor = origin.__init__
+    owner = next((base for base in origin.__mro__ if base.__dict__.get("__init__") is constructor), origin)
+    return _DataclassConstructorSource(owner, constructor, substitutions.get(owner, {}))
+
+
+def _dataclass_constructor_annotations(source: _DataclassConstructorSource) -> dict[str, Any]:
+    owner = source.owner
+    localns = dict(vars(owner))
+    localns[owner.__name__] = owner
+    for parameter in getattr(owner, "__type_params__", ()):
+        localns[parameter.__name__] = parameter
+    try:
+        annotations = get_type_hints(source.function, include_extras=True, localns=localns)
+    except (NameError, TypeError):
+        return {}
+    return {name: _substitute_typevars(annotation, source.substitutions) for name, annotation in annotations.items()}
+
+
 def _dataclass_schema(cls: Any) -> _DataclassSchema:
     origin = get_origin(cls)
     if origin is None:
@@ -243,12 +350,18 @@ def _dataclass_schema(cls: Any) -> _DataclassSchema:
     if template_arguments:
         _native_type(cls)
 
-    try:
-        annotations = get_type_hints(origin, include_extras=True, localns={origin.__name__: origin})
-    except (NameError, TypeError) as error:
-        raise TypeError(f"dataclass field annotations for {origin.__qualname__} must resolve") from error
-
+    inheritance_substitutions = _dataclass_inheritance_substitutions(origin, substitutions)
+    declared_annotations = origin.__dict__.get("__annotations__", {})
+    declared_dataclass_fields = origin.__dict__.get("__dataclass_fields__", {})
+    declared_field_names = tuple(
+        name
+        for name in declared_annotations
+        if (field := origin.__dataclass_fields__.get(name)) is not None
+        and declared_dataclass_fields.get(name) is field
+        and field._field_type is not _FIELD_CLASSVAR
+    )
     dataclass_bases = [base for base in origin.__bases__ if base is not object and is_dataclass(base)]
+
     if len(dataclass_bases) == 1:
         dataclass_base = dataclass_bases[0]
         base_annotation = next(
@@ -271,17 +384,15 @@ def _dataclass_schema(cls: Any) -> _DataclassSchema:
         time_series_fields = {}
 
     native_fields = []
-    declared_fields = origin.__dict__.get("__annotations__", {})
-    if len(dataclass_bases) == 1:
-        declared_fields = (name for name in declared_fields if name in origin.__dataclass_fields__)
-    else:
-        declared_fields = origin.__dataclass_fields__
-    for name in declared_fields:
+    fields_to_project = (
+        declared_field_names if base_schema is not None else origin.__dataclass_fields__
+    )
+    for name in fields_to_project:
         field = origin.__dataclass_fields__[name]
         if field._field_type is _FIELD_CLASSVAR:
             continue
-
-        annotation = _substitute_typevars(annotations.get(name, field.type), substitutions)
+        source = _dataclass_field_source(origin, field, inheritance_substitutions)
+        annotation = _dataclass_field_annotation(source)
         if field._field_type is _FIELD_INITVAR:
             if not hasattr(type(getattr_static(origin, name, None)), "__get__"):
                 continue
@@ -297,7 +408,7 @@ def _dataclass_schema(cls: Any) -> _DataclassSchema:
         native_fields.append((name, native_type))
 
     if base_schema is not None:
-        for name in origin.__dict__.get("__annotations__", {}):
+        for name in declared_field_names:
             if name not in base_schema.fields or name not in field_types:
                 continue
 
@@ -328,18 +439,27 @@ def _dataclass_schema(cls: Any) -> _DataclassSchema:
     _register_python_dataclass_schema(_native_type(cls), scalar_schema)
     if template_arguments and schema_template is None:
         _generic_dataclass_schema_templates[origin] = time_series_schema
-    try:
-        constructor_annotations = get_type_hints(
-            origin.__init__, include_extras=True, localns={origin.__name__: origin}
-        )
-        constructor_annotations = {
-            name: _substitute_typevars(annotation, substitutions)
-            for name, annotation in constructor_annotations.items()
-        }
-    except (NameError, TypeError):
-        constructor_annotations = {}
+    constructor_source = _dataclass_constructor_source(origin, inheritance_substitutions)
+    constructor_annotations = _dataclass_constructor_annotations(constructor_source)
+    raw_constructor_signature = signature(constructor_source.function)
+    for name, annotation in constructor_annotations.items():
+        parameter = raw_constructor_signature.parameters.get(name)
+        field = getattr(constructor_source.owner, "__dataclass_fields__", {}).get(name)
+        if (
+            parameter is not None
+            and field is not None
+            and field._field_type is not _FIELD_CLASSVAR
+            and parameter.annotation == field.type
+        ):
+            source = _dataclass_field_source(constructor_source.owner, field, inheritance_substitutions)
+            constructor_annotations[name] = _dataclass_field_annotation(source)
     result = _DataclassSchema(
-        field_types, time_series_fields, scalar_schema, time_series_schema, signature(origin), constructor_annotations
+        field_types,
+        time_series_fields,
+        scalar_schema,
+        time_series_schema,
+        signature(origin),
+        constructor_annotations,
     )
     if template_arguments:
         _generic_dataclass_schemas[cls] = result

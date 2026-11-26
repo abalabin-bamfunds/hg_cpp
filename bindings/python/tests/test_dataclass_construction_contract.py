@@ -1,5 +1,6 @@
 from dataclasses import InitVar, dataclass, field
 from itertools import count
+from typing import Generic, TypeVar
 
 import pytest
 
@@ -20,6 +21,198 @@ def test_dataclass_scalar_construction_from_fields():
         Event(10, "open"),
         Event(20, "close"),
     ]
+
+
+def test_dataclass_scalar_construction_resolves_fields_from_multiple_generic_bases():
+    ITEM = TypeVar("ITEM")
+
+    @dataclass(frozen=True)
+    class Left(Generic[ITEM]):
+        left: ITEM
+
+    @dataclass(frozen=True)
+    class Right(Generic[ITEM]):
+        right: ITEM
+
+    @dataclass(frozen=True)
+    class Combined(Left[int], Right[str]):
+        label: bool
+
+    @hg.graph
+    def construct(left: hg.TS[int], right: hg.TS[str], label: hg.TS[bool]) -> hg.TS[Combined]:
+        return hg.operators.combine[hg.TS[Combined]](left=left, right=right, label=label)
+
+    assert hg.run_graph(construct, [3], ["r"], [True]) == [Combined(left=3, right="r", label=True)]
+
+    @hg.graph
+    def invalid(left: hg.TS[str], right: hg.TS[str], label: hg.TS[bool]) -> hg.TS[Combined]:
+        return hg.operators.combine[hg.TS[Combined]](left=left, right=right, label=label)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid, ["wrong"], ["r"], [True])
+
+
+def test_dataclass_scalar_construction_resolves_parameters_from_a_specialized_generic_base():
+    @dataclass(frozen=True)
+    class Root[ITEM]:
+        values: tuple[ITEM, ...]
+
+    @dataclass(frozen=True)
+    class Middle[ITEM](Root[tuple[ITEM, ...]]):
+        item: ITEM
+
+    @dataclass(frozen=True)
+    class Leaf(Middle[int]):
+        label: str
+
+    @hg.graph
+    def construct(values: hg.TS[tuple[tuple[int, ...], ...]], item: hg.TS[int], label: hg.TS[str]) -> hg.TS[Leaf]:
+        return hg.operators.combine[hg.TS[Leaf]](values=values, item=item, label=label)
+
+    expected = Leaf(values=((1, 2), (3,)), item=4, label="x")
+    assert hg.run_graph(construct, [((1, 2), (3,))], [4], ["x"]) == [expected]
+
+    @hg.graph
+    def invalid(values: hg.TS[tuple[tuple[str, ...], ...]], item: hg.TS[int], label: hg.TS[str]) -> hg.TS[Leaf]:
+        return hg.operators.combine[hg.TS[Leaf]](values=values, item=item, label=label)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid, [(("wrong",),)], [4], ["x"])
+
+
+def test_dataclass_scalar_construction_preserves_a_custom_constructor_input_type():
+    @dataclass(init=False)
+    class Event:
+        value: int
+
+        def __init__(self, value: str):
+            self.value = int(value)
+
+    @hg.graph
+    def construct(value: hg.TS[str]) -> hg.TS[Event]:
+        return hg.operators.combine[hg.TS[Event]](value=value)
+
+    assert hg.run_graph(construct, ["7", "11"]) == [Event("7"), Event("11")]
+
+    @hg.graph
+    def invalid(value: hg.TS[int]) -> hg.TS[Event]:
+        return hg.operators.combine[hg.TS[Event]](value=value)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid, [7])
+
+
+def test_dataclass_scalar_construction_preserves_a_mixin_constructor_input_type():
+    class Mixin:
+        def __init__(self, value: str):
+            self.value = value
+
+    @dataclass(init=False)
+    class Event(Mixin):
+        value: int
+
+    @hg.graph
+    def construct(value: hg.TS[str]) -> hg.TS[Event]:
+        return hg.operators.combine[hg.TS[Event]](value=value)
+
+    assert hg.run_graph(construct, ["7", "11"]) == [Event("7"), Event("11")]
+
+    @hg.graph
+    def invalid(value: hg.TS[int]) -> hg.TS[Event]:
+        return hg.operators.combine[hg.TS[Event]](value=value)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid, [7])
+
+
+def test_dataclass_scalar_construction_resolves_inherited_generic_initvars_and_descriptors():
+    class Derived:
+        def __get__(self, instance, owner=None):
+            return self if instance is None else instance.__dict__.get("derived", 0)
+
+        def __set__(self, instance, value):
+            instance.__dict__["derived"] = value
+
+    @dataclass
+    class Root[ITEM]:
+        raw: InitVar[ITEM]
+        derived: InitVar[ITEM] = Derived()
+        total: int = field(init=False)
+
+        def __post_init__(self, raw, derived):
+            self.total = raw + derived
+
+    @dataclass
+    class Event(Root[int]):
+        label: str = "event"
+
+    @hg.graph
+    def construct(raw: hg.TS[int], derived: hg.TS[int]) -> hg.TS[Event]:
+        return hg.operators.combine[hg.TS[Event]](raw=raw, derived=derived)
+
+    assert hg.run_graph(construct, [2, 5], [3, 7]) == [
+        Event(2, 3),
+        Event(5, 7),
+    ]
+
+    @hg.graph
+    def invalid(raw: hg.TS[str], derived: hg.TS[int]) -> hg.TS[Event]:
+        return hg.operators.combine[hg.TS[Event]](raw=raw, derived=derived)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid, ["wrong"], [3])
+
+
+def test_dataclass_scalar_construction_resolves_an_inherited_generic_custom_constructor():
+    ITEM = TypeVar("ITEM")
+
+    @dataclass(init=False)
+    class Root(Generic[ITEM]):
+        value: ITEM
+
+        def __init__(self, raw: ITEM):
+            self.value = raw
+
+    @dataclass(init=False)
+    class Leaf(Root[int]):
+        pass
+
+    @hg.graph
+    def construct(raw: hg.TS[int]) -> hg.TS[Leaf]:
+        return hg.operators.combine[hg.TS[Leaf]](raw=raw)
+
+    assert hg.run_graph(construct, [3, 7]) == [Leaf(3), Leaf(7)]
+
+    @hg.graph
+    def invalid(raw: hg.TS[str]) -> hg.TS[Leaf]:
+        return hg.operators.combine[hg.TS[Leaf]](raw=raw)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid, ["wrong"])
+
+    @dataclass(init=False)
+    class WrappedRoot(Generic[ITEM]):
+        value: tuple[ITEM, ...]
+
+        def __init__(self, value: ITEM):
+            self.value = (value,)
+
+    @dataclass(init=False)
+    class WrappedLeaf(WrappedRoot[int]):
+        pass
+
+    @hg.graph
+    def construct_wrapped(value: hg.TS[int]) -> hg.TS[WrappedLeaf]:
+        return hg.operators.combine[hg.TS[WrappedLeaf]](value=value)
+
+    assert hg.run_graph(construct_wrapped, [3, 7]) == [WrappedLeaf(3), WrappedLeaf(7)]
+
+    @hg.graph
+    def invalid_wrapped(value: hg.TS[str]) -> hg.TS[WrappedLeaf]:
+        return hg.operators.combine[hg.TS[WrappedLeaf]](value=value)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid_wrapped, ["wrong"])
 
 
 def test_dataclass_scalar_construction_combines_scalar_and_time_series_arguments():

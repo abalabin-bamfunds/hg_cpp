@@ -1,5 +1,5 @@
 from dataclasses import FrozenInstanceError, InitVar, dataclass, field, fields
-from typing import ClassVar
+from typing import ClassVar, Generic, TypeVar
 
 import pytest
 
@@ -102,6 +102,165 @@ def test_dataclass_schema_flattens_incompatible_and_multiple_bases():
         return value.value
 
     assert hg.run_graph(read, [{"value": "text"}]) == ["text"]
+
+
+def test_dataclass_schema_uses_the_selected_field_annotation_in_a_diamond():
+    @dataclass(frozen=True)
+    class Root:
+        shared: int
+
+    @dataclass(frozen=True)
+    class Left(Root):
+        left: int
+
+    @dataclass(frozen=True)
+    class Right(Root):
+        shared: str
+        right: str
+
+    @dataclass(frozen=True)
+    class Combined(Left, Right):
+        own: float
+
+    from hgraph import reflection
+
+    assert {field.name: field.type for field in fields(Combined)} == {
+        "shared": int,
+        "right": str,
+        "left": int,
+        "own": float,
+    }
+    assert reflection.fields(Combined) == {
+        "shared": int,
+        "right": str,
+        "left": int,
+        "own": float,
+    }
+
+    @hg.graph
+    def read(value: hg.TSB[Combined]) -> hg.TS[int]:
+        return value.shared
+
+    assert hg.run_graph(read, [{"shared": 11, "right": "r", "left": 2, "own": 1.0}]) == [11]
+
+    @hg.graph
+    def construct(shared: hg.TS[int], left: hg.TS[int], right: hg.TS[str], own: hg.TS[float]) -> hg.TS[Combined]:
+        return hg.operators.combine[hg.TS[Combined]](shared=shared, left=left, right=right, own=own)
+
+    expected = Combined(shared=11, right="r", left=2, own=1.0)
+    assert hg.run_graph(construct, [11], [2], ["r"], [1.0]) == [expected]
+
+    @hg.graph
+    def invalid(shared: hg.TS[str], left: hg.TS[int], right: hg.TS[str], own: hg.TS[float]) -> hg.TS[Combined]:
+        return hg.operators.combine[hg.TS[Combined]](shared=shared, left=left, right=right, own=own)
+
+    with pytest.raises((TypeError, ValueError)):
+        hg.run_graph(invalid, ["wrong"], [2], ["r"], [1.0])
+
+
+def test_dataclass_schema_uses_the_field_annotation_from_an_undecorated_base():
+    @dataclass(frozen=True)
+    class Root:
+        value: int
+
+    class Intermediate(Root):
+        value: "UnresolvableIntermediateAnnotation"
+
+    @dataclass(frozen=True)
+    class Leaf(Intermediate):
+        label: str
+
+    from hgraph import reflection
+
+    assert fields(Leaf)[0].type is int
+    assert reflection.fields(Leaf) == {"value": int, "label": str}
+
+
+@pytest.mark.parametrize(
+    "base_annotation",
+    [list[int], "UnresolvableBaseAnnotation"],
+    ids=["unsupported", "unresolved"],
+)
+def test_dataclass_schema_does_not_resolve_overridden_away_multiple_base_fields(base_annotation):
+    @dataclass(frozen=True)
+    class UnsupportedBase:
+        value: base_annotation
+
+    @dataclass(frozen=True)
+    class MarkerBase:
+        marker: str
+
+    @dataclass(frozen=True)
+    class Combined(UnsupportedBase, MarkerBase):
+        value: int
+
+    from hgraph import reflection
+
+    assert reflection.fields(Combined) == {"marker": str, "value": int}
+
+    @hg.graph
+    def read(value: hg.TSB[Combined]) -> hg.TS[int]:
+        return value.value
+
+    assert hg.run_graph(read, [{"value": 3, "marker": "x"}]) == [3]
+
+
+def test_dataclass_generic_bases_resolve_each_base_type_variable_independently():
+    ITEM = TypeVar("ITEM")
+
+    @dataclass(frozen=True)
+    class Left(Generic[ITEM]):
+        left: ITEM
+
+    @dataclass(frozen=True)
+    class Right(Generic[ITEM]):
+        right: ITEM
+
+    @dataclass(frozen=True)
+    class Combined(Left[int], Right[str]):
+        label: bool
+
+    from hgraph import reflection
+
+    assert reflection.fields(Combined) == {"right": str, "left": int, "label": bool}
+    assert reflection.fields(hg.TSB[Combined]) == {
+        "right": hg.TS[str],
+        "left": hg.TS[int],
+        "label": hg.TS[bool],
+    }
+
+    @hg.compute_node
+    def read(value: hg.TSB[Combined]) -> hg.TS[tuple[str, int]]:
+        return value.right.value, value.left.value
+
+    @hg.graph
+    def graph(value: hg.TSB[Combined]) -> hg.TS[tuple[str, int]]:
+        return read(value)
+
+    assert hg.run_graph(graph, [{"left": 3, "right": "r", "label": True}]) == [("r", 3)]
+
+
+def test_dataclass_schema_rejects_conflicting_specializations_of_one_generic_ancestor():
+    ITEM = TypeVar("ITEM")
+
+    @dataclass(frozen=True)
+    class Root(Generic[ITEM]):
+        pass
+
+    @dataclass(frozen=True)
+    class Left(Root[int]):
+        value: int
+
+    @dataclass(frozen=True)
+    class Right(Root[str]):
+        value: str
+
+    @dataclass(frozen=True)
+    class Combined(Left, Right):
+        label: bool
+
+    with pytest.raises(TypeError, match="conflicting type arguments"):
+        hg.TSB[Combined]
 
 
 def test_dataclass_reflection_ignores_annotations_on_undecorated_intermediate_classes():
