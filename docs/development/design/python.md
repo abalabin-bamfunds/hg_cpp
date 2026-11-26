@@ -1414,6 +1414,9 @@ use `__key_arg__` and `__key_set_arg__`.
 `mesh()[key]` selects a branch from the current mesh.
 `mesh("name")[key]` selects a named enclosing mesh. A mesh definition accepts
 `name="name"`.
+During graph wiring, `if mesh():` tests for any enclosing mesh and
+`if mesh("name"):` tests for a matching named mesh. The check creates no
+dependency and does not require the mesh output type.
 
 Switch cases use a dictionary. A tuple groups keys that use the same graph, and
 `DEFAULT` supplies the fallback graph:

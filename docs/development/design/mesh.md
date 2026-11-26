@@ -31,6 +31,12 @@ auto result = mesh("name"_n = "prices", graph, arguments...);
 auto selected = mesh("prices")[key];
 ```
 
+During wiring, `if (mesh())` tests whether any mesh branch is being wired, and
+`if (mesh("prices"))` tests whether that named mesh encloses the current graph.
+The check reads the active wiring scopes and does not create a dependency or
+require the mesh output type. Python uses the same check with
+`if mesh("prices"):`.
+
 `mesh()[key]` selects from the nearest enclosing mesh. `mesh("name")[key]`
 selects from the named enclosing mesh. Names must be unique among active
 enclosing mesh scopes. Name resolution happens during wiring; runtime selection

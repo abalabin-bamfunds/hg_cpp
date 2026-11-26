@@ -17,6 +17,8 @@ class MeshDependencySelector {
   public:
     explicit MeshDependencySelector(std::string name = {}) : name_{std::move(name)} {}
 
+    explicit operator bool() const { return mesh_selection_exists(name_); }
+
     template <typename Key> auto operator[](Key &&key) const {
         return wp<>{mesh_dependency_selection(WiringArgument{std::forward<Key>(key)}, name_)};
     }

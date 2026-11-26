@@ -71,6 +71,7 @@ from ._hg import (
     _filter_by,
     _mesh,
     _mesh_dependency,
+    _mesh_selection_exists,
     _reduce,
     _node_input_type,
     _optional_type,
@@ -1067,6 +1068,9 @@ class _MeshSelector:
 
     def __getitem__(self, key: Any) -> Any:
         return _mesh_dependency(key, self.name)
+
+    def __bool__(self) -> bool:
+        return _mesh_selection_exists(self.name)
 
 
 def mesh(function: GraphDefinition | str | None = None, *args: Any, name: str | None = None, **kwargs: Any) -> Any:

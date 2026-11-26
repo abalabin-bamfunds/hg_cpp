@@ -468,6 +468,8 @@ void bind_higher_order(nb::module_ &module) {
     module.def("_reduce", &wire_reduce);
     module.def("_mesh", &wire_mesh);
     module.def("_mesh_dependency", &wire_mesh_dependency);
+    module.def("_mesh_selection_exists",
+               [](const std::string &name) { return hg::details::mesh_selection_exists(name); });
     module.def("_switch", &wire_switch);
     module.def("_dispatch", &wire_dispatch);
     module.def("_try_except_node", &wire_try_except_node, nb::arg("definition"), nb::arg("fixed"),

@@ -27,5 +27,6 @@ GraphArgument build_mesh_graph_argument(const WiringTemplate &function, Resolved
                                         const TypeMap &type_map);
 
 WiringPoint mesh_dependency_selection(WiringArgument key, std::string_view name = {});
+bool mesh_selection_exists(std::string_view name = {});
 
 } // namespace hg::details

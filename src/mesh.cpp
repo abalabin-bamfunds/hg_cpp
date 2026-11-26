@@ -49,8 +49,15 @@ class MeshSelectionWiringScope {
     MeshSelectionWiringScope(const MeshSelectionWiringScope &) = delete;
     MeshSelectionWiringScope &operator=(const MeshSelectionWiringScope &) = delete;
 
-    MeshSelectionWiringScope *previous() const noexcept { return previous_; }
-    std::string_view name() const noexcept { return name_; }
+    const MeshSelectionWiringScope *find(std::string_view name, std::size_t &depth) const noexcept {
+        auto *scope = this;
+        depth = 0;
+        while (scope != nullptr && !name.empty() && scope->name_ != name) {
+            scope = scope->previous_;
+            ++depth;
+        }
+        return scope;
+    }
 
     const TimeSeriesType &item_type() const {
         if (item_type_ == nullptr) {
@@ -179,19 +186,19 @@ WiringPoint mesh_dependency_selection(WiringArgument key, std::string_view name)
         throw WiringError{"mesh()[key] is available only while wiring a mesh branch graph"};
     }
 
-    auto *target = scope;
     auto depth = std::size_t{};
-    if (!name.empty()) {
-        while (target != nullptr && target->name() != name) {
-            target = target->previous();
-            ++depth;
-        }
-        if (target == nullptr) {
-            throw WiringError{"no enclosing mesh is named '" + std::string{name} + "'"};
-        }
+    const auto *target = scope->find(name, depth);
+    if (target == nullptr) {
+        throw WiringError{"no enclosing mesh is named '" + std::string{name} + "'"};
     }
 
     return wire_mesh_dependency(key, depth, target->item_type());
+}
+
+bool mesh_selection_exists(std::string_view name) {
+    auto *scope = static_cast<MeshSelectionWiringScope *>(active_mesh_selection_wiring().get());
+    auto depth = std::size_t{};
+    return scope != nullptr && scope->find(name, depth) != nullptr;
 }
 
 GraphArgument build_mesh_graph_argument(const WiringTemplate &function, ResolvedMapCall call,

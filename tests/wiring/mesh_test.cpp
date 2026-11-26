@@ -27,6 +27,29 @@ using namespace hg::literals;
 using RESULT = TimeSeriesVariable<"RESULT">;
 using MESH_CONFIGURATION = TimeSeriesVariable<"MESH_CONFIGURATION">;
 
+TEST_CASE("mesh selector is false outside a mesh and true inside",
+          "[feature:mesh][feature:wiring][feature:operator][shape:nested]") {
+    const auto values = node([](Out<TSD<i64, TS<i64>>>) {});
+
+    CHECK_FALSE(mesh());
+    CHECK_FALSE(mesh("outer"));
+
+    testing::test_wiring([&] {
+        const auto result = mesh(
+            "name"_n = "outer",
+            [&](auto value) {
+                CHECK(mesh());
+                CHECK(mesh("outer"));
+                CHECK_FALSE(mesh("missing"));
+                return value;
+            },
+            values());
+        (void)result;
+    });
+
+    CHECK_FALSE(mesh("outer"));
+}
+
 class MeshOverload final : public WiringDefinition {
   public:
     template <typename Pattern>
@@ -65,14 +88,74 @@ TEST_CASE("mesh dependencies require mesh branch wiring",
     testing::test_wiring([] { CHECK_THROWS_AS(mesh()[1], WiringError); });
 }
 
+TEST_CASE("mesh selector follows nested scopes and restores after exceptions",
+          "[feature:mesh][feature:wiring][feature:operator][shape:deeply-nested]") {
+    const auto values = node([](Out<TSD<i64, TS<i64>>>) {});
+
+    const auto sink = node([](i64) {});
+
+    testing::test_wiring([&] {
+        const auto outer = mesh(
+            "name"_n = "outer",
+            [&](auto value) {
+                CHECK(mesh());
+                CHECK(mesh("outer"));
+                CHECK_FALSE(mesh("inner"));
+                CHECK_FALSE(mesh("missing"));
+
+                CHECK_THROWS_WITH(mesh(
+                                      "name"_n = "inner",
+                                      [&](auto) -> wp<TS<i64>> {
+                                          CHECK(mesh("inner"));
+                                          throw WiringError{"test failure"};
+                                      },
+                                      values()),
+                                  Catch::Matchers::ContainsSubstring("test failure"));
+                CHECK(mesh("outer"));
+                CHECK_FALSE(mesh("inner"));
+
+                const auto inner = mesh(
+                    "name"_n = "inner",
+                    [&](auto inner_value) {
+                        CHECK(mesh());
+                        CHECK(mesh("outer"));
+                        CHECK(mesh("inner"));
+                        sink(inner_value);
+                    },
+                    values());
+                (void)inner;
+
+                CHECK(mesh("outer"));
+                CHECK_FALSE(mesh("inner"));
+                return value;
+            },
+            values());
+        (void)outer;
+
+        const auto sink_mesh = mesh(
+            "name"_n = "sink",
+            [&](auto value) {
+                CHECK(mesh("sink"));
+                sink(value);
+            },
+            values());
+        (void)sink_mesh;
+    });
+
+    CHECK_FALSE(mesh());
+    CHECK_FALSE(mesh("outer"));
+}
+
 TEST_CASE("mesh dependency selection requires a resolved branch output type",
           "[feature:mesh][feature:wiring][shape:nested][series:tsd][series:reference]") {
-    const auto branch = graph("name"_n = "mesh_with_unresolved_dependency_output",
-                              [](wp<TS<i64>>) { return mesh()[i64{1}]; });
+    const auto branch = graph("name"_n = "mesh_with_unresolved_dependency_output", [](wp<TS<i64>>) {
+        CHECK(mesh("unresolved"));
+        return mesh()[i64{1}];
+    });
 
     const auto values = node([](Out<TSD<i64, TS<i64>>>) {});
 
-    CHECK_THROWS_WITH(testing::test_wiring([&] { (void)mesh(branch, values()); }),
+    CHECK_THROWS_WITH(testing::test_wiring([&] { (void)mesh("name"_n = "unresolved", branch, values()); }),
                       Catch::Matchers::ContainsSubstring("output type to be resolved before dependency selection"));
 }
 

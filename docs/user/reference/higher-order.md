@@ -74,6 +74,9 @@ For per-key calculations that depend on other keys' results, use
 `mesh(graph, arguments..., name=...)`. It follows map's argument and key rules. Within a
 branch, `mesh()[key]` requests another branch's output and records its dependency.
 `mesh("name")[key]` selects a named enclosing mesh.
+During wiring, `if mesh():` tests whether a mesh branch encloses the current graph;
+`if mesh("name"):` tests for a named enclosing mesh. This check creates no
+dependency.
 
 Dependencies evaluate before their consumers. A requested missing key creates a
 dependency branch, even outside normal mapped membership. That branch remains while a
