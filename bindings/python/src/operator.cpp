@@ -319,6 +319,7 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "serialise", operators::serialise);
     export_operator(operators_module, "deserialise", operators::deserialise);
     export_operator(operators_module, "combine", operators::combine);
+    export_operator(operators_module, "copy_with", operators::copy_with);
     export_operator(operators_module, "collect", operators::collect);
     export_operator(operators_module, "emit", operators::emit);
     export_operator(operators_module, "pos", operators::pos);

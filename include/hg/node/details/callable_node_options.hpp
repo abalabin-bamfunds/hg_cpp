@@ -26,6 +26,12 @@ template <typename Declaration, typename Function> struct CallableResolver {
     Function function;
 };
 
+template <typename Declaration, typename Function> struct CallableInference {
+    using declaration_type = Declaration;
+
+    Function function;
+};
+
 template <typename Function> struct CallableOutputRuntimeType {
     Function function;
 };
@@ -43,8 +49,16 @@ template <typename T> struct is_callable_resolver : std::false_type {};
 template <typename Declaration, typename Function>
 struct is_callable_resolver<CallableResolver<Declaration, Function>> : std::true_type {};
 
+template <typename T> struct is_callable_inference : std::false_type {};
+
+template <typename Declaration, typename Function>
+struct is_callable_inference<CallableInference<Declaration, Function>> : std::true_type {};
+
 template <typename T>
 inline constexpr bool is_callable_resolver_v = is_callable_resolver<std::remove_cvref_t<T>>::value;
+
+template <typename T>
+inline constexpr bool is_callable_inference_v = is_callable_inference<std::remove_cvref_t<T>>::value;
 
 template <typename T>
 inline constexpr bool is_callable_wiring_deduplication_v =
@@ -69,7 +83,7 @@ concept callable_output_runtime_type_callback =
 
 template <typename... Options>
 concept callable_node_options =
-    ((is_callable_requirement_v<Options> || is_callable_resolver_v<Options> ||
+    ((is_callable_requirement_v<Options> || is_callable_resolver_v<Options> || is_callable_inference_v<Options> ||
       is_callable_wiring_deduplication_v<Options> || is_callable_start_scheduling_v<Options> ||
       is_callable_output_runtime_type_v<Options>) &&
      ...) &&
@@ -107,6 +121,12 @@ template <typename Declaration> struct CallableResolverName {
     }
 };
 
+template <typename Declaration> struct CallableInferenceName {
+    template <typename Function> constexpr auto operator=(Function &&function) const {
+        return CallableInference<Declaration, std::decay_t<Function>>{std::forward<Function>(function)};
+    }
+};
+
 } // namespace hg::details
 
 namespace hg {
@@ -117,5 +137,6 @@ inline constexpr auto schedule_on_start = details::CallableStartSchedulingName{}
 inline constexpr auto output_runtime_type = details::CallableOutputRuntimeTypeName{};
 
 template <typename Declaration> inline constexpr auto resolve = details::CallableResolverName<Declaration>{};
+template <typename Declaration> inline constexpr auto infer = details::CallableInferenceName<Declaration>{};
 
 } // namespace hg

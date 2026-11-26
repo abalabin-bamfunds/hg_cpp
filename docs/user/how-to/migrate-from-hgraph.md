@@ -129,9 +129,10 @@ Replace collection `.from_ts` calls with `combine` and an explicit output type:
 | Construct a Python dataclass from changing arguments | `combine[TS[Model]](*args, **kwargs)` |
 | Convert a complete ordinary-field bundle to its dataclass | `convert[TS[Model]](bundle)` |
 
-Use `bundle.copy_with(field=replacement)` to construct a TSB with selected fields
-replaced during wiring. The operation retains the bundle schema and existing
-wiring points for unchanged fields.
+Use [`copy_with(value, field=replacement)`](../reference/library-collections.md#copy_with)
+to replace named fields without changing the original value. Python also accepts
+`value.copy_with(field=replacement)`. For a TSB, unchanged fields retain their
+wiring points.
 
 For example, this test replaces bundle construction and test execution while
 keeping the expected updates explicit:

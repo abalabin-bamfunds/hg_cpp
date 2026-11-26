@@ -2555,7 +2555,6 @@ void bind_core(nb::module_ &module) {
     module.def("_wiring_point_type", [](const PythonWiringPoint &point) { return TypeDescriptor{point.type()}; });
     nb::class_<PythonWiringPoint>(module, "WiringPoint")
         .def_prop_ro("has_output", &PythonWiringPoint::has_output)
-        .def("copy_with", &PythonWiringPoint::copy_with)
         .def_prop_ro("type_name",
                      [](const PythonWiringPoint &point) {
                          return std::string{point.type().format_name()};

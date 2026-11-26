@@ -1,6 +1,6 @@
 """Reflection helpers for Python graph schemas."""
 
-from dataclasses import InitVar, _FIELD_CLASSVAR, _FIELD_INITVAR, is_dataclass
+from dataclasses import InitVar, _FIELD_CLASSVAR, _FIELD_INITVAR, fields as dataclass_fields, is_dataclass
 from inspect import Signature, getattr_static, signature
 from types import MappingProxyType, UnionType
 from typing import (
@@ -512,6 +512,26 @@ def _make_dataclass_constructor(cls: type, positional_count: int, keyword_names:
         return cls(*values[:positional_count], **dict(zip(keyword_names, values[positional_count:])))
 
     return construct
+
+
+def _copy_with_binding_error(cls: type, field_names: list[str]) -> str | None:
+    """Validate fields accepted by dataclasses.replace for a wired copy_with call."""
+    schema = _dataclass_schema(cls)
+    stored_fields = {field.name: field for field in dataclass_fields(get_origin(cls) or cls)}
+    for name in field_names:
+        field = stored_fields.get(name)
+        if field is None:
+            return f"copy_with requires a stored dataclass field {name!r}"
+        if not field.init:
+            return f"copy_with cannot replace dataclass field {name!r} with init=False"
+
+    constructor_fields = {name: None for name, field in stored_fields.items() if field.init}
+    try:
+        schema.constructor_signature.bind(**constructor_fields)
+    except TypeError as error:
+        return f"copy_with cannot bind the dataclass constructor: {error}"
+
+    return None
 
 
 def _conversion_binding_error(cls: type, field_names: list[str]) -> str | None:

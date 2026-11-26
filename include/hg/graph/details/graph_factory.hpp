@@ -20,11 +20,12 @@ template <typename... Arguments>
 inline constexpr std::size_t unnamed_argument_count =
     (std::size_t{} + ... + static_cast<std::size_t>(!is_named_argument_v<Arguments> &&
                                                      !is_callable_requirement_v<Arguments> &&
-                                                     !is_callable_resolver_v<Arguments>));
+                                                     !is_callable_resolver_v<Arguments> &&
+                                                     !is_callable_inference_v<Arguments>));
 
 template <typename First, typename... Rest> decltype(auto) unnamed_argument(First &&first, Rest &&...rest) {
     if constexpr (!is_named_argument_v<First> && !is_callable_requirement_v<First> &&
-                  !is_callable_resolver_v<First>) {
+                  !is_callable_resolver_v<First> && !is_callable_inference_v<First>) {
         return std::forward<First>(first);
     } else {
         return unnamed_argument(std::forward<Rest>(rest)...);

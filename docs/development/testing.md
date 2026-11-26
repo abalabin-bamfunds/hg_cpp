@@ -397,6 +397,10 @@ graph compilation or evaluation.
 - omitted wiring arguments with owned defaults, explicit overrides and absence,
   named omission, generic type resolution, constant promotion, declaration forms,
   variadic and context boundaries, and operator requirements and caching
+- positional-only fixed parameters in node, graph, and operator declarations;
+  defaults, named capture matching public or implementation parameter names,
+  signature forwarding, map/switch/reduce calls, missing-input diagnostics, and
+  unchanged named binding
 - node-template and graph-template interchangeability
 - explicit positional type arguments, named type mappings, and mapping conflicts
 - configured templates retaining their concrete C++ type, effective signatures,
@@ -417,6 +421,10 @@ graph compilation or evaluation.
 - graph requirements, including resolved scalar inspection, rejection before body wiring, overload fallback, and diagnostics
 - callable graph resolvers, including scalar-dependent resolution, schema resolution,
   requirement ordering, callback ownership, and resolution-cache separation
+- aggregate and callable inference callbacks replacing automatic mappings;
+  source-derived variadic destination schemas, contextual collection conversion,
+  explicit mapping constraints, final compatibility checks, unchanged resolver
+  fallback, forwarding, guarantees, and scalar-read cache separation
 - `opt` argument matching, required-input preference, cache separation, named arguments, and variadic forwarding
 - required scalar preference over absence-accepting parameters, including
   promoted forms, absent arguments, type specificity, conflicting preferences,
@@ -800,6 +808,10 @@ For each reusable node and graph, test:
   arguments; test required-input gating, omission of invalid optional inputs,
   retained values across invalidation, duplicate set members, schema field order,
   optional fields, output guarantees, and typed empty packs
+- named-field `copy_with` for TSB, scalar Bundle, and compound scalars; test
+  unchanged source values, live retained TSB fields, wiring-only TSB construction,
+  empty identity, literals, nested fields, optional absence, derived Bundle values,
+  required-input invalidation, guarantees, and invalid field replacements
 - combine dictionary columns into reference-backed bundles; test inferred field
   types, union keys, absent and invalid fields, dictionary invalidation and
   revalidation, removal, reference retargeting, nested items, and propagation
@@ -929,6 +941,8 @@ For each reusable node and graph, test:
 - native wiring-point method registration, overlapping receiver constraints,
   conflicting operators, normal argument forwarding, graph-return discovery,
   existing-attribute precedence, missing attributes, and saved-callable lifetime
+- `copy_with` operator and method dispatch, extension overloads, named-field
+  forwarding, and dataclass replacement with inherited fields and frozen values
 - native schema export preserving declaration identity for TSB annotations and
   scalar Bundle conversion, including time-series-only schemas
 - Python-owned dataclass identity, inherited and slotted fields, TSB lifting,

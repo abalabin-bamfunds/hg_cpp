@@ -128,8 +128,20 @@ double PreparedWiringCall::binding_cost(std::span<const WiringArgument> argument
 
 WiringCallPreparation::WiringCallPreparation(const Signature &signature,
                                              std::span<const WiringArgument> arguments,
-                                             const TypeMap *seed_type_map)
-    : signature_{&signature}, matches_{signature.match_wiring_arguments(arguments, seed_type_map)} {}
+                                             const TypeMap *seed_type_map,
+                                             std::span<const TimeSeriesType *const> selected_forms)
+    : signature_{&signature}, matches_{signature.match_wiring_arguments(arguments, seed_type_map)} {
+    if (selected_forms.empty()) {
+        return;
+    }
+
+    std::erase_if(matches_, [&](const auto &match) {
+        return !std::ranges::equal(match.argument_forms, selected_forms,
+                                   [](const auto &form, const auto *selected) {
+                                       return form.materialisation_target == selected;
+                                   });
+    });
+}
 
 WiringCallPreparationResult WiringCallPreparation::complete(
     std::span<const unsigned char> preserved_inputs, const WiringArguments &argument_context,

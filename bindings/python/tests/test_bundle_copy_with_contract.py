@@ -29,6 +29,28 @@ def test_copy_with_replaces_one_field_and_keeps_other_fields_live():
     ) == [(1, 10, 100), (1, 10, 200), (1, 30, 200), (2, 30, 200)]
 
 
+def test_copy_with_does_not_subscribe_to_the_replaced_tsb_field():
+    @hg.schema
+    class Pair:
+        original: hg.TS[int]
+        retained: hg.TS[int]
+
+    @hg.compute_node
+    def observe(updated: hg.TSB[Pair]) -> hg.TS[tuple[int, int]]:
+        return updated.original.value, updated.retained.value
+
+    @hg.graph
+    def graph(original: hg.TS[int], retained: hg.TS[int], replacement: hg.TS[int]) -> hg.TS[tuple[int, int]]:
+        pair = hg.operators.combine[hg.TSB[Pair]](original=original, retained=retained)
+        return observe(pair.copy_with(original=replacement))
+
+    assert hg.run_graph(graph, [1, None, 2], [100, None, None], [10, None, None]) == [
+        (10, 100),
+        None,
+        None,
+    ]
+
+
 def test_copy_with_rejects_unknown_bundle_fields():
     @hg.schema
     class Pair:
@@ -40,7 +62,7 @@ def test_copy_with_rejects_unknown_bundle_fields():
         pair = hg.operators.combine[hg.TSB[Pair]](left=left, right=right)
         return pair.copy_with(missing=left)
 
-    with pytest.raises(TypeError, match="missing"):
+    with pytest.raises(ValueError, match="missing"):
         hg.run_graph(invalid, [1], [2])
 
 
@@ -63,7 +85,7 @@ def test_copy_with_rejects_a_non_bundle_wiring_point():
     def invalid(value: hg.TS[int]) -> hg.TS[int]:
         return value.copy_with(value=value)
 
-    with pytest.raises(TypeError, match="TSB"):
+    with pytest.raises(ValueError, match="copy_with"):
         hg.run_graph(invalid, [1])
 
 
@@ -132,6 +154,47 @@ def test_copy_with_accepts_a_literal_replacement_and_keeps_retained_fields_live(
         return observe(pair.copy_with(left=10))
 
     assert hg.run_graph(graph, [100, 200]) == [(10, 100), (10, 200)]
+
+
+def test_copy_with_infers_tuple_replacement_from_tsb_field_type():
+    @hg.schema
+    class Pair:
+        numbers: hg.TS[tuple[int, ...]]
+        count: hg.TS[int]
+
+    @hg.compute_node
+    def observe(value: hg.TSB[Pair]) -> hg.TS[tuple[tuple[int, ...], int]]:
+        return value.numbers.value, value.count.value
+
+    @hg.graph
+    def graph(pair: hg.TSB[Pair]) -> hg.TS[tuple[tuple[int, ...], int]]:
+        return observe(pair.copy_with(numbers=(8, 9)))
+
+    assert hg.run_graph(graph, [{"numbers": (1, 2), "count": 3}]) == [((8, 9), 3)]
+
+
+def test_copy_with_dispatches_an_extension_scalar_bundle_to_the_engine_overload():
+    from hgraph._hg_test_extension import export_native_pair_schema
+
+    class NativePair:
+        def __init__(self, value):
+            self.value = value
+
+    export_native_pair_schema(NativePair)
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[NativePair]]:
+        return NativePair(4)
+
+    @hg.compute_node
+    def observe(value: hg.TS[hg.Bundle[NativePair]]) -> hg.TS[int]:
+        return value.value.value
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return observe(source().copy_with(value=9))
+
+    assert hg.run_graph(graph) == [9]
 
 
 def test_copy_with_projects_reference_bundle_across_a_graph_boundary():

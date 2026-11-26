@@ -296,6 +296,7 @@ if(HG_BUILD_LIBRARY)
         src/library/numeric.cpp
         src/library/temporal.cpp
         src/library/conversion.cpp
+        src/library/copy_with.cpp
         src/library/tick_serialization.cpp
         src/library/protocol_framing.cpp
         src/library/protocol.cpp

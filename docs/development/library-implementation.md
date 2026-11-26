@@ -357,9 +357,14 @@ runtime types and providers implement the dispatch behind them.
 
 Express type relationships and capabilities in signatures. Use requirements
 for wiring-time value constraints and resolvers for types that argument
-matching cannot determine. Their results must depend on supplied wiring
+matching cannot determine. Use `infer` when a destination type must replace
+an automatically inferred mapping, such as replacement fields whose types
+come from the source schema. Their results must depend on supplied wiring
 arguments and the type map. Obtain types through declarations or registries.
-See [resolvers and requirements](design/operators.md#resolvers).
+Declare `infer` callbacks before `resolve` callbacks.
+See [custom inference](design/operators.md#custom-inference),
+[resolvers](design/operators.md#resolvers), and
+[requirements](design/operators.md#requirements).
 
 Export native operators through the existing
 [Python operator interface](design/python.md#c-extensions) so both languages use the

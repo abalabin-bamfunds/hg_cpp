@@ -65,7 +65,8 @@ struct WiringCallPreparationResult {
 class WiringCallPreparation {
   public:
     WiringCallPreparation(const Signature &signature, std::span<const WiringArgument> arguments,
-                          const TypeMap *seed_type_map = nullptr);
+                          const TypeMap *seed_type_map = nullptr,
+                          std::span<const TimeSeriesType *const> selected_forms = {});
 
     bool empty() const noexcept { return matches_.empty(); }
     WiringCallPreparationResult complete(std::span<const unsigned char> preserved_inputs,

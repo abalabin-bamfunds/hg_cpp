@@ -118,6 +118,7 @@ extern HG_EXPORT operator_<CONVERT_RESULT, auto(TS_T) -> CONVERT_RESULT> convert
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> TSB<SerialisedMessage>> serialise;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TSB<ReceivedMessage>) -> OUT> deserialise;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT> combine;
+extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> OUT> copy_with;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T, Union<"reset", SIGNAL>) -> OUT> collect;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T, Union<"reset", SIGNAL>) -> OUT> emit;
 

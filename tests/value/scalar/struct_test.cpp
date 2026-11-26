@@ -188,6 +188,34 @@ TEST_CASE("a word-sized compound scalar uses inline value and generic field acce
     CHECK(field_visited);
 }
 
+TEST_CASE("a native compound scalar can replace fields through its scalar interface",
+          "[feature:scalar-api][scalar:compound]") {
+    const auto original = ScalarValue{Price{.quantity = 7, .value = 12.5}};
+    const auto replacement = ScalarValue{i64{9}};
+    const auto original_view = original.view();
+    const auto source = Scalar<STRUCT>::from(original_view);
+    auto updated = source.copy_with([&](std::size_t index) -> std::optional<Scalar<>> {
+        if (index == 0) {
+            const auto replacement_view = replacement.view();
+            return Scalar<>::from(replacement_view);
+        }
+        return std::nullopt;
+    });
+    const auto updated_price = scalar_cast<Price>(updated.view());
+
+    CHECK(original.view()->quantity == 7);
+    CHECK(original.view()->value == 12.5);
+    CHECK(updated_price->quantity == 9);
+    CHECK(updated_price->value == 12.5);
+
+    auto memory = allocator{};
+    const auto explicitly_allocated = source.copy_with(
+        memory, [](std::size_t) -> std::optional<Scalar<>> { return std::nullopt; });
+    const auto explicit_price = scalar_cast<Price>(explicitly_allocated.view());
+    CHECK(explicit_price->quantity == 7);
+    CHECK(explicit_price->value == 12.5);
+}
+
 TEST_CASE("compound scalar equality and hashing ignore padding",
           "[feature:scalar-api][feature:scalar-storage][scalar:compound][storage:fixed]") {
     auto left = PaddedValue{};

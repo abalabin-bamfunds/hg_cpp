@@ -87,10 +87,23 @@ ReduceGraphArgumentWiring build_reduce_graph_argument_wiring(const WiringTemplat
     const auto &signature = function.signature();
     const auto input_parameters = validate_signature(function);
     const auto reducer_arguments = [&](const std::array<WiringPoint, 2> &inputs) {
-        return std::array{
-            WiringArgument{signature.parameter(input_parameters[0]).name, inputs[0]},
-            WiringArgument{signature.parameter(input_parameters[1]).name, inputs[1]},
-        };
+        auto arguments = std::vector<WiringArgument>{};
+        arguments.reserve(signature.parameter_count());
+        auto input_index = std::size_t{};
+        for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
+            if (signature.parameter(index).context) {
+                continue;
+            }
+
+            if (input_index < input_parameters.size() && index == input_parameters[input_index]) {
+                arguments.emplace_back(inputs[input_index++]);
+                continue;
+            }
+
+            arguments.push_back(WiringArgument::borrow(*signature.default_argument(index)));
+            arguments.back().clear_name();
+        }
+        return arguments;
     };
 
     const auto &reducer_input_type = item_type.with_guarantee_limit(TimeSeriesGuarantee::ordinary);

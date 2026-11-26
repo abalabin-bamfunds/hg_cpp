@@ -75,6 +75,77 @@ TEST_CASE("an explicit operator type argument requires an overload that uses it"
     });
 }
 
+TEST_CASE("operator inference callbacks record explicit type arguments they read",
+          "[feature:operator][feature:type-system][declaration:generic]") {
+    using EXPLICIT = ScalarVariable<"INFERENCE_EXPLICIT">;
+    using INFERRED = ScalarVariable<"INFERENCE_OUTPUT">;
+
+    auto operation = operator_<EXPLICIT, auto() -> TS_T>{"inference_type_argument", {}};
+    operation.overload(node<INFERRED>(
+        eval = [](Out<TS<INFERRED>>) {},
+        infer<INFERRED> = [](const WiringArguments &arguments) -> const ScalarType & {
+            const auto *mapping = arguments.type_map().find(EXPLICIT::type());
+            REQUIRE(mapping != nullptr);
+            const auto *type = std::get_if<const Type *>(mapping);
+            REQUIRE(type != nullptr);
+            return type_cast<ScalarType>(**type);
+        }));
+
+    testing::test_wiring([&] {
+        const auto output = operation[type<double>]();
+        CHECK(&output.type() == &TS<double>::type());
+    });
+}
+
+TEST_CASE("an explicit type argument conflicts with an inference override",
+          "[feature:operator][feature:wiring][feature:type-system][declaration:generic]") {
+    using RESULT = ScalarVariable<"EXPLICIT_INFERENCE_CONFLICT_RESULT">;
+
+    auto operation = operator_<RESULT, auto() -> TS<RESULT>>{"explicit_inference_conflict", {}};
+    operation.overload(node<RESULT>(eval = [](Out<TS<RESULT>>) {},
+                                    infer<RESULT> = []() -> const ScalarType & { return int64_type(); }));
+
+    testing::test_wiring([&] {
+        CHECK(&operation().type() == &TS<i64>::type());
+        CHECK_THROWS_AS(operation[type<double>](), WiringError);
+    });
+}
+
+TEST_CASE("scalar-dependent operator inference is uncached and rejects candidates before selection",
+          "[feature:operator][feature:type-system][definition:function][declaration:generic]") {
+    using RESULT = ScalarVariable<"INFERENCE_CACHE_RESULT">;
+
+    auto inference_calls = 0;
+    const auto infer_result = [](const WiringArguments &arguments) -> const ScalarType & {
+        const auto mode = scalar_cast<i64>(*arguments.scalar("mode")).value();
+        return mode == 0 ? int64_type() : string_type();
+    };
+    const auto require_mode = [](i64 expected) {
+        return [expected](const WiringArguments &arguments) {
+            return scalar_cast<i64>(*arguments.scalar("mode")).value() == expected
+                       ? accept
+                       : reject("mode does not select this overload");
+        };
+    };
+
+    const auto counted_inference = [&](const WiringArguments &arguments) -> const ScalarType & {
+        ++inference_calls;
+        return infer_result(arguments);
+    };
+    auto operation = operator_<auto(i64) -> TS_T>{"scalar_inferred_output", {"mode"}};
+    operation.overload(node<RESULT>({"mode"_n}, eval = [](i64, Out<TS<RESULT>>) {},
+                                    infer<RESULT> = counted_inference, require = require_mode(0)));
+    operation.overload(node<RESULT>({"mode"_n}, eval = [](i64, Out<TS<RESULT>>) {},
+                                    infer<RESULT> = counted_inference, require = require_mode(1)));
+
+    testing::test_wiring([&] {
+        CHECK(&operation(i64{0}).type() == &TS<i64>::type());
+        CHECK(&operation(i64{1}).type() == &TS<string>::type());
+        CHECK(&operation(i64{0}).type() == &TS<i64>::type());
+    });
+    CHECK(inference_calls == 6);
+}
+
 TEST_CASE("operator concrete scalar results use canonical time-series declarations",
           "[feature:operator][feature:type-system][declaration:concrete][series:value]"
           "[scalar:floating-point][scalar:integer]") {

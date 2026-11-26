@@ -223,7 +223,7 @@ class MapGraphArgumentBuilder {
                 auto named_parameter = std::optional<std::size_t>{};
                 for (auto index = std::size_t{}; index < fixed_count; ++index) {
                     const auto &candidate = signature.parameter(index);
-                    if (!candidate.context && candidate.name == *argument.name()) {
+                    if (!candidate.context && !candidate.positional_only && candidate.name == *argument.name()) {
                         named_parameter = index;
                         break;
                     }
@@ -257,21 +257,21 @@ class MapGraphArgumentBuilder {
         }
 
         auto result = std::vector<WiringArgument>{};
-        result.reserve(supplied_arguments.size() + static_cast<std::size_t>(key_parameter_.has_value()));
+        result.reserve(fixed_count + variadic.size());
         for (auto index = std::size_t{}; index < fixed_count; ++index) {
             if (signature.parameter(index).context) {
                 continue;
             }
             if (!fixed[index]) {
-                if (signature.default_argument(index) != nullptr) {
-                    continue;
+                const auto *default_argument = signature.default_argument(index);
+                if (default_argument == nullptr) {
+                    throw WiringError{"a " + std::string{name_.text()} +
+                                      " call does not provide a fixed graph parameter"};
                 }
-                throw WiringError{"a " + std::string{name_.text()} +
-                                  " call does not provide a fixed graph parameter"};
+                fixed[index].emplace(WiringArgument::borrow(*default_argument));
             }
             auto argument = std::move(*fixed[index]);
-            argument.set_name(signature.parameter(index).name);
-            argument.match_fixed_parameter_by_name();
+            argument.clear_name();
             result.push_back(std::move(argument));
         }
         for (auto &argument : variadic) {

@@ -6,6 +6,7 @@ void register_numeric_operators();
 void register_range_operators();
 void register_temporal_operators();
 void register_conversion_operators();
+void register_copy_with_operators();
 void register_tick_serialization_operators();
 void register_collect_operators();
 void register_emit_operators();

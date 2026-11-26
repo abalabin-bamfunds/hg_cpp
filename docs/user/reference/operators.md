@@ -140,6 +140,30 @@ resolvers refine signatures before construction. To expose explicit specializati
 in Python, declare `@operator(type_params=(VALUE,))`; callers can then write
 `operation[int](input_point)`. See [generic declarations](graph-code.md).
 
+## Custom inference in C++
+
+When an input's expected type depends on another argument, use `infer` to
+replace the default inferred mapping before argument conversion and checking.
+For example, `copy_with` obtains replacement field types from its source schema.
+Callable node and graph declarations accept this option:
+
+```cpp
+infer<schema_type<REPLACEMENTS>> = infer_replacements
+```
+
+Aggregate definitions declare a static callback instead:
+
+```cpp
+static const SchemaType &infer(
+    schema_type<REPLACEMENTS>, const WiringArguments &arguments);
+```
+
+Callbacks receive the provisional type map and supplied wiring arguments.
+Return a persistent type by reference or pointer, or the value for a guarantee,
+size, or period variable. Explicit type bindings remain constraints, and final
+argument checks still apply. Use `resolve` to supply a mapping only when default
+inference leaves it missing.
+
 ## Extending a library operator
 
 If your domain needs a library operation for an additional type, register an overload

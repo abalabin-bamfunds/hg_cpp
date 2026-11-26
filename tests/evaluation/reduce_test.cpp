@@ -53,6 +53,16 @@ TEST_CASE("reduce combines all valid TSD items through nested reducer graphs",
     CHECK(actual.equals<i64>({5, 7, 9}));
 }
 
+TEST_CASE("reduce passes inputs positionally to positional-only reducer parameters",
+          "[feature:reduce][feature:nested-graph][feature:wiring-defaults][series:tsd]") {
+    const auto positional_add = graph(
+        {{"left"_n, positional_only}, {"right"_n, positional_only}},
+        [](wp<TS<i64>> left, wp<TS<i64>> right) { return add_values(left, right); });
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> values) { return reduce(positional_add, values); };
+
+    CHECK(hg::run_graph(tested, {{{1, 2}, {2, 4}}, {{1, 3}, {2, 5}}}).equals<i64>({6, 8}));
+}
+
 TEST_CASE("reduce accepts a reducer graph with a lowered constant result",
           "[feature:reduce][feature:nested-graph][feature:constant][series:tsd]") {
     const auto constant = graph([](wp<TS<i64>>, wp<TS<i64>>) { return operators::const_(i64{7}); });

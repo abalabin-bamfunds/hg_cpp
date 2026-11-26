@@ -70,6 +70,18 @@ Prototype parameter names are public keyword aliases for the overload
 parameters at the same positions. An overload's own parameter name takes
 precedence when it conflicts with a prototype name.
 
+The prototype can declare a fixed parameter
+[positional-only](graph-wiring.md#positional-only-parameters):
+
+```cpp
+decltype(hg::operators::copy_with) hg::operators::copy_with{
+    "copy_with", {{"value"_n, positional_only}}};
+```
+
+That rule applies to the corresponding overload parameter regardless of its
+name. Named arguments remain available for named variadic capture, including
+arguments matching the prototype or overload parameter name.
+
 ```cpp
 auto result = add(lhs, rhs);
 ```
@@ -217,7 +229,9 @@ For each candidate, resolution proceeds in this order:
 1. Bind supplied arguments and fill omissions from the operator prototype's
    [signature defaults](graph-wiring.md#default-arguments), then from the
    candidate implementation's defaults.
-2. Validate argument qualifiers and scalar presence, then match the argument types.
+2. Validate argument qualifiers and scalar presence, then infer argument types.
+   Apply declared [inference callbacks](#custom-inference), normalize arguments
+   against the resulting destination types, and check compatibility.
 3. Resolve its parameter types and any output type available before invocation.
    This demands only mappings those types use.
 4. Resolve any additional types needed by the wiring template's metadata.
@@ -325,6 +339,44 @@ scalar presence under the same rule: the selected overload must be at least as
 preferred at every parameter and strictly preferred at one. Conflicting
 preferences remain ambiguous.
 
+## Custom inference
+
+Use `infer` when a destination type depends on other arguments and must replace
+the type inferred from the supplied value. For example, `copy_with` derives the
+expected replacement field types from its source type. Those types guide
+contextual scalar conversion before the graph body runs.
+
+Default inference produces a provisional type map. Declared `infer` callbacks
+run in registration order. Each receives the current mappings, including earlier
+overrides, and the supplied wiring arguments. Its result replaces the
+automatically inferred mapping for its variable. Explicit caller mappings
+remain constraints. Normal argument conversion and final
+matching must satisfy the resulting types; replacing a mapping does not make an
+incompatible argument acceptable.
+
+Each provisional materialisation match runs inference independently. Final
+matching retains the selected forms and their inference results together.
+
+Callable node and graph declarations use `infer<VARIABLE> = callback`. Schema
+variables use `schema_type`:
+
+```cpp
+hg::infer<hg::schema_type<REPLACEMENTS>> = infer_replacements
+```
+
+Aggregate definitions declare a static function with the variable token:
+
+```cpp
+static const hg::SchemaType &infer(
+    hg::schema_type<REPLACEMENTS>, const hg::WiringArguments &arguments);
+```
+
+Callback arguments and return values follow the [resolver contract](#resolvers).
+Inference callbacks determine types. Graph bodies construct any immutable
+scalar configuration needed by their implementation nodes after overload
+selection. Existing `resolve` callbacks supply mappings still missing after
+inference and matching.
+
 ## Resolvers
 
 A resolver supplies a variable that argument matching did not map. Resolvers
@@ -338,8 +390,8 @@ by its resolvers.
 A type resolver returns a reference or pointer to a persistent semantic type
 obtained from a declaration's `type()` function or a type registry.
 
-Resolvers and requirements receive a read-only wiring-argument view. It
-provides argument names and presence, original argument types, available
+Inference callbacks, resolvers, and requirements receive a read-only
+wiring-argument view. It provides argument names and presence, original argument types, available
 resolved types, the current type map, and wired scalar values. Arguments can be
 addressed by index or name. Scalar access through this view records the reads
 required by the resolution cache. `resolved_output_type()` returns the resolved
@@ -560,7 +612,7 @@ bypasses the cache.
 
 Resolution is not cached when a read scalar does not provide equality and
 hashing, a candidate attempts value-based scalar inference or fails scalar
-conversion, or an overload uses `with_signature`. Type-only inference uses the
+conversion, or an overload declares `infer` or uses `with_signature`. Type-only scalar inference uses the
 source type already present in the cache key. Forwarded target preparation
 can read scalars and context values outside the public argument view. Cache
 entries retain the selected operator-owned implementation and the completed type

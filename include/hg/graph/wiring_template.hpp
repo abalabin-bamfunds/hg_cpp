@@ -178,6 +178,11 @@ class WiringTemplate {
                                           std::span<const WiringArgument> arguments) const &;
 
   private:
+    [[nodiscard]] details::PreparedWiringTemplateCalls
+    prepare_default_calls_impl(GraphWiring &wiring, std::span<const WiringArgument> arguments,
+                               const TypeMap *seed_type_map, const Signature *parameter_aliases,
+                               bool apply_inference,
+                               std::span<const TimeSeriesType *const> selected_forms = {}) const;
     [[nodiscard]] std::shared_ptr<const WiringConfiguration> configuration_snapshot() const;
 
     std::shared_ptr<WiringDefinition> definition_;

@@ -138,7 +138,8 @@ class SwitchGraphArgumentBuilder {
             const auto name = signature.parameter(parameter_index).name;
             auto supplied_index = arguments_.size();
             for (auto index = std::size_t{}; index < arguments_.size(); ++index) {
-                if (!used[index] && arguments_[index].name() == std::optional{name}) {
+                if (!signature.parameter(parameter_index).positional_only && !used[index] &&
+                    arguments_[index].name() == std::optional{name}) {
                     supplied_index = index;
                     break;
                 }
@@ -159,8 +160,12 @@ class SwitchGraphArgumentBuilder {
 
             used[supplied_index] = true;
             auto value = WiringArgument::borrow(arguments_[supplied_index]);
-            value.set_name(name);
-            value.match_fixed_parameter_by_name();
+            if (signature.parameter(parameter_index).positional_only) {
+                value.clear_name();
+            } else {
+                value.set_name(name);
+                value.match_fixed_parameter_by_name();
+            }
             selected.push_back({supplied_index, std::move(value)});
         }
 

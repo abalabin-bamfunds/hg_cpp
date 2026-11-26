@@ -71,11 +71,21 @@ std::vector<WiringArgument> bind_wiring_arguments(const Signature &signature,
         }
 
         auto parameter_index = std::size_t{};
-        while (parameter_index < fixed_count && signature.parameter(parameter_index).name != *argument.name()) {
+        while (parameter_index < fixed_count &&
+               (signature.parameter(parameter_index).name != *argument.name() ||
+                signature.parameter(parameter_index).positional_only)) {
             ++parameter_index;
         }
         if (parameter_index == fixed_count) {
             if (!signature.variadic_parameter(VariadicMode::named)) {
+                const auto positional_only_parameter = std::ranges::find_if(
+                    signature.parameters().first(fixed_count), [&](const auto &parameter) {
+                        return parameter.name == *argument.name() && parameter.positional_only;
+                    });
+                if (positional_only_parameter != signature.parameters().begin() + fixed_count) {
+                    throw WiringError{"positional-only parameter '" + std::string{argument.name()->text()} +
+                                      "' cannot be passed by name"};
+                }
                 throw WiringError{"a call has an unknown named argument"};
             }
             named.push_back(&argument);
@@ -119,7 +129,12 @@ std::vector<WiringArgument> bind_wiring_arguments(const Signature &signature,
             throw WiringError{"a call is missing a fixed argument"};
         }
         bound.push_back(WiringArgument::borrow(*argument));
-        if (!signature.parameter(index).context) {
+        if (signature.parameter(index).context) {
+            continue;
+        }
+        if (signature.parameter(index).positional_only) {
+            bound.back().clear_name();
+        } else {
             bound.back().set_name(signature.parameter(index).name);
             bound.back().match_fixed_parameter_by_name();
         }
@@ -369,6 +384,11 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
     variadic.reserve(arguments.size());
 
     auto next_positional = std::size_t{};
+    const auto positional_only_parameter = [&](std::size_t index) {
+        return signature.parameter(index).positional_only ||
+               (parameter_aliases != nullptr && index < parameter_aliases->parameter_count() &&
+                parameter_aliases->parameter(index).positional_only);
+    };
     for (auto supplied_index = std::size_t{}; supplied_index < arguments.size(); ++supplied_index) {
         const auto &argument = arguments[supplied_index];
         const auto capture_mode = argument.variadic_capture_mode();
@@ -378,6 +398,7 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
         }
 
         if (const auto name = argument.name(); name && capture_mode == VariadicMode::none) {
+            auto names_positional_only_parameter = false;
             const auto fixed_parameter = [&]() -> std::optional<std::size_t> {
                 for (auto index = std::size_t{}; index < fixed_count; ++index) {
                     const auto &parameter = signature.parameter(index);
@@ -385,6 +406,10 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
                         (parameter.context || parameter_aliases != nullptr ||
                          argument.matches_fixed_parameter_by_name() || !signature.has_variadic_parameters() ||
                          fixed[index] == nullptr)) {
+                        if (positional_only_parameter(index)) {
+                            names_positional_only_parameter = true;
+                            continue;
+                        }
                         return index;
                     }
                 }
@@ -393,6 +418,10 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
                     const auto alias_count = std::min(fixed_count, parameter_aliases->parameter_count());
                     for (auto index = std::size_t{}; index < alias_count; ++index) {
                         if (parameter_aliases->parameter(index).name == *name) {
+                            if (positional_only_parameter(index)) {
+                                names_positional_only_parameter = true;
+                                continue;
+                            }
                             return index;
                         }
                     }
@@ -410,7 +439,16 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
             }
 
             if (fixed_count == signature.parameter_count()) {
+                if (names_positional_only_parameter) {
+                    throw WiringError{"positional-only parameter '" + std::string{name->text()} +
+                                      "' cannot be passed by name"};
+                }
                 throw WiringError{"a call has an unknown named argument"};
+            }
+            if (names_positional_only_parameter &&
+                !signature.variadic_parameter(VariadicMode::named).has_value()) {
+                throw WiringError{"positional-only parameter '" + std::string{name->text()} +
+                                  "' cannot be passed by name"};
             }
             variadic.emplace_back(&argument, supplied_index);
             continue;
@@ -486,6 +524,7 @@ PreparedWiringArguments prepare_arguments(const Signature &signature, std::span<
 NormalizedWiringArguments normalize_prepared(const Signature &signature, PreparedWiringArguments prepared_arguments,
                                              allocator *memory, WiringRecordOverlay *temporary_records,
                                              const TypeMap *seed_type_map,
+                                             const Signature *parameter_aliases,
                                              bool *scalar_inference_cacheable = nullptr) {
     const auto add_record = [&](std::unique_ptr<WiringRecord> record) {
         if (memory == nullptr && temporary_records != nullptr) {
@@ -500,6 +539,11 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
     auto *capture_memory = temporary_records == nullptr ? memory : nullptr;
 
     const auto fixed_count = signature.first_variadic_parameter().value_or(signature.parameter_count());
+    const auto positional_only_parameter = [&](std::size_t index) {
+        return signature.parameter(index).positional_only ||
+               (parameter_aliases != nullptr && index < parameter_aliases->parameter_count() &&
+                parameter_aliases->parameter(index).positional_only);
+    };
     auto literal_type_map = seed_type_map == nullptr ? TypeMap{} : seed_type_map->copy();
     const auto has_scalar_inference = [](const WiringArgument &argument) {
         if (!argument.is_scalar() || !argument.present()) {
@@ -624,6 +668,9 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
     for (auto index = std::size_t{}; index < fixed_count; ++index) {
         auto &argument = prepared_arguments.arguments[index];
         if (argument.is_literal()) {
+            if (signature.parameter(index).type == &argument.type()) {
+                continue;
+            }
             const auto literal = argument.literal();
             const auto &target = select_literal_target(literal, *signature.parameter(index).type, &literal_type_map);
             if (const auto *scalar_type = type_cast<ScalarType>(&target)) {
@@ -803,7 +850,12 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
 
     const auto name_conflicts_with_fixed = [&](util::symbol name) {
         for (auto index = std::size_t{}; index < *first_variadic; ++index) {
-            if (signature.parameter(index).name == name) {
+            if (positional_only_parameter(index)) {
+                continue;
+            }
+            if (signature.parameter(index).name == name ||
+                (parameter_aliases != nullptr && index < parameter_aliases->parameter_count() &&
+                 parameter_aliases->parameter(index).name == name)) {
                 return true;
             }
         }
@@ -828,6 +880,23 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
         const auto &parameter = signature.parameter(capture.parameter_index);
         const auto mode = parameter.variadic_mode;
         const auto &operations = *parameter.variadic_operations;
+        auto capture_type = static_cast<const TimeSeriesType *>(parameter.type);
+        if (seed_type_map != nullptr) {
+            const auto *bundle_type = type_cast<TimeSeriesBundleType>(&capture_type->target_type());
+            if (bundle_type != nullptr) {
+                try {
+                    const auto &resolved_schema = bundle_type->schema_type().resolve(*seed_type_map);
+                    const auto *schema_type = dynamic_cast<const SchemaType *>(&resolved_schema);
+                    if (schema_type != nullptr && schema_type->is_resolved()) {
+                        capture_type = &time_series_bundle_type(*schema_type, TimeSeriesGuarantee::ordinary);
+                    }
+                } catch (const TypeResolutionError &error) {
+                    if (error.code() != TypeResolutionErrorCode::unmapped_variable) {
+                        throw;
+                    }
+                }
+            }
+        }
 
         if (std::ranges::any_of(capture.arguments, [](const auto *argument) { return argument->is_graph(); })) {
             throw WiringError{"a variadic parameter cannot capture a graph argument"};
@@ -895,15 +964,100 @@ NormalizedWiringArguments normalize_prepared(const Signature &signature, Prepare
             captured_names.push_back(*name);
         }
 
+        auto requires_optional = false;
+        const auto *bundle_type = type_cast<TimeSeriesBundleType>(&capture_type->target_type());
+        const auto contextual_schema = bundle_type != nullptr && bundle_type->schema_type().is_resolved();
+        if (contextual_schema) {
+            auto source_arguments = std::vector<WiringArgument>{};
+            source_arguments.reserve(capture.arguments.size());
+            for (const auto *argument : capture.arguments) {
+                source_arguments.push_back(WiringArgument::borrow(*argument));
+            }
+
+            auto contextual_capture = operations.capture(*capture_type, mode, std::move(source_arguments),
+                                                         capture_memory);
+            auto field_parameters = std::vector<Parameter>{};
+            field_parameters.reserve(bundle_type->item_count());
+            for (auto index = std::size_t{}; index < bundle_type->item_count(); ++index) {
+                const auto &source = contextual_capture.arguments[index];
+                const Type *field_type = &bundle_type->item_type(index);
+                if (source.is_scalar()) {
+                    if (const auto *value_type = type_cast<TimeSeriesValueType>(field_type)) {
+                        if (!source.is_literal() || &value_type->value_type() == &source.type()) {
+                            field_type = &value_type->value_type();
+                        }
+                    }
+                }
+                auto field_parameter = Parameter{bundle_type->item_name(index), field_type};
+                field_parameter.validity = parameter.validity;
+                field_parameter.accepts_absent_scalar = source.is_scalar() && !source.is_literal();
+                field_parameter.valid_items = source.annotations().valid_items;
+                field_parameters.push_back(std::move(field_parameter));
+            }
+
+            auto field_signature = Signature{util::symbol{"variadic_fields"}, std::move(field_parameters)};
+            auto field_arguments = PreparedWiringArguments{std::move(contextual_capture.arguments), {}};
+            field_arguments.supplied_argument_indices.resize(field_arguments.arguments.size());
+            for (auto &argument : field_arguments.arguments) {
+                argument.clear_name();
+                argument.clear_variadic_capture_mode();
+            }
+
+            auto normalized_fields = normalize_prepared(field_signature, std::move(field_arguments), memory,
+                                                        temporary_records, &literal_type_map, nullptr,
+                                                        scalar_inference_cacheable);
+            if (field_signature.match_wiring_arguments(normalized_fields.arguments, &literal_type_map).empty()) {
+                try {
+                    (void)field_signature.resolve_wiring_arguments(normalized_fields.arguments,
+                                                                   normalized_fields.descriptors,
+                                                                   &literal_type_map);
+                } catch (const TypeResolutionError &error) {
+                    throw WiringError{error.what(), std::current_exception()};
+                }
+                throw WiringError{"a variadic TSB field does not satisfy its inferred schema"};
+            }
+            auto captured_fields = std::vector<WiringArgument>{};
+            captured_fields.reserve(normalized_fields.arguments.size());
+            for (auto index = std::size_t{}; index < normalized_fields.arguments.size(); ++index) {
+                const auto &field = normalized_fields.arguments[index];
+                if (field_signature.parameter(index).accepts_absent_scalar) {
+                    auto field_type_map = TypeMap{};
+                    if (!bundle_type->item_type(index).match(time_series_bundle_field_type(field), field_type_map)) {
+                        throw WiringError{"a variadic TSB scalar field does not satisfy its inferred type"};
+                    }
+                }
+                auto value = field.is_scalar_lifted() ? WiringArgument{field.time_series()}
+                                                      : std::move(normalized_fields.arguments[index]);
+                if (field.requires_optional()) {
+                    value.require_optional();
+                }
+                if (field.annotations().valid_items) {
+                    value.require_valid_items();
+                }
+                value.set_variadic_name(bundle_type->item_name(index), mode);
+                requires_optional |= value.requires_optional();
+                captured_fields.push_back(std::move(value));
+            }
+            contextual_capture.arguments = std::move(captured_fields);
+
+            auto record = std::make_unique<VariadicWiringRecord>(std::move(contextual_capture), mode, operations);
+            append_record_descriptors(*record);
+            normalized.emplace_back(add_capture(std::move(record)));
+            normalized_supplied_indices.emplace_back(std::nullopt);
+            if (requires_optional) {
+                normalized.back().require_optional();
+            }
+            return;
+        }
+
         auto captured = std::vector<WiringArgument>{};
         captured.reserve(capture.arguments.size());
-        auto requires_optional = false;
         for (const auto *argument : capture.arguments) {
             captured.push_back(WiringArgument::borrow(*argument));
             requires_optional |= argument->requires_optional();
         }
 
-        auto record = std::make_unique<VariadicWiringRecord>(static_cast<const TimeSeriesType &>(*parameter.type), mode,
+        auto record = std::make_unique<VariadicWiringRecord>(*capture_type, mode,
                                                              operations, std::move(captured), capture_memory);
         append_record_descriptors(*record);
         normalized.emplace_back(add_capture(std::move(record)));
@@ -928,7 +1082,8 @@ NormalizedWiringArguments normalize(const Signature &signature, std::span<const 
                                     const Signature *parameter_aliases, const TypeMap *seed_type_map,
                                     bool *scalar_inference_cacheable = nullptr) {
     return normalize_prepared(signature, prepare_arguments(signature, arguments, import_contexts, parameter_aliases),
-                              memory, temporary_records, seed_type_map, scalar_inference_cacheable);
+                              memory, temporary_records, seed_type_map, parameter_aliases,
+                              scalar_inference_cacheable);
 }
 
 } // namespace

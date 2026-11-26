@@ -129,6 +129,46 @@ TEST_CASE("try_except retains literal time-series graph arguments",
     CHECK(run_graph(nested_wrapped).equals<i64>({42}));
 }
 
+TEST_CASE("try_except forwards collection literals to a TSL graph parameter",
+          "[feature:try-except][feature:nested-graph][series:fixed-tsl][feature:graph-argument]") {
+    const auto identity = graph([](wp<TSL<TS<i64>, 2>> values) { return values; });
+    const auto inspect = node([](In<TSL<TS<i64>, 2>> values) {
+        return values[0].value() * 10 + values[1].value();
+    });
+    const auto wrapped = graph([&] {
+        const auto captured = try_except(identity, Literal{{0, i64{1}}, {1, i64{2}}});
+        return inspect(operators::getattr(captured, util::symbol{"out"}));
+    });
+
+    CHECK(run_graph(wrapped).equals<i64>({12}));
+}
+
+TEST_CASE("try_except forwards partially invalid collection literals",
+          "[feature:try-except][feature:nested-graph][series:fixed-tsl][transition:invalidation]") {
+    const auto identity = graph([](wp<TSL<TS<i64>, 2>> values) { return values; });
+    const auto inspect = node([](In<TSL<TS<i64>, 2>> values) {
+        return (values[0].valid() ? i64{100} : i64{}) + values[1].value();
+    });
+    const auto wrapped = graph([&] {
+        const auto captured = try_except(identity, Literal{{0, literal::INVALID}, {1, i64{2}}});
+        return inspect(operators::getattr(captured, util::symbol{"out"}));
+    });
+
+    CHECK(run_graph(wrapped).equals<i64>({2}));
+}
+
+TEST_CASE("try_except forwards root invalid literals to the declared time-series type",
+          "[feature:try-except][feature:nested-graph][series:value][transition:invalidation]") {
+    const auto identity = graph([](wp<TS<i64>> value) { return value; });
+    const auto is_valid = node([](In<TS<i64>, optional> value) { return value.valid(); });
+    const auto wrapped = graph([&] {
+        const auto captured = try_except(identity, Literal(literal::INVALID));
+        return is_valid(operators::getattr(captured, util::symbol{"out"}));
+    });
+
+    CHECK(run_graph(wrapped).equals<bool>({false}));
+}
+
 TEST_CASE("try_except forwards named string arguments and omitted graph defaults",
           "[feature:try-except][feature:nested-graph][feature:wiring-defaults][scalar:string]"
           "[validity:optional][schema:named]") {

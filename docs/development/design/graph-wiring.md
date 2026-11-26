@@ -422,6 +422,21 @@ Runtime-signature definitions use `signature.with_defaults(parameters)` to add
 defaults to named parameters. Callable declarations use
 `signature.with_parameters(parameters)` to set names and defaults together.
 
+## Positional-only parameters
+
+A fixed parameter declared with `{"value"_n, positional_only}` binds only a
+positional argument. The same `WiringParameter` declaration applies to callable
+nodes, graphs, and operator prototypes. A default uses
+`{"value"_n = i64{7}, positional_only}`. Context and variadic parameters do not
+accept this property.
+
+Normalization leaves a matching named argument available for named variadic
+capture. Without a named variadic parameter, that argument is rejected. An
+omitted positional-only parameter uses its default or reports a missing
+argument. Signature resolution and forwarding preserve the binding rule.
+See [operator parameter aliases](operators.md#declaration-and-registration)
+for its application to overloads.
+
 ## Context time series
 
 A context parameter requests a named time series without adding it to each

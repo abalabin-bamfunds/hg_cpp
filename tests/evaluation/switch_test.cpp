@@ -62,6 +62,16 @@ TEST_CASE("switch selects a case graph from its key",
     CHECK(actual.equals<i64>({13, 23, 24, 15}));
 }
 
+TEST_CASE("switch forwards positional arguments to positional-only case parameters",
+          "[feature:switch][feature:nested-graph][feature:wiring-defaults][series:value]") {
+    const auto add_ten = graph({{"value"_n, positional_only}}, [](wp<TS<i64>> value) { return add(value, 10); });
+    const auto tested = [&](wp<TS<i64>> key, wp<TS<i64>> value) {
+        return switch_(key, cases{case_(i64{1}, add_ten)}, value);
+    };
+
+    CHECK(hg::run_graph(tested, {1, 1}, {3, 4}).equals<i64>({13, 14}));
+}
+
 TEST_CASE("switch accepts a hierarchical case key derived from the key type",
           "[feature:switch][feature:nested-graph][feature:type-system][scalar:hierarchical]") {
     auto memory = allocator{};

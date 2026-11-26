@@ -122,35 +122,13 @@ const NodeTemplate &free_time_series_bundle_node_template(const TimeSeriesBundle
     return templates.emplace_back(std::make_shared<FreeTimeSeriesBundleNodeDefinition>(type, fields));
 }
 
-const TimeSeriesType &time_series_bundle_field_type(const WiringArgument &argument) {
-    if (argument.is_time_series()) {
-        const auto *type = type_cast<TimeSeriesType>(&argument.type());
-        if (type == nullptr) {
-            throw WiringError{"a free TSB field requires a time series or scalar"};
-        }
-        return *type;
-    }
-    if (!argument.is_scalar()) {
-        throw WiringError{"a free TSB field requires a time series or scalar"};
-    }
-
-    const auto *scalar = type_cast<ScalarType>(&argument.type());
-    if (scalar == nullptr) {
-        throw WiringError{"a free TSB scalar field requires a scalar type"};
-    }
-
-    const auto guarantee = argument.present() ? TimeSeriesGuarantee::const_ : TimeSeriesGuarantee::final;
-    const auto &type = time_series_value_type(*scalar, guarantee);
-    if (!argument.is_untyped_absent_scalar()) {
-        (void)resolve_time_series_runtime_type(type);
-    }
-    return type;
-}
-
 WiringPoint reference_bundle_field(WiringPoint bundle, util::symbol name) {
     const auto &type = type_cast<TimeSeriesBundleType>(bundle.type().target_type());
-    const auto &reference_type = time_series_reference_type(type, TimeSeriesGuarantee::const_);
-    const auto reference = bundle.record()->wiring().materialize(bundle, reference_type);
+    auto reference = bundle;
+    if (type_cast<TimeSeriesReferenceType>(&bundle.type()) == nullptr) {
+        const auto &reference_type = time_series_reference_type(type, TimeSeriesGuarantee::const_);
+        reference = bundle.record()->wiring().materialize(bundle, reference_type);
+    }
     return static_cast<WiringPoint>(operators::getattr(reference, name));
 }
 
@@ -253,8 +231,36 @@ class TimeSeriesBundleVariadicWiringOperations final : public VariadicWiringOper
         }
     }
 
-    VariadicCapture capture(const TimeSeriesType &, VariadicMode mode,
+    VariadicCapture capture(const TimeSeriesType &parameter_type, VariadicMode mode,
                             std::vector<WiringArgument> arguments, allocator *memory) const override {
+        const auto *target_type = type_cast<TimeSeriesBundleType>(&parameter_type.target_type());
+        if (target_type != nullptr && target_type->schema_type().is_resolved()) {
+            const auto &capture_type = static_cast<const TimeSeriesBundleType &>(
+                target_type->with_guarantee(TimeSeriesGuarantee::ordinary));
+            if (arguments.size() != capture_type.item_count()) {
+                throw WiringError{"variadic TSB fields do not match their inferred schema"};
+            }
+
+            auto captured = std::vector<WiringArgument>{};
+            captured.reserve(capture_type.item_count());
+            for (auto index = std::size_t{}; index < capture_type.item_count(); ++index) {
+                const auto name = capture_type.item_name(index);
+                const auto argument = mode == VariadicMode::positional
+                                          ? arguments.begin() + static_cast<std::ptrdiff_t>(index)
+                                          : std::ranges::find_if(arguments, [&](const auto &candidate) {
+                                                return candidate.name() == name;
+                                            });
+                if (argument == arguments.end()) {
+                    throw WiringError{"a variadic TSB field is absent from its inferred schema"};
+                }
+
+                auto field = WiringArgument::borrow(*argument);
+                field.set_variadic_name(name, mode);
+                captured.push_back(memory == nullptr ? std::move(field) : field.clone(*memory));
+            }
+            return {&capture_type, std::move(captured)};
+        }
+
         auto fields = std::vector<SchemaField>{};
         auto captured = std::vector<WiringArgument>{};
         fields.reserve(arguments.size());
@@ -344,6 +350,31 @@ class TimeSeriesBundleVariadicWiringOperations final : public VariadicWiringOper
 };
 
 } // namespace
+
+const TimeSeriesType &time_series_bundle_field_type(const WiringArgument &argument) {
+    if (argument.is_time_series()) {
+        const auto *type = type_cast<TimeSeriesType>(&argument.type());
+        if (type == nullptr) {
+            throw WiringError{"a free TSB field requires a time series or scalar"};
+        }
+        return *type;
+    }
+    if (!argument.is_scalar()) {
+        throw WiringError{"a free TSB field requires a time series or scalar"};
+    }
+
+    const auto *scalar = type_cast<ScalarType>(&argument.type());
+    if (scalar == nullptr) {
+        throw WiringError{"a free TSB scalar field requires a scalar type"};
+    }
+
+    const auto guarantee = argument.present() ? TimeSeriesGuarantee::const_ : TimeSeriesGuarantee::final;
+    const auto &type = time_series_value_type(*scalar, guarantee);
+    if (!argument.is_untyped_absent_scalar()) {
+        (void)resolve_time_series_runtime_type(type);
+    }
+    return type;
+}
 
 bool has_matching_time_series_bundle_order(const TimeSeriesType &source, const TimeSeriesType &target) noexcept {
     const auto *source_bundle = type_cast<TimeSeriesBundleType>(&source);

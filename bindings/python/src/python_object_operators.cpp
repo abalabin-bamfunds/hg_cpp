@@ -2,6 +2,7 @@
 #include <hg/python/type_descriptor.hpp>
 
 #include <hg/graph.hpp>
+#include <hg/graph/details/normalized_wiring_arguments.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/requirement.hpp>
 #include <hg/graph/runtime_graph.hpp>
@@ -13,9 +14,11 @@
 #include <hg/python/gil.hpp>
 #include <hg/python/node_definition.hpp>
 #include <hg/python/node.hpp>
+#include <hg/python/operator.hpp>
 #include <hg/python/object.hpp>
 #include <hg/python/scalar_conversion.hpp>
 #include <hg/scalar/builtins.hpp>
+#include <hg/scalar/opaque.hpp>
 #include <hg/scalar/value.hpp>
 #include <hg/time_series/schema_variable.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
@@ -54,6 +57,10 @@ using CONSTRUCTION_NAMED = BundleSchemaVariableDeclaration<"PYTHON_CONSTRUCTION_
 
 template <template <typename, auto...> typename Field>
 using CONVERSION_SOURCE = BundleSchemaVariableDeclaration<"PYTHON_CONVERSION_SOURCE", Field>;
+
+template <template <typename, auto...> typename Field>
+using PYTHON_COPY_WITH_REPLACEMENTS =
+    BundleSchemaVariableDeclaration<"PYTHON_COPY_WITH_REPLACEMENTS", Field>;
 
 nb::object optional_attribute(nb::handle object, const char *name) {
     auto *value = PyObject_GetAttrString(object.ptr(), name);
@@ -425,6 +432,75 @@ void publish_python_result(const Out<TS<VALUE>> &output, nb::handle value, Evalu
     output.set_value(std::move(result));
 }
 
+inline constexpr auto COPY_WITH_SOURCE_G = guarantee_variable<"PYTHON_COPY_WITH_SOURCE_G">;
+inline constexpr auto COPY_WITH_OUTPUT_G = guarantee_variable<"PYTHON_COPY_WITH_OUTPUT_G">;
+
+struct copy_with_dataclass_impl {
+    In<TS<PYOBJECT, COPY_WITH_SOURCE_G>> value;
+    In<TSB<PYTHON_COPY_WITH_REPLACEMENTS>, all_valid> replacements;
+    Scalar<Opaque<Object>> field_names;
+    Scalar<Opaque<Object>> replace_function;
+    Out<TS<PYOBJECT, COPY_WITH_OUTPUT_G>> output;
+
+    void evaluate(EvaluationContext *context) const {
+        const auto source_view = value.value_view();
+        const auto source = scalar_conversions().to_python(Scalar<>::from(source_view));
+        const auto names = nb::borrow<nb::tuple>(field_names.value().get());
+        auto updates = nb::dict{};
+        for (auto index = std::size_t{}; index < replacements.size(); ++index) {
+            const auto replacement = In<TS<SCALAR>>{replacements[index].input_data()};
+            const auto replacement_view = replacement.value_view();
+            const auto replacement_value = scalar_conversions().to_python(Scalar<>::from(replacement_view));
+            updates[names[index]] = replacement_value;
+        }
+
+        const auto function = nb::borrow<nb::object>(replace_function.value().get());
+        const auto arguments = nb::make_tuple(source);
+        auto result = nb::steal<nb::object>(PyObject_Call(function.ptr(), arguments.ptr(), updates.ptr()));
+        if (!result) {
+            nb::raise_python_error();
+        }
+
+        const auto &runtime_type = static_cast<const TimeSeriesValueRuntimeType &>(output.runtime_type());
+        auto &memory = context->runtime_graph().allocation();
+        auto output_value = scalar_conversions().from_python(runtime_type.scalar_runtime_type().type(), result, memory);
+        output.set_value(std::move(output_value));
+    }
+};
+
+RequirementResult require_python_dataclass_copy_with(const WiringArguments &arguments) {
+    const auto gil = GilScope{};
+    gil.check_error();
+    if (arguments.size() == 1) {
+        return accept;
+    }
+
+    const auto *input = python_object_input_type(arguments, "value");
+    if (input == nullptr) {
+        return reject("copy_with requires a Python dataclass value");
+    }
+    const auto *schema = scalar_conversions().python_dataclass_schema(input->value_type(), arguments.type_map());
+    if (schema == nullptr) {
+        return reject("copy_with requires a Python dataclass value");
+    }
+
+    auto names = nb::list{};
+    for (auto index = std::size_t{1}; index < arguments.size(); ++index) {
+        const auto name = arguments.argument_name(index);
+        if (schema->find(name) == nullptr) {
+            return reject("copy_with received unknown dataclass field " + std::string{name.text()});
+        }
+        names.append(nb::str{name.text().data(), name.text().size()});
+    }
+
+    const auto python_class = scalar_conversions().python_type_annotation(input->value_type(), arguments.type_map());
+    const auto error = nb::module_::import_("hgraph.reflection").attr("_copy_with_binding_error")(python_class, names);
+    if (!error.is_none()) {
+        return reject(nb::cast<std::string>(error));
+    }
+    return accept;
+}
+
 struct python_object_getitem_scalar_key {
     In<TS<PYOBJECT>> collection;
     Scalar<KEY> key;
@@ -550,8 +626,83 @@ void register_python_object_operators() {
     operators::getitem.overload(hg::python::node<python_object_getitem_scalar_key>());
     operators::getitem.overload(hg::python::node<python_object_getitem_time_series_key>());
     operators::getattr.overload(hg::python::node<python_object_getattr>());
+    hg::python::register_wiring_method(TS_T::type(), "copy_with", operators::copy_with);
 
     using namespace hg::literals;
+    static const auto copy_with_dataclass = overload<operators::copy_with>{graph<OUT>(
+        infer<schema_type<PYTHON_COPY_WITH_REPLACEMENTS>> = [](const WiringArguments &arguments)
+            -> const SchemaType & {
+            const auto gil = GilScope{};
+            gil.check_error();
+            const auto *input = python_object_input_type(arguments, "value");
+            if (input == nullptr) {
+                throw WiringError{"copy_with requires a Python dataclass value"};
+            }
+            const auto *source_schema =
+                scalar_conversions().python_dataclass_schema(input->value_type(), arguments.type_map());
+            if (source_schema == nullptr) {
+                throw WiringError{"copy_with requires a Python dataclass value"};
+            }
+
+            auto fields = std::vector<SchemaField>{};
+            fields.reserve(arguments.size() - 1);
+            for (auto index = std::size_t{1}; index < arguments.size(); ++index) {
+                const auto name = arguments.argument_name(index);
+                const auto *field = source_schema->find(name);
+                if (field == nullptr) {
+                    throw WiringError{"copy_with received unknown dataclass field " + std::string{name.text()}};
+                }
+                fields.push_back({name, &time_series_value_type(type_cast<ScalarType>(*field->type),
+                                                                 TimeSeriesGuarantee::ordinary)});
+            }
+            return TimeSeriesBundleType::from_fields(fields).schema_type();
+        },
+        resolve<OUT> = [](const WiringArguments &arguments) -> const TimeSeriesType & {
+            const auto &source_type =
+                type_cast<TimeSeriesType>(arguments.original_type("value")).dereferenced_type();
+            const auto &source_value_type =
+                type_cast<TimeSeriesValueType>(source_type.reference_free_type()).value_type();
+            auto output_guarantee = source_type.guarantee().value().value_or(TimeSeriesGuarantee::ordinary);
+            for (auto index = std::size_t{1}; index < arguments.size(); ++index) {
+                const auto &replacement_type = arguments.original_type(index);
+                const auto *replacement_series_type = type_cast<TimeSeriesType>(&replacement_type);
+                const auto replacement_guarantee = replacement_series_type == nullptr
+                                                        ? TimeSeriesGuarantee::const_
+                                                        : replacement_series_type->dereferenced_type()
+                                                              .guarantee()
+                                                              .value()
+                                                              .value_or(TimeSeriesGuarantee::ordinary);
+                output_guarantee = weakest(output_guarantee, replacement_guarantee);
+            }
+            return time_series_value_type(source_value_type, output_guarantee);
+        },
+        require = require_python_dataclass_copy_with,
+        [](const WiringArguments &arguments, wp<TS<PYOBJECT>, "value"_n> value,
+           wp<TSB<PYTHON_COPY_WITH_REPLACEMENTS>, "replacements"_n, var_kwargs> replacements) -> wp<OUT> {
+            if (replacements.size() == 0) {
+                return value.as<OUT>();
+            }
+
+            auto python_field_names = nb::list{};
+            for (auto index = std::size_t{1}; index < arguments.size(); ++index) {
+                const auto name = arguments.argument_name(index);
+                python_field_names.append(nb::str{name.text().data(), name.text().size()});
+            }
+
+            const auto field_names_value = Object{nb::tuple{python_field_names}};
+            const auto replace_function =
+                Object{nb::module_::import_("dataclasses").attr("replace")};
+
+            static const auto implementation = node<copy_with_dataclass_impl>();
+            return wp<OUT>{implementation[
+                COPY_WITH_OUTPUT_G = arguments.resolved_output_type()->guarantee().value().value_or(
+                    TimeSeriesGuarantee::ordinary)](
+                "value"_n = value,
+                "replacements"_n = replacements,
+                "field_names"_n = ScalarValue<Opaque<Object>>{field_names_value},
+                "replace_function"_n = ScalarValue<Opaque<Object>>{replace_function})};
+        })};
+
     static const auto combine_dataclass = overload<operators::combine>{graph<OUT>(
         require = require_python_dataclass_output,
         [](const WiringArguments &arguments, wp<TSB<CONSTRUCTION_POSITIONAL>, var_args> positional,

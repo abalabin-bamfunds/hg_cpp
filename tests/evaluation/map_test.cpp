@@ -442,6 +442,27 @@ TEST_CASE("map passes a named argument positionally to a graph function",
     CHECK(actual.equals<i64>({3, 6}));
 }
 
+TEST_CASE("map passes a positional argument to a positional-only graph parameter",
+          "[feature:map][feature:nested-graph][feature:wiring-defaults][series:tsd][shape:nested]") {
+    const auto identity = graph({{"item"_n, positional_only}}, [](wp<TS<i64>> item) { return item; });
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> values) { return map(identity, values)[i64{1}]; };
+
+    CHECK(hg::run_graph(tested, {{{1, 2}}, {{1, 5}}}).equals<i64>({2, 5}));
+}
+
+TEST_CASE("map preserves defaults before an injected positional-only key",
+          "[feature:map][feature:nested-graph][feature:wiring-defaults][series:tsd][shape:nested]") {
+    const auto add = node([](i64 offset, i64 key, i64 value) { return offset + key + value; });
+    const auto mapped = graph(
+        {"offset"_n = i64{5}, {"key"_n, positional_only}, "item"_n},
+        [add](wp<TS<i64>> offset, wp<TS<i64>> key, wp<TS<i64>> item) { return add(offset, key, item); });
+    const auto tested = [&](wp<TSD<i64, TS<i64>>> values) {
+        return map(mapped, "item"_n = values, "__key_arg__"_n = 1)[i64{1}];
+    };
+
+    CHECK(hg::run_graph(tested, {{{1, 2}}, {{1, 5}}}).equals<i64>({8, 11}));
+}
+
 TEST_CASE("map retains a named argument for a graph template",
           "[feature:map][feature:nested-graph][feature:operator][feature:variadic-wiring]"
           "[series:tsd][series:tsb][schema:generic][shape:nested][definition:function]") {

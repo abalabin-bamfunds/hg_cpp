@@ -279,45 +279,6 @@ WiringArgument PythonWiringPoint::argument(const GraphWiring &wiring) const {
     return result;
 }
 
-nb::object PythonWiringPoint::copy_with(nb::kwargs replacements) const {
-    auto &wiring = WiringContext::current().wiring();
-    const auto point = get(wiring);
-    const auto *bundle = type_cast<TimeSeriesBundleType>(&point.type().target_type());
-    if (bundle == nullptr) {
-        throw nb::type_error("copy_with requires a TSB wiring point");
-    }
-
-    for (const auto &[key, value] : replacements) {
-        const auto field_name = nb::cast<std::string>(key);
-        if (!bundle->find_item_index(util::symbol{field_name})) {
-            throw nb::type_error(("copy_with received unknown TSB field " + field_name).c_str());
-        }
-    }
-
-    auto fields = nb::dict{};
-    for (auto index = std::size_t{}; index < bundle->item_count(); ++index) {
-        const auto field_name = bundle->item_name(index).text();
-        const auto python_name = nb::str{field_name.data(), field_name.size()};
-        const auto contains = PyDict_Contains(replacements.ptr(), python_name.ptr());
-        if (contains < 0) {
-            nb::raise_python_error();
-        }
-        if (contains != 0) {
-            fields[python_name] = replacements[python_name];
-            continue;
-        }
-
-        const auto field = static_cast<WiringPoint>(operators::getattr(point, util::symbol{field_name}));
-        fields[python_name] = nb::cast(PythonWiringPoint{field, lifetime_});
-    }
-
-    const auto &output_type = type_cast<TimeSeriesBundleType>(
-        bundle->with_guarantee_limit(TimeSeriesGuarantee::ordinary));
-    const auto combine = nb::module_::import_("hgraph").attr("operators").attr("combine");
-    auto specialized = combine[nb::cast(TypeDescriptor{output_type})];
-    return specialized(**fields);
-}
-
 PythonWiringPoint PythonWiringPoint::as_optional() const {
     lifetime_->check();
     if (!point_.has_output()) {

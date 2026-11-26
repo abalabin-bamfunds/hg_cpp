@@ -51,7 +51,9 @@ std::vector<WiringArgument> forwarded_arguments(const Signature &public_signatur
     for (auto index = std::size_t{}; index < arguments.size(); ++index) {
         auto argument = WiringArgument::borrow(arguments[index]);
         if (index < target_fixed_count) {
-            argument.set_name(target_signature.parameter(index).name);
+            if (!target_signature.parameter(index).positional_only) {
+                argument.set_name(target_signature.parameter(index).name);
+            }
         } else if (target_accepts_named && index < public_fixed_count) {
             argument.set_variadic_name(public_signature.parameter(index).name, details::VariadicMode::named);
         }
@@ -226,6 +228,13 @@ std::optional<WiringPoint> WiringTemplate::invoke_default(GraphWiring &wiring,
 details::PreparedWiringTemplateCalls
 WiringTemplate::prepare_default_calls(GraphWiring &wiring, std::span<const WiringArgument> arguments,
                                       const TypeMap *seed_type_map, const Signature *parameter_aliases) const {
+    return prepare_default_calls_impl(wiring, arguments, seed_type_map, parameter_aliases, true);
+}
+
+details::PreparedWiringTemplateCalls WiringTemplate::prepare_default_calls_impl(
+    GraphWiring &wiring, std::span<const WiringArgument> arguments, const TypeMap *seed_type_map,
+    const Signature *parameter_aliases, bool apply_inference,
+    std::span<const TimeSeriesType *const> selected_forms) const {
     auto configured_type_map = std::optional<TypeMap>{};
     if (configuration_ != nullptr) {
         configured_type_map.emplace(effective_type_map(seed_type_map));
@@ -236,7 +245,95 @@ WiringTemplate::prepare_default_calls(GraphWiring &wiring, std::span<const Wirin
     auto probe = details::probe_wiring_arguments(signature(), arguments, temporary_records, parameter_aliases,
                                                   seed_type_map);
     const auto &declared_signature = signature();
-    auto preparation = details::WiringCallPreparation{declared_signature, probe.arguments, seed_type_map};
+    if (apply_inference && declared_signature.has_inference_callbacks()) {
+        const auto provisional_matches = declared_signature.match_wiring_arguments(probe.arguments, seed_type_map);
+        struct InferredMapping {
+            TypeMap type_map;
+            std::vector<const TimeSeriesType *> selected_forms;
+            std::vector<const Variable *> observed_type_variables;
+        };
+        auto inferred_mappings = std::vector<InferredMapping>{};
+        auto inference_error = std::exception_ptr{};
+        for (const auto &match : provisional_matches) {
+            try {
+                auto match_selected_forms = std::vector<const TimeSeriesType *>{};
+                match_selected_forms.reserve(match.argument_forms.size());
+                for (const auto &form : match.argument_forms) {
+                    match_selected_forms.push_back(form.materialisation_target);
+                }
+                auto provisional_type_map = match.type_map.copy();
+                const auto argument_context =
+                    WiringArguments{declared_signature, provisional_type_map, probe.descriptors};
+                auto observed_type_variables = std::vector<const Variable *>{};
+                auto overrides = declared_signature.apply_inference_callbacks(
+                    provisional_type_map, argument_context, seed_type_map, &observed_type_variables);
+                const auto existing = std::ranges::find_if(inferred_mappings, [&](const auto &mapping) {
+                    return mapping.type_map.has_same_mappings(overrides) &&
+                           mapping.selected_forms == match_selected_forms;
+                });
+                if (existing == inferred_mappings.end()) {
+                    inferred_mappings.push_back(
+                        {std::move(overrides), std::move(match_selected_forms), std::move(observed_type_variables)});
+                    continue;
+                }
+                for (const auto *variable : observed_type_variables) {
+                    if (!std::ranges::contains(existing->observed_type_variables, variable)) {
+                        existing->observed_type_variables.push_back(variable);
+                    }
+                }
+            } catch (const TypeResolutionError &) {
+                if (inference_error == nullptr) {
+                    inference_error = std::current_exception();
+                }
+            }
+        }
+
+        if (!inferred_mappings.empty() || inference_error != nullptr) {
+            auto result = details::PreparedWiringTemplateCalls{};
+            result.completion_error = std::move(inference_error);
+            for (auto &mapping : inferred_mappings) {
+                auto branch_type_map = seed_type_map == nullptr ? TypeMap{} : seed_type_map->copy();
+                if (!branch_type_map.apply_compatible(std::move(mapping.type_map))) {
+                    if (result.completion_error == nullptr) {
+                        result.completion_error = std::make_exception_ptr(TypeResolutionError{
+                            TypeResolutionErrorCode::mismatch, declared_signature.name(),
+                            "inference callback conflicts with an explicit type mapping"});
+                    }
+                    continue;
+                }
+                try {
+                    auto branch = prepare_default_calls_impl(wiring, arguments, &branch_type_map, parameter_aliases,
+                                                            false, mapping.selected_forms);
+                    for (auto &call : branch.calls) {
+                        for (const auto *variable : mapping.observed_type_variables) {
+                            if (!std::ranges::contains(call.observed_type_variables, variable)) {
+                                call.observed_type_variables.push_back(variable);
+                            }
+                        }
+                        result.calls.push_back(std::move(call));
+                    }
+                    if (result.completion_error == nullptr) {
+                        result.completion_error = std::move(branch.completion_error);
+                    }
+                    if (result.rejection_message.empty()) {
+                        result.rejection_message = std::move(branch.rejection_message);
+                    }
+                } catch (const TypeResolutionError &) {
+                    if (result.completion_error == nullptr) {
+                        result.completion_error = std::current_exception();
+                    }
+                } catch (const WiringError &) {
+                    if (result.completion_error == nullptr) {
+                        result.completion_error = std::current_exception();
+                    }
+                }
+            }
+            return result;
+        }
+    }
+
+    auto preparation =
+        details::WiringCallPreparation{declared_signature, probe.arguments, seed_type_map, selected_forms};
     if (preparation.empty()) {
         auto result = details::PreparedWiringTemplateCalls{};
         result.completion_error = signature_match_error(declared_signature, probe.arguments, seed_type_map);

@@ -14,6 +14,8 @@ namespace hg::details {
 
 class VariadicWiringRecord final : public WiringRecord {
   public:
+    VariadicWiringRecord(VariadicCapture captured, VariadicMode mode,
+                         const VariadicWiringOperations &operations);
     VariadicWiringRecord(const TimeSeriesType &parameter_type, VariadicMode mode,
                          const VariadicWiringOperations &operations, std::vector<WiringArgument> arguments,
                          allocator *memory);
@@ -31,9 +33,6 @@ class VariadicWiringRecord final : public WiringRecord {
     bool materialisation_ready_impl() const noexcept override;
 
   private:
-    VariadicWiringRecord(VariadicCapture captured, VariadicMode mode,
-                         const VariadicWiringOperations &operations);
-
     MaterialisationPreparation prepare_materialisation(const TimeSeriesType &target_type) const override;
     WiringPoint materialize(const TimeSeriesType &target_type) const override;
 

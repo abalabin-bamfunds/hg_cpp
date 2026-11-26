@@ -3,6 +3,7 @@
 #include <hg/operators.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/testing/test_wiring.hpp>
+#include <hg/time_series/tsb/tsb.hpp>
 #include <hg/type/type_resolution_error.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -60,6 +61,69 @@ TEST_CASE("callable graph defaults promote scalar values to constant time series
 
     CHECK(hg::run_graph(defaulted).equals<i64>({7}));
     CHECK(hg::run_graph(supplied).equals({11}));
+}
+
+TEST_CASE("callable declarations support positional-only parameters",
+          "[feature:wiring][feature:wiring-defaults][series:value][definition:function]") {
+    const auto with_default = graph({{"value"_n = i64{7}, positional_only}}, [](wp<TS<i64>> value) {
+        return value;
+    });
+    const auto copy = node({{"value"_n, positional_only}}, [](In<TS<i64>> value, Out<TS<i64>> output) {
+        output.set(*value);
+    });
+    const auto defaulted = [&] { return with_default(); };
+    const auto supplied = [&] { return copy(operators::const_(i64{11})); };
+    const auto named = [&] { (void)copy("value"_n = operators::const_(i64{13})); };
+
+    CHECK(hg::run_graph(defaulted).equals<i64>({7}));
+    CHECK(hg::run_graph(supplied).equals<i64>({11}));
+    CHECK_THROWS_AS(testing::test_wiring(named), WiringError);
+}
+
+TEST_CASE("signatures reject positional-only context and variadic parameters",
+          "[feature:wiring][feature:wiring-defaults][feature:variadic-wiring]") {
+    const auto context_parameter = Parameter{.name = util::symbol{"context"},
+                                             .type = &TS<i64>::type(),
+                                             .context = true,
+                                             .positional_only = true};
+    const auto variadic_parameter = Parameter{.name = util::symbol{"values"},
+                                              .type = &TS<i64>::type(),
+                                              .variadic_mode = details::VariadicMode::positional,
+                                              .positional_only = true};
+
+    CHECK_THROWS_AS((Signature{util::symbol{"context_positional_only"}, {context_parameter}}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS((Signature{util::symbol{"variadic_positional_only"}, {variadic_parameter}}),
+                    std::invalid_argument);
+}
+
+TEST_CASE("operator positional-only aliases and implementation names enter the named pack",
+          "[feature:operator][feature:wiring][feature:variadic-wiring][series:tsb]") {
+    auto operation =
+        operator_<auto(TS<i64>) -> TS<i64>>{"positional_only", {{"value"_n = i64{5}, positional_only}}};
+    operation.overload(graph("name"_n = "implementation",
+                             [](wp<TS<i64>, "source"_n> source,
+                                wp<TSB<SCHEMA>, "extras"_n, var_kwargs> extras) {
+                                 CHECK(extras.size() == 1);
+                                 const auto add = node([](In<TS<i64>> lhs, In<TS<i64>> rhs) {
+                                     return *lhs + *rhs;
+                                 });
+                                 return add(source, extras[0].time_series().as<TS<i64>>());
+                             }));
+
+    const auto by_public_name = [&](wp<TS<i64>> source, wp<TS<i64>> replacement) {
+        return operation(source, "value"_n = replacement);
+    };
+    const auto by_implementation_name = [&](wp<TS<i64>> source, wp<TS<i64>> replacement) {
+        return operation(source, "source"_n = replacement);
+    };
+    const auto by_public_name_and_default = [&](wp<TS<i64>> replacement) {
+        return operation("value"_n = replacement);
+    };
+
+    CHECK(hg::run_graph(by_public_name, input<TS<i64>>({1}), input<TS<i64>>({2})).equals<i64>({3}));
+    CHECK(hg::run_graph(by_implementation_name, input<TS<i64>>({3}), input<TS<i64>>({4})).equals<i64>({7}));
+    CHECK(hg::run_graph(by_public_name_and_default, input<TS<i64>>({2})).equals<i64>({7}));
 }
 
 TEST_CASE("callable node defaults promote scalar values to constant time series",
@@ -152,6 +216,19 @@ TEST_CASE("argument binding preserves names around an omitted time-series defaul
     };
 
     CHECK(hg::run_graph(run).equals({423}));
+}
+
+TEST_CASE("signature rebinding preserves positional-only arguments as positional",
+          "[feature:wiring][feature:wiring-defaults][series:value][definition:function]") {
+    const auto identity = graph({{"value"_n, positional_only}}, [](wp<TS<i64>> value) { return value; });
+    const auto rebound = [&] {
+        const auto supplied = details::make_wiring_arguments(operators::const_(i64{11}));
+        const auto bound = details::bind_wiring_arguments(identity.signature(), supplied);
+        const auto result = static_cast<const WiringTemplate &>(identity)(std::span<const WiringArgument>{bound});
+        return wp<TS<i64>>{*result};
+    };
+
+    CHECK(hg::run_graph(rebound).equals<i64>({11}));
 }
 
 TEST_CASE("operator defaults precede implementation defaults and remain cacheable",

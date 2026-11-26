@@ -579,7 +579,7 @@ auto OperatorWiringDefinition::analyze_overloads(
                 candidate_seed_type_map = &*candidate_type_map;
             }
             const auto &signature = implementation->signature();
-            if (implementation->has_forwarded_signature()) {
+            if (implementation->has_forwarded_signature() || signature.has_inference_callbacks()) {
                 auto prepared = details::PreparedWiringTemplateCalls{};
                 try {
                     prepared = implementation->prepare_calls(wiring, arguments, candidate_seed_type_map, &prototype);
@@ -855,6 +855,53 @@ auto OperatorWiringDefinition::analyze_overloads(
                    candidate_output != nullptr && other_output != nullptr && candidate_output != other_output;
         });
     };
+    const auto same_concrete_binding = [&](const OverloadCandidate &left, const OverloadCandidate &right) {
+        if (left.implementation != right.implementation ||
+            left.resolution.signature.output != right.resolution.signature.output ||
+            !left.implementation->same_binding_type_map(left.resolution.type_map, right.resolution.type_map)) {
+            return false;
+        }
+        if (static_cast<bool>(left.prepared_call) != static_cast<bool>(right.prepared_call) ||
+            (left.prepared_call != nullptr &&
+             !details::same_prepared_wiring_template_binding(*left.prepared_call, *right.prepared_call))) {
+            return false;
+        }
+        const auto &signature = left.implementation->signature();
+        for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
+            if (left.implementation->preserves_input_point(index)) {
+                continue;
+            }
+            if (left.resolution.signature.parameters[index].type !=
+                    right.resolution.signature.parameters[index].type ||
+                left.argument_forms[index].materialisation_target !=
+                    right.argument_forms[index].materialisation_target) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto unique_applicable = std::vector<OverloadCandidate>{};
+    unique_applicable.reserve(applicable.size());
+    for (auto &candidate : applicable) {
+        const auto existing = std::ranges::find_if(unique_applicable, [&](const auto &other) {
+            return same_concrete_binding(candidate, other);
+        });
+        if (existing == unique_applicable.end()) {
+            unique_applicable.push_back(std::move(candidate));
+        } else if (candidate.binding_cost < existing->binding_cost) {
+            *existing = std::move(candidate);
+        }
+    }
+    applicable = std::move(unique_applicable);
+
+    if (!applicable.empty()) {
+        const auto lowest_cost =
+            std::ranges::min_element(applicable, {}, &OverloadCandidate::binding_cost)->binding_cost;
+        std::erase_if(applicable, [&](const auto &candidate) {
+            return candidate.binding_cost != lowest_cost;
+        });
+    }
+
     if (std::ranges::any_of(applicable, output_ambiguous)) {
         failures.clear();
         for (const auto &candidate : applicable) {
@@ -866,52 +913,6 @@ auto OperatorWiringDefinition::analyze_overloads(
         analysis.resolution.ambiguous = true;
         analysis.resolution.failures = std::move(failures);
     } else {
-        const auto same_concrete_binding = [&](const OverloadCandidate &left, const OverloadCandidate &right) {
-            if (left.implementation != right.implementation ||
-                left.resolution.signature.output != right.resolution.signature.output ||
-                !left.implementation->same_binding_type_map(left.resolution.type_map, right.resolution.type_map)) {
-                return false;
-            }
-            if (static_cast<bool>(left.prepared_call) != static_cast<bool>(right.prepared_call) ||
-                (left.prepared_call != nullptr &&
-                 !details::same_prepared_wiring_template_binding(*left.prepared_call, *right.prepared_call))) {
-                return false;
-            }
-            const auto &signature = left.implementation->signature();
-            for (auto index = std::size_t{}; index < signature.parameter_count(); ++index) {
-                if (left.implementation->preserves_input_point(index)) {
-                    continue;
-                }
-                if (left.resolution.signature.parameters[index].type !=
-                        right.resolution.signature.parameters[index].type ||
-                    left.argument_forms[index].materialisation_target !=
-                        right.argument_forms[index].materialisation_target) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        auto unique_applicable = std::vector<OverloadCandidate>{};
-        unique_applicable.reserve(applicable.size());
-        for (auto &candidate : applicable) {
-            const auto existing = std::ranges::find_if(unique_applicable, [&](const auto &other) {
-                return same_concrete_binding(candidate, other);
-            });
-            if (existing == unique_applicable.end()) {
-                unique_applicable.push_back(std::move(candidate));
-            } else if (candidate.binding_cost < existing->binding_cost) {
-                *existing = std::move(candidate);
-            }
-        }
-        applicable = std::move(unique_applicable);
-
-        if (!applicable.empty()) {
-            const auto lowest_cost =
-                std::ranges::min_element(applicable, {}, &OverloadCandidate::binding_cost)->binding_cost;
-            std::erase_if(applicable, [&](const auto &candidate) {
-                return candidate.binding_cost != lowest_cost;
-            });
-        }
 
         OverloadCandidate *selected = nullptr;
         for (auto &candidate : applicable) {
@@ -1059,7 +1060,7 @@ std::optional<WiringPoint> OperatorWiringDefinition::invoke(const WiringTemplate
                                                       std::span<const WiringArgument> arguments,
                                                       const TypeMap *seed_type_map) const {
     const auto cacheable = std::ranges::none_of(overloads_, [](const auto &implementation) {
-        return implementation->has_forwarded_signature();
+        return implementation->has_forwarded_signature() || implementation->signature().has_inference_callbacks();
     });
     auto &cache = wiring.operator_resolution_cache(caller.shared_definition());
     if (cache.definition.get() != this || cache.overload_count != overloads_.size()) {

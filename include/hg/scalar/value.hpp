@@ -441,3 +441,5 @@ static_assert(sizeof(ScalarValue<string>) == 2 * sizeof(void *));
 static_assert(sizeof(ScalarValue<>) == 2 * sizeof(void *));
 
 } // namespace hg
+
+#include <hg/scalar/struct/value.hpp>

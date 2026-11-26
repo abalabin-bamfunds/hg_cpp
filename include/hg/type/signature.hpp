@@ -42,10 +42,13 @@ struct Parameter {
     std::shared_ptr<const GraphArgumentConstraint> graph_constraint{};
     bool valid_items{};
     bool name_is_explicit{};
+    bool positional_only{};
 };
 
 struct VariableResolver {
-    template <typename Function> VariableResolver(const Variable *variable, Function function) : variable{variable} {
+    template <typename Function>
+    VariableResolver(const Variable *variable, Function function, bool inference = false)
+        : variable{variable}, inference{inference} {
         if constexpr (std::invocable<Function, const TypeMap &, const WiringArguments &>) {
             requires_arguments = true;
             resolve = [function = std::move(function)](const TypeMap &type_map, const WiringArguments *arguments) {
@@ -62,6 +65,7 @@ struct VariableResolver {
     const Variable *variable;
     std::function<TypeMapValue(const TypeMap &, const WiringArguments *)> resolve;
     bool requires_arguments{};
+    bool inference{};
 };
 
 struct ResolvedParameter {
@@ -169,6 +173,10 @@ class Signature {
     [[nodiscard]] ResolvedSignature complete_inferred_output(
         TypeMap &type_map, const TimeSeriesType &actual_output,
         const WiringArguments *arguments = nullptr) const;
+    bool has_inference_callbacks() const noexcept;
+    [[nodiscard]] TypeMap apply_inference_callbacks(TypeMap &type_map, const WiringArguments &arguments,
+                                                    const TypeMap *explicit_type_map = nullptr,
+                                                    std::vector<const Variable *> *observed_type_variables = nullptr) const;
 
     util::symbol name() const noexcept { return name_; }
 

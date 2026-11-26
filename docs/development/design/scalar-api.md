@@ -532,6 +532,14 @@ reference. `Scalar<STRUCT>` exposes ordered field names, types, and scalar
 views. Generic field access is allocation-free and does not derive field
 addresses from offsets. Equality and hashing process fields and ignore padding.
 
+`Scalar<STRUCT>::copy_with(provider)` constructs a new owning `ScalarValue<>`
+with the source's runtime type. For each field index, `provider(index)` returns
+`std::optional<Scalar<>>`: a present value replaces the field, and an empty
+result retains the source field. The provider and returned views are borrowed
+only during construction. `copy_with(allocator, provider)` selects an explicit
+allocator. Construction writes fields directly into the new value and leaves
+the source unchanged.
+
 ## Hierarchical scalars
 
 `Bundle<Schema>` is a borrowed read-only value. `Scalar<Bundle<Schema>>::value()`

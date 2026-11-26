@@ -72,42 +72,51 @@ template <typename Declaration> const Variable &resolver_variable() {
     }
 }
 
-template <typename Declaration, typename Function> VariableResolver variable_resolver(Function function) {
+template <typename Declaration, typename Function>
+VariableResolver variable_resolver(Function function, bool inference = false) {
     const auto *variable = &resolver_variable<Declaration>();
 
     if constexpr (std::invocable<Function, const TypeMap &, const WiringArguments &>) {
         return VariableResolver{variable, [function = std::move(function), variable](const TypeMap &type_map,
                                                                                      const WiringArguments &arguments) {
                                     return resolver_mapping(std::invoke(function, type_map, arguments), *variable);
-                                }};
+                                }, inference};
     } else if constexpr (std::invocable<Function, const WiringArguments &>) {
         return VariableResolver{
             variable, [function = std::move(function), variable](const TypeMap &, const WiringArguments &arguments) {
                 return resolver_mapping(std::invoke(function, arguments), *variable);
-            }};
+            }, inference};
     } else if constexpr (std::invocable<Function, const TypeMap &>) {
         return VariableResolver{variable, [function = std::move(function), variable](const TypeMap &type_map) {
                                     return resolver_mapping(std::invoke(function, type_map), *variable);
-                                }};
+                                }, inference};
     } else {
         static_assert(std::invocable<Function>,
                       "a resolver must accept wiring arguments, a type map, both, or no arguments");
         return VariableResolver{variable, [function = std::move(function), variable](const TypeMap &) {
                                     return resolver_mapping(std::invoke(function), *variable);
-                                }};
+                                }, inference};
     }
+}
+
+template <typename Declaration, typename Function>
+VariableResolver variable_inference(Function function) {
+    return variable_resolver<Declaration>(std::move(function), true);
 }
 
 template <typename Option>
 void append_callable_resolver(std::vector<VariableResolver> &resolvers, const Option &option) {
     if constexpr (is_callable_resolver_v<Option>) {
         resolvers.push_back(variable_resolver<typename Option::declaration_type>(option.function));
+    } else if constexpr (is_callable_inference_v<Option>) {
+        resolvers.push_back(variable_inference<typename Option::declaration_type>(option.function));
     }
 }
 
 template <typename... Options> std::vector<VariableResolver> callable_resolvers(const std::tuple<Options...> &options) {
     auto result = std::vector<VariableResolver>{};
-    result.reserve((std::size_t{} + ... + static_cast<std::size_t>(is_callable_resolver_v<Options>)));
+    result.reserve((std::size_t{} + ... + static_cast<std::size_t>(
+                       is_callable_resolver_v<Options> || is_callable_inference_v<Options>)));
 
     std::apply([&](const auto &...option) { (append_callable_resolver(result, option), ...); }, options);
     return result;

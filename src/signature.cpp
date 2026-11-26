@@ -80,7 +80,9 @@ struct ResolverContext {
 const TypeMapValue *resolve_missing_mapping(void *context, TypeMap &type_map, const Variable &variable) {
     auto &resolution = *static_cast<ResolverContext *>(context);
     try {
-        const auto found = std::ranges::find(resolution.resolvers, &variable, &VariableResolver::variable);
+        const auto found = std::ranges::find_if(resolution.resolvers, [&](const auto &resolver) {
+            return resolver.variable == &variable && !resolver.inference;
+        });
         if (found == resolution.resolvers.end()) {
             return nullptr;
         }
@@ -315,6 +317,7 @@ Signature Signature::with_parameters(std::span<const WiringParameter> declaratio
         }
         parameter.name = entry.name();
         parameter.name_is_explicit = true;
+        parameter.positional_only = entry.is_positional_only();
 
         if (const auto &default_argument = entry.default_argument()) {
             if (parameter.variadic_mode != details::VariadicMode::none) {
@@ -395,12 +398,20 @@ void Signature::validate_variadic_parameters() const {
     auto variadic_seen = false;
 
     for (auto index = std::size_t{}; index < parameters_.size(); ++index) {
+        if (parameters_[index].context && parameters_[index].positional_only) {
+            throw std::invalid_argument{"a context parameter cannot be positional-only"};
+        }
+
         const auto mode = parameters_[index].variadic_mode;
         if (mode == details::VariadicMode::none) {
             if (variadic_seen) {
                 throw std::invalid_argument{"a fixed parameter cannot follow a variadic parameter"};
             }
             continue;
+        }
+
+        if (parameters_[index].positional_only) {
+            throw std::invalid_argument{"a variadic parameter cannot be positional-only"};
         }
 
         variadic_seen = true;
@@ -858,6 +869,48 @@ ResolvedSignature Signature::complete_resolution(
     const std::function<void(const TypeMap &)> &completion,
     std::vector<const Variable *> *observed_type_variables) const {
     return complete_resolution_impl(type_map, arguments, completion, observed_type_variables, nullptr);
+}
+
+bool Signature::has_inference_callbacks() const noexcept {
+    return std::ranges::any_of(resolvers_, &VariableResolver::inference);
+}
+
+TypeMap Signature::apply_inference_callbacks(TypeMap &type_map, const WiringArguments &arguments,
+                                             const TypeMap *explicit_type_map,
+                                             std::vector<const Variable *> *observed_type_variables) const {
+    auto *previous_reads = type_map.observed_reads_;
+    if (observed_type_variables != nullptr) {
+        type_map.observed_reads_ = observed_type_variables;
+    }
+    auto restore_reads = util::scope_exit{[&]() noexcept { type_map.observed_reads_ = previous_reads; }};
+
+    auto overrides = TypeMap{};
+    for (const auto &inference : resolvers_) {
+        if (!inference.inference) {
+            continue;
+        }
+
+        auto current_arguments = arguments.with_type_map(type_map);
+        auto mapping = inference.resolve(type_map, &current_arguments);
+        if (!valid_resolver_mapping(*inference.variable, mapping)) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, inference.variable->name(),
+                                      "inference callback returned an incompatible value"};
+        }
+
+        if (explicit_type_map != nullptr) {
+            if (const auto *explicit_mapping = explicit_type_map->find(*inference.variable)) {
+                if (*explicit_mapping != mapping) {
+                    throw TypeResolutionError{TypeResolutionErrorCode::mismatch, inference.variable->name(),
+                                              "inference callback conflicts with an explicit type mapping"};
+                }
+                continue;
+            }
+        }
+
+        type_map.set(*inference.variable, mapping);
+        overrides.set(*inference.variable, std::move(mapping));
+    }
+    return overrides;
 }
 
 ResolvedSignature Signature::complete_inferred_output(TypeMap &type_map, const TimeSeriesType &actual_output,

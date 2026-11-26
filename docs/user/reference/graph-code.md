@@ -49,6 +49,18 @@ For C++ initial collection values, pass `hg::Literal{...}` or use braces in a
 named argument. See [initial values in wiring](literals.md#initial-values-in-wiring)
 for type selection, ownership, and forwarding.
 
+### Positional-only parameters
+
+To keep a fixed input's name available for named variadic arguments, declare
+that input positional-only. Python uses `/` in the function signature. C++
+uses `{"value"_n, positional_only}` in the parameter-declaration list of a node,
+graph, or operator. Other parameters continue to accept named arguments.
+
+For example, `copy_with` declares its source positional-only, so
+`copy_with(source, value=replacement)` replaces the field named `value`.
+C++ spells this call `copy_with(source, "value"_n = replacement)`.
+An omitted positional-only input uses its declared default or fails wiring.
+
 ## Optional arguments
 
 If a caller needs a calculation to accept an unavailable input, `opt(point)`

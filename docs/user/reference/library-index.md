@@ -29,6 +29,7 @@ specify imports and headers.
 | `const_` | [Reference](sources.md#const_) |
 | `contains_` | [Reference](library-collections.md#collection-queries) |
 | `convert` | [Reference](library-numeric.md#convert) |
+| `copy_with` | [Reference](library-collections.md#copy_with) |
 | `count` | [Reference](library-stateful.md#count) |
 | `debounce` | [Reference](library-time.md#debounce) |
 | `dedup` | [Reference](library-selection.md#dedup) |

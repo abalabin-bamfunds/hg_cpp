@@ -32,6 +32,7 @@ decltype(abs) abs{"abs", {"value"}};
 decltype(invert) invert{"invert", {"value"}};
 
 decltype(combine) combine{"combine", {"values"}};
+decltype(copy_with) copy_with{"copy_with", {{"value"_n, positional_only}}};
 decltype(serialise) serialise{"serialise", {"value"}};
 decltype(deserialise) deserialise{"deserialise", {"data"}};
 decltype(collect) collect{"collect", {"value", "reset"}};
@@ -150,6 +151,7 @@ const auto registered = [] {
     details::register_range_operators();
     details::register_temporal_operators();
     details::register_conversion_operators();
+    details::register_copy_with_operators();
     details::register_tick_serialization_operators();
     details::register_collect_operators();
     details::register_emit_operators();

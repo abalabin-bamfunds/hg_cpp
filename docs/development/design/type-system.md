@@ -685,8 +685,9 @@ maps, so independent variables cannot replace a shared variable.
 Resolution produces one concrete and internally consistent signature
 before graph compilation:
 
-1. Match supplied argument types against generic parameter types and build
-   the `TypeMap`.
+1. Infer mappings from supplied argument types, apply any
+   [inference callbacks](operators.md#custom-inference), and check arguments
+   against the resulting parameter types.
 2. Resolve every parameter and output type from that map.
 
 Signature completion rejects unresolved parameter and output types. Concrete type
@@ -765,6 +766,11 @@ not map. The function returns a resolved value and can use the `TypeMap` and
 declared wiring-time scalars. A scalar requested by the function resolves its
 parameter as a scalar. Functions are evaluated on demand, with dependency
 cycle detection.
+
+An `infer` callback can replace an automatically inferred mapping before final
+argument conversion and matching. Explicit mappings remain constraints. See
+[custom inference](operators.md#custom-inference) for declaration and execution
+rules.
 
 [Operator overload resolution](operators.md) applies these rules independently
 to each candidate before comparing applicable signatures.

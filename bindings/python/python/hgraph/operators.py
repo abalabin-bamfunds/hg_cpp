@@ -44,6 +44,7 @@ convert = _native.convert
 serialise = _native.serialise
 deserialise = _native.deserialise
 combine = _native.combine
+copy_with = _native.copy_with
 collect = _native.collect
 emit = _native.emit
 pos = _native.pos
@@ -175,6 +176,7 @@ __all__ = [
     "serialise",
     "deserialise",
     "combine",
+    "copy_with",
     "collect",
     "count",
     "default",

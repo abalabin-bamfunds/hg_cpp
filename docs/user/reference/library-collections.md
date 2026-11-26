@@ -695,11 +695,6 @@ For nested List items in Python, use inputs annotated with `TS[tuple[T, ...]]`.
 Raw tuple arguments do not currently infer homogeneous List types through
 generic operator calls.
 
-To replace selected fields of an existing TSB during wiring, use
-`bundle.copy_with(field=replacement)`. It returns a free TSB with the same schema.
-Unchanged fields retain their wiring points, and replacements use `combine`
-validation. The original bundle and its field values are unchanged.
-
 <!-- runnable-example -->
 ::::::{tab-set}
 :sync-group: language
@@ -773,6 +768,44 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 ::::
 :::::
 ::::::
+
+## copy_with
+
+To replace named fields without changing the original value, use
+`copy_with(value, field=replacement)`. Python also accepts
+`value.copy_with(field=replacement)`. Replacements can be scalars or compatible
+time series. C++ supplies named replacements with `_n`:
+
+```cpp
+auto updated = copy_with(value, "price"_n = new_price);
+```
+
+Supply the source positionally; every named argument selects a replacement
+field. For example, `copy_with(source, value=replacement)` replaces its `value`
+field.
+
+For a TSB, the result is a free TSB with the same schema, including inherited
+fields resolved during wiring. Unchanged fields retain their wiring points.
+Replacement constructs no runtime copying node; consumers select the validity
+requirements for the resulting collection.
+With replacements, the result has an ordinary root guarantee because its fields
+can tick independently.
+
+For a scalar Bundle, compound value, or Python dataclass, the result is a scalar time series
+containing the replaced value. The source and every replacement require
+validity. A permitted input update constructs a new value; invalidation of a
+required input invalidates the output. Field names and declared replacement
+types are checked during wiring. Scalar results propagate the weakest observed
+input guarantee. A scalar Bundle keeps its actual schema,
+including derived fields and absent optional fields; replacements must fit
+the actual field types. Python dataclasses use `dataclasses.replace`.
+Dataclass replacements select stored `init=True` fields. The constructor must
+accept all stored `init=True` fields as keywords without additional required arguments.
+Replacing a nested field replaces that complete field;
+apply `copy_with` to the nested value to change one of its fields.
+
+With no replacements, `copy_with(value)` returns the original wiring point.
+The operator supports additional overloads through normal operator registration.
 
 ## Accumulation and emission
 

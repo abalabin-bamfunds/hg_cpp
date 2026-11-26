@@ -135,6 +135,11 @@ arithmetic. Other arithmetic operators reject `opt()` arguments.
 
 ## Collection conversion and construction
 
+The [`copy_with` operator](../../user/reference/library-collections.md#copy_with)
+replaces named fields through the normal overload interface. TSB replacement
+constructs a free collection during wiring. Scalar overloads construct a new
+value from the source and replacement inputs.
+
 `convert[OUT](value)` copies the current value into the requested time series
 shape. C++ uses `convert[type<OUT>](value)`; Python uses `convert[OUT](value)`.
 The collection overloads support these conversions:

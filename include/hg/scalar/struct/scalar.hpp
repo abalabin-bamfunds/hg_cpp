@@ -4,6 +4,9 @@
 #include <hg/scalar/struct/runtime_type.hpp>
 
 #include <cstddef>
+#include <concepts>
+#include <functional>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -32,6 +35,16 @@ template <> class Scalar<STRUCT> {
 
     std::size_t hash() const { return value_.hash(); }
 
+    template <typename Provider>
+        requires std::invocable<Provider &, std::size_t> &&
+                 std::same_as<std::invoke_result_t<Provider &, std::size_t>, std::optional<Scalar<>>>
+    [[nodiscard]] ScalarValue<> copy_with(Provider &&provider) const;
+
+    template <typename Provider>
+        requires std::invocable<Provider &, std::size_t> &&
+                 std::same_as<std::invoke_result_t<Provider &, std::size_t>, std::optional<Scalar<>>>
+    [[nodiscard]] ScalarValue<> copy_with(allocator &memory, Provider &&provider) const;
+
     template <typename Other>
         requires requires(const Other &other) { details::scalar_data(other); }
     bool equals(const Other &other) const {
@@ -58,6 +71,9 @@ template <> class Scalar<STRUCT> {
 
   private:
     template <typename U> friend const details::ScalarData &details::scalar_data(const Scalar<U> &) noexcept;
+
+    template <typename Provider>
+    [[nodiscard]] ScalarValue<> copy_with_in(Provider &provider, allocator *memory) const;
 
     explicit Scalar(details::ScalarData value) noexcept : value_{value} {}
 

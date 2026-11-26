@@ -249,6 +249,7 @@ add_executable(
     wiring/requirement_test.cpp
     wiring/service_test.cpp
     wiring/resolver_test.cpp
+    wiring/inference_test.cpp
     wiring/time_series_bundle_wiring_test.cpp
     wiring/wiring_materialisation_test.cpp
     wiring/variadic_collection_wiring_test.cpp
@@ -277,6 +278,7 @@ add_executable(
     library/collection_reduction_test.cpp
     library/collection_composition_patterns_test.cpp
     library/collect_test.cpp
+    library/copy_with_test.cpp
     library/conversion_test.cpp
     library/emit_test.cpp
     library/emit_lifecycle_patterns_test.cpp

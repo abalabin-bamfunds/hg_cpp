@@ -27,6 +27,7 @@ bool has_matching_time_series_bundle_order(const TimeSeriesType &source, const T
 [[nodiscard]] WiringPoint time_series_bundle_field(WiringPoint bundle, std::size_t index);
 [[nodiscard]] WiringPoint time_series_bundle_field(WiringPoint bundle, util::symbol name);
 [[nodiscard]] WiringArgument time_series_bundle_argument(WiringPoint bundle, std::size_t index);
+const TimeSeriesType &time_series_bundle_field_type(const WiringArgument &argument);
 const VariadicWiringOperations &time_series_bundle_variadic_wiring_operations() noexcept;
 
 template <template <template <typename, auto...> typename> typename Schema, auto... Properties>

@@ -118,6 +118,14 @@ TEST_CASE("with_signature gives a variadic node a fixed call signature",
     CHECK(actual.equals<i64>({2, 2}));
 }
 
+TEST_CASE("with_signature forwards positional-only parameters as positional arguments",
+          "[feature:wiring][feature:wiring-defaults][definition:function][series:value]") {
+    const auto target = graph({{"value"_n, positional_only}}, [](wp<TS<i64>> value) { return value; });
+    const auto callable = with_signature(target, target.signature());
+
+    CHECK(run_graph(callable, {1, 2, 3}).equals<i64>({1, 2, 3}));
+}
+
 TEST_CASE("with_signature checks its declared output type",
           "[feature:wiring][feature:variadic-wiring][definition:function][series:value]") {
     const auto source = node([](Out<TS<i64>> output) { output.set(1); });

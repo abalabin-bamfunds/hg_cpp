@@ -74,6 +74,11 @@ supplied absent scalar keeps its position or name and becomes an invalid
 `TS<S, final>` through `nothing`. `SCHEMA` resolves to the schema of this
 normalized TSB. Wiring rejects a scalar that cannot be stored in a time series.
 
+An [inference callback](operators.md#custom-inference) can supply a destination
+schema derived from other arguments. Capture then uses each destination field
+type for normal argument conversion and matching. It retains scalar versus
+time-series argument origin and per-field annotations for forwarding.
+
 A `TSL<TS_T, SIZE>` parameter with `var_args` captures homogeneous time series.
 It rejects scalars and resolves `SIZE` from the capture count. An empty capture
 requires a concrete item type and collection guarantee so that wiring can

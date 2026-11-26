@@ -16,6 +16,9 @@
 
 namespace hg {
 
+struct positional_only_t {};
+inline constexpr positional_only_t positional_only{};
+
 namespace details {
 
 template <typename T>
@@ -33,6 +36,10 @@ class WiringParameter {
     template <util::compile_time_string Name>
     WiringParameter(details::compile_time_name<Name>) : name_{Name.view()} {}
 
+    template <util::compile_time_string Name>
+    WiringParameter(details::compile_time_name<Name>, positional_only_t)
+        : name_{Name.view()}, positional_only_{true} {}
+
     template <util::compile_time_string Name, typename Value>
         requires details::wiring_parameter_default<Value>
     WiringParameter(details::named_argument<Name, Value> &&value)
@@ -43,18 +50,38 @@ class WiringParameter {
     WiringParameter(const details::named_argument<Name, Value> &value)
         : name_{Name.view()}, default_argument_{make_default(value.value)} {}
 
+    template <util::compile_time_string Name, typename Value>
+        requires details::wiring_parameter_default<Value>
+    WiringParameter(details::named_argument<Name, Value> &&value, positional_only_t)
+        : name_{Name.view()}, default_argument_{make_default(std::move(value.value))}, positional_only_{true} {}
+
+    template <util::compile_time_string Name, typename Value>
+        requires details::wiring_parameter_default<Value>
+    WiringParameter(const details::named_argument<Name, Value> &value, positional_only_t)
+        : name_{Name.view()}, default_argument_{make_default(value.value)}, positional_only_{true} {}
+
     WiringParameter(std::string_view name) : name_{name} {}
+    WiringParameter(std::string_view name, positional_only_t) : name_{name}, positional_only_{true} {}
     WiringParameter(const char *name) : name_{name} {}
     WiringParameter(std::string_view name, WiringArgument argument)
         : name_{name}, default_argument_{store_default(std::move(argument))} {}
+
+    WiringParameter(std::string_view name, WiringArgument argument, positional_only_t)
+        : name_{name}, default_argument_{store_default(std::move(argument))}, positional_only_{true} {}
 
     template <typename Value>
         requires details::wiring_parameter_default<Value>
     WiringParameter(std::string_view name, Value &&value)
         : name_{name}, default_argument_{make_default(std::forward<Value>(value))} {}
 
+    template <typename Value>
+        requires details::wiring_parameter_default<Value>
+    WiringParameter(std::string_view name, Value &&value, positional_only_t)
+        : name_{name}, default_argument_{make_default(std::forward<Value>(value))}, positional_only_{true} {}
+
     util::symbol name() const noexcept { return name_; }
     const std::shared_ptr<const WiringArgument> &default_argument() const noexcept { return default_argument_; }
+    bool is_positional_only() const noexcept { return positional_only_; }
 
   private:
     template <typename Value>
@@ -75,6 +102,7 @@ class WiringParameter {
 
     util::symbol name_;
     std::shared_ptr<const WiringArgument> default_argument_;
+    bool positional_only_{};
 };
 
 namespace details {
