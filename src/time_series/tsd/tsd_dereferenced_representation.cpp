@@ -624,7 +624,6 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
     void bind_item(item_id_t id, TimeSeriesRuntimeType::ConstItem base_item, EvaluationTime sample_time) {
         if constexpr (Recursive) {
             (void)base_item;
-            (void)sample_time;
             if (bindings_.source_positions.contains(id)) {
                 throw std::logic_error{"a recursive TSD item source is already bound"};
             }
@@ -636,6 +635,11 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
                 unsubscribe(id);
                 if (id < bindings_.references.size()) {
                     bindings_.references[id] = nullptr;
+                }
+                if (auto *sample = samples_.get(id, sample_positions_)) {
+                    sample->release();
+                    samples_.erase_at(id, memory);
+                    sample_positions_.reset(id);
                 }
                 if (!provider_->release_item_reference(source)) {
                     std::terminate();
@@ -651,6 +655,8 @@ template <bool Recursive> class DereferencedTimeSeriesDictionaryRepresentation f
             position_registered = true;
             bindings_.references[id] = ReferenceProvider::representation(Reference{&source}, *item_runtime_type_);
             subscribe_item(id);
+            sample_switch(id, ResolvedTimeSeries::resolve(bindings_.references[id]), sample_time,
+                          ResolvedTimeSeries{initial_time_series_state, nullptr, item_runtime_type_});
             rollback.release();
             return;
         } else {

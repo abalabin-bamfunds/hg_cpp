@@ -5,6 +5,7 @@
 #include <hg/protocol/connection.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/scalar/bundle/value.hpp>
+#include <hg/switch.hpp>
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl.hpp>
@@ -34,6 +35,72 @@ template <template <typename, auto...> typename Field> struct Binding : schema_e
 };
 
 } // namespace generic_scalar_wire_test
+
+namespace {
+
+template <template <typename, auto...> typename Field> struct SwitchSerializationRow {
+    Field<i64> value;
+};
+
+template <bool Native> auto make_switch_serialization_graph() {
+    const auto encode = graph([](wp<TSD<i64, TSB<SwitchSerializationRow>>> requests) {
+        if constexpr (Native) {
+            return operators::serialise(requests, "encoding"_n = operators::native_tick)
+                .as<TSB<operators::SerialisedMessage>>();
+        } else {
+            return operators::serialise(requests).as<TSB<operators::SerialisedMessage>>();
+        }
+    });
+
+    const auto observe = node([](In<TSD<i64, TSD<i64, TSB<SwitchSerializationRow>>>> requests) {
+        const auto request_value = [](const In<TSD<i64, TSB<SwitchSerializationRow>>> &connection) {
+            if (!connection.contains(i64{2})) return i64{-1};
+            const auto request = connection[i64{2}];
+            if (!request.valid() || !request->value.valid()) return i64{-1};
+            return request->value.value_view().value();
+        };
+        if (!requests.contains(i64{2})) return i64{-1};
+        if (request_value(requests[i64{1}]) != i64{43}) return i64{-10};
+        if (request_value(requests[i64{2}]) != i64{43}) return i64{-20};
+        return i64{43};
+    });
+
+    return [encode, observe](wp<TSD<i64, TS<i64>>> request_values, wp<TSS<i64>> connections) {
+        const auto request_rows = operators::combine(bundle("value"_n = request_values))
+                                     .as<TSD<i64, TSB<SwitchSerializationRow>>>();
+        const auto send = graph([encode](wp<TS<i64>> connection,
+                                        wp<TSD<i64, TSB<SwitchSerializationRow>>> requests) {
+            const auto selected = connection == i64{1};
+            const auto message = switch_(selected,
+                                         cases{case_(true, encode), case_(false, encode)}, requests)
+                                     .template as<TSB<operators::SerialisedMessage>>();
+            const auto received = bundle<operators::ReceivedMessage>("buffers"_n = message->buffers,
+                "symbols"_n = operators::nothing[
+                    type<TSD<i64, TS<symbol, TimeSeriesGuarantee::final>>>]());
+            if constexpr (Native) {
+                return operators::deserialise[type<TSD<i64, TSB<SwitchSerializationRow>>>](
+                    received, "encoding"_n = operators::native_tick);
+            } else {
+                return operators::deserialise[type<TSD<i64, TSB<SwitchSerializationRow>>>](received);
+            }
+        });
+        const auto decoded = map(send, connections, pass_through(request_rows), "__key_arg__"_n = 0)
+                                 .template as<TSD<i64, TSD<i64, TSB<SwitchSerializationRow>>>>();
+        return observe(decoded);
+    };
+}
+
+} // namespace
+
+TEST_CASE("a switched mapped encoder includes a newly added request bundle field",
+          "[feature:operator][feature:map][feature:switch][feature:reference]"
+          "[series:tsd][series:tsb][transition:addition][encoding:wire][encoding:native]") {
+    const auto request_values = input<TSD<i64, TS<i64>>>({{{1, 42}}, {{2, 43}}});
+    const auto connections = input<TSS<i64>>({{1}, {2}});
+
+    CHECK(run_graph(make_switch_serialization_graph<false>(), request_values, connections).equals<i64>({-1, 43}));
+    CHECK(run_graph(make_switch_serialization_graph<true>(), request_values, connections).equals<i64>({-1, 43}));
+}
 
 TEST_CASE("serialise and deserialise preserve scalar ticks and invalidations",
           "[feature:operator][feature:time-series-storage][series:value]") {
