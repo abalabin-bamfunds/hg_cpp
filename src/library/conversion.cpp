@@ -340,6 +340,32 @@ struct conversion_overloads {
                    : type_cast<TimeSeriesType>(*requested_mapping);
     }
 
+    static const SchemaType &infer_combine_capture_schema(
+        const WiringArguments &arguments, const auto &target_scalar_type) {
+        auto fields = std::vector<SchemaField>{};
+        fields.reserve(arguments.size());
+        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
+            const auto &original = arguments.original_type(index);
+            if (const auto *series = type_cast<TimeSeriesType>(&original)) {
+                fields.push_back({arguments.argument_name(index), series});
+                continue;
+            }
+
+            const auto *original_scalar = type_cast<ScalarType>(&original);
+            const auto *scalar = target_scalar_type(index);
+            if (scalar == nullptr) {
+                scalar = original_scalar;
+            }
+            if (scalar == nullptr) {
+                throw WiringError{"combine requires scalar or scalar time-series arguments"};
+            }
+            const auto guarantee = arguments.present(index) ? TimeSeriesGuarantee::const_
+                                                             : TimeSeriesGuarantee::final;
+            fields.push_back({arguments.argument_name(index), &time_series_value_type(*scalar, guarantee)});
+        }
+        return TimeSeriesBundleType::from_fields(fields).schema_type();
+    }
+
     static RequirementResult require_combine_tsl(const WiringArguments &arguments) {
         const auto &requested = *arguments.resolved_output_type();
         const auto &captured = TSL<TS_T, SIZE, G>::type().resolve(arguments.type_map());
@@ -421,14 +447,11 @@ struct conversion_overloads {
             return reject("combine requires an explicit TSS result type");
         }
 
-        for (auto index = std::size_t{}; index < arguments.size(); ++index) {
-            const auto &type = arguments.original_type(index);
-            const auto *scalar = type_cast<ScalarType>(&type);
-            const auto *series = type_cast<TimeSeriesType>(&type);
-            const auto *value = series == nullptr
-                                    ? nullptr
-                                    : type_cast<TimeSeriesValueType>(&series->dereferenced_type());
-            const auto *item_type = scalar != nullptr ? scalar : value == nullptr ? nullptr : &value->value_type();
+        const auto &captured =
+            type_cast<TimeSeriesBundleType>(TSB<COMBINE_SCHEMA>::type().resolve(arguments.type_map()));
+        for (auto index = std::size_t{}; index < captured.item_count(); ++index) {
+            const auto *value = type_cast<TimeSeriesValueType>(&captured.item_type(index).dereferenced_type());
+            const auto *item_type = value == nullptr ? nullptr : &value->value_type();
             if (item_type == nullptr || item_type != &requested_set->item_type()) {
                 return reject("combine requires arguments with the exact TSS item type");
             }
@@ -463,6 +486,8 @@ struct conversion_overloads {
         }
 
         auto supplied = std::vector<bool>(schema->fields().size());
+        const auto &captured =
+            type_cast<TimeSeriesBundleType>(TSB<COMBINE_SCHEMA>::type().resolve(arguments.type_map()));
         for (auto index = std::size_t{}; index < arguments.size(); ++index) {
             const auto name = arguments.argument_name(index);
             const auto field = std::ranges::find(schema->fields(), name, &SchemaField::name);
@@ -472,13 +497,9 @@ struct conversion_overloads {
             const auto field_index = static_cast<std::size_t>(std::distance(schema->fields().begin(), field));
             supplied[field_index] = true;
 
-            const auto &type = arguments.original_type(index);
-            const auto *scalar = type_cast<ScalarType>(&type);
-            const auto *series = type_cast<TimeSeriesType>(&type);
-            const auto *value = series == nullptr
-                                    ? nullptr
-                                    : type_cast<TimeSeriesValueType>(&series->dereferenced_type());
-            const auto *item_type = scalar != nullptr ? scalar : value == nullptr ? nullptr : &value->value_type();
+            const auto &series = captured.item_type(index).dereferenced_type();
+            const auto *value = type_cast<TimeSeriesValueType>(&series);
+            const auto *item_type = value == nullptr ? nullptr : &value->value_type();
             if (item_type == nullptr || !field->type->accepts(*item_type)) {
                 return reject("combine requires compatible scalar Bundle field types");
             }
@@ -1128,6 +1149,18 @@ struct conversion_overloads {
         combine_tsl_graph)};
 
     overload<combine> combine_tsl_mixed{graph<OUT>(
+        infer<schema_type<COMBINE_SCHEMA>> = [](const WiringArguments &arguments) -> const SchemaType & {
+            const auto &requested = *arguments.resolved_output_type();
+            const auto *requested_list = type_cast<TimeSeriesListType>(&requested.target_type());
+            const auto *requested_value = requested_list == nullptr
+                                              ? nullptr
+                                              : type_cast<TimeSeriesValueType>(
+                                                    &requested_list->item_type().dereferenced_type());
+            return infer_combine_capture_schema(arguments, [&](std::size_t) {
+                return requested_value == nullptr ? nullptr
+                                                  : &requested_value->value_type();
+            });
+        },
         require = require_combine_tsl_mixed,
         combine_tsl_mixed_graph)};
 
@@ -1153,6 +1186,16 @@ struct conversion_overloads {
     };
 
     overload<combine> combine_list{graph<OUT>(
+        infer<schema_type<COMBINE_SCHEMA>> = [](const WiringArguments &arguments) -> const SchemaType & {
+            const auto &requested = *arguments.resolved_output_type();
+            const auto *requested_value = type_cast<TimeSeriesValueType>(&requested.target_type());
+            const auto *requested_list = requested_value == nullptr
+                                             ? nullptr
+                                             : type_cast<ListScalarType>(&requested_value->value_type());
+            return infer_combine_capture_schema(arguments, [&](std::size_t) {
+                return requested_list == nullptr ? nullptr : &requested_list->item_type();
+            });
+        },
         require = require_combine_list,
         [](const WiringArguments &arguments,
            wp<TSB<COMBINE_SCHEMA>, "values"_n, var_args, optional> values) -> wp<OUT> {
@@ -1241,6 +1284,13 @@ struct conversion_overloads {
     };
 
     overload<combine> combine_tss{graph<OUT>(
+        infer<schema_type<COMBINE_SCHEMA>> = [](const WiringArguments &arguments) -> const SchemaType & {
+            const auto &requested = *arguments.resolved_output_type();
+            const auto *requested_set = type_cast<TimeSeriesSetType>(&requested.target_type());
+            return infer_combine_capture_schema(arguments, [&](std::size_t) {
+                return requested_set == nullptr ? nullptr : &requested_set->item_type();
+            });
+        },
         require = require_combine_tss,
         [](const WiringArguments &arguments,
            wp<TSB<COMBINE_SCHEMA>, "values"_n, var_args, optional> values) -> wp<OUT> {
@@ -1301,6 +1351,18 @@ struct conversion_overloads {
     };
 
     overload<combine> combine_bundle{graph<OUT>(
+        infer<schema_type<COMBINE_SCHEMA>> = [](const WiringArguments &arguments) -> const SchemaType & {
+            const auto *schema = requested_combine_bundle_schema(arguments);
+            return infer_combine_capture_schema(arguments, [&](std::size_t index) -> const ScalarType * {
+                if (schema == nullptr) {
+                    return nullptr;
+                }
+                const auto name = arguments.argument_name(index);
+                const auto field = std::ranges::find(schema->fields(), name, &SchemaField::name);
+                return field == schema->fields().end() ? nullptr
+                                                       : type_cast<ScalarType>(field->type);
+            });
+        },
         require = require_combine_bundle,
         [](const WiringArguments &arguments,
            wp<TSB<COMBINE_SCHEMA>, "values"_n, var_kwargs, optional> values) -> wp<OUT> {
@@ -1335,6 +1397,22 @@ struct conversion_overloads {
         })};
 
     overload<combine> combine_tsb{graph<OUT>(
+        infer<schema_type<COMBINE_SCHEMA>> = [](const WiringArguments &arguments) -> const SchemaType & {
+            const auto &requested = *arguments.resolved_output_type();
+            const auto *requested_bundle = type_cast<TimeSeriesBundleType>(&requested.target_type());
+            return infer_combine_capture_schema(arguments, [&](std::size_t index) -> const ScalarType * {
+                if (requested_bundle == nullptr) {
+                    return nullptr;
+                }
+                const auto field_index = requested_bundle->find_item_index(arguments.argument_name(index));
+                if (!field_index) {
+                    return nullptr;
+                }
+                const auto *value =
+                    type_cast<TimeSeriesValueType>(&requested_bundle->item_type(*field_index).dereferenced_type());
+                return value == nullptr ? nullptr : &value->value_type();
+            });
+        },
         require = require_combine_tsb,
         combine_tsb_graph)};
 };
