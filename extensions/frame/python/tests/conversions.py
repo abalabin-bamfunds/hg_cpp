@@ -188,29 +188,46 @@ def test_frame_input_accepts_polars_interchange():
 
 
 @pytest.mark.parametrize("representation", ["native", "arrow", "pandas", "polars"])
-def test_node_frame_formats_roundtrip_to_global_capture(representation):
+@pytest.mark.parametrize("row_counts", [[1], [0, 1, 0]], ids=["populated", "empty-populated-empty"])
+def test_node_frame_formats_roundtrip_to_global_capture(representation, row_counts):
     pandas = pytest.importorskip("pandas") if representation == "pandas" else None
     polars = pytest.importorskip("polars") if representation == "polars" else None
+
     @hg.compute_node(frame=representation)
     def echo(value: hg.TS[Frame[Quote]]) -> hg.TS[Frame[Quote]]:
         if representation == "native":
             assert isinstance(value.value, NativeFrame)
         elif representation == "arrow":
             assert isinstance(value.value, pa.Table)
+            assert value.value.column_names == ["bid", "ask"]
+            assert value.value.schema.types == [pa.float64(), pa.float64()]
         elif representation == "pandas":
             assert isinstance(value.value, pandas.DataFrame)
+            assert list(value.value.columns) == ["bid", "ask"]
+            assert list(value.value.dtypes) == [
+                pandas.ArrowDtype(pa.float64()), pandas.ArrowDtype(pa.float64())
+            ]
         else:
             assert isinstance(value.value, polars.DataFrame)
+            assert value.value.columns == ["bid", "ask"]
+            assert value.value.schema == {"bid": polars.Float64, "ask": polars.Float64}
         return value.value
 
     @hg.graph
     def graph(value: hg.TS[Frame[Quote]]) -> hg.TS[Frame[Quote]]:
         return echo(value)
 
-    result = hg.run_graph(graph, hg.ticks([arrow_quote()]))
+    inputs = [arrow_quote().slice(0, count) for count in row_counts]
+    result = hg.run_graph(graph, hg.ticks(inputs))
 
+    assert [frame.num_rows for frame in result] == row_counts
     assert isinstance(result[0], pa.Table)
-    assert result[0].to_pydict() == {"bid": [100.5], "ask": [101.5]}
+    for frame in result:
+        assert frame.column_names == ["bid", "ask"]
+        assert frame.schema.types == [pa.float64(), pa.float64()]
+    assert [frame.to_pydict() for frame in result] == [
+        {"bid": [100.5] if count else [], "ask": [101.5] if count else []} for count in row_counts
+    ]
 
 
 def test_lifecycle_callbacks_use_the_node_frame_format():

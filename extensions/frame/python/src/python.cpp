@@ -155,7 +155,7 @@ nb::object to_python_arrow(Scalar<> value, const PythonScalarConversions &) {
     auto capsule = to_arrow_capsule(value);
     const auto pyarrow = nb::module_::import_("pyarrow");
     auto reader = pyarrow.attr("RecordBatchReader").attr("_import_from_c_capsule")(capsule);
-    return pyarrow.attr("Table").attr("from_batches")(reader);
+    return reader.attr("read_all")();
 }
 
 nb::object to_python_polars(Scalar<> value, const PythonScalarConversions &conversions) {
