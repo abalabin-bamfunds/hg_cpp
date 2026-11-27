@@ -76,6 +76,8 @@ class ResolvedHierarchicalScalarType final : public HierarchicalScalarType {
     const Schema &schema() const noexcept { return *schema_; }
     const SchemaType &schema_type() const noexcept override { return *schema_; }
     const ResolvedHierarchicalScalarType *base() const noexcept { return base_; }
+    // Rebinds the scalar base after schema registration finalizes recursive schema shells.
+    void finalize_base();
     std::span<const SchemaField> direct_fields() const noexcept { return schema_->direct_fields(); }
     std::span<const SchemaField> fields() const noexcept { return schema_->fields(); }
     std::size_t field_count() const noexcept { return schema_->field_count(); }

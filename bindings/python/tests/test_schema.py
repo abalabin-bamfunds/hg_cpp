@@ -9,6 +9,18 @@ import pytest
 import hgraph as hg
 
 
+@hg.schema
+class _MutualLeft:
+    value: int
+    right: Optional["_MutualRight"]
+
+
+@hg.schema
+class _MutualRight:
+    label: str
+    left: Optional["_MutualLeft"]
+
+
 def test_schema_constructor_validates_optional_before_required_before_assignment():
     assignments = []
 
@@ -275,6 +287,7 @@ def test_generic_python_class_is_lazily_materialized_from_a_resolved_schema():
     class Request[PAYLOAD]:
         payload: PAYLOAD
 
+    hg.resolve_schemas(Request)
     inferred = materialize_python_schema(Request._native_schema, [hg._native_type(int)])
     assert inferred.__qualname__ == f"{Request.__qualname__}<i64>"
     assert inferred is Request[int]
@@ -465,11 +478,12 @@ def test_recursive_schema_projects_and_wires_as_tsb():
 
 
 def test_required_recursive_schema_field_is_rejected():
-    with pytest.raises(ValueError, match="recursive cycle"):
+    @hg.schema
+    class Node:
+        child: "Node"
 
-        @hg.schema
-        class Node:
-            child: "Node"
+    with pytest.raises(ValueError, match="recursive cycle"):
+        hg.resolve_schemas(Node)
 
     @hg.schema
     class Node:
@@ -492,6 +506,233 @@ def test_required_recursive_schema_field_is_rejected():
         return read(source())
 
     assert hg.run_graph(graph) == [1]
+
+
+@pytest.mark.parametrize("projection", ("Bundle", "TSB"))
+def test_recursive_schema_projection_field_requires_direct_schema_reference(projection):
+    schema_class = type(
+        "Node",
+        (),
+        {"__module__": __name__, "__annotations__": {"child": f"hg.{projection}[Node]"}},
+    )
+    node = hg.schema(schema_class)
+
+    with pytest.raises(TypeError, match="recursive schema fields must reference the schema class directly"):
+        hg.resolve_schemas(node, namespace={"Node": node, "hg": hg})
+
+
+def test_mutually_recursive_optional_schemas_resolve_from_module_names():
+    left = _MutualLeft(value=3, right=_MutualRight(label="right", left=None))
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[_MutualLeft]]:
+        return left
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[_MutualLeft]]) -> hg.TS[str]:
+        observed = value.value
+        assert type(observed.right) is _MutualRight
+        assert observed.right.left is None
+        return observed.right.label
+
+    @hg.graph
+    def graph() -> hg.TS[str]:
+        return read(source())
+
+    assert hg.run_graph(graph) == ["right"]
+    native_schema = _MutualLeft._native_schema
+    assert native_schema.qualified_name == _MutualLeft._native_time_series_schema.qualified_name
+    assert hg._native_type(_MutualLeft) is _MutualLeft._native_bundle_type
+    assert _MutualLeft._native_schema is native_schema
+
+
+def test_recursive_tuple_schema_converts_nested_values_and_lifts_to_tsb():
+    @hg.schema
+    class Tree:
+        value: int
+        children: tuple["Tree", ...]
+
+    hg.resolve_schemas(Tree, namespace=locals())
+
+    @hg.compute_node
+    def make(trigger: hg.TS[int]) -> hg.TSB[Tree]:
+        child = Tree(value=trigger.value + 1, children=())
+        return {"value": trigger.value, "children": (child,)}
+
+    @hg.compute_node
+    def read(value: hg.TSB[Tree]) -> hg.TS[int]:
+        child = value.children.value[0]
+        assert type(child) is Tree
+        return value.value.value + child.value
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TS[int]:
+        return read(make(trigger))
+
+    assert hg.run_graph(graph, [2]) == [5]
+    assert hg.run_graph(graph, [6]) == [13]
+
+
+def test_recursive_dict_schema_converts_native_values():
+    @hg.schema
+    class Directory:
+        entries: dict[str, "Directory"]
+
+    hg.resolve_schemas(Directory, namespace=locals())
+
+    @hg.compute_node
+    def make(trigger: hg.TS[int]) -> hg.TSB[Directory]:
+        return {"entries": {"child": Directory(entries={}), "leaf": Directory(entries={})}}
+
+    @hg.compute_node
+    def read(value: hg.TSB[Directory]) -> hg.TS[int]:
+        entries = value.entries.value
+        assert set(entries) == {"child", "leaf"}
+        assert all(type(child) is Directory for child in entries.values())
+        return len(entries)
+
+    @hg.graph
+    def graph(trigger: hg.TS[int]) -> hg.TS[int]:
+        return read(make(trigger))
+
+    assert hg.run_graph(graph, [1]) == [2]
+
+
+def test_mutually_recursive_schema_accepts_a_mixed_required_optional_cycle():
+    @hg.schema
+    class Required:
+        child: "OptionalChild"
+
+    @hg.schema
+    class OptionalChild:
+        parent: Optional["Required"]
+
+    hg.resolve_schemas(Required, OptionalChild, namespace=locals())
+    value = Required(OptionalChild(None))
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Required]]:
+        return value
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[Required]]) -> hg.TS[bool]:
+        return value.value.child.parent is None
+
+    @hg.graph
+    def graph() -> hg.TS[bool]:
+        return read(source())
+
+    assert hg.run_graph(graph) == [True]
+
+
+def test_required_fixed_tuple_recursive_schema_is_rejected():
+    @hg.schema
+    class Fixed:
+        child: tuple["Fixed"]
+
+    with pytest.raises(ValueError, match="recursive cycle"):
+        hg.resolve_schemas(Fixed)
+
+
+def test_schema_resolution_failure_does_not_publish_partial_class_state_and_can_retry():
+    @hg.schema
+    class Retry:
+        value: "MissingType"
+
+    with pytest.raises(TypeError, match="annotations must resolve"):
+        hg.resolve_schemas(Retry)
+
+    assert "_native_schema" not in Retry.__dict__
+    assert "_native_time_series_schema" not in Retry.__dict__
+
+    hg.resolve_schemas(Retry, namespace={"MissingType": int})
+
+    assert hg._native_type(Retry).is_resolved
+    assert Retry._native_schema is not None
+
+
+def test_failed_native_schema_group_can_retry_while_exception_traceback_is_retained():
+    @hg.schema
+    class Retry:
+        value: "RetryField"
+
+    with pytest.raises(TypeError, match="mutable") as failure:
+        hg.resolve_schemas(Retry, namespace={"RetryField": list[int]})
+
+    assert failure.value.__traceback__ is not None
+    hg.resolve_schemas(Retry, namespace={"RetryField": int})
+
+    assert hg._native_type(Retry).is_resolved
+
+
+def test_schema_inherited_optional_fields_keep_constructor_defaults():
+    @hg.schema
+    class Base:
+        value: Optional[int]
+
+    @hg.schema
+    class Derived(Base):
+        label: str
+
+    value = Derived(label="derived")
+
+    assert value.value is None
+    assert value.label == "derived"
+
+
+def test_schema_reservation_orders_bases_before_field_dependencies():
+    @hg.schema
+    class Base:
+        children: tuple["Derived", ...]
+
+    @hg.schema
+    class Derived(Base):
+        value: int
+
+    hg.resolve_schemas(Base, Derived, namespace=locals())
+
+    child = Derived(children=(), value=3)
+    value = Base(children=(child,))
+
+    assert type(value.children[0]) is Derived
+    assert hg._native_type(Derived).is_resolved
+
+
+def test_tsb_dataclass_annotation_still_uses_dataclass_schema_metadata():
+    @dataclass
+    class Record:
+        value: int
+
+    time_series_type = hg.TSB[Record]
+
+    assert time_series_type.is_time_series
+
+
+def test_schema_tsb_fields_still_project_and_mark_scalar_projection_unavailable():
+    @hg.schema
+    class Child:
+        value: int
+
+    @hg.schema
+    class Parent:
+        child: hg.TSB[Child]
+
+    time_series_type = hg.TSB[Parent]
+
+    assert time_series_type.is_time_series
+    with pytest.raises(TypeError, match="scalar Bundle schema"):
+        hg.Bundle[Parent]
+
+
+def test_recursive_generic_schema_resolves():
+    @hg.schema
+    class GenericNode[T]:
+        child: Optional["GenericNode[T]"]
+
+    node_type = GenericNode[int]
+
+    assert GenericNode[int] is node_type
+    assert node_type._native_schema.is_resolved
 
 
 def test_native_schema_conversion_skips_custom_construction_and_uses_setattr():
@@ -599,6 +840,8 @@ def test_native_schema_conversion_reconstructs_frozen_dataclasses():
     @dataclass(frozen=True)
     class Entry:
         value: int
+
+    assert hg.TSB[Entry].is_time_series
 
     @hg.compute_node
     def read(value: hg.TS[hg.Bundle[Entry]]) -> hg.TS[int]:
@@ -942,6 +1185,7 @@ def test_schema_qualified_names_support_defaults_and_override():
     class ExplicitName:
         value: int
 
+    hg.resolve_schemas(DefaultName, ExplicitName)
     assert DefaultName._native_schema.qualified_name == f"{DefaultName.__module__}.{DefaultName.__qualname__}"
     assert ExplicitName._native_schema.qualified_name == "tests.ExplicitName"
     assert DefaultName._native_time_series_schema.qualified_name == DefaultName._native_schema.qualified_name

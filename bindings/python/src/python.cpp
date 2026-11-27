@@ -1750,101 +1750,144 @@ void bind_core(nb::module_ &module) {
         return TypeDescriptor{time_series_dictionary_type(*key, *item, key_set,
                                                           GuaranteeParameter{TimeSeriesGuarantee::ordinary})};
     });
-    module.def("_make_schema", [](std::string name, std::string qualified_name,
-                                   std::optional<TypeDescriptor> base_scalar,
-                                   std::optional<TypeDescriptor> base_time_series,
-                                   const std::vector<std::pair<std::string, nb::object>> &fields,
-                                   const std::vector<TypeDescriptor> &template_arguments,
-                                   std::optional<TypeDescriptor> schema_template) {
-        const auto *scalar_base = base_scalar ? base_scalar->schema() : nullptr;
-        const auto *time_series_base = base_time_series ? base_time_series->schema() : nullptr;
-        if ((base_scalar && scalar_base == nullptr) || (base_time_series && time_series_base == nullptr)) {
-            throw std::invalid_argument{"a Python schema base must be a schema declaration"};
-        }
-
-        auto identity = SchemaIdentity{new_runtime_schema_id()};
-        if (!template_arguments.empty()) {
-            auto arguments = std::vector<const Type *>{};
-            arguments.reserve(template_arguments.size());
-            for (const auto &argument : template_arguments) {
-                arguments.push_back(&argument.type());
-            }
-            auto primary = SchemaTemplatePrimary{new_runtime_schema_id()};
-            if (schema_template) {
-                const auto *schema = schema_template->schema();
-                const auto *template_identity =
-                    schema == nullptr ? nullptr : std::get_if<TemplateSchemaIdentity>(&schema->identity());
-                if (template_identity == nullptr) {
-                    throw std::invalid_argument{"a Python schema specialization requires a schema template identity"};
-                }
-                primary = template_identity->primary;
-            }
-            identity = TemplateSchemaIdentity{std::move(primary), std::move(arguments)};
-        }
-        const auto name_symbol = util::symbol{name};
-        const auto qualified_name_symbol = util::symbol{qualified_name};
+    using PythonSchemaRegistrationSpec =
+        std::tuple<std::string, std::string, std::optional<TypeDescriptor>, std::optional<TypeDescriptor>,
+                   std::vector<TypeDescriptor>, std::optional<TypeDescriptor>, std::optional<std::size_t>>;
+    const auto make_schema_group = [](const std::vector<PythonSchemaRegistrationSpec> &specifications,
+                                      nb::callable field_builder) {
         auto registration = SchemaRegistration{};
-        const auto has_recursive_field = std::ranges::any_of(fields, [](const auto &field) {
-            return !nb::isinstance<TypeDescriptor>(field.second);
-        });
-        auto scalar_schema = static_cast<Schema *>(nullptr);
-        auto time_series_schema = static_cast<Schema *>(nullptr);
-        if (has_recursive_field) {
-            scalar_schema = &registration.reserve_schema(name_symbol, identity, scalar_base, {}, qualified_name_symbol);
-            time_series_schema = &registration.reserve_schema(name_symbol, identity, time_series_base, {},
-                                                               qualified_name_symbol);
-        }
-        auto recursive_scalar = static_cast<const ScalarType *>(nullptr);
-        if (has_recursive_field) {
-            recursive_scalar = &hierarchical_scalar_type(*scalar_schema);
-        }
-
-        auto scalar_fields = std::vector<SchemaField>{};
-        auto time_series_fields = std::vector<SchemaField>{};
-        scalar_fields.reserve(fields.size());
-        time_series_fields.reserve(fields.size());
-        for (const auto &[field_name, field_value] : fields) {
-            if (!nb::isinstance<TypeDescriptor>(field_value)) {
-                if (recursive_scalar == nullptr || (field_value.ptr() != Py_None && field_value.ptr() != Py_Ellipsis)) {
-                    throw std::invalid_argument{"a recursive Python schema field must be the schema itself"};
+        auto scalar_schemas = std::vector<Schema *>{};
+        scalar_schemas.reserve(specifications.size());
+        for (const auto &[name, qualified_name, base_scalar, base_time_series, template_arguments,
+                          schema_template, base_index] : specifications) {
+            const auto *scalar_base = base_scalar ? base_scalar->schema() : nullptr;
+            if (base_index) {
+                if (*base_index >= scalar_schemas.size()) {
+                    throw std::invalid_argument{"a Python schema base must be reserved before its derived schema"};
                 }
-                const auto optional = field_value.ptr() == Py_None;
-                scalar_fields.push_back({util::symbol{field_name}, recursive_scalar, optional});
-                const auto &projected_type = generic_time_series_value_type(
-                    *recursive_scalar, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
-                time_series_fields.push_back({util::symbol{field_name}, &projected_type, false});
-                continue;
+                scalar_base = scalar_schemas[*base_index];
             }
-            const auto &field_type = nb::cast<const TypeDescriptor &>(field_value);
-            const auto *scalar = type_cast<ScalarType>(&field_type.type());
-            const auto *time_series = type_cast<TimeSeriesType>(&field_type.type());
-            if (scalar != nullptr) {
-                scalar_fields.push_back({util::symbol{field_name}, scalar, field_type.accepts_absent_scalar()});
-                const auto &projected_type =
-                    time_series_value_type(*scalar, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
-                time_series_fields.push_back({util::symbol{field_name}, &projected_type, false});
-                continue;
+            if (base_scalar && scalar_base == nullptr) {
+                throw std::invalid_argument{"a Python schema base must be a schema declaration"};
             }
-            if (time_series == nullptr || field_type.accepts_absent_scalar()) {
-                throw std::invalid_argument{"a Python schema field must be a scalar or time-series type"};
+
+            auto identity = SchemaIdentity{new_runtime_schema_id()};
+            if (!template_arguments.empty()) {
+                auto arguments = std::vector<const Type *>{};
+                arguments.reserve(template_arguments.size());
+                for (const auto &argument : template_arguments) {
+                    arguments.push_back(&argument.type());
+                }
+                auto primary = SchemaTemplatePrimary{new_runtime_schema_id()};
+                if (schema_template) {
+                    const auto *schema = schema_template->schema();
+                    const auto *template_identity =
+                        schema == nullptr ? nullptr : std::get_if<TemplateSchemaIdentity>(&schema->identity());
+                    if (template_identity == nullptr) {
+                        throw std::invalid_argument{
+                            "a Python schema specialization requires a schema template identity"};
+                    }
+                    primary = template_identity->primary;
+                }
+                identity = TemplateSchemaIdentity{std::move(primary), std::move(arguments)};
             }
-            scalar_fields.push_back({util::symbol{field_name}, time_series, false});
-            time_series_fields.push_back({util::symbol{field_name}, time_series, false});
+
+            const auto name_symbol = util::symbol{name};
+            const auto qualified_name_symbol = util::symbol{qualified_name};
+            auto &scalar_schema = registration.reserve_schema(name_symbol, identity, scalar_base, {},
+                                                               qualified_name_symbol);
+            scalar_schemas.push_back(&scalar_schema);
         }
 
-        if (has_recursive_field) {
-            scalar_schema->finalize(scalar_fields);
-            time_series_schema->finalize(time_series_fields);
-            registration.commit();
-        } else {
-            const auto &final_scalar_schema = schema(name_symbol, identity, scalar_base, scalar_fields, {},
-                                                     qualified_name_symbol);
-            const auto &final_time_series_schema = schema(name_symbol, identity, time_series_base, time_series_fields,
-                                                          {}, qualified_name_symbol);
-            registration.commit();
-            return std::pair{TypeDescriptor{final_scalar_schema}, TypeDescriptor{final_time_series_schema}};
+        auto provisional_scalars = std::vector<TypeDescriptor>{};
+        provisional_scalars.reserve(scalar_schemas.size());
+        for (const auto *scalar_schema : scalar_schemas) {
+            provisional_scalars.emplace_back(*scalar_schema);
         }
-        return std::pair{TypeDescriptor{*scalar_schema}, TypeDescriptor{*time_series_schema}};
+
+        const auto fields_by_schema = nb::cast<std::vector<std::vector<std::pair<std::string, TypeDescriptor>>>>(
+            field_builder(provisional_scalars));
+        if (fields_by_schema.size() != scalar_schemas.size()) {
+            throw std::invalid_argument{"Python schema field builder returned the wrong number of schemas"};
+        }
+
+        auto time_series_fields_by_schema = std::vector<std::vector<SchemaField>>{};
+        time_series_fields_by_schema.reserve(scalar_schemas.size());
+        for (auto index = std::size_t{}; index < scalar_schemas.size(); ++index) {
+            auto *scalar_schema = scalar_schemas[index];
+            auto scalar_fields = std::vector<SchemaField>{};
+            auto time_series_fields = std::vector<SchemaField>{};
+            scalar_fields.reserve(fields_by_schema[index].size());
+            time_series_fields.reserve(fields_by_schema[index].size());
+            for (const auto &[field_name, field_value] : fields_by_schema[index]) {
+                const auto *scalar = type_cast<ScalarType>(&field_value.type());
+                const auto *time_series = type_cast<TimeSeriesType>(&field_value.type());
+                if (scalar != nullptr) {
+                    scalar_fields.push_back({util::symbol{field_name}, scalar, field_value.accepts_absent_scalar()});
+                    const auto &projected_type =
+                        time_series_value_type(*scalar, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+                    time_series_fields.push_back({util::symbol{field_name}, &projected_type, false});
+                    continue;
+                }
+                if (time_series == nullptr || field_value.accepts_absent_scalar()) {
+                    throw std::invalid_argument{"a Python schema field must be a scalar or time-series type"};
+                }
+                scalar_fields.push_back({util::symbol{field_name}, time_series, false});
+                time_series_fields.push_back({util::symbol{field_name}, time_series, false});
+            }
+
+            scalar_schema->finalize(scalar_fields);
+            time_series_fields_by_schema.push_back(std::move(time_series_fields));
+        }
+
+        registration.commit();
+
+        auto schemas = std::vector<std::pair<TypeDescriptor, TypeDescriptor>>{};
+        schemas.reserve(scalar_schemas.size());
+        for (auto index = std::size_t{}; index < scalar_schemas.size(); ++index) {
+            const auto &specification = specifications[index];
+            const auto &name = std::get<0>(specification);
+            const auto &qualified_name = std::get<1>(specification);
+            const auto &base_time_series = std::get<3>(specification);
+            const auto &base_index = std::get<6>(specification);
+            auto *time_series_base = base_time_series ? base_time_series->schema() : nullptr;
+            if (base_index) {
+                time_series_base = schemas[*base_index].second.schema();
+            }
+            if (base_time_series && time_series_base == nullptr) {
+                throw std::invalid_argument{"a Python schema base must be a schema declaration"};
+            }
+            const auto &time_series_schema = schema(
+                util::symbol{name}, scalar_schemas[index]->identity(), time_series_base,
+                time_series_fields_by_schema[index], {}, util::symbol{qualified_name});
+            schemas.emplace_back(TypeDescriptor{*scalar_schemas[index]}, TypeDescriptor{time_series_schema});
+        }
+        return schemas;
+    };
+    module.def("_make_schema_group", make_schema_group, nb::arg("specifications"), nb::arg("field_builder"));
+    module.def("_make_schema", [make_schema_group](std::string name, std::string qualified_name,
+                                         std::optional<TypeDescriptor> base_scalar,
+                                         std::optional<TypeDescriptor> base_time_series,
+                                         const std::vector<std::pair<std::string, nb::object>> &fields,
+                                         const std::vector<TypeDescriptor> &template_arguments,
+                                         std::optional<TypeDescriptor> schema_template) {
+        const auto specification = PythonSchemaRegistrationSpec{
+            std::move(name), std::move(qualified_name), std::move(base_scalar), std::move(base_time_series),
+            template_arguments, std::move(schema_template), std::nullopt};
+        const auto field_builder = nb::cast<nb::callable>(nb::cpp_function(
+            [fields](const std::vector<TypeDescriptor> &) {
+                auto result = std::vector<std::vector<std::pair<std::string, TypeDescriptor>>>{1};
+                result.front().reserve(fields.size());
+                for (const auto &[field_name, field_value] : fields) {
+                    if (!nb::isinstance<TypeDescriptor>(field_value)) {
+                        throw std::invalid_argument{"a schema field must have a resolved type descriptor"};
+                    }
+                    result.front().emplace_back(field_name, nb::cast<const TypeDescriptor &>(field_value));
+                }
+                return result;
+            }));
+        const auto result = make_schema_group(std::vector{specification}, field_builder);
+        return result.front();
     }, nb::arg("name"), nb::arg("qualified_name"), nb::arg("base_scalar"), nb::arg("base_time_series"),
        nb::arg("fields"), nb::arg("template_arguments"), nb::arg("schema_template") = nb::none());
     module.def("_register_python_schema", [](nb::handle python_type, const TypeDescriptor &schema_type) {
@@ -1923,11 +1966,21 @@ void bind_core(nb::module_ &module) {
         export_schema(python_type, bundle.schema(), &scalar.schema());
     });
     module.def("_bundle_scalar_type", [](const TypeDescriptor &schema_type) {
-        const auto *schema = dynamic_cast<const SchemaType *>(&schema_type.type());
-        if (schema == nullptr) {
+        const auto *schema_type_value = dynamic_cast<const SchemaType *>(&schema_type.type());
+        if (schema_type_value == nullptr) {
             throw std::invalid_argument{"Bundle[...] requires a schema declaration"};
         }
-        return TypeDescriptor{hierarchical_scalar_type(*schema)};
+        if (const auto *schema = dynamic_cast<const Schema *>(schema_type_value);
+            schema != nullptr && !schema->is_finalized()) {
+            const auto *identity = std::get_if<TemplateSchemaIdentity>(&schema->identity());
+            if (identity != nullptr && !std::ranges::all_of(identity->arguments, [](const auto *argument) {
+                    return argument->is_resolved();
+                })) {
+                return TypeDescriptor{hierarchical_scalar_type(static_cast<const SchemaType &>(*schema))};
+            }
+            return TypeDescriptor{hierarchical_scalar_type(*schema)};
+        }
+        return TypeDescriptor{hierarchical_scalar_type(*schema_type_value)};
     });
     module.def("_time_series_bundle_type", [](const TypeDescriptor &value) {
         const auto *schema = dynamic_cast<const SchemaType *>(&value.type());

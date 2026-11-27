@@ -21,6 +21,7 @@
 #include <hg/type/type_resolution_error.hpp>
 #include <hg/type/type_registry.hpp>
 #include <hg/util/static_storage.hpp>
+#include <hg/util/scope_exit.hpp>
 
 #include "type_registration.hpp"
 
@@ -351,25 +352,135 @@ namespace {
 
 void cache_reserved_schema(const Schema &schema);
 
+thread_local SchemaRegistration *active_schema_registration{};
+struct SchemaResolutionFrame;
+thread_local SchemaResolutionFrame *active_schema_resolution{};
+
+void combine_hash(std::size_t &seed, std::size_t value) noexcept {
+    seed ^= value + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+}
+
+std::size_t schema_identity_hash(const SchemaIdentity &identity) noexcept {
+    return std::visit([](const auto &value) -> std::size_t {
+        using Identity = std::remove_cvref_t<decltype(value)>;
+        if constexpr (std::same_as<Identity, std::monostate>) {
+            return 0;
+        } else if constexpr (std::same_as<Identity, std::type_index>) {
+            return std::hash<std::type_index>{}(value);
+        } else if constexpr (std::same_as<Identity, RuntimeSchemaId>) {
+            return std::hash<std::uint64_t>{}(value.value());
+        } else {
+            auto hash = std::visit([](const auto &primary) {
+                using Primary = std::remove_cvref_t<decltype(primary)>;
+                if constexpr (std::same_as<Primary, std::type_index>) {
+                    return std::hash<std::type_index>{}(primary);
+                } else {
+                    return std::hash<std::uint64_t>{}(primary.value());
+                }
+            }, value.primary);
+            for (const auto *argument : value.arguments) {
+                combine_hash(hash, std::hash<const Type *>{}(argument));
+            }
+            return hash;
+        }
+    }, identity);
+}
+
+std::size_t schema_bindings_hash(std::span<const SchemaBinding> bindings) noexcept {
+    auto hash = std::size_t{};
+    for (const auto &binding : bindings) {
+        combine_hash(hash, std::hash<std::string_view>{}(binding.name.text()));
+        combine_hash(hash, std::visit([](const auto &mapped) -> std::size_t {
+            using T = std::remove_cvref_t<decltype(mapped)>;
+            if constexpr (std::same_as<T, const Type *>) {
+                return std::hash<const Type *>{}(mapped);
+            } else if constexpr (std::same_as<T, TimeSeriesGuarantee>) {
+                return std::hash<TimeSeriesGuarantee>{}(mapped);
+            } else if constexpr (std::same_as<T, WindowPeriod>) {
+                auto result = std::hash<std::int64_t>{}(mapped.value);
+                combine_hash(result, std::hash<WindowPeriodMode>{}(mapped.mode));
+                return result;
+            } else if constexpr (std::same_as<T, VariableAlias>) {
+                return std::hash<const Variable *>{}(mapped.variable);
+            } else {
+                return std::hash<std::size_t>{}(mapped.value);
+            }
+        }, binding.value));
+    }
+    return hash;
+}
+
+struct SchemaResolutionMemoKey {
+    const Schema *origin;
+    SchemaIdentity identity;
+    std::vector<SchemaBinding> bindings;
+
+    bool operator==(const SchemaResolutionMemoKey &) const = default;
+};
+
+struct SchemaResolutionMemoKeyHash {
+    std::size_t operator()(const SchemaResolutionMemoKey &key) const noexcept {
+        auto hash = std::hash<const Schema *>{}(key.origin);
+        combine_hash(hash, schema_identity_hash(key.identity));
+        combine_hash(hash, schema_bindings_hash(key.bindings));
+        return hash;
+    }
+};
+
+struct SchemaResolutionKey {
+    const Schema *source;
+    SchemaIdentity identity;
+    std::vector<SchemaBinding> bindings;
+
+    bool operator==(const SchemaResolutionKey &) const = default;
+};
+
+using SchemaResolutionMemo = std::unordered_map<SchemaResolutionMemoKey, const Schema *,
+                                                 SchemaResolutionMemoKeyHash>;
+
+SchemaResolutionMemo &schema_resolution_memo() {
+    static auto memo = util::static_storage<SchemaResolutionMemo>{};
+    return memo.get();
+}
+
 } // namespace
 
 struct SchemaRegistration::Impl {
+    struct PendingResolution {
+        SchemaResolutionKey key;
+        Schema *target;
+        TypeMap type_map;
+    };
+
     details::SemanticTypeRegistration registration;
     std::vector<const Schema *> reserved_schemas;
+    std::vector<PendingResolution> pending_sources;
+    std::vector<std::pair<SchemaResolutionMemoKey, const Schema *>> pending_resolutions;
     bool committed{};
 };
 
 SchemaRegistration::SchemaRegistration() {
+    if (active_schema_registration != nullptr) {
+        throw std::logic_error{"schema registrations cannot be nested"};
+    }
     impl_ = std::make_unique<Impl>();
+    active_schema_registration = this;
 }
-SchemaRegistration::~SchemaRegistration() = default;
+SchemaRegistration::~SchemaRegistration() {
+    if (active_schema_registration == this) {
+        active_schema_registration = nullptr;
+    }
+}
 
 Schema &SchemaRegistration::reserve_schema(util::symbol name, SchemaIdentity identity, const Schema *base,
-                                           SchemaMetadata metadata, util::symbol qualified_name) {
+                                           SchemaMetadata metadata, util::symbol qualified_name,
+                                           std::optional<std::vector<const Variable *>> declared_variables,
+                                           std::span<const SchemaBinding> bindings, bool local_cpp_type) {
     if (impl_->committed) {
         throw std::logic_error{"a committed schema registration cannot reserve descriptors"};
     }
-    auto descriptor = std::make_unique<Schema>(name, std::move(identity), base, std::move(metadata), qualified_name);
+    auto descriptor = std::make_unique<Schema>(name, std::move(identity), base, std::move(metadata), qualified_name,
+                                               std::move(declared_variables), bindings, local_cpp_type);
     auto *result = descriptor.get();
     TypeRegistry::instance().register_owned(std::move(descriptor));
     impl_->reserved_schemas.push_back(result);
@@ -383,15 +494,8 @@ const Type &SchemaRegistration::register_owned(std::unique_ptr<Type> type) {
     return TypeRegistry::instance().register_owned(std::move(type));
 }
 
-void SchemaRegistration::commit() {
-    if (impl_->committed) {
-        throw std::logic_error{"a schema registration can be committed only once"};
-    }
-    impl_->registration.complete();
-    for (const auto *schema : impl_->reserved_schemas) {
-        cache_reserved_schema(*schema);
-    }
-    impl_->committed = true;
+SchemaRegistration *SchemaRegistration::current() noexcept {
+    return active_schema_registration;
 }
 
 namespace {
@@ -408,41 +512,11 @@ struct SchemaKey {
     bool operator==(const SchemaKey &) const = default;
 };
 
-void combine_hash(std::size_t &seed, std::size_t value) noexcept {
-    seed ^= value + 0x9e3779b9 + (seed << 6) + (seed >> 2);
-}
-
 struct SchemaKeyHash {
     std::size_t operator()(const SchemaKey &key) const noexcept {
         auto result = std::size_t{};
         combine_hash(result, std::hash<std::string_view>{}(key.name.text()));
-        combine_hash(result, std::visit(
-                                 [](const auto &identity) -> std::size_t {
-                                     using Identity = std::remove_cvref_t<decltype(identity)>;
-                                     if constexpr (std::same_as<Identity, std::monostate>) {
-                                         return 0;
-                                     } else if constexpr (std::same_as<Identity, std::type_index>) {
-                                         return std::hash<std::type_index>{}(identity);
-                                     } else if constexpr (std::same_as<Identity, RuntimeSchemaId>) {
-                                         return std::hash<std::uint64_t>{}(identity.value());
-                                     } else {
-                                         auto hash = std::visit(
-                                             [](const auto &primary) {
-                                                 using Primary = std::remove_cvref_t<decltype(primary)>;
-                                                 if constexpr (std::same_as<Primary, std::type_index>) {
-                                                     return std::hash<std::type_index>{}(primary);
-                                                 } else {
-                                                     return std::hash<std::uint64_t>{}(primary.value());
-                                                 }
-                                             },
-                                             identity.primary);
-                                         for (const auto *argument : identity.arguments) {
-                                             combine_hash(hash, std::hash<const Type *>{}(argument));
-                                         }
-                                         return hash;
-                                     }
-                                 },
-                                 key.identity));
+        combine_hash(result, schema_identity_hash(key.identity));
         combine_hash(result, std::hash<const Schema *>{}(key.base));
         for (const auto &field : key.direct_fields) {
             combine_hash(result, std::hash<std::string_view>{}(field.name.text()));
@@ -453,25 +527,7 @@ struct SchemaKeyHash {
         for (const auto *variable : key.declared_variables) {
             combine_hash(result, std::hash<const Variable *>{}(variable));
         }
-        for (const auto &binding : key.bindings) {
-            combine_hash(result, std::hash<std::string_view>{}(binding.name.text()));
-            combine_hash(result, std::visit([](const auto &mapped) -> std::size_t {
-                using T = std::remove_cvref_t<decltype(mapped)>;
-                if constexpr (std::same_as<T, const Type *>) {
-                    return std::hash<const Type *>{}(mapped);
-                } else if constexpr (std::same_as<T, TimeSeriesGuarantee>) {
-                    return std::hash<TimeSeriesGuarantee>{}(mapped);
-                } else if constexpr (std::same_as<T, WindowPeriod>) {
-                    auto hash = std::hash<std::int64_t>{}(mapped.value);
-                    combine_hash(hash, std::hash<WindowPeriodMode>{}(mapped.mode));
-                    return hash;
-                } else if constexpr (std::same_as<T, VariableAlias>) {
-                    return std::hash<const Variable *>{}(mapped.variable);
-                } else {
-                    return std::hash<std::size_t>{}(mapped.value);
-                }
-            }, binding.value));
-        }
+        combine_hash(result, schema_bindings_hash(key.bindings));
         return result;
     }
 };
@@ -494,7 +550,9 @@ void cache_reserved_schema(const Schema &schema) {
     auto &cache = schema_cache();
     const auto [entry, inserted] = cache.try_emplace(std::move(key), &schema);
     if (!inserted && entry->second != &schema) {
-        throw std::logic_error{"a schema registration conflicts with an existing canonical descriptor"};
+        throw std::logic_error{"a schema registration conflicts with an existing canonical descriptor for " +
+                               std::string{schema.format_qualified_name()} + " and " +
+                               std::string{entry->second->format_qualified_name()}};
     }
 }
 
@@ -534,6 +592,13 @@ Schema::Schema(util::symbol name, SchemaIdentity identity, const Schema *base, S
 }
 
 void Schema::finalize(std::span<const SchemaField> fields) {
+    auto declared_variables = infer_declared_variables_ ? infer_declared_variables(identity_, base_, fields)
+                                                        : declared_variables_;
+    finalize(fields, base_, std::move(declared_variables), bindings_);
+}
+
+void Schema::finalize(std::span<const SchemaField> fields, const Schema *base,
+                      std::vector<const Variable *> declared_variables, std::span<const SchemaBinding> bindings) {
     if (finalized_) {
         throw std::logic_error{"a schema descriptor can be finalized only once"};
     }
@@ -541,6 +606,7 @@ void Schema::finalize(std::span<const SchemaField> fields) {
         throw std::logic_error{"finalizing a reserved schema requires its active schema registration"};
     }
 
+    base_ = base;
     auto direct_fields = std::vector<SchemaField>{fields.begin(), fields.end()};
     auto resolved_fields = std::vector<SchemaField>{};
     for (auto index = std::size_t{}; index < direct_fields.size(); ++index) {
@@ -580,11 +646,12 @@ void Schema::finalize(std::span<const SchemaField> fields) {
     }
 
     auto inherited_metadata = base_ == nullptr ? direct_metadata_ : base_->metadata().copy_with(direct_metadata_);
-    if (infer_declared_variables_) {
-        declared_variables_ = infer_declared_variables(identity_, base_, direct_fields);
-        infer_declared_variables_ = false;
-    }
-    normalize_declared_variables(declared_variables_);
+    normalize_declared_variables(declared_variables);
+    auto resolved_bindings = std::vector<SchemaBinding>{bindings.begin(), bindings.end()};
+    normalize_schema_bindings(resolved_bindings);
+    declared_variables_ = std::move(declared_variables);
+    bindings_ = std::move(resolved_bindings);
+    infer_declared_variables_ = false;
     direct_fields_ = std::move(direct_fields);
     fields_ = std::move(resolved_fields);
     metadata_ = std::move(inherited_metadata);
@@ -612,6 +679,12 @@ void Schema::bind_qualified_name(util::symbol qualified_name) const {
     TypeRegistry::instance().invalidate_qualified_name_caches();
 }
 
+void Schema::bind_resolution_origin(const Schema &origin) const noexcept {
+    if (resolution_origin_ == nullptr) {
+        resolution_origin_ = std::addressof(origin);
+    }
+}
+
 const SchemaField *Schema::find(util::symbol name) const noexcept {
     const auto field = std::ranges::find(fields_, name, &SchemaField::name);
     return field == fields_.end() ? nullptr : std::addressof(*field);
@@ -630,7 +703,25 @@ bool Schema::derives_from(const Schema &schema) const noexcept {
 }
 
 bool Schema::is_resolved() const noexcept {
-    return finalized_ && (base_ == nullptr || base_->is_resolved()) &&
+    if (!finalized_) {
+        return false;
+    }
+
+    struct ActiveSchema {
+        const Schema *schema;
+        const ActiveSchema *previous;
+    };
+    static thread_local const ActiveSchema *active{};
+    for (auto *current = active; current != nullptr; current = current->previous) {
+        if (current->schema == this) {
+            return true;
+        }
+    }
+    auto current = ActiveSchema{this, active};
+    active = &current;
+    auto remove_from_active = util::scope_exit{[&]() noexcept { active = current.previous; }};
+
+    return (base_ == nullptr || base_->is_resolved()) &&
            std::ranges::all_of(direct_fields_, [](const auto &field) { return field.type->is_resolved(); }) &&
            std::visit([](const auto &identity) {
                using Identity = std::remove_cvref_t<decltype(identity)>;
@@ -657,49 +748,52 @@ void Schema::for_each_child_type(void *context, ChildVisitor visitor) const {
     }
 }
 
-const Schema &Schema::resolve(const TypeMap &type_map) const {
-    if (!finalized_) {
-        throw std::logic_error{"a reserved schema must be finalized before type resolution"};
-    }
-    if (is_resolved() && !bindings_.empty()) {
-        return *this;
-    }
-    if (is_resolved() && declared_variables_.empty() && (base_ == nullptr || base_->bindings().empty())) {
-        return *this;
-    }
+namespace {
 
-    auto fields = std::vector<SchemaField>{};
-    fields.reserve(direct_fields_.size());
-    for (const auto &field : direct_fields_) {
-        fields.push_back({field.name, &field.type->resolve(type_map), field.optional});
-    }
+struct SchemaResolutionEntry {
+    enum class State { pending, resolving, complete };
 
-    const auto *resolved_base = base_ == nullptr ? nullptr : &base_->resolve(type_map);
-    auto resolved_identity = identity_;
-    if (auto *template_identity = std::get_if<TemplateSchemaIdentity>(&resolved_identity)) {
-        for (auto *&argument : template_identity->arguments) {
-            argument = &argument->resolve(type_map);
-        }
-    }
+    SchemaResolutionKey key;
+    Schema *shell{};
+    const Schema *result{};
+    State state{State::resolving};
+};
 
-    auto bindings = std::vector<SchemaBinding>{};
-    if (resolved_base != nullptr) {
-        bindings.assign(resolved_base->bindings().begin(), resolved_base->bindings().end());
-    }
-    const auto add_binding = [&](SchemaBinding binding) {
-        if (const auto *type = std::get_if<const Type *>(&binding.value)) {
-            if (const auto *variable = dynamic_cast<const Variable *>(*type);
-                variable == nullptr || type_map.find(*variable) != nullptr) {
-                binding.value = &(*type)->resolve(type_map);
+struct SchemaResolutionFrame {
+    const Schema &resolve(const Schema &source, const TypeMap &type_map);
+    const Schema &resolve_origin(const Schema &source, const SchemaIdentity &identity,
+                                 const TypeMap &type_map, const Schema &origin);
+
+    SchemaRegistration &registration;
+    std::vector<std::pair<SchemaResolutionMemoKey, const Schema *>> &retained_resolutions;
+    std::vector<SchemaResolutionEntry> entries;
+    bool had_recursion{};
+};
+
+TypeMapValue resolve_schema_binding_value(const TypeMapValue &value, const TypeMap &type_map) {
+    return std::visit(
+        [&](const auto &mapped) -> TypeMapValue {
+            using T = std::remove_cvref_t<decltype(mapped)>;
+            if constexpr (std::same_as<T, const Type *>) {
+                if (const auto *variable = dynamic_cast<const Variable *>(mapped);
+                    variable == nullptr || type_map.find(*variable) != nullptr) {
+                    return &mapped->resolve(type_map);
+                }
             }
-        }
-        bindings.push_back(std::move(binding));
-    };
-    for (const auto &binding : bindings_) {
-        add_binding(binding);
+            return mapped;
+        },
+        value);
+}
+
+void append_resolved_schema_bindings(const Schema &schema, const TypeMap &type_map,
+                                    std::vector<SchemaBinding> &bindings) {
+    if (schema.base() != nullptr) {
+        append_resolved_schema_bindings(*schema.base(), type_map, bindings);
     }
-    bindings.reserve(bindings.size() + declared_variables_.size());
-    for (const auto *variable : declared_variables_) {
+    for (const auto &binding : schema.bindings()) {
+        bindings.push_back({binding.name, resolve_schema_binding_value(binding.value, type_map)});
+    }
+    for (const auto *variable : schema.declared_variables()) {
         const auto *mapping = type_map.find(*variable);
         if (mapping == nullptr) {
             if (std::ranges::find(bindings, variable->name(), &SchemaBinding::name) != bindings.end()) {
@@ -715,25 +809,340 @@ const Schema &Schema::resolve(const TypeMap &type_map) const {
         if (const auto *alias = std::get_if<VariableAlias>(mapping); alias != nullptr && alias->variable == variable) {
             continue;
         }
-        add_binding({variable->name(), *mapping});
+        bindings.push_back({variable->name(), resolve_schema_binding_value(*mapping, type_map)});
+    }
+}
+
+std::vector<SchemaBinding> resolved_schema_bindings(const Schema &schema, const TypeMap &type_map) {
+    auto bindings = std::vector<SchemaBinding>{};
+    append_resolved_schema_bindings(schema, type_map, bindings);
+    normalize_schema_bindings(bindings);
+    return bindings;
+}
+
+bool schema_is_fully_resolved(const Schema *base, std::span<const SchemaField> fields,
+                              const SchemaIdentity &identity) {
+    return (base == nullptr || base->is_resolved()) &&
+           std::ranges::all_of(fields, [](const SchemaField &field) { return field.type->is_resolved(); }) &&
+           std::visit([](const auto &value) {
+               using Identity = std::remove_cvref_t<decltype(value)>;
+               if constexpr (std::same_as<Identity, TemplateSchemaIdentity>) {
+                   return std::ranges::all_of(value.arguments, [](const Type *argument) {
+                       return argument->is_resolved();
+                   });
+               }
+               return true;
+           }, identity);
+}
+
+const Schema &SchemaResolutionFrame::resolve_origin(const Schema &source, const SchemaIdentity &identity,
+                                                    const TypeMap &type_map, const Schema &origin) {
+    auto origin_bindings_map = TypeMap{};
+    const auto *origin_identity = std::get_if<TemplateSchemaIdentity>(&origin.identity());
+    const auto *resolved_identity = std::get_if<TemplateSchemaIdentity>(&identity);
+    if (origin_identity != nullptr || resolved_identity != nullptr) {
+        if (origin_identity == nullptr || resolved_identity == nullptr ||
+            origin_identity->arguments.size() != resolved_identity->arguments.size()) {
+            throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, origin.name(),
+                                      "a recursive schema specialization does not match its declaration"};
+        }
+        for (auto index = std::size_t{}; index < origin_identity->arguments.size(); ++index) {
+            if (!origin_identity->arguments[index]->match(*resolved_identity->arguments[index], origin_bindings_map)) {
+                throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, origin.name(),
+                                          "a recursive schema specialization does not match its declaration"};
+            }
+        }
+    }
+    for (const auto *variable : origin.declared_variables()) {
+        const auto binding = std::ranges::find(source.bindings(), variable->name(), &SchemaBinding::name);
+        if (binding != source.bindings().end()) {
+            origin_bindings_map.set(*variable, resolve_schema_binding_value(binding->value, type_map));
+        }
     }
 
-    const auto fully_resolved =
-        (resolved_base == nullptr || resolved_base->is_resolved()) &&
-        std::ranges::all_of(fields, [](const SchemaField &field) { return field.type->is_resolved(); }) &&
-        std::visit([](const auto &identity) {
-            using Identity = std::remove_cvref_t<decltype(identity)>;
-            if constexpr (std::same_as<Identity, TemplateSchemaIdentity>) {
-                return std::ranges::all_of(identity.arguments, [](const Type *argument) {
-                    return argument->is_resolved();
-                });
+    auto origin_type_map = type_map.overlay();
+    origin_type_map.apply(std::move(origin_bindings_map));
+    return resolve(origin, origin_type_map.with_identity_defaults());
+}
+
+const Schema &SchemaResolutionFrame::resolve(const Schema &source, const TypeMap &type_map) {
+    if (!source.is_finalized()) {
+        const auto entry = std::ranges::find_if(entries, [&](const auto &candidate) {
+            return candidate.shell == &source && candidate.state != SchemaResolutionEntry::State::complete;
+        });
+        if (entry == entries.end()) {
+            throw std::logic_error{"a reserved schema must be finalized before type resolution"};
+        }
+
+        auto identity = source.identity();
+        if (auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+            for (auto *&argument : template_identity->arguments) {
+                argument = &argument->resolve(type_map);
             }
-            return true;
-        }, resolved_identity);
-    return hg::schema(name_, std::move(resolved_identity), resolved_base, fields, direct_metadata_,
-                      declaration_qualified_name_,
-                      fully_resolved ? std::vector<const Variable *>{} : declared_variables_, bindings,
-                      local_cpp_type_);
+        }
+        auto bindings = resolved_schema_bindings(source, type_map);
+        if (identity == source.identity() && std::ranges::equal(bindings, source.bindings())) {
+            return source;
+        }
+
+        const auto *origin = source.resolution_origin();
+        if (origin == nullptr || origin == &source) {
+            throw std::logic_error{"a pending schema specialization has no declaration origin"};
+        }
+        return resolve_origin(source, identity, type_map, *origin);
+    }
+    if (source.is_resolved() && !source.bindings().empty()) {
+        return source;
+    }
+    if (source.is_resolved() && source.declared_variables().empty() &&
+        (source.base() == nullptr || source.base()->bindings().empty())) {
+        return source;
+    }
+
+    auto identity = source.identity();
+    if (auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+        for (auto *&argument : template_identity->arguments) {
+            argument = &argument->resolve(type_map);
+        }
+    }
+    auto bindings = resolved_schema_bindings(source, type_map);
+    const auto *source_origin = source.resolution_origin();
+    if (source_origin != nullptr && source_origin != &source &&
+        (identity != source.identity() || !std::ranges::equal(bindings, source.bindings()))) {
+        return resolve_origin(source, identity, type_map, *source_origin);
+    }
+    auto key = SchemaResolutionKey{&source, std::move(identity), bindings};
+
+    auto index = entries.size();
+    auto owns_entry = true;
+    if (std::ranges::any_of(entries, [&](const auto &entry) {
+            return entry.key.source == &source && !(entry.key == key) &&
+                   entry.state == SchemaResolutionEntry::State::resolving;
+        })) {
+        throw std::logic_error{"schema resolution contains a recursive specialization with changing type arguments"};
+    }
+    for (auto candidate = std::size_t{}; candidate < entries.size(); ++candidate) {
+        auto &entry = entries[candidate];
+        if (entry.key.source != &source) {
+            continue;
+        }
+        if (!(entry.key == key)) {
+            continue;
+        }
+        if (entry.state == SchemaResolutionEntry::State::complete) {
+            return *entry.result;
+        }
+        if (entry.state == SchemaResolutionEntry::State::resolving) {
+            had_recursion = true;
+            for (auto cycle = candidate; cycle < entries.size(); ++cycle) {
+                auto &recursive = entries[cycle];
+                if (recursive.state != SchemaResolutionEntry::State::resolving || recursive.shell != nullptr) {
+                    continue;
+                }
+                const auto &declaration = *recursive.key.source;
+                recursive.shell = &registration.reserve_schema(
+                    declaration.name(), recursive.key.identity, nullptr, declaration.direct_metadata(),
+                    declaration.declaration_qualified_name(), std::nullopt, recursive.key.bindings,
+                    declaration.is_local_cpp_type());
+            }
+            return *entries[candidate].shell;
+        }
+        entry.state = SchemaResolutionEntry::State::resolving;
+        index = candidate;
+        owns_entry = false;
+        break;
+    }
+
+    const auto *origin = source.resolution_origin() == nullptr ? &source : source.resolution_origin();
+    const auto memo_key = SchemaResolutionMemoKey{origin, key.identity, key.bindings};
+    if (const auto found = schema_resolution_memo().find(memo_key); found != schema_resolution_memo().end()) {
+        return *found->second;
+    }
+    const auto retained = std::ranges::find_if(retained_resolutions, [&](const auto &entry) {
+        return entry.first == memo_key;
+    });
+    if (retained != retained_resolutions.end()) {
+        return *retained->second;
+    }
+
+    if (owns_entry) {
+        index = entries.size();
+        entries.push_back({std::move(key), nullptr, nullptr, SchemaResolutionEntry::State::resolving});
+    }
+    auto pop_entry = util::scope_exit{[this, owns_entry]() noexcept {
+        if (owns_entry) {
+            entries.pop_back();
+        }
+    }};
+
+    const auto resolved_identity = entries[index].key.identity;
+    auto fields = std::vector<SchemaField>{};
+    fields.reserve(source.direct_fields().size());
+    const auto *base = source.base() == nullptr ? nullptr : &source.base()->resolve(type_map);
+    for (const auto &field : source.direct_fields()) {
+        fields.push_back({field.name, &field.type->resolve(type_map), field.optional});
+    }
+
+    const auto fully_resolved = schema_is_fully_resolved(base, fields, resolved_identity);
+    auto declared_variables = fully_resolved
+                                  ? std::vector<const Variable *>{}
+                                  : std::vector<const Variable *>{source.declared_variables().begin(),
+                                                                  source.declared_variables().end()};
+    if (entries[index].shell == nullptr && resolved_identity == source.identity() && base == source.base() &&
+        std::ranges::equal(fields, source.direct_fields()) &&
+        std::ranges::equal(declared_variables, source.declared_variables()) &&
+        std::ranges::equal(entries[index].key.bindings, source.bindings())) {
+        entries[index].result = &source;
+        entries[index].state = SchemaResolutionEntry::State::complete;
+        return source;
+    }
+    if (entries[index].shell != nullptr) {
+        auto *shell = entries[index].shell;
+        shell->finalize(fields, base, std::move(declared_variables), entries[index].key.bindings);
+        shell->bind_qualified_name(source.declaration_qualified_name());
+        shell->bind_resolution_origin(*origin);
+        entries[index].result = shell;
+        entries[index].state = SchemaResolutionEntry::State::complete;
+        retained_resolutions.emplace_back(memo_key, shell);
+        return *shell;
+    }
+    const auto &resolved = hg::schema(source.name(), resolved_identity, base, fields, source.direct_metadata(),
+                                      source.declaration_qualified_name(), std::move(declared_variables),
+                                      entries[index].key.bindings, source.is_local_cpp_type());
+    resolved.bind_resolution_origin(*origin);
+    entries[index].result = &resolved;
+    entries[index].state = SchemaResolutionEntry::State::complete;
+    retained_resolutions.emplace_back(memo_key, &resolved);
+    return resolved;
+}
+
+} // namespace
+
+const Schema &SchemaRegistration::resolve(const Schema &schema, const TypeMap &type_map) {
+    if (impl_->committed) {
+        throw std::logic_error{"a committed schema registration cannot resolve descriptors"};
+    }
+    if (active_schema_resolution != nullptr) {
+        throw std::logic_error{"schema resolution frames cannot be nested"};
+    }
+
+    if (!schema.is_finalized()) {
+        auto identity = schema.identity();
+        if (auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+            for (auto *&argument : template_identity->arguments) {
+                argument = &argument->resolve(type_map);
+            }
+        }
+        auto bindings = resolved_schema_bindings(schema, type_map);
+        const auto *base = schema.base() == nullptr ? nullptr : &resolve(*schema.base(), type_map);
+        if (identity == schema.identity() && std::ranges::equal(bindings, schema.bindings()) &&
+            base == schema.base()) {
+            return schema;
+        }
+
+        const auto *origin = schema.resolution_origin() == nullptr ? &schema : schema.resolution_origin();
+        const auto memo_key = SchemaResolutionMemoKey{origin, identity, bindings};
+        if (const auto found = schema_resolution_memo().find(memo_key); found != schema_resolution_memo().end()) {
+            return *found->second;
+        }
+        const auto key = SchemaResolutionKey{&schema, identity, bindings};
+        const auto pending = std::ranges::find_if(impl_->pending_sources, [&](const auto &entry) {
+            return entry.key == key;
+        });
+        if (pending != impl_->pending_sources.end()) {
+            return *pending->target;
+        }
+
+        auto &target = reserve_schema(schema.name(), identity, base, schema.direct_metadata(),
+                                      schema.declaration_qualified_name(), std::nullopt, bindings,
+                                      schema.is_local_cpp_type());
+        target.bind_resolution_origin(*origin);
+        auto stored_type_map = type_map.copy();
+        if (const auto *template_identity = std::get_if<TemplateSchemaIdentity>(&identity)) {
+            auto variables = std::vector<const Variable *>{};
+            for (const auto *argument : template_identity->arguments) {
+                collect_declared_variables(*argument, variables);
+            }
+            for (const auto *variable : variables) {
+                if (const auto *mapping = type_map.find(*variable); mapping != nullptr) {
+                    stored_type_map.set(*variable, *mapping);
+                }
+            }
+        }
+        impl_->pending_sources.push_back({key, &target, std::move(stored_type_map)});
+        return target;
+    }
+
+    const auto retained_count = impl_->pending_resolutions.size();
+    auto frame = SchemaResolutionFrame{*this, impl_->pending_resolutions};
+    active_schema_resolution = &frame;
+    auto clear_frame = util::scope_exit{[]() noexcept { active_schema_resolution = nullptr; }};
+    const auto &result = frame.resolve(schema, type_map);
+    if (!frame.had_recursion) {
+        impl_->pending_resolutions.resize(retained_count);
+    }
+    return result;
+}
+
+void SchemaRegistration::commit() {
+    if (impl_->committed) {
+        throw std::logic_error{"a schema registration can be committed only once"};
+    }
+    if (active_schema_resolution != nullptr) {
+        throw std::logic_error{"a schema registration cannot commit during schema resolution"};
+    }
+
+    if (!impl_->pending_sources.empty()) {
+        auto frame = SchemaResolutionFrame{*this, impl_->pending_resolutions};
+        for (const auto &pending : impl_->pending_sources) {
+            frame.entries.push_back({pending.key, pending.target, nullptr, SchemaResolutionEntry::State::pending});
+        }
+        active_schema_resolution = &frame;
+        auto clear_frame = util::scope_exit{[]() noexcept { active_schema_resolution = nullptr; }};
+        for (const auto &pending : impl_->pending_sources) {
+            frame.resolve(*pending.key.source, pending.type_map);
+        }
+    }
+
+    impl_->registration.complete();
+    for (const auto *schema : impl_->reserved_schemas) {
+        cache_reserved_schema(*schema);
+    }
+    auto &memo = schema_resolution_memo();
+    for (const auto &[key, resolved] : impl_->pending_resolutions) {
+        const auto [entry, inserted] = memo.try_emplace(key, resolved);
+        if (!inserted && entry->second != resolved) {
+            throw std::logic_error{"a recursive schema resolution conflicts with an existing specialization"};
+        }
+    }
+    impl_->committed = true;
+    if (active_schema_registration == this) {
+        active_schema_registration = nullptr;
+    }
+}
+
+const Schema &Schema::resolve(const TypeMap &type_map) const {
+    if (active_schema_resolution != nullptr) {
+        return static_cast<SchemaResolutionFrame *>(active_schema_resolution)->resolve(*this, type_map);
+    }
+    if (is_resolved() && !bindings_.empty()) {
+        return *this;
+    }
+    if (is_resolved() && declared_variables_.empty() && (base_ == nullptr || base_->bindings().empty())) {
+        return *this;
+    }
+
+    auto *registration = SchemaRegistration::current();
+    auto owned_registration = std::optional<SchemaRegistration>{};
+    if (registration == nullptr) {
+        owned_registration.emplace();
+        registration = std::addressof(*owned_registration);
+    }
+    const auto &result = registration->resolve(*this, type_map);
+    if (owned_registration) {
+        registration->commit();
+    }
+    return result;
 }
 
 bool Schema::do_match(const Type &supplied, TypeMap &type_map) const {
@@ -750,6 +1159,23 @@ bool Schema::do_match(const Type &supplied, TypeMap &type_map,
     if (schema == nullptr) {
         return false;
     }
+
+    struct ActiveSchemaMatch {
+        const Schema *parameter;
+        const Schema *supplied;
+        std::optional<TimeSeriesGuarantee> reference_limit;
+        const ActiveSchemaMatch *previous;
+    };
+    static thread_local const ActiveSchemaMatch *active{};
+    for (auto *current = active; current != nullptr; current = current->previous) {
+        if (current->parameter == this && current->supplied == schema &&
+            current->reference_limit == reference_limit) {
+            return true;
+        }
+    }
+    auto current = ActiveSchemaMatch{this, schema, reference_limit, active};
+    active = &current;
+    auto remove_from_active = util::scope_exit{[&]() noexcept { active = current.previous; }};
 
     if (schema->derives_from(*this)) {
         auto trial = type_map.overlay();

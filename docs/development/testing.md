@@ -954,6 +954,14 @@ For each reusable node and graph, test:
   forwarding, and dataclass replacement with inherited fields and frozen values
 - native schema export preserving declaration identity for TSB annotations and
   scalar Bundle conversion, including time-series-only schemas
+- Python `@schema` recursion through scalar fields and scalar collections:
+  module and explicit local forward references, optional self and mutual edges,
+  tuple and dictionary values, argument-preserving generic self and mutual
+  cycles, rejection of changing-argument recursion, mixed required/optional cycles,
+  rejection of required cycles, failed-resolution retry with
+  a retained exception traceback, base-before-dependency reservation,
+  inherited optional constructor defaults, TSB fields and dataclass TSB
+  annotations, TSB lifting, and native/Python conversion
 - Python-owned dataclass identity, inherited and slotted fields, TSB lifting,
   lazy native schema backing, descriptor-safe field discovery, optional field
   metadata, forwarding unsupported field annotations, constructor signature

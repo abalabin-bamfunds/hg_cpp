@@ -72,7 +72,9 @@ SemanticTypeRegistration::SemanticTypeRegistration() {
 }
 
 SemanticTypeRegistration::~SemanticTypeRegistration() {
-    active_registration = nullptr;
+    if (active_registration == this) {
+        active_registration = nullptr;
+    }
 }
 
 SemanticTypeRegistration *SemanticTypeRegistration::current() noexcept {
@@ -88,6 +90,10 @@ void SemanticTypeRegistration::require_hash(const ScalarType &type, HashRequirem
 }
 
 void SemanticTypeRegistration::complete() {
+    for (auto index = std::size_t{}; index < hierarchical_types_.size(); ++index) {
+        hierarchical_types_[index]->finalize_base();
+    }
+
     for (auto *type : hierarchical_types_) {
         if (!type->schema().is_resolved() || std::ranges::any_of(type->fields(), [](const auto &field) {
                 return type_cast<ScalarType>(field.type) == nullptr;
@@ -129,6 +135,7 @@ void SemanticTypeRegistration::complete() {
     for (const auto *type : hierarchical_types_) {
         TypeRegistry::instance().register_scalar_schema(*type);
     }
+    active_registration = nullptr;
 }
 
 } // namespace hg::details

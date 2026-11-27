@@ -18,6 +18,155 @@ def test_parameterized_dataclass_schema_resolves_field_types():
     assert hg.run_graph(read, [{"value": 3}, {"value": 8}]) == [3, 8]
 
 
+def test_recursive_generic_schema_resolves_optional_and_list_fields():
+    @hg.schema
+    class Node[VALUE]:
+        value: VALUE
+        next: "Node[VALUE] | None"
+        children: "tuple[Node[VALUE], ...]"
+
+    node_type = Node[int]
+    leaf = node_type(value=3, next=None, children=())
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Node[int]]]:
+        return node_type(value=1, next=leaf, children=(leaf,))
+
+    @hg.compute_node
+    def read_scalar(value: hg.TS[hg.Bundle[Node[int]]]) -> hg.TS[int]:
+        root = value.value
+        assert type(root) is node_type
+        assert type(root.next) is node_type
+        assert type(root.children[0]) is node_type
+        return root.value + root.children[0].value
+
+    @hg.compute_node
+    def make_bundle(trigger: hg.TS[int]) -> hg.TSB[Node[int]]:
+        child = node_type(value=trigger.value + 1, next=None, children=())
+        return {"value": trigger.value, "next": child, "children": (child,)}
+
+    @hg.compute_node
+    def read_bundle(value: hg.TSB[Node[int]]) -> hg.TS[int]:
+        child = value.children.value[0]
+        assert type(child) is node_type
+        return value.value.value + child.value
+
+    VALUE = TypeVar("VALUE")
+
+    @hg.compute_node
+    def extract(value: hg.TS[hg.Bundle[Node[VALUE]]]) -> hg.TS[VALUE]:
+        return value.value.value
+
+    @hg.graph
+    def infer(value: hg.TS[hg.Bundle[Node[int]]]) -> hg.TS[int]:
+        return extract(value)
+
+    @hg.graph
+    def scalar_graph() -> hg.TS[int]:
+        return read_scalar(source())
+
+    @hg.graph
+    def bundle_graph(trigger: hg.TS[int]) -> hg.TS[int]:
+        return read_bundle(make_bundle(trigger))
+
+    assert Node[int] is node_type
+    assert hg.run_graph(scalar_graph) == [4]
+    assert hg.run_graph(bundle_graph, [2]) == [5]
+    assert hg.run_graph(infer, [node_type(value=7, next=None, children=())]) == [7]
+
+
+def test_mutually_recursive_generic_schemas_keep_independent_type_variables():
+    LEFT = TypeVar("LEFT")
+    RIGHT = TypeVar("RIGHT")
+
+    @hg.schema
+    class Left(Generic[LEFT]):
+        value: LEFT
+        right: "Right[LEFT] | None"
+
+    @hg.schema
+    class Right(Generic[RIGHT]):
+        value: RIGHT
+        left: "Left[RIGHT] | None"
+
+    hg.resolve_schemas(Left, Right, namespace=locals())
+    left_type = Left[int]
+    right_type = Right[int]
+    right = right_type(value=2, left=None)
+    left = left_type(value=1, right=right)
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Left[int]]]:
+        return left
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[Left[int]]]) -> hg.TS[int]:
+        observed = value.value
+        assert type(observed) is left_type
+        assert type(observed.right) is right_type
+        return observed.right.value
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return read(source())
+
+    assert hg.run_graph(graph) == [2]
+
+
+def test_recursive_generic_schema_converts_dictionary_values():
+    @hg.schema
+    class Directory[VALUE]:
+        value: VALUE
+        children: dict[str, "Directory[VALUE]"]
+
+    directory_type = Directory[int]
+    child = directory_type(value=2, children={})
+    root = directory_type(value=1, children={"child": child})
+
+    @hg.source_node
+    def source() -> hg.TS[hg.Bundle[Directory[int]]]:
+        return root
+
+    @hg.compute_node
+    def read(value: hg.TS[hg.Bundle[Directory[int]]]) -> hg.TS[int]:
+        observed = value.value
+        child = observed.children["child"]
+        assert type(child) is directory_type
+        return observed.value + child.value
+
+    @hg.graph
+    def graph() -> hg.TS[int]:
+        return read(source())
+
+    assert hg.run_graph(graph) == [3]
+
+
+def test_generic_schema_recursion_rejects_changing_type_arguments():
+    @hg.schema
+    class Node[VALUE]:
+        child: "Node[tuple[VALUE, ...]] | None"
+
+    with pytest.raises(RuntimeError, match="recursive specialization with changing type arguments"):
+        hg.resolve_schemas(Node)
+
+
+def test_generic_schema_fields_accept_concrete_bundle_and_tsb_aliases():
+    @hg.schema
+    class Item[VALUE]:
+        value: VALUE
+
+    @hg.schema
+    class Container[VALUE]:
+        item: hg.Bundle[Item[VALUE]]
+        series: hg.TSB[Item[VALUE]]
+
+    container_type = Container[int]
+
+    assert Container[int] is container_type
+    assert container_type._native_schema.is_resolved
+    assert container_type._native_time_series_schema.is_resolved
+
+
 def test_parameterized_dataclass_scalar_preserves_python_class_and_identity():
     @dataclass(frozen=True)
     class Box[VALUE]:

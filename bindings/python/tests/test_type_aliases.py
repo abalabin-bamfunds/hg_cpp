@@ -174,6 +174,7 @@ def test_alias_optional_fields_are_normalized_before_schema_discovery():
     class Record:
         price: OptionalPrice
 
+    hg.resolve_schemas(Record)
     assert Record._schema_optional_fields["price"]
 
 

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import atexit
 from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import is_dataclass as _is_dataclass
 import inspect
 import keyword
+import sys
 import types
 import unicodedata
 from collections.abc import (
@@ -55,6 +57,7 @@ from ._hg import (
     _make_node,
     _make_operator,
     _make_schema,
+    _make_schema_group,
     _bundle_scalar_type,
     _specialize_python_schema,
     _register_python_schema,
@@ -662,6 +665,51 @@ def _schema_constructor(field_names: tuple[str, ...], optional_fields: dict[str,
     return initialize
 
 
+_schema_resolution_context: ContextVar[dict[type, tuple[_Type | None, _Type | None]] | None] = ContextVar(
+    "hgraph_schema_resolution_context", default=None
+)
+_schema_resolution_pending: ContextVar[set[type] | None] = ContextVar("hgraph_schema_resolution_pending", default=None)
+
+
+def _schema_descriptors(schema_type: type) -> tuple[_Type | None, _Type | None] | None:
+    provisional = _schema_resolution_context.get()
+    if provisional is not None and schema_type in provisional:
+        return provisional[schema_type]
+    scalar_schema = schema_type.__dict__.get("_native_schema")
+    time_series_schema = schema_type.__dict__.get("_native_time_series_schema")
+    if isinstance(time_series_schema, _Type):
+        return scalar_schema, time_series_schema
+    return None
+
+
+def _ensure_schema_resolved(schema_type: type) -> tuple[_Type | None, _Type | None]:
+    descriptors = _schema_descriptors(schema_type)
+    if descriptors is not None:
+        return descriptors
+    resolve_schemas(schema_type)
+    descriptors = _schema_descriptors(schema_type)
+    if descriptors is None:
+        raise RuntimeError(f"schema {schema_type.__qualname__} did not produce native descriptors")
+    return descriptors
+
+
+def _specialize_python_schema_alias(cls: type, arguments: tuple[Any, ...]) -> type:
+    parameters = cls.__dict__.get("_schema_template_parameters", ())
+    if len(arguments) != len(parameters):
+        raise TypeError(f"{cls.__qualname__} requires {len(parameters)} schema type arguments, received {len(arguments)}")
+
+    _ensure_schema_resolved(cls)
+    native_arguments = tuple(
+        _schema_type(argument)
+        if _schema_typevar_alternatives(parameter) is not None
+        else _native_type(argument)
+        for parameter, argument in zip(parameters, arguments)
+    )
+    if any(isinstance(argument, _ScalarAnnotation) for argument in native_arguments):
+        raise TypeError("schema type arguments cannot use Scalar[...] annotations")
+    return _specialize_python_schema(cls, native_arguments)
+
+
 def _schema_base(cls: type) -> type | None:
     base_specs = cls.__dict__.get("__orig_bases__", cls.__bases__)
     schema_bases = []
@@ -670,13 +718,13 @@ def _schema_base(cls: type) -> type | None:
         if base_spec is object or base_spec is Generic or base_origin is Generic:
             continue
         if base_origin is not None:
-            if "_native_time_series_schema" not in base_origin.__dict__:
+            if not _is_schema_declaration(base_origin):
                 raise TypeError("a schema subclass requires a schema class base")
             arguments = get_args(base_spec)
             base = base_origin[arguments[0] if len(arguments) == 1 else arguments]
         else:
             base = base_spec
-        if not isinstance(base, type) or "_native_time_series_schema" not in base.__dict__:
+        if not isinstance(base, type) or not _is_schema_declaration(base):
             raise TypeError("a schema subclass requires a schema class base")
         schema_bases.append(base)
 
@@ -689,20 +737,18 @@ def _schema_class_getitem(cls: type, arguments: Any) -> type:
     if "_schema_origin" in cls.__dict__:
         raise TypeError("a schema specialization cannot be specialized again")
 
-    parameters = cls.__dict__.get("_schema_template_parameters", ())
     arguments = arguments if isinstance(arguments, tuple) else (arguments,)
-    if len(arguments) != len(parameters):
-        raise TypeError(f"{cls.__qualname__} requires {len(parameters)} schema type arguments, received {len(arguments)}")
 
-    native_arguments = tuple(
-        _schema_type(argument)
-        if _schema_typevar_alternatives(parameter) is not None
-        else _native_type(argument)
-        for parameter, argument in zip(parameters, arguments)
-    )
-    if any(isinstance(argument, _ScalarAnnotation) for argument in native_arguments):
-        raise TypeError("schema type arguments cannot use Scalar[...] annotations")
-    return _specialize_python_schema(cls, native_arguments)
+    provisional = _schema_resolution_context.get()
+    pending = _schema_resolution_pending.get()
+    if (provisional is not None and cls in provisional) or pending is not None:
+        parameters = cls.__dict__.get("_schema_template_parameters", ())
+        if len(arguments) != len(parameters):
+            raise TypeError(
+                f"{cls.__qualname__} requires {len(parameters)} schema type arguments, received {len(arguments)}"
+            )
+        return types.GenericAlias(cls, arguments)
+    return _specialize_python_schema_alias(cls, arguments)
 
 
 def _register_native_schema_template(cls: type, argument_count: int) -> None:
@@ -760,19 +806,210 @@ def _make_schema_specialization(origin: type, scalar_schema: _Type | None, time_
 
 def _validate_schema_annotation(schema_type: Any, name: str) -> type:
     schema_type = reflection._resolve_type_alias(schema_type)
-    dataclass_origin = get_origin(schema_type) or schema_type
+    origin = get_origin(schema_type)
+    pending = _schema_resolution_pending.get()
+    if isinstance(origin, type) and "_hg_schema_declaration" in origin.__dict__:
+        if pending is not None and origin in pending:
+            raise TypeError(
+                "recursive schema fields must reference the schema class directly; "
+                "explicit Bundle[...] and TSB[...] recursion are not supported"
+            )
+        schema_type = _specialize_python_schema_alias(origin, get_args(schema_type))
     if (
         name == "TSB"
-        and isinstance(dataclass_origin, type)
-        and _is_dataclass(dataclass_origin)
-        and "_native_time_series_schema" not in dataclass_origin.__dict__
+        and _is_dataclass_schema_annotation(schema_type)
     ):
         return schema_type
-    if not isinstance(schema_type, type) or "_native_time_series_schema" not in schema_type.__dict__:
+    if not isinstance(schema_type, type) or not _is_schema_declaration(schema_type):
         raise TypeError(f"{name}[...] requires a @schema declaration")
     if "_schema_template_parameters" in schema_type.__dict__ and "_schema_origin" not in schema_type.__dict__:
         raise TypeError(f"generic schema {schema_type.__qualname__} requires concrete type arguments")
     return schema_type
+
+
+def _schema_annotation_hints(schema_type: type, namespace: MappingABC[str, Any] | None) -> dict[str, Any]:
+    module = sys.modules.get(schema_type.__module__)
+    globalns = vars(module) if module is not None else {}
+    localns = dict(vars(schema_type))
+    localns.update(namespace or {})
+    localns[schema_type.__name__] = schema_type
+    for parameter in schema_type.__dict__.get("_schema_template_parameters", ()):
+        localns[parameter.__name__] = parameter
+    annotation_holder = type(
+        "_SchemaAnnotationHolder",
+        (),
+        {"__module__": schema_type.__module__, "__annotations__": schema_type.__dict__["_schema_raw_annotations"]},
+    )
+    try:
+        return get_type_hints(annotation_holder, globalns=globalns, localns=localns, include_extras=True)
+    except NameError as error:
+        raise TypeError("schema field annotations must resolve before native schema resolution") from error
+
+
+def _schema_references(annotation: Any) -> Iterable[type]:
+    annotation = reflection._resolve_type_alias(annotation)
+    if isinstance(annotation, type):
+        if "_hg_schema_declaration" in annotation.__dict__:
+            yield annotation
+            return
+        origin = annotation.__dict__.get("_schema_origin")
+        if isinstance(origin, type) and "_hg_schema_declaration" in origin.__dict__:
+            yield origin
+            return
+    origin = get_origin(annotation)
+    if isinstance(origin, type) and "_hg_schema_declaration" in origin.__dict__:
+        yield origin
+    for argument in get_args(annotation):
+        yield from _schema_references(argument)
+
+
+def resolve_schemas(*schemas: type, namespace: MappingABC[str, Any] | None = None) -> None:
+    """Resolve native schema descriptors for declarations and their reachable schema fields."""
+    if not schemas:
+        return
+
+    pending = _schema_resolution_pending.get()
+    for schema_type in schemas:
+        if not isinstance(schema_type, type) or "_hg_schema_declaration" not in schema_type.__dict__:
+            if _is_schema_declaration(schema_type) and "_native_time_series_schema" in schema_type.__dict__:
+                continue
+            raise TypeError("resolve_schemas requires @schema declarations")
+        if pending is not None and schema_type in pending:
+            raise TypeError(
+                "recursive schema fields must reference the schema class directly; "
+                "explicit Bundle[...] and TSB[...] recursion are not supported"
+            )
+
+    declarations = []
+    annotations = {}
+    visiting = []
+    visited = set()
+
+    def add_declaration(schema_type: type) -> None:
+        if "_native_time_series_schema" in schema_type.__dict__:
+            return
+        if schema_type in visited:
+            return
+        if schema_type in visiting:
+            return
+        active_pending = _schema_resolution_pending.get()
+        if active_pending is not None and schema_type in active_pending:
+            raise TypeError(
+                "recursive schema fields must reference the schema class directly; "
+                "explicit Bundle[...] and TSB[...] recursion are not supported"
+            )
+
+        visiting.append(schema_type)
+        base = schema_type.__dict__.get("_schema_base_class")
+        if (
+            isinstance(base, type)
+            and "_hg_schema_declaration" in base.__dict__
+            and base not in visiting
+        ):
+            add_declaration(base)
+
+        active_pending = set(_schema_resolution_pending.get() or ())
+        active_pending.add(schema_type)
+        pending_token = _schema_resolution_pending.set(active_pending)
+        try:
+            hints = _schema_annotation_hints(schema_type, namespace)
+        finally:
+            _schema_resolution_pending.reset(pending_token)
+
+        direct = {
+            name: hints[name]
+            for name in schema_type.__dict__["_schema_raw_annotations"]
+            if name in hints
+        }
+        annotations[schema_type] = direct
+        declarations.append(schema_type)
+        for annotation in direct.values():
+            for dependency in _schema_references(annotation):
+                add_declaration(dependency)
+
+        visiting.pop()
+        visited.add(schema_type)
+
+    for schema_type in schemas:
+        if "_hg_schema_declaration" in schema_type.__dict__:
+            add_declaration(schema_type)
+
+    if not declarations:
+        return
+
+    specifications = []
+    declaration_indices = {schema_type: index for index, schema_type in enumerate(declarations)}
+    for schema_type in declarations:
+        base = schema_type.__dict__.get("_schema_base_class")
+        base_index = declaration_indices.get(base) if isinstance(base, type) else None
+        if base_index is not None:
+            base_scalar = base_time_series = None
+        elif isinstance(base, type):
+            base_descriptors = _schema_descriptors(base)
+            base_scalar, base_time_series = base_descriptors if base_descriptors is not None else (None, None)
+        else:
+            base_scalar = base_time_series = None
+
+        template_arguments = tuple(
+            _native_type(parameter) for parameter in schema_type.__dict__.get("_schema_template_parameters", ())
+        )
+        specifications.append((
+            schema_type.__dict__["_schema_name"],
+            schema_type.__dict__["_schema_qualified_name"],
+            base_scalar,
+            base_time_series,
+            template_arguments,
+            None,
+            base_index,
+        ))
+
+    optional_fields_by_schema = {}
+
+    def build_fields(provisional_scalars: list[_Type]) -> list[list[tuple[str, _Type]]]:
+        descriptor_map = {
+            schema_type: (scalar_schema, None)
+            for schema_type, scalar_schema in zip(declarations, provisional_scalars)
+        }
+        descriptor_token = _schema_resolution_context.set(descriptor_map)
+        try:
+            fields_by_schema = []
+            for schema_type in declarations:
+                native_fields = []
+                base = schema_type.__dict__.get("_schema_base_class")
+                inherited_optional_fields = optional_fields_by_schema.get(
+                    base, getattr(base, "_schema_optional_fields", {})
+                )
+                optional_fields = dict(inherited_optional_fields)
+                for field_name, annotation in annotations[schema_type].items():
+                    field_type = _native_type(annotation)
+                    if isinstance(field_type, _ScalarAnnotation):
+                        raise TypeError("schema fields cannot use Scalar[...] annotations")
+                    native_fields.append((field_name, field_type))
+                    optional_fields[field_name] = field_type.accepts_absent_scalar
+                fields_by_schema.append(native_fields)
+                optional_fields_by_schema[schema_type] = optional_fields
+            return fields_by_schema
+        finally:
+            _schema_resolution_context.reset(descriptor_token)
+
+    provisional = _make_schema_group(specifications, build_fields)
+
+    for schema_type, (scalar_schema, time_series_schema) in zip(declarations, provisional):
+        schema_type._native_schema = scalar_schema
+        schema_type._native_time_series_schema = time_series_schema
+        schema_type._bundle_compatible = all(
+            not field.is_time_series for field in scalar_schema.fields.values()
+        )
+        schema_type._schema_optional_fields = optional_fields_by_schema[schema_type]
+        if schema_type.__dict__.get("_schema_template_parameters"):
+            _register_python_schema_template(schema_type, scalar_schema, time_series_schema)
+        elif schema_type._bundle_compatible:
+            schema_type._native_bundle_type = _register_python_schema(schema_type, scalar_schema)
+        _register_python_time_series_schema(schema_type, time_series_schema)
+        if schema_type.__dict__.get("_schema_generated_init"):
+            schema_type.__init__ = _schema_constructor(
+                schema_type._schema_field_names, schema_type._schema_optional_fields
+            )
 
 
 def schema(cls: type | None = None, *, name: str | None = None) -> type | Callable[[type], type]:
@@ -782,79 +1019,37 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
 
     base = _schema_base(cls)
     template_parameters = tuple(getattr(cls, "__parameters__", ()))
-    template_arguments = tuple(_native_type(parameter) for parameter in template_parameters)
-
-    try:
-        direct_annotations = inspect.get_annotations(cls)
-        resolved_annotations = get_type_hints(cls, include_extras=True, localns={cls.__name__: cls})
-    except NameError as error:
-        raise TypeError("schema field annotations must resolve during schema declaration") from error
-
-    fields = []
-    for field_name, annotation in direct_annotations.items():
-        resolved = reflection._resolve_type_alias(resolved_annotations.get(field_name, annotation))
-        union_arguments = get_args(resolved)
-        if len(union_arguments) == 2 and type(None) in union_arguments:
-            recursive_type = next(value for value in union_arguments if value is not type(None))
-            if recursive_type is cls:
-                fields.append((field_name, None))
-                continue
-            if get_origin(recursive_type) is cls:
-                raise TypeError("recursive generic schema fields are not supported")
-        if resolved is cls:
-            fields.append((field_name, Ellipsis))
-            continue
-        if get_origin(resolved) is cls:
-            raise TypeError("recursive generic schema fields are not supported")
-
-        field_type = _native_type(resolved)
-        if isinstance(field_type, _ScalarAnnotation):
-            raise TypeError("schema fields cannot use Scalar[...] annotations")
-        fields.append((field_name, field_type))
-
     display_name = f"{cls.__module__}.{cls.__qualname__}"
-    qualified_name = name if name is not None else display_name
-    base_scalar = base.__dict__.get("_native_schema") if base is not None else None
-    base_time_series = base.__dict__.get("_native_time_series_schema") if base is not None else None
-    cls._native_schema, cls._native_time_series_schema = _make_schema(
-        display_name, qualified_name, base_scalar, base_time_series, fields, template_arguments
-    )
-
+    cls._hg_schema_declaration = True
+    cls._schema_name = display_name
+    cls._schema_qualified_name = name if name is not None else display_name
+    cls._schema_base_class = base
+    cls._schema_raw_annotations = inspect.get_annotations(cls, eval_str=False)
     if base is None:
         field_names = []
         optional_fields = {}
     else:
         field_names = list(base._schema_field_names)
         optional_fields = dict(base._schema_optional_fields)
-    for field_name, field_type in fields:
+    for field_name, annotation in cls._schema_raw_annotations.items():
         if field_name not in field_names:
             field_names.append(field_name)
-        optional_fields[field_name] = (
-            field_type is None or field_type.accepts_absent_scalar
-            if field_type is not Ellipsis
-            else False
-        )
 
     cls._schema_field_names = tuple(field_names)
     cls._schema_optional_fields = optional_fields
-    cls._bundle_compatible = (base is None or base.__dict__.get("_bundle_compatible", False)) and all(
-        field_type is None or field_type is Ellipsis or not field_type.is_time_series
-        for _, field_type in fields
-    )
-    if cls._bundle_compatible:
-        if template_parameters:
-            cls._native_bundle_type = _bundle_scalar_type(cls._native_schema)
-        else:
-            cls._native_bundle_type = _register_python_schema(cls, cls._native_schema)
-
+    cls._bundle_compatible = None
     if template_parameters:
         cls._schema_template_parameters = template_parameters
-        _register_python_schema_template(cls, cls._native_schema, cls._native_time_series_schema)
         cls.__class_getitem__ = classmethod(_schema_class_getitem)
 
     if "__init__" not in cls.__dict__:
-        cls.__init__ = _schema_constructor(cls._schema_field_names, optional_fields)
-    _register_python_time_series_schema(cls, cls._native_time_series_schema)
+        def initialize(self: Any, *args: Any, **kwargs: Any) -> None:
+            schema_type = type(self)
+            _ensure_schema_resolved(schema_type)
+            schema_type.__init__(self, *args, **kwargs)
+
+        cls.__init__ = initialize
+        cls._schema_generated_init = True
     return cls
 
 
@@ -884,6 +1079,7 @@ class Bundle(Generic[_SCHEMA_T]):
         if schema_type is TS_SCHEMA or isinstance(schema_type, TypeVar):
             return _bundle_scalar_type(_schema_projection(schema_type, "scalar"))
         schema_type = _validate_schema_annotation(schema_type, "Bundle")
+        _ensure_schema_resolved(schema_type)
         if "_native_schema" not in schema_type.__dict__:
             raise TypeError("Bundle[...] requires a schema class")
         if not schema_type._bundle_compatible:
@@ -907,13 +1103,12 @@ class TSB(TimeSeries, Generic[_SCHEMA_T]):
             result = _time_series_bundle_type(native_schema)
             return _with_guarantee(result, guarantee)
         schema = _validate_schema_annotation(schema, "TSB")
-        if _is_dataclass(get_origin(schema) or schema) and "_native_time_series_schema" not in getattr(
-            get_origin(schema) or schema, "__dict__", {}
-        ):
+        if _is_dataclass_schema_annotation(schema):
             metadata = reflection._dataclass_schema(schema)
             result = _with_guarantee(_time_series_bundle_type(metadata.time_series_schema), guarantee)
             reflection._register_time_series_bundle_type(result, metadata)
             return result
+        _ensure_schema_resolved(schema)
         return _with_guarantee(_time_series_bundle_type(schema._native_time_series_schema), guarantee)
 
 
@@ -2334,7 +2529,9 @@ def _type_variable_candidates(annotation: TypeVar) -> tuple[Any, ...]:
 
 def _is_schema_declaration(annotation: Any) -> bool:
     annotation = reflection._resolve_type_alias(annotation)
-    return isinstance(annotation, type) and "_native_time_series_schema" in annotation.__dict__
+    return isinstance(annotation, type) and (
+        "_hg_schema_declaration" in annotation.__dict__ or "_native_time_series_schema" in annotation.__dict__
+    )
 
 
 def _is_dataclass_schema_annotation(annotation: Any) -> bool:
@@ -2373,6 +2570,27 @@ def _schema_projection(annotation: Any, projection: str) -> _Type:
             return annotation
         raise TypeError("a schema type argument requires a schema descriptor")
 
+    origin = get_origin(annotation)
+    if isinstance(origin, type) and "_hg_schema_declaration" in origin.__dict__:
+        parameters = origin.__dict__.get("_schema_template_parameters", ())
+        arguments = get_args(annotation)
+        if len(arguments) != len(parameters):
+            raise TypeError(f"generic schema {origin.__qualname__} requires concrete type arguments")
+
+        descriptors = _schema_descriptors(origin)
+        if descriptors is None:
+            descriptors = _ensure_schema_resolved(origin)
+        schema = descriptors[0 if projection == "scalar" else 1]
+        if schema is None:
+            projection_name = "scalar" if projection == "scalar" else "time-series"
+            raise TypeError(f"this schema declaration has no {projection_name} projection")
+
+        substitutions = [
+            (_native_type(parameter), _native_type(argument))
+            for parameter, argument in zip(parameters, arguments)
+        ]
+        return _resolve_types([schema], substitutions)[0]
+
     if isinstance(annotation, TypeVar):
         alternatives = _schema_typevar_alternatives(annotation)
         dataclass_alternatives = None
@@ -2402,12 +2620,17 @@ def _schema_projection(annotation: Any, projection: str) -> _Type:
         return descriptor
 
     if _is_schema_declaration(annotation):
+        scalar_schema, time_series_schema = _ensure_schema_resolved(annotation)
         if projection == "scalar":
-            scalar_schema = annotation.__dict__.get("_native_schema")
             if scalar_schema is None:
                 raise TypeError("this schema declaration has no scalar projection")
             return scalar_schema
-        return annotation._native_time_series_schema
+        if time_series_schema is None:
+            raise TypeError(
+                "recursive schema fields must reference the schema class directly; "
+                "explicit Bundle[...] and TSB[...] recursion is not supported"
+            )
+        return time_series_schema
 
     if _is_dataclass_schema_annotation(annotation):
         schema = reflection._dataclass_schema(annotation)
@@ -2634,6 +2857,18 @@ def _native_type(annotation: Any) -> Any:
             raise TypeError("mapping annotations must specify key and value types")
         key_type, value_type = arguments
         return _dict_scalar_type(_native_type(key_type), _native_type(value_type))
+    if isinstance(annotation, type) and "_hg_schema_declaration" in annotation.__dict__:
+        if "_schema_template_parameters" in annotation.__dict__ and "_schema_origin" not in annotation.__dict__:
+            raise TypeError(f"generic schema {annotation.__qualname__} requires concrete type arguments")
+        scalar_schema, _ = _ensure_schema_resolved(annotation)
+        if _schema_resolution_context.get() is not None:
+            return _bundle_scalar_type(scalar_schema)
+        if not annotation._bundle_compatible:
+            raise TypeError("a scalar Bundle schema must contain only scalar fields")
+        return annotation._native_bundle_type
+    origin = get_origin(annotation)
+    if isinstance(origin, type) and "_hg_schema_declaration" in origin.__dict__:
+        return _bundle_scalar_type(_schema_projection(annotation, "scalar"))
     if isinstance(annotation, type):
         if "_native_schema" in annotation.__dict__:
             if "_schema_template_parameters" in annotation.__dict__ and "_schema_origin" not in annotation.__dict__:
@@ -3171,6 +3406,7 @@ __all__ = [
     "pass_through",
     "queue",
     "run_graph",
+    "resolve_schemas",
     "schema",
     "reference_service",
     "reduce",

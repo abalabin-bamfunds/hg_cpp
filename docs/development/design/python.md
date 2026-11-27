@@ -632,7 +632,7 @@ Python class. Every declared type argument contributes to identity, including
 arguments absent from the fields. Qualified names include the native argument
 types, for example `module.Request<i64>`.
 Type arguments cannot carry annotation modifiers such as `Optional` or input
-guarantees. Recursive generic schemas are not supported.
+guarantees.
 Generic matching requires the same schema declaration; it does not infer base
 schema arguments from a derived schema.
 
@@ -645,11 +645,32 @@ class Node:
     child: Optional["Node"]
 ```
 
-Required recursive fields are rejected because they create an unconstructible
-by-value cycle. Python schema declarations do not currently support recursive
-collections or mutually recursive declarations. Conversion back to Python
-allocates the declared class and assigns its schema fields without calling its
-custom `__init__` method.
+`@schema` records the declaration. Native descriptors are created on first
+native use. Module-level forward references resolve from the class module when
+that happens. Local mutual references require an explicit namespace:
+
+```python
+@hgraph.schema
+class Left:
+    right: Optional["Right"]
+
+@hgraph.schema
+class Right:
+    left: Optional["Left"]
+
+hgraph.resolve_schemas(Left, Right, namespace=locals())
+```
+
+Resolution reserves reachable schemas together, converts their fields, then
+publishes their Python conversion registrations. The namespace is used only
+during that call. Scalar recursion refers to the schema class directly, and
+recursion through scalar collections is supported. Recursive `Bundle[...]` and
+`TSB[...]` fields are unsupported. Required by-value cycles are rejected
+because they cannot be constructed. Generic schemas support self and mutual
+recursion when each recursive reference preserves its type arguments. Resolution
+rejects recursive references that change their type arguments.
+Conversion back to Python allocates the declared class and assigns its schema
+fields without calling its custom `__init__` method.
 
 Authors must treat Python schema instances and their field values as immutable
 when using them as graph scalars. String and schema conversion reuse Python objects and

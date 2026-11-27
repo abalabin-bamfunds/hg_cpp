@@ -18,6 +18,7 @@
 #include <typeindex>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 
 namespace hg {
 
@@ -94,6 +95,14 @@ const Type &GenericHierarchicalScalarType::resolve(const TypeMap &type_map) cons
         }
         if (schema->is_resolved()) {
             return hierarchical_scalar_type(*schema);
+        }
+        if (!schema->is_finalized()) {
+            const auto *identity = std::get_if<TemplateSchemaIdentity>(&schema->identity());
+            if (identity != nullptr && std::ranges::all_of(identity->arguments, [](const auto *argument) {
+                    return argument->is_resolved();
+                })) {
+                return hierarchical_scalar_type(*schema);
+            }
         }
     }
 
@@ -244,6 +253,11 @@ const HierarchicalScalarType &hierarchical_scalar_type(const SchemaType &schema)
 
     return TypeRegistry::instance().get_or_create<GenericHierarchicalScalarType, std::hash<const SchemaType *>>(
         &schema, [&] { return std::make_unique<GenericHierarchicalScalarType>(schema); });
+}
+
+void ResolvedHierarchicalScalarType::finalize_base() {
+    const auto *base_schema = schema_->base();
+    base_ = base_schema == nullptr ? nullptr : &hierarchical_scalar_type(*base_schema);
 }
 
 } // namespace hg

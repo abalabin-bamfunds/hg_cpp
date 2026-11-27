@@ -31,6 +31,7 @@ def _run_shutdown_script(script):
         class Payload:
             value: int
 
+        hg.resolve_schemas(Payload)
         assert Payload._native_schema
         """,
         """

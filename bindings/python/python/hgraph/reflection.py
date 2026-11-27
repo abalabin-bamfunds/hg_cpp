@@ -560,6 +560,10 @@ def _conversion_binding_error(cls: type, field_names: list[str]) -> str | None:
 def fields(value: Any) -> dict[str, Any]:
     """Return scalar fields or time-series fields for a declared schema."""
     if isinstance(value, type):
+        if "_hg_schema_declaration" in value.__dict__:
+            import hgraph
+
+            hgraph.resolve_schemas(value)
         native_schema = value.__dict__.get("_native_schema")
         if isinstance(native_schema, _Type):
             return {name: _schema_field_type(field) for name, field in native_schema.fields.items()}

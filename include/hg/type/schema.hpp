@@ -95,6 +95,8 @@ class Schema final : public SchemaType {
     const SchemaIdentity &identity() const noexcept { return identity_; }
     bool named() const noexcept { return !std::holds_alternative<std::monostate>(identity_); }
     bool is_local_cpp_type() const noexcept { return local_cpp_type_; }
+    const Schema *resolution_origin() const noexcept { return resolution_origin_; }
+    void bind_resolution_origin(const Schema &origin) const noexcept;
     const Schema *base() const noexcept { return base_; }
     const SchemaMetadata &direct_metadata() const noexcept { return direct_metadata_; }
     const SchemaMetadata &metadata() const noexcept { return metadata_; }
@@ -103,6 +105,8 @@ class Schema final : public SchemaType {
     std::size_t field_count() const noexcept override { return fields_.size(); }
     bool is_finalized() const noexcept { return finalized_; }
     void finalize(std::span<const SchemaField> fields);
+    void finalize(std::span<const SchemaField> fields, const Schema *base,
+                  std::vector<const Variable *> declared_variables, std::span<const SchemaBinding> bindings);
     void append_name(std::string &result) const override { result += name_.text(); }
     void append_qualified_name(std::string &result) const override {
         const auto name = qualified_name();
@@ -133,6 +137,7 @@ class Schema final : public SchemaType {
     std::vector<SchemaBinding> bindings_;
     bool infer_declared_variables_{};
     bool local_cpp_type_{};
+    mutable const Schema *resolution_origin_{};
     bool finalized_{false};
 };
 
@@ -145,9 +150,13 @@ class SchemaRegistration {
     SchemaRegistration &operator=(const SchemaRegistration &) = delete;
 
     [[nodiscard]] Schema &reserve_schema(util::symbol name, SchemaIdentity identity, const Schema *base,
-                                         SchemaMetadata metadata = {}, util::symbol qualified_name = {});
+                                         SchemaMetadata metadata = {}, util::symbol qualified_name = {},
+                                         std::optional<std::vector<const Variable *>> declared_variables = std::nullopt,
+                                         std::span<const SchemaBinding> bindings = {}, bool local_cpp_type = false);
     [[nodiscard]] const Type &register_owned(std::unique_ptr<Type> type);
+    [[nodiscard]] const Schema &resolve(const Schema &schema, const TypeMap &type_map);
     void commit();
+    static SchemaRegistration *current() noexcept;
 
   private:
     struct Impl;

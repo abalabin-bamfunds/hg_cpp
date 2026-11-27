@@ -592,6 +592,130 @@ TEST_CASE("partially resolved template schemas retain only non-template declarat
     CHECK(&resolved == &declaration.resolve(direct_map));
 }
 
+TEST_CASE("recursive template schemas resolve to canonical specializations",
+          "[feature:type-system][schema:generic][declaration:generic]") {
+    using VALUE = ScalarVariable<"RECURSIVE_SCHEMA_VALUE">;
+    using OTHER = ScalarVariable<"RECURSIVE_SCHEMA_UNUSED">;
+    const auto &value = VALUE::type();
+    const auto &other = OTHER::type();
+    const auto identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&value}};
+
+    auto registration = SchemaRegistration{};
+    auto &node = registration.reserve_schema(util::symbol{"RecursiveNode"}, identity, nullptr, {},
+                                              util::symbol{"tests.RecursiveNode"});
+    const auto node_fields = std::array{SchemaField{util::symbol{"value"}, &value},
+                                        SchemaField{util::symbol{"next"}, &node}};
+    node.finalize(node_fields);
+
+    auto partial_map = TypeMap{};
+    partial_map.set(value, static_cast<const Type *>(&other));
+    const auto &partial = registration.resolve(node, partial_map);
+    CHECK(&registration.resolve(node, partial_map) == &partial);
+
+    auto final_map = TypeMap{};
+    final_map.set(other, &int64_type());
+    const auto &staged = partial.resolve(final_map);
+
+    auto type_map = TypeMap{};
+    type_map.set(value, &int64_type());
+    const auto &resolved = node.resolve(type_map);
+    CHECK(&staged == &resolved);
+    REQUIRE(resolved.is_resolved());
+    CHECK(resolved.field(0).type == &int64_type());
+    CHECK(resolved.field(1).type == &resolved);
+
+    auto unrelated_map = TypeMap{};
+    unrelated_map.set(value, &int64_type());
+    unrelated_map.set(other, &double_type());
+    CHECK(&node.resolve(unrelated_map) == &resolved);
+    auto aliased_map = TypeMap{};
+    aliased_map.set(value, &float_type());
+    aliased_map.set(other, &int64_type());
+    CHECK(&partial.resolve(aliased_map) == &resolved);
+    CHECK(&node.resolve(type_map) == &resolved);
+    registration.commit();
+    CHECK(&node.resolve(type_map) == &resolved);
+}
+
+TEST_CASE("mutually recursive template schemas resolve and reuse their canonical descriptors",
+          "[feature:type-system][schema:generic][declaration:generic]") {
+    using VALUE = ScalarVariable<"MUTUAL_RECURSIVE_SCHEMA_VALUE">;
+    const auto &value = VALUE::type();
+    const auto left_identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&value}};
+    const auto right_identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&value}};
+
+    auto registration = SchemaRegistration{};
+    auto &left = registration.reserve_schema(util::symbol{"RecursiveLeft"}, left_identity, nullptr);
+    auto &right = registration.reserve_schema(util::symbol{"RecursiveRight"}, right_identity, nullptr);
+    const auto left_fields = std::array{SchemaField{util::symbol{"value"}, &value},
+                                        SchemaField{util::symbol{"right"}, &right}};
+    const auto right_fields = std::array{SchemaField{util::symbol{"value"}, &value},
+                                         SchemaField{util::symbol{"left"}, &left}};
+    left.finalize(left_fields);
+    right.finalize(right_fields);
+    registration.commit();
+
+    auto type_map = TypeMap{};
+    type_map.set(value, &int64_type());
+    const auto &resolved_left = left.resolve(type_map);
+    const auto &resolved_right = static_cast<const Schema &>(*resolved_left.field(1).type);
+    CHECK(resolved_right.field(0).type == &int64_type());
+    CHECK(resolved_right.field(1).type == &resolved_left);
+    CHECK(&left.resolve(type_map) == &resolved_left);
+    CHECK(&right.resolve(type_map) == &resolved_right);
+}
+
+TEST_CASE("schema resolution reuses a concrete specialization registered first",
+          "[feature:type-system][schema:generic][declaration:generic]") {
+    using VALUE = ScalarVariable<"PREEXISTING_SCHEMA_VALUE">;
+    const auto &value = VALUE::type();
+    const auto primary = new_runtime_schema_id();
+    const auto name = util::symbol{"PreexistingSpecialization"};
+    const auto qualified_name = util::symbol{"tests.PreexistingSpecialization"};
+    const auto concrete_identity = TemplateSchemaIdentity{primary, {&int64_type()}};
+    const auto concrete_fields = std::array{SchemaField{util::symbol{"value"}, &int64_type()}};
+    const auto &concrete = hg::schema(name, concrete_identity, nullptr, concrete_fields, {}, qualified_name);
+
+    const auto generic_identity = TemplateSchemaIdentity{primary, {&value}};
+    auto registration = SchemaRegistration{};
+    auto &declaration = registration.reserve_schema(name, generic_identity, nullptr, {}, qualified_name);
+    const auto generic_fields = std::array{SchemaField{util::symbol{"value"}, &value}};
+    declaration.finalize(generic_fields);
+    registration.commit();
+
+    auto type_map = TypeMap{};
+    type_map.set(value, &int64_type());
+    CHECK(&declaration.resolve(type_map) == &concrete);
+}
+
+TEST_CASE("recursive generic hierarchical scalars retain their resolved base",
+          "[feature:type-system][scalar:hierarchical][schema:generic]") {
+    using VALUE = ScalarVariable<"RECURSIVE_DERIVED_VALUE">;
+    const auto &value = VALUE::type();
+    const auto base_identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&value}};
+    const auto derived_identity = TemplateSchemaIdentity{new_runtime_schema_id(), {&value}};
+    auto registration = SchemaRegistration{};
+    auto &base = registration.reserve_schema(util::symbol{"RecursiveBase"}, base_identity, nullptr,
+                                             {}, util::symbol{"tests.RecursiveBase"});
+    auto &derived = registration.reserve_schema(util::symbol{"RecursiveDerived"}, derived_identity, &base,
+                                                {}, util::symbol{"tests.RecursiveDerived"});
+    const auto &derived_scalar = hierarchical_scalar_type(static_cast<const SchemaType &>(derived));
+    const auto base_fields = std::array{SchemaField{util::symbol{"child"}, &derived_scalar, true}};
+    const auto derived_fields = std::array{SchemaField{util::symbol{"value"}, &value}};
+    base.finalize(base_fields);
+    derived.finalize(derived_fields);
+    registration.commit();
+
+    auto type_map = TypeMap{};
+    type_map.set(value, &int64_type());
+    const auto &resolved = static_cast<const ResolvedHierarchicalScalarType &>(derived_scalar.resolve(type_map));
+    REQUIRE(resolved.base() != nullptr);
+    const auto &resolved_base = static_cast<const ResolvedHierarchicalScalarType &>(
+        hierarchical_scalar_type(*resolved.schema().base()));
+    CHECK(resolved.base() == &resolved_base);
+    CHECK(resolved.derives_from(resolved_base));
+}
+
 TEST_CASE("template alias resolution preserves independent field bindings",
           "[feature:type-system][schema:named][declaration:runtime]") {
     using TEMPLATE_VALUE = ScalarVariable<"TEMPLATE_ALIAS_VALUE">;

@@ -167,7 +167,15 @@ C++ schema templates declare `Field<T>` members. `Bundle<Schema>` supplies the s
 projection and `TSB<Schema>` the time series projection. Schema identity, field types,
 and inheritance determine compatibility, not matching text names alone. Schemas support
 single inheritance. Python optional direct self-fields support recursive scalar bundles;
-mutually recursive declarations and recursive collections are unsupported.
+mutually recursive references and recursion through scalar collections are
+supported when recursive fields refer to the schema class directly. Recursive
+`Bundle[...]` and `TSB[...]` fields are unsupported. Python schema declarations
+resolve on first native use. Module-level forward references resolve
+automatically; local mutual references use
+`resolve_schemas(Left, Right, namespace=locals())`. Required by-value cycles
+are unsupported. Generic schemas support self and mutual recursion when each
+recursive reference preserves its type arguments. Resolution rejects recursive
+references that change their type arguments.
 
 Treat Python schema instances and their field values as immutable when using
 them as scalar values. Conversion can return the original Python instance and
