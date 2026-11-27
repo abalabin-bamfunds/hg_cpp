@@ -27,6 +27,7 @@ from weakref import WeakKeyDictionary
 
 from . import reflection
 from . import operators
+from . import logging
 DivideByZero = operators.DivideByZero
 from ._hg import (
     Feedback,
@@ -418,6 +419,10 @@ class State(Generic[_STATE_T]):
         return _StateAnnotation(factory)
 
 
+class LOGGER:
+    """Request the node logger; callers omit this parameter."""
+
+
 STATE = State
 
 
@@ -443,7 +448,8 @@ class TSB_OUT:
 
 def _is_injectable_annotation(annotation: Any) -> bool:
     return (
-        annotation is EvaluationClock
+        annotation is LOGGER
+        or annotation is EvaluationClock
         or annotation is Scheduler
         or annotation is Output
         or annotation is Queue
@@ -2062,6 +2068,8 @@ def _definition_signature(
             if state_factory is not None:
                 raise TypeError("a Python node can declare only one State parameter")
             state_factory = annotation.factory
+        elif annotation is LOGGER:
+            injected_parameter = "logger"
         elif annotation is EvaluationClock:
             injected_parameter = "evaluation_clock"
         elif annotation is Scheduler:
@@ -2215,7 +2223,9 @@ def _callback_arguments(function: Any, base_function: Any) -> tuple[Any, tuple[t
     input_parameters = []
     for parameter in base_signature.parameters.values():
         annotation = base_annotations.get(parameter.name, parameter.annotation)
-        if annotation is EvaluationClock:
+        if annotation is LOGGER:
+            base_arguments[parameter.name] = ("logger", 0)
+        elif annotation is EvaluationClock:
             base_arguments[parameter.name] = ("evaluation_clock", 0)
         elif annotation is Scheduler:
             base_arguments[parameter.name] = ("scheduler", 0)
@@ -3352,6 +3362,8 @@ __all__ = [
     "Bundle",
     "IfResult",
     "KeyValue",
+    "LOGGER",
+    "logging",
     "Scheduler",
     "ScheduleHandle",
     "SIGNAL",

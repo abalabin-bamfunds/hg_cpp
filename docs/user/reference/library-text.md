@@ -151,6 +151,35 @@ Disabled levels skip data capture. Enabled messages capture their data during
 graph evaluation and format it on a logging thread. Logging can finish after
 graph execution returns. Call `hg::logging::flush()` to wait for queued messages.
 
+### Python node logging
+
+To report diagnostics from a Python callback, request `LOGGER` with a `None`
+default. The engine supplies it without a graph-call argument:
+
+```python
+from hgraph import LOGGER, node
+
+@node
+def report(value: int, log: LOGGER = None):
+    log.info("received %d", value)
+```
+
+The logger provides `debug`, `info`, `warning`, `error`, and `critical`.
+Methods accept a message and optional positional arguments using Python `%`
+formatting. Without arguments, the message is converted with `str`.
+The native level filter is checked before either conversion. Python still
+evaluates argument expressions before calling the method.
+
+Messages use the same native destination and filtering as `log_` and C++ node
+logging. Each starts with `[graph=<id> node=<path>]`, identifying the runtime
+graph instance and compiled wiring path. Dynamic map or mesh instances have
+distinct graph IDs; the path describes the compiled graph.
+Python formatting runs in the callback, and the asynchronous backend receives
+the completed message. The logger is valid only during its callback. Generators
+can use their injected logger while advancing or closing.
+
+### C++ node logging
+
 To report ordinary values from inside a C++ node callback, use the logging functions
 in `<hg/logging.hpp>`:
 
@@ -182,8 +211,20 @@ HG_LOG_DEBUG("received {} items", expensive_count());
 HG_LOG_INFO("ready");
 ```
 
+### Logging configuration
+
 To choose a log destination, message pattern, or initial severity, configure logging
 before its first use:
+
+```python
+import hgraph.logging as logging
+
+config = logging.Config()
+config.level = logging.Level.debug
+config.file = "graph.log"
+logging.initialize(config)
+logging.set_level(logging.Level.info)
+```
 
 ```cpp
 #include <hg/logging.hpp>
@@ -195,7 +236,8 @@ hg::logging::initialize({
 hg::logging::set_level(hg::logging::Level::info);
 ```
 
-`initialize` accepts `hg::logging::Config`. Its fields are:
+`initialize` accepts `hgraph.logging.Config` in Python or `hg::logging::Config`
+in C++. Both expose these fields:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
@@ -215,7 +257,8 @@ Logging initializes with these defaults on first use if `initialize` was not
 called. Late or repeated initialization throws `std::logic_error`.
 `set_level`, `level`, and `enabled` control or query the runtime level.
 Accepted levels are `trace`, `debug`, `info`, `warning`, `error`, `critical`, and
-`off`. Backend errors are reported to stderr.
+`off`, exposed by `Level` in both namespaces. Call `flush()` to wait for queued
+messages. Backend errors are reported to stderr.
 
 <!-- runnable-example -->
 ::::::{tab-set}

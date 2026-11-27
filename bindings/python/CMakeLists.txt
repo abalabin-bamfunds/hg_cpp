@@ -75,6 +75,7 @@ target_compile_features(_hg PRIVATE cxx_std_23)
 set(python_package_dir "${PROJECT_BINARY_DIR}/bindings/python/hgraph")
 file(MAKE_DIRECTORY "${python_package_dir}")
 configure_file(python/hgraph/__init__.py "${python_package_dir}/__init__.py" COPYONLY)
+configure_file(python/hgraph/logging.py "${python_package_dir}/logging.py" COPYONLY)
 configure_file(python/hgraph/operators.py "${python_package_dir}/operators.py" COPYONLY)
 configure_file(python/hgraph/reflection.py "${python_package_dir}/reflection.py" COPYONLY)
 if(APPLE)
@@ -136,7 +137,10 @@ install(
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
 install(TARGETS _hg LIBRARY DESTINATION hgraph RUNTIME DESTINATION hgraph)
-install(FILES python/hgraph/__init__.py python/hgraph/operators.py python/hgraph/reflection.py DESTINATION hgraph)
+install(
+    FILES python/hgraph/__init__.py python/hgraph/logging.py python/hgraph/operators.py python/hgraph/reflection.py
+    DESTINATION hgraph
+)
 
 if(BUILD_TESTING)
     nanobind_add_module(_hg_test_extension STABLE_ABI NB_SHARED tests/extension_module.cpp)

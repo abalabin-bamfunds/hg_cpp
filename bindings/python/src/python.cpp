@@ -2073,6 +2073,8 @@ void bind_core(nb::module_ &module) {
                     parameter = PythonNodeDefinition::CallbackParameter::state;
                 } else if (name == "queue") {
                     parameter = PythonNodeDefinition::CallbackParameter::queue;
+                } else if (name == "logger") {
+                    parameter = PythonNodeDefinition::CallbackParameter::logger;
                 } else {
                     throw std::invalid_argument{"invalid Python node callback parameter"};
                 }

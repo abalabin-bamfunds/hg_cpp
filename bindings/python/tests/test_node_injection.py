@@ -209,6 +209,12 @@ def test_node_injectables_are_rejected_on_graphs_and_variadic_parameters():
         def invalid(*scheduler: hg.Scheduler) -> hg.TS[int]:
             return 1
 
+    with pytest.raises(TypeError, match="only annotate Python node parameters"):
+
+        @hg.graph
+        def invalid(log: hg.LOGGER = None) -> hg.TS[int]:
+            return hg.operators.const_(1)
+
 
 def test_state_is_reused_per_node_and_isolated_between_nodes_and_runs():
     @hg.compute_node

@@ -847,7 +847,7 @@ must increase strictly. An empty generator is valid. The engine closes the
 generator when its node stops. Exceptions from stop callbacks are reported
 through Python's unraisable-exception hook after stop cleanup.
 
-Nodes can request `hgraph.EvaluationClock`, `hgraph.Scheduler`, or `hgraph.State[T]` as
+Nodes can request `hgraph.EvaluationClock`, `hgraph.Scheduler`, `hgraph.LOGGER`, or `hgraph.State[T]` as
 parameters. Each injectable must have `= None` as its default and is omitted
 from the wiring signature. Place positional injectables after required
 positional parameters, or declare them keyword-only, because Python does not
@@ -880,6 +880,16 @@ scheduling; `EvaluationClock` alone does not. `@source_node` can use
 `Scheduler` to schedule its evaluation callback. `@generator` uses yielded
 times and rejects `Scheduler`.
 
+`LOGGER` declares a logger injection independently of its implementation. The
+current implementation sends messages to the native process logger through
+`debug`, `info`, `warning`, `error`, and `critical`. Each message includes the
+node's compiled wiring path and runtime graph instance ID. Python message
+conversion and `%` argument formatting run during the callback, after checking
+the native level filter. The asynchronous backend receives only an owned C++
+string. The injected logger is valid only during its callback; a generator can
+use it while advancing or closing. Configuration follows the
+[logging API](../../user/reference/library-text.md#logging-configuration).
+
 `STATE[T]` and `State[T]` name the same injection. It calls the zero-argument
 callable or class `T` once on the first
 invocation of each runtime node. The callback receives that object directly.
@@ -888,7 +898,7 @@ has independent state. A node can declare at most one `State[T]` parameter.
 
 `@node`, `@compute_node`, `@sink_node`, and `@source_node` accept these
 injectables subject to the source restrictions above. `@sink_node` rejects
-output-view parameters. `@generator` accepts `EvaluationClock` and `State[T]`
+output-view parameters. `@generator` accepts `EvaluationClock`, `LOGGER`, and `State[T]`
 but rejects `Scheduler` and `Output`. Graph definitions cannot request
 injectables.
 

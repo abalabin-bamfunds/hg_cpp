@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hg/evaluation_context.hpp>
+#include <hg/logging.hpp>
 #include <hg/python/callback_scope.hpp>
 #include <hg/python/chrono.hpp>
 #include <hg/python/export.hpp>
@@ -48,6 +49,22 @@ class HG_PYTHON_API PythonScheduler {
     bool timer_fired(ScheduleHandle handle) const;
 
   private:
+    NodeCallbackAccess access_;
+};
+
+class HG_PYTHON_API PythonLogger {
+  public:
+    explicit PythonLogger(NodeCallbackAccess access) noexcept : access_{std::move(access)} {}
+
+    void debug(nanobind::handle message, nanobind::args arguments) const;
+    void info(nanobind::handle message, nanobind::args arguments) const;
+    void warning(nanobind::handle message, nanobind::args arguments) const;
+    void error(nanobind::handle message, nanobind::args arguments) const;
+    void critical(nanobind::handle message, nanobind::args arguments) const;
+
+  private:
+    void log(logging::Level level, nanobind::handle message, nanobind::args arguments) const;
+
     NodeCallbackAccess access_;
 };
 

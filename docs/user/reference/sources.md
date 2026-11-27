@@ -86,7 +86,8 @@ To describe a finite sequence of timed values in Python, use `@generator`. It
 yields `(datetime, delta)` for absolute evaluation time or `(timedelta,
 delta)` relative to current evaluation time. Times increase strictly. An empty generator
 is valid. Exhaustion ends its events; graph shutdown closes its frame. Generators accept
-clock and state, but cannot request `Scheduler` or `Output`.
+clock, [logger](library-text.md#python-node-logging), and state, but cannot request
+`Scheduler` or `Output`.
 
 Calls to the same generator follow [wiring reuse](nodes.md#wiring-reuse).
 Pass distinct scalar arguments or set `deduplicate=False` when sources

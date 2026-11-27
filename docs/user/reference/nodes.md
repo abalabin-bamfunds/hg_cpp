@@ -17,7 +17,7 @@ or a source declaration when the node introduces its own events:
 | `@compute_node` | Explicit time series views and fixed scalar arguments | Explicit time series delta or no output | Input driven |
 | `@sink_node` | Explicit time series views and fixed scalar arguments | No output; omit the return annotation or use `None` | Input driven |
 | `@source_node` | Scalar arguments and permitted injectables | Explicit time series delta | At graph start |
-| `@generator` | Scalar arguments, clock, or state | Yields timed deltas | First source invocation at graph start |
+| `@generator` | Scalar arguments, clock, logger, or state | Yields timed deltas | First source invocation at graph start |
 | `@queue` | Scalar arguments, one `Queue`, optional state or clock | Output type annotation; callback return ignored | Start callback writes messages |
 
 A plain `int` parameter on `@compute_node` or `@sink_node` is scalar-only. Use `TS[int]`
@@ -46,6 +46,12 @@ If a node's side effects require independent instances for equal calls, set
 `@sink_node`, `@source_node`, `@generator`, and `@queue` accept this option; it
 defaults to `True`. Registering lifecycle callbacks preserves the selected policy.
 Calls without an output always create separate wired nodes.
+
+### Logging inside callbacks
+
+To report diagnostics from Python node code, declare `log: LOGGER = None`.
+The engine supplies the logger; callers omit this parameter. Its methods and
+configuration are described in the [logging reference](library-text.md#python-node-logging).
 
 ### Input activity and validity
 

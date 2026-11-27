@@ -382,6 +382,13 @@ nanobind::object PythonNodeDefinition::CompiledData::call(
             arguments.set(argument_index, nanobind::cast(PythonScheduler{
                 NodeCallbackAccess{invocation.context(), lifetime, callback.generation()}}));
             break;
+        case CallbackParameter::logger: {
+            auto access = NodeCallbackAccess{
+                invocation.context(), lifetime, callback.generation(),
+                generator_call ? runtime_state(invocation).generator_clock : nullptr};
+            arguments.set(argument_index, nanobind::cast(PythonLogger{std::move(access)}));
+            break;
+        }
         case CallbackParameter::state: {
             auto &storage = invocation.state<void *>();
             auto *state = is_generator ? runtime_state(invocation).user_state : static_cast<PyObject *>(storage);
