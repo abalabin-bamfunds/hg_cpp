@@ -383,6 +383,28 @@ foreach(test_target hg_tests hg_library_tests hg_declaration_identity_tests hg_s
     endif()
 endforeach()
 
+if(HG_TEST_COMPILE_O1)
+    foreach(test_target
+            test_shared_schema_provider
+            test_shared_declarations_provider
+            test_shared_literal_sentinel
+            hg_declaration_identity_tests
+            hg_scalar_literal_tests
+            hg_scalar_runtime_registry_tests
+            hg_scalar_type_dispatch_tests
+            hg_time_series_literal_tests
+            hg_tests
+            hg_library_tests
+            hg_logging_initialization_tests)
+        target_compile_options(
+            ${test_target}
+            PRIVATE
+                $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-O1>
+                $<$<CXX_COMPILER_ID:MSVC>:/O1>
+        )
+    endforeach()
+endif()
+
 find_package(Python3 3.13 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_custom_target(

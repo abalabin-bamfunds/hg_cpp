@@ -28,6 +28,18 @@
       }
     },
     {
+      "name": "test-fast",
+      "displayName": "Fast release tests",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/test-fast",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "BUILD_TESTING": "ON",
+        "HG_TEST_COMPILE_O1": "ON"
+      }
+    },
+    {
       "name": "release-lto",
       "displayName": "Release with LTO",
       "generator": "Ninja",
@@ -73,6 +85,10 @@
     {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "test-fast",
+      "configurePreset": "test-fast"
     },
     {
       "name": "release-lto",
