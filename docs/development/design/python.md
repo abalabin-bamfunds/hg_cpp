@@ -1283,13 +1283,18 @@ Extensions register scalar conversion operations once with
 `scalar_conversions().add<SemanticClass>(PythonScalarOperations{...})`.
 The class must derive from `ScalarType`. Registration applies to every descriptor
 whose exact C++ class is `SemanticClass`, across schemas and runtime layouts.
-The record supplies independent `from_python`, `to_python`, and `to_python_view`
-callbacks. Omitted callbacks use the existing conversion behavior. Duplicate
-class registration returns `false`. Each conversion object owns one
+The record supplies independent `from_python`, `accepts_python_value`,
+`to_python`, and `to_python_view` callbacks. Omitted callbacks use the existing
+conversion behavior. `accepts_python_value` lets a scalar provider identify its
+Python input shape when `run_graph` distinguishes a scalar constant from a tick
+sequence. It recognizes shape only; `from_python` validates and converts the
+value. Without this callback, provider inputs are treated as one scalar value.
+Presentation contexts cannot override input recognition.
+Duplicate class registration returns `false`. Each conversion object owns one
 `ScalarDispatch<PythonScalarOperations>` and uses its
 [per-action selection rules](scalar-api.md#optional-operations). Python-to-scalar
-lookup uses the expected semantic type; conversion to Python uses the value's
-runtime type.
+lookup and input recognition use the expected semantic type; conversion to
+Python uses the value's runtime type.
 
 `PythonToScalar` callbacks receive the expected semantic type, including generic
 types, and return an owning `ScalarValue<>`. The callback validates compatibility

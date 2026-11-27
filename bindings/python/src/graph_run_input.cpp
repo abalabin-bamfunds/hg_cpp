@@ -149,10 +149,10 @@ bool scalar_shape(const ScalarType &type, nb::handle value) {
     }
 
     // Registered Python object scalars accept instances of their class. Other iterables remain candidates for
-    // tick sequences, while unregistered provider scalars accept their native Python value.
+    // tick sequences unless a provider recognizes them as its scalar value.
     const auto python_type = scalar_conversions().python_object_class(type);
     if (!python_type) {
-        return true;
+        return scalar_conversions().accepts_python_value(type, value);
     }
     const auto is_instance = PyObject_IsInstance(value.ptr(), python_type.ptr());
     if (is_instance < 0) {

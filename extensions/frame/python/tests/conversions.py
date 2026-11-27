@@ -66,6 +66,41 @@ def test_run_graph_uses_global_frame_format_and_reorders_input_columns():
     assert result[0].to_pydict() == {"bid": [100.5], "ask": [101.5]}
 
 
+@pytest.mark.parametrize("representation", ["arrow", "native", "polars", "pandas"])
+def test_run_graph_accepts_frame_constants_and_histories(representation):
+    first = arrow_quote()
+    second = arrow_quote(102.5, 103.5)
+
+    if representation == "native":
+        native_values = []
+
+        @hg.compute_node(frame="native")
+        def capture_native_frame(value: hg.TS[Frame[Quote]]) -> hg.TS[int]:
+            native_values.append(value.value)
+            return value.value.size
+
+        @hg.graph
+        def native_graph(value: hg.TS[Frame[Quote]]) -> hg.TS[int]:
+            return capture_native_frame(value)
+
+        hg.run_graph(native_graph, hg.ticks([first, second]))
+        first, second = native_values
+    elif representation == "polars":
+        polars = pytest.importorskip("polars")
+        first, second = (polars.from_arrow(frame) for frame in (first, second))
+    elif representation == "pandas":
+        pandas = pytest.importorskip("pandas")
+        first, second = (frame.to_pandas(types_mapper=pandas.ArrowDtype) for frame in (first, second))
+
+    constant = hg.run_graph(frame_identity, first)
+    history = hg.run_graph(frame_identity, [first, None, hg.INVALID, second])
+
+    assert [value.to_pydict() for value in constant] == [{"bid": [100.5], "ask": [101.5]}]
+    assert [None if value is None else value.to_pydict() for value in history] == [
+        {"bid": [100.5], "ask": [101.5]}, None, None, {"bid": [102.5], "ask": [103.5]}
+    ]
+
+
 @pytest.mark.parametrize(
     "representation", [None, "native", "arrow", "pandas", "polars"],
     ids=["native-default", "native", "arrow", "pandas", "polars"],

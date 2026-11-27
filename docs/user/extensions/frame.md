@@ -116,7 +116,8 @@ Frame inputs accept `NativeFrame`, Arrow C streams, and DataFrame interchange
 providers. Column names and cell types must match the declared schema; input
 columns are reordered to declaration order. `NativeFrame` retains its storage
 after the callback or graph run and exposes an Arrow C stream when built with
-Arrow support.
+Arrow support. Pass one frame directly to `run_graph` for a constant input, or
+pass a list of frames for a tick history.
 
 This conversion requires a flat frame schema. It applies to scalar `Frame[S]`
 values and `TS[Frame[S]]` ticks. `TSF[S]` uses incremental frame updates.

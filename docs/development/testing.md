@@ -909,6 +909,8 @@ For each reusable node and graph, test:
 - grouped scalar/live literals, structural changes without rows, native retained
   capture and expectations, exact leaf deltas, recursive formatting, malformed
   payloads, invalidation, and revalidation
+- Python Frame scalar constants and list histories, plus Frame snapshots nested
+  in standalone scalar lists
 
 - multi-table matching, missing and null matching components, maximal inner/outer contributor tuples,
   input-order independence, anchored probes and fallback restoration, cached scalar ownership,

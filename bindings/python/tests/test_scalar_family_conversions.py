@@ -1,10 +1,14 @@
-from hgraph._hg_test_extension import scalar_family_conversions
+from hgraph._hg_test_extension import scalar_conversion_context_rejections, scalar_family_conversions
 
 
 def test_scalar_pair_conversion_resolves_an_unresolved_destination():
     from hgraph._hg_test_extension import test_scalar_family_tuple_from_python
 
     assert test_scalar_family_tuple_from_python((7,)) == ("integer", 8, 7)
+
+
+def test_scalar_conversion_context_rejects_input_operations():
+    assert scalar_conversion_context_rejections() == (True, True)
 
 
 def test_scalar_family_conversions_cover_distinct_descriptors_and_runtime_layouts():

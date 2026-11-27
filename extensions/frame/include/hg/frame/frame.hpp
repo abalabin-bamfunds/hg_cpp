@@ -2747,11 +2747,13 @@ inline FrameSnapshotOwner *FrameSnapshotOwner::create(const NativeFrameLayout &l
     if (source.schema != layout.schema)
         throw std::invalid_argument{"frame snapshot schema does not match its runtime type"};
     auto *allocation_pool = static_cast<hg::details::ScalarAllocationPool *>(nullptr);
-    if (const auto *context = hg::details::current_scalar_allocation_owner()) {
-        auto pool_memory = context->scalar_allocation_pool->memory();
+    if (const auto *context = hg::details::current_scalar_allocation_owner();
+        context != nullptr && context->scalar_allocation_pool != nullptr) {
+        auto *pool = context->scalar_allocation_pool;
+        auto pool_memory = pool->memory();
         if (&memory.memory_resource() == &context->memory.memory_resource() ||
             &memory.memory_resource() == &pool_memory.memory_resource()) {
-            allocation_pool = context->scalar_allocation_pool;
+            allocation_pool = pool;
         }
     }
     if (allocation_pool != nullptr)

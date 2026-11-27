@@ -2032,6 +2032,13 @@ void test_frame_scalar_views_and_snapshots() {
     require(failing_memory.allocations == failing_memory.deallocations, "owning frame snapshot leaked allocations");
 
     auto snapshot_allocator = allocator{};
+    auto nested_snapshot = ScalarValue<List<Frame<Quotes>>>{std::array{native_scalar}, snapshot_allocator};
+    const auto nested_bid = nested_snapshot.view()[0].value().columns().bid.cell(0);
+    const auto nested_snapshot_time = snapshot_time + EvaluationTime::duration{1};
+    native.set(id, Quotes<PatchCell>{.bid = 88.5}, nested_snapshot_time, memory);
+    require(nested_snapshot.view()[0].value().columns().bid.cell(0) == nested_bid,
+            "frame snapshot in standalone list changed after native row mutation");
+
     auto retained_snapshot = ScalarValue<Frame<Quotes>>{native_scalar, snapshot_allocator};
     const auto retained_view = retained_snapshot.view().value();
     const auto retained_source = scalar_storage_traits<Frame<Quotes>>::borrow_value(retained_view);

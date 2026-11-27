@@ -1209,6 +1209,22 @@ NB_MODULE(_hg_test_extension, module) {
                                                                        memory);
         return hg::python::scalar_conversions().to_python(converted.view());
     });
+    module.def("scalar_conversion_context_rejections", [] {
+        const auto rejects = [](hg::python::PythonScalarOperations operations) {
+            auto context = hg::python::PythonScalarConversionContext{};
+            try {
+                context.add<TestScalarFamilyType>(operations);
+            } catch (const std::invalid_argument &) {
+                return true;
+            }
+            return false;
+        };
+        const auto from_python_rejected = rejects({.from_python = &test_scalar_family_from_python});
+        const auto input_recognition_rejected = rejects({
+            .accepts_python_value = [](const hg::ScalarType &, nanobind::handle) { return true; },
+        });
+        return nanobind::make_tuple(from_python_rejected, input_recognition_rejected);
+    });
     module.def("test_scalar_family_type_inference_calls", [] {
         return test_scalar_family_type_inference_calls.exchange(0);
     });

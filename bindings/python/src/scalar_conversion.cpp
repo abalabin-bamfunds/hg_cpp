@@ -3649,6 +3649,11 @@ bool PythonScalarConversions::can_from_python(const ScalarType &type) const noex
     return ScalarInferenceDispatch::instance().has_destination(type);
 }
 
+bool PythonScalarConversions::accepts_python_value(const ScalarType &type, nanobind::handle value) const {
+    const auto *operation = impl_->operations.find(type, &PythonScalarOperations::accepts_python_value);
+    return operation == nullptr || operation->accepts_python_value(type, value);
+}
+
 PythonToScalar PythonScalarConversions::from_python_handler(const ScalarType &type) const noexcept {
     return impl_->from_python_handler(type);
 }

@@ -190,6 +190,19 @@ ScalarValue<> from_python_frame(const hg::ScalarType &type, nb::handle value, hg
 #endif
 }
 
+bool accepts_python_frame_value(const hg::ScalarType &, nb::handle value) {
+    if (nb::isinstance<PythonNativeFrame>(value) || nb::hasattr(value, "__arrow_c_stream__") ||
+        nb::hasattr(value, "__dataframe__")) {
+        return true;
+    }
+
+    auto *pandas = PyDict_GetItemString(PyImport_GetModuleDict(), "pandas");
+    if (pandas == nullptr || !nb::hasattr(pandas, "DataFrame")) {
+        return false;
+    }
+    return nb::isinstance(value, nb::getattr(pandas, "DataFrame"));
+}
+
 nb::object to_python_native(Scalar<> value, const PythonScalarConversions &) {
     return nb::cast(PythonNativeFrame{value});
 }
@@ -261,7 +274,9 @@ NB_MODULE(_hg_frame, module) {
     });
 
     if (!hg::python::scalar_conversions().add<hg::frame::FrameType>(
-            {.from_python = &from_python_frame, .to_python = &to_python_native})) {
+            {.from_python = &from_python_frame,
+             .accepts_python_value = &accepts_python_frame_value,
+             .to_python = &to_python_native})) {
         throw std::logic_error{"Python Frame scalar conversions were registered twice"};
     }
 }

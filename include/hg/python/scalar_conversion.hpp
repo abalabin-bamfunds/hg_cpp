@@ -44,6 +44,7 @@ using ScalarToPythonView = nanobind::object (*)(Scalar<>, const PythonScalarConv
                                                 const std::shared_ptr<CallbackLifetime> &, std::uint64_t);
 using PythonToScalar = ScalarValue<> (*)(const ScalarType &, nanobind::handle, allocator &,
                                          const PythonScalarConversions &);
+using PythonValueRecognition = bool (*)(const ScalarType &, nanobind::handle);
 
 struct PythonCollectionSource;
 struct PythonSequenceSource;
@@ -108,6 +109,7 @@ HG_PYTHON_API const PythonCollectionSource *python_collection_source(const Scala
 
 struct PythonScalarOperations {
     PythonToScalar from_python{};
+    PythonValueRecognition accepts_python_value{};
     ScalarToPython to_python{};
     ScalarToPythonView to_python_view{};
 };
@@ -118,7 +120,7 @@ class HG_PYTHON_API PythonScalarConversionContext {
     template <typename SemanticClass> void add(PythonScalarOperations operations) {
         static_assert(std::is_base_of_v<ScalarType, SemanticClass>,
                       "Python scalar conversion overrides require a ScalarType-derived class");
-        if (operations.from_python != nullptr) {
+        if (operations.from_python != nullptr || operations.accepts_python_value != nullptr) {
             throw std::invalid_argument{"Python scalar conversion contexts may override presentation only"};
         }
         if (operations.to_python == nullptr && operations.to_python_view == nullptr) {
@@ -160,8 +162,8 @@ class HG_PYTHON_API PythonScalarConversions {
         static_assert(std::is_base_of_v<ScalarType, SemanticClass>,
                       "Python scalar operation registrations require a ScalarType-derived class");
         if (operations.from_python == nullptr && operations.to_python == nullptr &&
-            operations.to_python_view == nullptr) {
-            throw std::invalid_argument{"a Python scalar semantic class requires at least one conversion operation"};
+            operations.to_python_view == nullptr && operations.accepts_python_value == nullptr) {
+            throw std::invalid_argument{"a Python scalar semantic class requires at least one operation"};
         }
         return operation_dispatch().template add<SemanticClass>(std::move(operations));
     }
@@ -211,6 +213,8 @@ class HG_PYTHON_API PythonScalarConversions {
     // Returns the wiring-time source type for a Python value. Requires the GIL.
     const ScalarType &concrete_source_type(nanobind::handle value) const;
     bool can_from_python(const ScalarType &type) const noexcept;
+    // Tests whether a provider recognizes a Python value as its scalar shape. Defaults to true. Requires the GIL.
+    bool accepts_python_value(const ScalarType &type, nanobind::handle value) const;
     // Returns a built-in or descriptor-class handler for this type, if one is registered.
     PythonToScalar from_python_handler(const ScalarType &type) const noexcept;
 
