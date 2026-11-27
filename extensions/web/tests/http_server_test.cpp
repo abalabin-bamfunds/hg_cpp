@@ -43,6 +43,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -131,6 +132,14 @@ struct RawHttpResponse {
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
 };
+
+void register_test_endpoint(ServiceCatalogue &catalogue, std::string host, i64 port, bool tls) {
+    catalogue.register_impl(http_server_endpoint_service, graph([host = std::move(host), port, tls] {
+                                return bundle<HttpServerEndpoint>(
+                                    "host"_n = operators::const_(host), "port"_n = operators::const_(port),
+                                    "tls"_n = operators::const_(tls));
+                            }));
+}
 
 ScalarValue<Bundle<HttpResponse>> make_http_response(
     i64 status, std::string_view body = {},
@@ -1412,6 +1421,115 @@ TEST_CASE("HTTP server can start without routes", "[feature:http][feature:lifecy
     });
 
     CHECK(status == 404);
+}
+
+TEST_CASE("HTTP server endpoint builds URLs for the bound address and overrides",
+          "[feature:http][feature:service]") {
+    auto catalogue = ServiceCatalogue{};
+    register_http_server(catalogue);
+
+    const auto check_endpoint = node([](In<TS<string>> host, In<TS<i64>> port, In<TS<bool>> tls,
+                                        In<TS<string>> http_url, In<TS<string>> websocket_url,
+                                        In<TS<string>> named_http_url, In<TS<string>> ipv6_websocket_url) {
+        const auto port_text = std::to_string(port.value());
+        return host.value() == "127.0.0.1" && port.value() > 0 && !tls.value() &&
+               http_url.value() == "http://127.0.0.1:" + port_text + "/api" &&
+               websocket_url.value() == "ws://127.0.0.1:" + port_text + "/socket" &&
+               named_http_url.value() == "http://service.example.test:" + port_text + "/api" &&
+               ipv6_websocket_url.value() == "ws://[::1]:" + port_text + "/socket";
+    });
+
+    const auto actual = run_graph(
+        [&] {
+            const auto endpoint = http_server_endpoint();
+            return check_endpoint(endpoint->host, endpoint->port, endpoint->tls, http_server_url("/api"),
+                                  websocket_server_url("/socket"),
+                                  http_server_url("/api", "service.example.test"),
+                                  websocket_server_url("/socket", "::1"));
+        },
+        GraphRunOptions{.services = &catalogue, .engine = EvaluationEngine::simulation});
+
+    CHECK(actual.equals<bool>({true}));
+}
+
+TEST_CASE("HTTPS server endpoint selects secure URL schemes",
+          "[feature:http][feature:websocket][feature:service]") {
+    auto catalogue = ServiceCatalogue{};
+    register_http_server(catalogue, ServerOptions{.tls = ServerTlsOptions{
+                                                      test_data_file("test_server_cert.pem"),
+                                                      test_data_file("test_server_key.pem")}});
+
+    const auto check_endpoint = node([](In<TS<string>> host, In<TS<i64>> port, In<TS<bool>> tls,
+                                        In<TS<string>> http_url, In<TS<string>> websocket_url) {
+        const auto port_text = std::to_string(port.value());
+        return tls.value() && http_url.value() == "https://" + std::string{host.value()} + ":" + port_text +
+                                  "/secure" &&
+               websocket_url.value() == "wss://" + std::string{host.value()} + ":" + port_text + "/secure";
+    });
+
+    const auto actual = run_graph(
+        [&] {
+            const auto endpoint = http_server_endpoint();
+            return check_endpoint(endpoint->host, endpoint->port, endpoint->tls, http_server_url("/secure"),
+                                  websocket_server_url("/secure"));
+        },
+        GraphRunOptions{.services = &catalogue, .engine = EvaluationEngine::simulation});
+
+    CHECK(actual.equals<bool>({true}));
+}
+
+TEST_CASE("HTTP server URL rejects wildcard advertised hosts and accepts overrides",
+          "[feature:http][feature:service]") {
+    auto catalogue = ServiceCatalogue{};
+    register_test_endpoint(catalogue, "0.0.0.0", 8080, false);
+
+    auto failure = std::string{};
+    try {
+        (void)run_graph([] { return http_server_url(); },
+                        GraphRunOptions{.services = &catalogue, .engine = EvaluationEngine::simulation});
+    } catch (const std::invalid_argument &error) {
+        failure = error.what();
+    }
+    CHECK(failure == "cannot advertise a wildcard listener address; supply an advertised host");
+    CHECK_THROWS_AS(run_graph([] { return http_server_url("/api", "0.0.0.0"); },
+                              GraphRunOptions{.services = &catalogue, .engine = EvaluationEngine::simulation}),
+                    std::invalid_argument);
+
+    const auto check_override = node([](In<TS<i64>> port, In<TS<string>> http_url, In<TS<string>> websocket_url) {
+        const auto port_text = std::to_string(port.value());
+        return port.value() > 0 && http_url.value() == "http://public.example.test:" + port_text + "/api" &&
+               websocket_url.value() == "ws://public.example.test:" + port_text + "/socket";
+    });
+    const auto actual = run_graph(
+        [&] {
+            const auto endpoint = http_server_endpoint();
+            return check_override(endpoint->port, http_server_url("/api", "public.example.test"),
+                                  websocket_server_url("/socket", "public.example.test"));
+        },
+        GraphRunOptions{.services = &catalogue, .engine = EvaluationEngine::simulation});
+
+    CHECK(actual.equals<bool>({true}));
+}
+
+TEST_CASE("HTTP server URL follows a time-series advertised host through validity changes",
+          "[feature:http][feature:service][transition:update][transition:invalidation][transition:revalidation]") {
+    auto catalogue = ServiceCatalogue{};
+    register_test_endpoint(catalogue, "127.0.0.1", 8080, false);
+
+    const auto check_url = node([](In<TS<string>, optional> host, In<TS<string>, optional> url, In<TS<i64>> port) {
+        if (!host.valid()) return !url.valid();
+        return url.valid() && url.value() == "http://" + std::string{host.value()} + ":" +
+                                      std::to_string(port.value()) + "/api";
+    });
+    const auto endpoint_url = graph([&](wp<TS<string>> host) {
+        return check_url(host, http_server_url("/api", host), http_server_endpoint()->port);
+    });
+    const auto actual = run_graph(
+        endpoint_url, GraphRunOptions{.services = &catalogue, .engine = EvaluationEngine::simulation},
+        input<TS<string>>({"first.example.test", "updated.example.test", literal::INVALID,
+                           "second.example.test"}));
+
+    CHECK(actual.equals<bool>({true, true, true, true}));
 }
 
 TEST_CASE("HTTP server rejects duplicate routes", "[feature:http][feature:lifecycle]") {

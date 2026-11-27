@@ -119,6 +119,32 @@ Keep each C++ route callable alive through graph compilation and execution. It o
 handler definition. Bind and listen errors fail startup. Stopping the graph closes the
 listener and its connections.
 
+## Advertising a listener
+
+To construct a URL for another graph, use `http_server_url(path="/", host=...)` or
+`websocket_server_url(path="/", host=...)`. Both return `TS<string>` (`TS[str]` in
+Python) after the listener and initial routes are ready. They use the actual bound
+port and choose HTTP/HTTPS or WS/WSS from the listener's TLS configuration.
+
+Omit `host` to use the bound IP. Supply an IP or DNS name as a string or time series
+to advertise a different host. A time series host updates the URL when it changes
+and invalidates the URL when it becomes invalid. IPv6 addresses receive the brackets
+required in a URL.
+
+The bind IP is configured separately through `ServerOptions.host` in C++ or the
+`host` argument of `register_http_server` in Python. It defaults to `127.0.0.1`.
+Binding to `0.0.0.0` or `::` requires an explicit advertised `host` when constructing
+a URL. The advertised host does not change which interfaces accept connections.
+
+`http_server_endpoint()` exposes the listener as a `TSB<HttpServerEndpoint>`
+(`TSB[HttpServerEndpoint]` in Python), with `host`, `port`, and `tls` fields. It has
+the same readiness condition as `http_server()`.
+
+Use the generated WebSocket URL when
+[advertising published remote services](../reference/services.md#remote-service-discovery).
+For a reverse proxy with a different external port, route, or TLS configuration,
+supply the complete externally reachable URL to `advertise_services` instead.
+
 ## Native HTTP handlers and static files
 
 If native C++ code owns an HTTP service and binary WebSocket route, use

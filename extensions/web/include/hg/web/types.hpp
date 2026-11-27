@@ -18,6 +18,12 @@ template <template <typename, auto...> typename Field> struct HttpPeer {
     Field<i64> port;
 };
 
+template <template <typename, auto...> typename Field> struct HttpServerEndpoint {
+    Field<string> host;
+    Field<i64> port;
+    Field<bool> tls;
+};
+
 template <template <typename, auto...> typename Field> struct HttpServerRequest {
     Field<string> method;
     Field<string> target;

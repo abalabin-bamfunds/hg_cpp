@@ -15,9 +15,11 @@ from ._hg_web import (
     _http_handler_input_is_dictionary,
     _http_merge_responses,
     _http_response_field,
+    _http_server_url,
     _register_http_server,
     _websocket_client_impl,
     _websocket_handler,
+    _websocket_server_url,
     _normalize_client_auth_origin,
     _register_client_transports,
     _register_schemas,
@@ -30,6 +32,12 @@ from ._hg_web import (
 class HttpPeer:
     address: str
     port: int
+
+
+class HttpServerEndpoint:
+    host: str
+    port: int
+    tls: bool
 
 
 class HttpServerRequest:
@@ -122,6 +130,7 @@ class _ClientAuthMatcher:
 
 _register_schemas(
     HttpPeer,
+    HttpServerEndpoint,
     HttpServerRequest,
     HttpClientRequest,
     HttpResponse,
@@ -204,6 +213,12 @@ def _http_server_port_service() -> hg.TS[int]:
     raise RuntimeError("the HTTP server port is a service declaration")
 
 
+@hg.reference_service
+def _http_server_endpoint_service() -> hg.TSB[HttpServerEndpoint]:
+    """Return the bound host, port, and TLS state for the registered server."""
+    raise RuntimeError("the HTTP server endpoint is a service declaration")
+
+
 class HttpHandler:
     def __init__(self, path, graph, policy=None):
         if not isinstance(path, str) or not path.startswith("/") or any(c in path for c in "?#"):
@@ -283,6 +298,21 @@ def register_http_server(
 def http_server():
     """Return the bound port after the server installs its handler routes."""
     return _http_server_port_service()
+
+
+def http_server_endpoint() -> hg.TSB[HttpServerEndpoint]:
+    """Return the bound listener host, port, and TLS state after routes are installed."""
+    return _http_server_endpoint_service()
+
+
+def http_server_url(path="/", host=None):
+    """Build an HTTP or HTTPS URL from the registered listener endpoint."""
+    return _http_server_url(path, host)
+
+
+def websocket_server_url(path="/", host=None):
+    """Build a WS or WSS URL from the registered listener endpoint."""
+    return _websocket_server_url(path, host)
 
 
 class WebSocketHandler:
@@ -410,6 +440,7 @@ _register_services(
     websocket_client,
     _websocket_handler_service,
     _http_server_port_service,
+    _http_server_endpoint_service,
     client_auth_registration,
     client_credential_submission,
 )

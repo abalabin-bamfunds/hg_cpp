@@ -8,7 +8,17 @@ import threading
 from datetime import timedelta
 
 import hgraph as hg
-from hg_web import AuthDecision, HttpResponse, HttpServerRequest, http_handler, http_server, register_http_server
+from hg_web import (
+    AuthDecision,
+    HttpResponse,
+    HttpServerRequest,
+    http_handler,
+    http_server,
+    http_server_endpoint,
+    http_server_url,
+    register_http_server,
+    websocket_server_url,
+)
 import pytest
 
 
@@ -102,6 +112,45 @@ def test_http_server_routes_binary_request_and_returns_native_bytes():
     assert not errors, repr(errors)
     assert request_bodies == [b"\x00binary\xff", b"TSD response"]
     assert replies == [(200, b"\x00binary\xff"), (200, b"TSD response")]
+
+
+def test_http_server_endpoint_and_url_helpers():
+    @hg.compute_node
+    def capture_endpoint(
+        host: hg.TS[str],
+        port: hg.TS[int],
+        tls: hg.TS[bool],
+        http_url: hg.TS[str],
+        websocket_url: hg.TS[str],
+        named_http_url: hg.TS[str],
+        ipv6_websocket_url: hg.TS[str],
+    ) -> hg.TS[bool]:
+        return (
+            host.value == "127.0.0.1"
+            and port.value > 0
+            and not tls.value
+            and http_url.value == f"http://127.0.0.1:{port.value}/api"
+            and websocket_url.value == f"ws://127.0.0.1:{port.value}/socket"
+            and named_http_url.value == f"http://service.example.test:{port.value}/api"
+            and ipv6_websocket_url.value == f"ws://[::1]:{port.value}/socket"
+        )
+
+    @hg.graph
+    def application() -> hg.TS[bool]:
+        endpoint = http_server_endpoint()
+        return capture_endpoint(
+            endpoint.host,
+            endpoint.port,
+            endpoint.tls,
+            http_server_url("/api"),
+            websocket_server_url("/socket"),
+            http_server_url("/api", hg.operators.const_("service.example.test")),
+            websocket_server_url("/socket", "::1"),
+        )
+
+    catalogue = hg.ServiceCatalogue()
+    register_http_server(catalogue, host="127.0.0.1", port=0)
+    assert hg.run_graph(application, catalogue=catalogue, capture_output=True) == [True]
 
 
 def test_https_server_uses_configured_certificate():

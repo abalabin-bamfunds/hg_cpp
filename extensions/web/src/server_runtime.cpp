@@ -451,7 +451,7 @@ class ServerImplementation final {
         acceptor_.open(endpoint.protocol());
         acceptor_.set_option(asio::socket_base::reuse_address{true});
         acceptor_.bind(endpoint);
-        port_ = acceptor_.local_endpoint().port();
+        endpoint_ = acceptor_.local_endpoint();
     }
 
     void start() {
@@ -483,7 +483,11 @@ class ServerImplementation final {
         }
     }
 
-    std::uint16_t port() const noexcept { return port_; }
+    std::string host() const { return endpoint_.address().to_string(); }
+
+    std::uint16_t port() const noexcept { return endpoint_.port(); }
+
+    bool tls() const noexcept { return tls_context_ != nullptr; }
 
     void serve_files(std::string prefix, std::filesystem::path directory) {
         if (started_) throw std::logic_error{"static directories must be registered before the server starts"};
@@ -1250,7 +1254,7 @@ class ServerImplementation final {
     tcp::acceptor acceptor_;
     asio::steady_timer accept_retry_;
     std::jthread thread_;
-    std::uint16_t port_{};
+    tcp::endpoint endpoint_;
     std::uint64_t next_id_{1};
     std::unordered_map<i64, PendingRequest> pending_;
     std::unordered_map<i64, std::shared_ptr<WebSocketSession>> websocket_sessions_;
@@ -2463,7 +2467,11 @@ ServerRuntime::ServerRuntime(ServerOptions options, Queue output)
 
 ServerRuntime::~ServerRuntime() = default;
 
+std::string ServerRuntime::host() const { return implementation_->host(); }
+
 std::uint16_t ServerRuntime::port() const noexcept { return implementation_->port(); }
+
+bool ServerRuntime::tls() const noexcept { return implementation_->tls(); }
 
 void ServerRuntime::attach_websocket_queue(Queue messages, const ScalarRuntimeType &payload_runtime_type) {
     implementation_->attach_websocket_queue(std::move(messages), payload_runtime_type);

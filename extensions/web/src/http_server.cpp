@@ -15,6 +15,9 @@
 #include <hg/type/time_series_dict_type.hpp>
 #include <hg/web/http_server.hpp>
 
+#include <boost/asio/ip/address.hpp>
+#include <boost/url.hpp>
+
 #include "http_server_internal.hpp"
 #include "runtime_logging.hpp"
 #include "server_output.hpp"
@@ -31,6 +34,8 @@ namespace hg::web {
 namespace {
 
 using namespace hg::literals;
+
+void validate_route(std::string_view path);
 
 struct ServerSource {
     Scalar<Opaque<ServerOptions>> options;
@@ -73,7 +78,7 @@ struct ServerRoutes {
     In<TSD<i64, TS<string>>, optional> websocket_string_routes;
     In<TSD<i64, TS<string>>, optional> websocket_buffer_list_routes;
     In<TS<Opaque<ServerRuntime *>>> runtime;
-    Out<TS<i64>> port;
+    Out<TSB<HttpServerEndpoint>> endpoint;
 
     static constexpr bool deduplicate_wiring = false;
 
@@ -132,12 +137,34 @@ struct ServerRoutes {
         update_websocket_routes(websocket_buffer_list_routes,
                                 hg::details::scalar_type_for<List<buffer>>());
 
-        if (!port.valid()) {
+        if (!endpoint.valid()) {
             server->start();
-            port.set(static_cast<i64>(server->port()));
+            endpoint->host.set(server->host());
+            endpoint->port.set(static_cast<i64>(server->port()));
+            endpoint->tls.set(server->tls());
         }
     }
 };
+
+wp<TS<string>> make_server_url(wp<TS<string>> host, wp<TS<i64>> port, wp<TS<bool>> tls, std::string path,
+                               bool websocket) {
+    validate_route(path);
+    return node([path = std::move(path), websocket](std::string host, i64 port, bool tls) {
+        if (host.empty()) throw std::invalid_argument{"server URL host must not be empty"};
+        auto address_error = boost::system::error_code{};
+        const auto address = boost::asio::ip::make_address(host, address_error);
+        if (!address_error && address.is_unspecified()) {
+            throw std::invalid_argument{"cannot advertise a wildcard listener address; supply an advertised host"};
+        }
+
+        auto url = boost::urls::url{};
+        url.set_host_address(host);
+        url.set_port_number(static_cast<std::uint16_t>(port));
+        url.set_path(path);
+        url.set_scheme(websocket ? (tls ? "wss" : "ws") : (tls ? "https" : "http"));
+        return std::string{url.buffer().data(), url.buffer().size()};
+    })(host, port, tls);
+}
 
 const auto response_sink = node([](In<TS<Opaque<ServerRuntime *>>, passive> server,
                                    In<TSD<i64, TSD<i64, TS<Bundle<HttpResponse>>>>, optional> responses) {
@@ -343,6 +370,7 @@ const service<auto(TS<string, TimeSeriesGuarantee::final>,
                    TSD<i64, TS<Bundle<HttpResponse>>>) -> TSD<i64, TS<Bundle<HttpServerRequest>>>>
     http_handler_service{"http_handler", {"route", "responses"}};
 const reference_service<auto() -> TS<i64>> http_server_port_service{"http_server_port"};
+const reference_service<auto() -> TSB<HttpServerEndpoint>> http_server_endpoint_service{"http_server_endpoint"};
 const service<WEBSOCKET_PAYLOAD,
               auto(TS<string, TimeSeriesGuarantee::final>,
                    TSD<i64, TSB<WebSocketResponse<WEBSOCKET_PAYLOAD>::template schema>>) ->
@@ -406,7 +434,8 @@ void register_http_server(ServiceCatalogue &catalogue, ServerOptions options) {
             const auto byte_messages = server_messages_source<bytes>(source->runtime);
             const auto string_messages = server_messages_source<string>(source->runtime);
             const auto buffer_list_messages = server_messages_source<List<buffer>>(source->runtime);
-            const auto port = server_routes(routes, byte_routes, string_routes, buffer_list_routes, source->runtime);
+            const auto server_endpoint =
+                server_routes(routes, byte_routes, string_routes, buffer_list_routes, source->runtime);
             response_sink(source->runtime, responses);
             websocket_bytes_response_sink(source->runtime, byte_responses);
             websocket_string_response_sink(source->runtime, string_responses);
@@ -419,7 +448,8 @@ void register_http_server(ServiceCatalogue &catalogue, ServerOptions options) {
                 websocket_requests<string>(source->websocket_requests, string_messages));
             websocket_buffer_lists.implementation_replies(
                 websocket_requests<List<buffer>>(source->websocket_requests, buffer_list_messages));
-            http_server_port_service.implementation_replies(port);
+            http_server_port_service.implementation_replies(server_endpoint->port);
+            http_server_endpoint_service.implementation_replies(server_endpoint);
         });
     auto registration = catalogue.register_multiservice(implementation);
     registration.register_impl(http_handler_service);
@@ -427,9 +457,42 @@ void register_http_server(ServiceCatalogue &catalogue, ServerOptions options) {
     registration.register_impl(websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<string>]);
     registration.register_impl(websocket_handler_service[type<WEBSOCKET_PAYLOAD> = type<List<buffer>>]);
     registration.register_impl(http_server_port_service);
+    registration.register_impl(http_server_endpoint_service);
 }
 
 wp<TS<i64>> http_server() { return http_server_port_service().template as<TS<i64>>(); }
+
+wp<TSB<HttpServerEndpoint>> http_server_endpoint() {
+    return http_server_endpoint_service().template as<TSB<HttpServerEndpoint>>();
+}
+
+wp<TS<string>> http_server_url(std::string_view path) {
+    const auto endpoint = http_server_endpoint();
+    return make_server_url(endpoint->host, endpoint->port, endpoint->tls, std::string{path}, false);
+}
+
+wp<TS<string>> http_server_url(std::string_view path, wp<TS<string>> host) {
+    const auto endpoint = http_server_endpoint();
+    return make_server_url(host, endpoint->port, endpoint->tls, std::string{path}, false);
+}
+
+wp<TS<string>> http_server_url(std::string_view path, std::string_view host) {
+    return http_server_url(path, operators::const_(std::string{host}).template as<TS<string>>());
+}
+
+wp<TS<string>> websocket_server_url(std::string_view path) {
+    const auto endpoint = http_server_endpoint();
+    return make_server_url(endpoint->host, endpoint->port, endpoint->tls, std::string{path}, true);
+}
+
+wp<TS<string>> websocket_server_url(std::string_view path, wp<TS<string>> host) {
+    const auto endpoint = http_server_endpoint();
+    return make_server_url(host, endpoint->port, endpoint->tls, std::string{path}, true);
+}
+
+wp<TS<string>> websocket_server_url(std::string_view path, std::string_view host) {
+    return websocket_server_url(path, operators::const_(std::string{host}).template as<TS<string>>());
+}
 
 void details::validate_http_handler(std::string_view path, const WiringTemplate &handler, const Service *policy) {
     validate_route(path);

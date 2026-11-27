@@ -223,6 +223,17 @@ call returns `TS<bool>` acknowledging registration; the registration remains act
 when the caller ignores that output. Publishers need their own reachable listener
 address as well as the directory address.
 
+For a WebSocket listener, construct its ready address with
+[`websocket_server_url`](../extensions/web.md#advertising-a-listener):
+
+```cpp
+advertise_services(published, web::websocket_server_url("/services"));
+```
+
+Pass a second argument to override the advertised host with an IP or DNS name,
+either as a string or as `wp<TS<string>>`. This is required when the listener binds
+to a wildcard address.
+
 Consumers can then register a remote implementation without supplying its address:
 
 ```cpp

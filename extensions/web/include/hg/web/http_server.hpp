@@ -42,12 +42,24 @@ extern HG_WEB_EXPORT const service<
         TSD<i64, TSB<WebSocketServerRequest<WEBSOCKET_PAYLOAD>::template schema>>>
     websocket_handler_service;
 extern HG_WEB_EXPORT const reference_service<auto() -> TS<i64>> http_server_port_service;
+extern HG_WEB_EXPORT const reference_service<auto() -> TSB<HttpServerEndpoint>> http_server_endpoint_service;
 
 // Register one shared HTTP/1.1 and WebSocket listener in a graph's service catalogue.
 HG_WEB_EXPORT void register_http_server(ServiceCatalogue &catalogue, ServerOptions options = {});
 
 // Return the bound port after the listener has installed its initial handler routes.
 HG_WEB_EXPORT wp<TS<i64>> http_server();
+
+// Return the bound listener address after its routes are installed.
+HG_WEB_EXPORT wp<TSB<HttpServerEndpoint>> http_server_endpoint();
+
+// Build a URL from the bound listener endpoint. A wildcard bind requires an explicit host.
+HG_WEB_EXPORT wp<TS<string>> http_server_url(std::string_view path = "/");
+HG_WEB_EXPORT wp<TS<string>> http_server_url(std::string_view path, wp<TS<string>> host);
+HG_WEB_EXPORT wp<TS<string>> http_server_url(std::string_view path, std::string_view host);
+HG_WEB_EXPORT wp<TS<string>> websocket_server_url(std::string_view path = "/");
+HG_WEB_EXPORT wp<TS<string>> websocket_server_url(std::string_view path, wp<TS<string>> host);
+HG_WEB_EXPORT wp<TS<string>> websocket_server_url(std::string_view path, std::string_view host);
 
 namespace details {
 

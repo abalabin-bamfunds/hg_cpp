@@ -8,6 +8,7 @@
 #include <hg/protocol.hpp>
 #include <hg/protocol/framing.hpp>
 #include <hg/remote_service.hpp>
+#include <hg/remote_service_discovery.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/service.hpp>
 #include <hg/service_catalogue.hpp>
@@ -110,9 +111,9 @@ void run_protocol_loopback(bool reject_first_handshake, std::size_t close_after_
     auto server_catalogue = ServiceCatalogue{};
     server_setup(server_catalogue);
     web::register_http_server(server_catalogue);
-    auto port_promise = std::promise<std::uint16_t>{};
-    auto port_future = port_promise.get_future();
-    auto port_published = false;
+    auto url_promise = std::promise<std::string>{};
+    auto url_future = url_promise.get_future();
+    auto url_published = false;
     auto server_failure = std::exception_ptr{};
     auto received_client_data = std::size_t{};
     const auto observe_connection = node<protocol_connection_observer>();
@@ -172,12 +173,11 @@ void run_protocol_loopback(bool reject_first_handshake, std::size_t close_after_
             run_graph(
                 [&] {
                     (void)web::websocket_handler("/protocol", server_handler)();
-                    const auto port = web::http_server();
-                    node([&](In<TS<i64>> bound_port) {
-                        if (port_published) return;
-                        port_published = true;
-                        port_promise.set_value(static_cast<std::uint16_t>(*bound_port));
-                    })(port);
+                    node([&](In<TS<string>> url) {
+                        if (url_published) return;
+                        url_published = true;
+                        url_promise.set_value(std::string{url.value()});
+                    })(web::websocket_server_url("/protocol"));
                 },
                 GraphRunOptions{.services = &server_catalogue,
                                 .engine = EvaluationEngine::realtime,
@@ -185,23 +185,22 @@ void run_protocol_loopback(bool reject_first_handshake, std::size_t close_after_
                                 .stop_token = stop_token});
         } catch (...) {
             server_failure = std::current_exception();
-            if (!port_published) {
-                port_published = true;
-                port_promise.set_exception(server_failure);
+            if (!url_published) {
+                url_published = true;
+                url_promise.set_exception(server_failure);
             }
         }
     });
 
-    if (port_future.wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
+    if (url_future.wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
         server.request_stop();
         server.join();
-        throw std::runtime_error{"WebSocket server did not publish its bound port"};
+        throw std::runtime_error{"WebSocket server did not publish its URL"};
     }
-    const auto port = port_future.get();
+    const auto url = url_future.get();
 
     auto client_catalogue = ServiceCatalogue{};
     web::register_client_transports(client_catalogue, "protocol-test");
-    const auto url = "ws://127.0.0.1:" + std::to_string(port) + "/protocol";
     const auto endpoint = symbol{url};
     web::register_websocket_protocol_client(client_catalogue, endpoint, url, reconnect_options);
     auto client_stop = std::stop_source{};
@@ -649,6 +648,43 @@ TEST_CASE("protocol client retries a rejected handshake and resets symbols after
     CHECK(received.size() == 3);
     CHECK(handshakes >= 3);
     CHECK(connections.load() >= 2);
+}
+
+TEST_CASE("WebSocket server URL is published through remote service discovery",
+          "[feature:protocol][feature:websocket][feature:remote-service][feature:service]") {
+    const auto echo = service<auto(TS<i64>) -> TS<i64>>{"websocket_discovery_echo", {"value"}};
+    const auto identity = remote_service_identity("websocket_discovery_echo", echo);
+    auto published = RemoteServices{};
+    published.publish("websocket_discovery_echo", echo);
+
+    auto catalogue = ServiceCatalogue{};
+    web::register_http_server(catalogue);
+    auto directory = catalogue.register_multiservice(remote_service_directory_impl());
+    directory.register_impl(register_services);
+    directory.register_impl(discover_service);
+
+    const auto capture = node([](In<TS<bool>> registered, In<TS<string>, optional> address) {
+        return registered.valid() && *registered && address.valid() &&
+               address.value().starts_with("ws://127.0.0.1:") && address.value().ends_with("/protocol");
+    });
+    const auto advertised = graph([&] {
+        const auto registered = advertise_services(published, web::websocket_server_url("/protocol"));
+        const auto address = discover_service(const_(identity));
+        return capture(registered, address);
+    });
+    const auto actual = run_graph(advertised,
+                                  GraphRunOptions{.services = &catalogue,
+                                                  .engine = EvaluationEngine::simulation});
+
+    auto found_ready_address = false;
+    for (auto index = std::size_t{}; index < actual.size(); ++index) {
+        const auto result = actual[index];
+        if (result && scalar_cast<bool>(result->view()).value()) {
+            found_ready_address = true;
+            break;
+        }
+    }
+    CHECK(found_ready_address);
 }
 
 TEST_CASE("protocol WebSocket client validates reconnect delays", "[protocol][feature:websocket]") {

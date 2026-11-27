@@ -25,7 +25,9 @@ class ServerRuntime {
     ServerRuntime &operator=(const ServerRuntime &) = delete;
     ~ServerRuntime();
 
+    std::string host() const;
     std::uint16_t port() const noexcept;
+    bool tls() const noexcept;
     void attach_websocket_queue(Queue messages, const ScalarRuntimeType &payload_runtime_type);
     void register_http_route(service_client_id_t client_id, std::string route);
     void unregister_http_route(service_client_id_t client_id);

@@ -28,6 +28,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 #include "http_server_internal.hpp"
 
@@ -60,6 +61,20 @@ void register_python_http_server(nb::handle catalogue, std::string host, std::ui
         options.tls = ServerTlsOptions{std::move(*certificate_chain_file), std::move(*private_key_file)};
     }
     hg::web::register_http_server(python::service_catalogue(catalogue), std::move(options));
+}
+
+template <typename MakeUrl>
+python::PythonWiringPoint make_server_url(MakeUrl make_url, std::string path, nb::handle host) {
+    auto output = WiringPoint{};
+    if (host.is_none()) {
+        output = make_url(path);
+    } else if (nb::isinstance<nb::str>(host)) {
+        output = make_url(path, nb::cast<std::string>(host));
+    } else {
+        const auto &host_point = nb::cast<const python::PythonWiringPoint &>(host);
+        output = make_url(path, wp<TS<string>>{host_point.get(WiringContext::current().wiring())});
+    }
+    return python::PythonWiringPoint{output, python::PythonWiringScope::current()};
 }
 
 python::PythonWiringPoint make_websocket_client_impl(const python::PythonWiringPoint &requests,
@@ -149,13 +164,15 @@ python::PythonWiringPoint make_http_client_impl(const python::PythonWiringPoint 
 } // namespace hg::web
 
 NB_MODULE(_hg_web, module) {
-    module.def("_register_schemas", [](nb::handle peer, nb::handle server_request, nb::handle client_request,
+    module.def("_register_schemas", [](nb::handle peer, nb::handle server_endpoint, nb::handle server_request,
+                                       nb::handle client_request,
                                        nb::handle response, nb::handle auth, nb::handle anonymous_auth,
                                        nb::handle basic_auth, nb::handle digest_auth, nb::handle negotiate_auth,
                                        nb::handle ntlm_auth, nb::handle bearer_auth, nb::handle header_auth,
                                        nb::handle client_auth_matcher, nb::handle websocket_connect_request,
                                        nb::handle websocket_close) {
         hg::web::export_native_schema<hg::web::HttpPeer>(peer);
+        hg::web::export_native_schema<hg::web::HttpServerEndpoint>(server_endpoint);
         hg::web::export_native_schema<hg::web::HttpServerRequest>(server_request);
         hg::web::export_native_schema<hg::web::HttpClientRequest>(client_request);
         hg::web::export_native_schema<hg::web::HttpResponse>(response);
@@ -188,6 +205,7 @@ NB_MODULE(_hg_web, module) {
                                           nb::handle websocket_client,
                                           nb::handle websocket_handler,
                                           nb::handle http_server_port,
+                                          nb::handle http_server_endpoint,
                                           nb::handle auth_registration,
                                           nb::handle credential_submission) {
         hg::python::export_service(client, hg::web::http_client);
@@ -195,12 +213,27 @@ NB_MODULE(_hg_web, module) {
         hg::python::export_service(websocket_client, hg::web::websocket_client);
         hg::python::export_service(websocket_handler, hg::web::websocket_handler_service);
         hg::python::export_service(http_server_port, hg::web::http_server_port_service);
+        hg::python::export_service(http_server_endpoint, hg::web::http_server_endpoint_service);
         hg::python::export_service(auth_registration, hg::web::details::client_auth_registration_service);
         hg::python::export_service(credential_submission, hg::web::details::client_credential_submission_service);
     });
     module.def("_register_http_server", &hg::web::register_python_http_server, nb::arg("catalogue"),
                nb::arg("host") = "127.0.0.1", nb::arg("port") = 0,
                nb::arg("certificate_chain_file") = nb::none(), nb::arg("private_key_file") = nb::none());
+    module.def("_http_server_url", [](std::string path, nb::handle host) {
+        return hg::web::make_server_url(
+            [](auto &&...arguments) {
+                return hg::web::http_server_url(std::forward<decltype(arguments)>(arguments)...);
+            },
+            std::move(path), host);
+    }, nb::arg("path") = "/", nb::arg("host").none() = nb::none());
+    module.def("_websocket_server_url", [](std::string path, nb::handle host) {
+        return hg::web::make_server_url(
+            [](auto &&...arguments) {
+                return hg::web::websocket_server_url(std::forward<decltype(arguments)>(arguments)...);
+            },
+            std::move(path), host);
+    }, nb::arg("path") = "/", nb::arg("host").none() = nb::none());
     module.def("_websocket_handler", &hg::web::make_websocket_handler, nb::arg("path"), nb::arg("handler"),
                nb::arg("policy").none(), nb::arg("fixed_values"), nb::arg("positional_values"),
                nb::arg("named_values"));
