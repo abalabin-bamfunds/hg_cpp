@@ -39,6 +39,7 @@ template <typename T> struct scalar_storage_traits {
 
     static constexpr bool supports_equality = std::equality_comparable<value_type>;
     static constexpr bool supports_hash = std::same_as<T, byte> || std::same_as<T, date_t> ||
+                                          std::same_as<T, time_of_day_t> ||
                                           std::same_as<T, date_time_t> ||
                                           std::same_as<T, timedelta_t> || std::same_as<T, symbol> ||
                                           requires(value_type value) { std::hash<value_type>{}(value); };
@@ -55,6 +56,8 @@ template <typename T> struct scalar_storage_traits {
             return std::to_integer<std::size_t>(value);
         } else if constexpr (std::same_as<T, date_t>) {
             return std::hash<date_t::duration::rep>{}(value.time_since_epoch().count());
+        } else if constexpr (std::same_as<T, time_of_day_t>) {
+            return std::hash<std::int64_t>{}(value.time_since_midnight().count());
         } else if constexpr (std::same_as<T, date_time_t>) {
             return std::hash<date_time_t::rep>{}(value.time_since_epoch().count());
         } else if constexpr (std::same_as<T, timedelta_t>) {

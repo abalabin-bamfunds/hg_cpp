@@ -337,6 +337,17 @@ template <> struct WireScalarEncoding<date_t> {
     }
 };
 
+template <> struct WireScalarEncoding<time_of_day_t> {
+    static constexpr std::size_t minimum_size = sizeof(std::uint64_t);
+    static void write(time_of_day_t value, WireTickWriteContext &writer) {
+        writer.write_integer(std::bit_cast<std::uint64_t>(value.time_since_midnight().count()));
+    }
+    static time_of_day_t read(WireTickReadContext &reader) {
+        return time_of_day_t{std::chrono::microseconds{
+            std::bit_cast<std::int64_t>(reader.template read_integer<std::uint64_t>())}};
+    }
+};
+
 template <> struct WireScalarEncoding<timedelta_t> {
     static constexpr std::size_t minimum_size = sizeof(std::uint64_t);
     static void write(timedelta_t value, WireTickWriteContext &writer) {

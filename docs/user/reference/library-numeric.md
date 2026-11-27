@@ -28,8 +28,8 @@ to match an overload.
 | `neg`, `pos`, `abs` | `i64`, `double`, `timedelta_t` |
 | `bit_and`, `bit_or`, `bit_xor`, `invert` | `i64` |
 | `eq`, `ne` | Compatible values of an equality-comparable scalar type |
-| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_t`, `date_time_t`, `timedelta_t` |
-| `cmp_` | `i64`, `double`, `string`, `date_t`, `date_time_t`, `timedelta_t`; returns -1, 0, or 1 |
+| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_t`, `time_of_day_t`, `date_time_t`, `timedelta_t` |
+| `cmp_` | `i64`, `double`, `string`, `date_t`, `time_of_day_t`, `date_time_t`, `timedelta_t`; returns -1, 0, or 1 |
 | `and_`, `or_`, `not_` | `bool` |
 
 Generic `eq` and `ne` overloads accept two time series of the same equality-comparable
@@ -53,7 +53,8 @@ by reference. Pass scalar branches as explicit constants, such as `const_(10)`.
 
 Use `in_range(value, lower, upper, closed=RangeClosed.BOTH)` to test whether a value lies
 between two bounds. Arguments can be scalars or time series of the same type: `i64`,
-`double`, `string`, `symbol`, `date_t`, `date_time_t`, or `timedelta_t`. The output is `TS<bool>`.
+`double`, `string`, `symbol`, `date_t`, `time_of_day_t`, `date_time_t`, or `timedelta_t`.
+The output is `TS<bool>`.
 All inputs must be valid. Changes to the value or either bound recompute the result;
 the output retains their weakest guarantee.
 

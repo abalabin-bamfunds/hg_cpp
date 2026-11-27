@@ -333,6 +333,23 @@ TEST_CASE("portable scalar integers use little-endian bytes across buffer blocks
     CHECK(scalar_cast<i64>(decoded.view()).value() == value.view().value());
 }
 
+TEST_CASE("portable time of day scalars round trip their microseconds",
+          "[feature:scalar-storage][scalar:time-of-day]") {
+    const auto value = ScalarValue<time_of_day_t>{time_of_day_t{std::chrono::microseconds{45'296'123'456}}};
+    const auto encoded = encode_scalar(value.view());
+    const auto decoded = decode_scalar(encoded, time_of_day_type());
+
+    CHECK(scalar_cast<time_of_day_t>(decoded.view()).value() == value.view().value());
+
+    auto invalid_encoded = util::buffer::chain(2);
+    auto invalid_writer = util::buffer_writer{invalid_encoded};
+    auto invalid_context = ScalarBufferWriteContext{invalid_writer};
+    details::write_little_endian(invalid_context, std::uint64_t{86'400'000'000});
+    invalid_writer.commit();
+
+    CHECK_THROWS_AS(decode_scalar(invalid_encoded, time_of_day_type()), std::out_of_range);
+}
+
 TEST_CASE("portable dictionaries retain date key types and values",
           "[feature:scalar-storage][scalar:date][scalar:dict]") {
     const auto leap_day = date_t{std::chrono::year{2024} / std::chrono::February / std::chrono::day{29}};

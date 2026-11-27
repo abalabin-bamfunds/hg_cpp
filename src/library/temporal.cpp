@@ -217,6 +217,44 @@ struct date_time_getattr_graph {
     }
 };
 
+struct time_of_day_getattr_graph {
+    wp<TS<time_of_day_t, G>> value;
+    Scalar<ATTRIBUTE> name;
+
+    wp<TS<i64, G>> wire() const {
+        const auto name = attribute_name(this->name);
+        if (!name) {
+            throw std::invalid_argument{"time_of_day_t getattr requires a supported attribute name"};
+        }
+        const auto field = *name;
+        if (field == "hour") {
+            static const auto hour = node([](In<TS<time_of_day_t, G>> time, Out<TS<i64, G>> output) {
+                output.set(time.value().time_since_midnight().count() / microseconds_per_hour);
+            });
+            return hour(value);
+        }
+        if (field == "minute") {
+            static const auto minute = node([](In<TS<time_of_day_t, G>> time, Out<TS<i64, G>> output) {
+                output.set(time.value().time_since_midnight().count() / microseconds_per_minute % 60);
+            });
+            return minute(value);
+        }
+        if (field == "second") {
+            static const auto second = node([](In<TS<time_of_day_t, G>> time, Out<TS<i64, G>> output) {
+                output.set(time.value().time_since_midnight().count() / microseconds_per_second % 60);
+            });
+            return second(value);
+        }
+        if (field != "microsecond") {
+            throw std::invalid_argument{"unsupported time_of_day_t attribute"};
+        }
+        static const auto microsecond = node([](In<TS<time_of_day_t, G>> time, Out<TS<i64, G>> output) {
+            output.set(time.value().time_since_midnight().count() % microseconds_per_second);
+        });
+        return microsecond(value);
+    }
+};
+
 struct timedelta_getattr_graph {
     wp<TS<timedelta_t, G>> value;
     Scalar<ATTRIBUTE> name;
@@ -283,10 +321,56 @@ struct timedelta_getattr_graph {
 struct temporal_overloads {
     overload<getattr> getattr_date{graph<date_getattr_graph>()};
     overload<getattr> getattr_date_time_i64{graph<date_time_getattr_graph>()};
+    overload<getattr> getattr_time_of_day{graph<time_of_day_getattr_graph>()};
     overload<getattr> getattr_timedelta{graph<VALUE, timedelta_getattr_graph>()};
 };
 
 struct temporal_conversion_overloads {
+    static time_of_day_t parse_time_of_day(std::string_view text) {
+        if (text.size() < 8 || text[2] != ':' || text[5] != ':') {
+            throw std::invalid_argument{"time must use ISO form HH:MM:SS[.ffffff]"};
+        }
+        const auto hour = parse_component(text.substr(0, 2));
+        const auto minute = parse_component(text.substr(3, 2));
+        const auto second = parse_component(text.substr(6, 2));
+        if (hour > 23 || minute > 59 || second > 59) {
+            throw std::invalid_argument{"time contains an invalid time of day"};
+        }
+
+        auto position = std::size_t{8};
+        auto microsecond = 0U;
+        if (position < text.size()) {
+            if (text[position] != '.') {
+                throw std::invalid_argument{"time must use ISO form HH:MM:SS[.ffffff]"};
+            }
+            const auto fraction_begin = ++position;
+            while (position < text.size() && text[position] >= '0' && text[position] <= '9') {
+                ++position;
+            }
+            const auto fraction_length = position - fraction_begin;
+            if (fraction_length == 0 || fraction_length > 6 || position != text.size()) {
+                throw std::invalid_argument{"time fraction must contain one to six digits"};
+            }
+            microsecond = parse_component(text.substr(fraction_begin, fraction_length));
+            for (auto index = fraction_length; index < 6; ++index) {
+                microsecond *= 10;
+            }
+        }
+        return time_of_day_t{std::chrono::hours{hour} + std::chrono::minutes{minute} +
+                             std::chrono::seconds{second} + std::chrono::microseconds{microsecond}};
+    }
+
+    static std::string time_of_day_text(time_of_day_t value) {
+        const auto time = value.time_since_midnight();
+        const auto whole_seconds = std::chrono::floor<std::chrono::seconds>(time);
+        auto text = fmt::format("{:%H:%M:%S}", whole_seconds);
+        const auto microseconds = (time - whole_seconds).count();
+        if (microseconds != 0) {
+            text.append(fmt::format(".{:06}", microseconds));
+        }
+        return text;
+    }
+
     static unsigned parse_component(std::string_view text) {
         auto value = 0U;
         const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -442,6 +526,21 @@ struct temporal_conversion_overloads {
                                              require = convert_result_matches};
     overload<convert> convert_date_to_symbol{eval = [](date_t date) { return symbol{date_text(date)}; },
                                              require = convert_result_matches};
+    overload<convert> convert_time_of_day_from_string{eval = [](std::string_view text) {
+        return parse_time_of_day(text);
+    }, require = convert_result_matches};
+    overload<convert> convert_time_of_day_from_symbol{eval = [](symbol text) {
+        return parse_time_of_day(text.text());
+    }, require = convert_result_matches};
+    overload<convert> convert_time_of_day_from_date_time{eval = [](date_time_t timestamp) {
+        return time_of_day_t{std::chrono::microseconds{time_of_day_microseconds(timestamp)}};
+    }, require = convert_result_matches};
+    overload<convert> convert_time_of_day_to_string{eval = [](time_of_day_t time) {
+        return time_of_day_text(time);
+    }, require = convert_result_matches};
+    overload<convert> convert_time_of_day_to_symbol{eval = [](time_of_day_t time) {
+        return symbol{time_of_day_text(time)};
+    }, require = convert_result_matches};
 };
 
 struct temporal_combine_overloads {

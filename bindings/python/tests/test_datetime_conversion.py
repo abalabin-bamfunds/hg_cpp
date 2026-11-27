@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 import os
 import subprocess
 import sys
@@ -8,6 +8,25 @@ import pytest
 
 
 EPOCH = datetime(1970, 1, 1)
+
+
+def test_native_time_of_day_scalar_round_trips_exact_microseconds():
+    @hg.graph
+    def identity(value: hg.TS[time]) -> hg.TS[time]:
+        return value
+
+    values = [time.min, time(9, 30), time(12, 34, 56, 123456), time.max]
+    assert hg.run_graph(identity, values) == values
+    assert hg.TS[time] != hg.TS[timedelta]
+
+
+def test_native_time_of_day_scalar_rejects_timezone_aware_values():
+    @hg.graph
+    def identity(value: hg.TS[time]) -> hg.TS[time]:
+        return value
+
+    with pytest.raises(TypeError, match="timezone-naive"):
+        hg.run_graph(identity, [time(9, 30, tzinfo=timezone.utc)])
 
 
 def test_min_dt_is_the_native_evaluation_epoch():

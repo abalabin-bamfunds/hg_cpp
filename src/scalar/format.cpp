@@ -64,6 +64,11 @@ void format_date(Scalar<date_t> value, fmt::format_context &context) {
                               fmt::day{static_cast<unsigned>(date.day())}});
 }
 
+void format_time_of_day(time_of_day_t value, fmt::format_context &context) {
+    const auto time = value.time_since_midnight();
+    write(context, "{:%H:%M:%S}.{:06}", std::chrono::floor<std::chrono::seconds>(time), time.count() % 1'000'000);
+}
+
 void format_duration(timedelta_t value, fmt::format_context &context) {
     using Rep = timedelta_t::rep;
     using UnsignedRep = std::make_unsigned_t<Rep>;
@@ -107,6 +112,7 @@ void format_value(Scalar<SCALAR> value, fmt::format_context &context) {
         [&](const Scalar<i64> *item) { write(context, "{}", item->value()); },
         [&](const Scalar<double> *item) { write(context, "{}", item->value()); },
         [&](const Scalar<date_t> *item) { format_date(*item, context); },
+        [&](const Scalar<time_of_day_t> *item) { format_time_of_day(item->value(), context); },
         [&](const Scalar<date_time_t> *item) { format_date_time(*item, context); },
         [&](const Scalar<timedelta_t> *item) { format_duration(item->value(), context); },
         [&](const Scalar<string> *item) { format_string(item->value(), context); },

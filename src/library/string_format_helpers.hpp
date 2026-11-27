@@ -3,6 +3,7 @@
 #include <hg/scalar/scalar.hpp>
 
 #include <fmt/args.h>
+#include <fmt/chrono.h>
 
 #include <chrono>
 #include <cstddef>
@@ -43,6 +44,12 @@ void push_scalar_format_argument(fmt::dynamic_format_arg_store<fmt::format_conte
             push_format_argument(store, name, day);
         },
         [&](const Scalar<date_time_t> *item) { push_format_argument(store, name, item->value()); },
+        [&](const Scalar<time_of_day_t> *item) {
+            const auto time = item->value().time_since_midnight();
+            auto text = fmt::format("{:%H:%M:%S}.{:06}", std::chrono::floor<std::chrono::seconds>(time),
+                                    time.count() % 1'000'000);
+            push_format_argument(store, name, std::move(text));
+        },
         [&](const Scalar<timedelta_t> *item) { push_format_argument(store, name, item->value()); },
         [&](const Scalar<string> *item) { push_format_argument(store, name, item->value()); },
         [&](const Scalar<symbol> *item) { push_format_argument(store, name, item->value().text()); },

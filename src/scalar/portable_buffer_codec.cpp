@@ -330,6 +330,7 @@ void write_value(Scalar<> value, const ScalarType &type, WireTickWriteContext &w
         [&](const Scalar<i64> *item) { writer.write_scalar<i64>(item->value()); },
         [&](const Scalar<double> *item) { writer.write_scalar<double>(item->value()); },
         [&](const Scalar<date_t> *item) { writer.write_scalar<date_t>(item->value()); },
+        [&](const Scalar<time_of_day_t> *item) { writer.write_scalar<time_of_day_t>(item->value()); },
         [&](const Scalar<date_time_t> *item) { writer.write_scalar<date_time_t>(item->value()); },
         [&](const Scalar<timedelta_t> *item) { writer.write_scalar<timedelta_t>(item->value()); },
         [&](const Scalar<string> *item) { writer.write_scalar<string>(item->value()); },

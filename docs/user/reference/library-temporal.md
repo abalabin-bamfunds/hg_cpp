@@ -1,12 +1,12 @@
-# Dates, timestamps, and durations
+# Dates, times of day, timestamps, and durations
 
 When a calculation needs a calendar date, a deadline, or an elapsed amount, use
 date, timestamp, and duration values with ordinary graph operators. They update with their
 inputs just like numbers. To schedule graph evaluation or delay events, use the
 [time operators](library-time.md) instead.
 
-Python uses `datetime.date`, `datetime.datetime`, and `datetime.timedelta`. C++ uses
-`date_t` (`std::chrono::sys_days`), `date_time_t`
+Python uses `datetime.date`, `datetime.time`, `datetime.datetime`, and `datetime.timedelta`.
+C++ uses `date_t` (`std::chrono::sys_days`), `time_of_day_t`, `date_time_t`
 (a microsecond-resolution `std::chrono::sys_time`) and `timedelta_t`
 (`std::chrono::microseconds`). Python datetimes represent timezone-naive UTC values.
 
@@ -29,6 +29,22 @@ Calendar field extraction uses the same
 `getattr` interface as timestamps: `year`, `month`, `day`, `weekday`, and
 `isoweekday`.
 
+## Times of day
+
+Use `time_of_day_t` or Python `datetime.time` for a clock time without a date or
+timezone. Values have microsecond precision and range from midnight through
+`23:59:59.999999`. They support equality, ordering, hashing, and collection keys.
+
+In C++, construct a value from a duration since midnight:
+
+```cpp
+using namespace std::chrono_literals;
+const auto opening = hg::time_of_day_t{9h + 30min};
+```
+
+Construction rejects negative durations and durations of 24 hours or more.
+Python conversion accepts timezone-naive `datetime.time` values.
+
 ## Temporal conversion
 
 Use `convert` with an explicit result type to parse text or change the temporal
@@ -39,9 +55,12 @@ representation. Python uses `convert[TS[date]](value)`; C++ uses
 | --- | --- | --- |
 | Date | Timestamp | Midnight UTC on that date |
 | Timestamp | Date | Its UTC calendar date |
+| Timestamp | Time of day | Its UTC clock time |
 | String or symbol | Date | Parse `YYYY-MM-DD` |
 | String or symbol | Timestamp | Parse an ISO date, optionally followed by a time |
 | Date | String or symbol | ISO `YYYY-MM-DD` text |
+| String or symbol | Time of day | Parse `HH:MM:SS` with an optional fraction of one to six decimal digits |
+| Time of day | String or symbol | ISO clock time text |
 
 Timestamp text accepts `YYYY-MM-DD`, or
 `YYYY-MM-DDTHH:MM:SS` with an optional fraction of one to six decimal digits.
@@ -357,6 +376,7 @@ Run `./build/example` on Linux or macOS, or `build/Release/example.exe` on Windo
 | --- | --- | --- |
 | Date | `year`, `month`, `day` | `i64` component |
 | Date | `weekday`, `isoweekday` | `i64`; Monday is 0 or 1 respectively |
+| Time of day | `hour`, `minute`, `second`, `microsecond` | `i64` component |
 | Timestamp | `year`, `month`, `day`, `hour`, `minute`, `second`, `microsecond` | `i64` component |
 | Timestamp | `weekday`, `isoweekday` | `i64`; Monday is 0 or 1 respectively |
 | Duration | `days`, `seconds`, `microseconds` | Normalized `i64` component |

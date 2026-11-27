@@ -19,6 +19,7 @@ and C++ nodes:
 | `Buffer` | `buffer` | Owning handle to contiguous or chained binary storage |
 | `Symbol` | `util::symbol` | Interned text; null differs from empty text |
 | `datetime.date` | `date_t` | Calendar date without a time or timezone |
+| `datetime.time` | `time_of_day_t` | Time since midnight with microsecond precision, without a timezone |
 | `datetime.datetime` | `date_time_t` | Timezone-naive UTC timestamp with microsecond precision |
 | `datetime.timedelta` | `timedelta_t` | Signed 64-bit microseconds |
 | `tuple[T, ...]` | `List<T>` | Homogeneous immutable scalar sequence |
@@ -74,6 +75,12 @@ Conversion rejects timezone-aware values, `date`, and `time` objects.
 Date conversion uses Python's year range, 1 through 9999. Native dates outside
 that range raise `OverflowError` when converted to Python. A `datetime` does not
 implicitly convert to a date; use the library's explicit temporal conversion.
+
+Time-of-day values range from `00:00:00` through `23:59:59.999999`.
+C++ constructs them from a duration, for example `time_of_day_t{9h + 30min}`.
+Construction rejects durations outside that range. Python conversion accepts
+timezone-naive `datetime.time` values. See the
+[temporal reference](library-temporal.md) for fields and conversions.
 
 C++ chrono literals such as `10s`, `10ms`, and `1h` work directly as duration
 scalar arguments after `using namespace std::chrono_literals;`. Wiring converts

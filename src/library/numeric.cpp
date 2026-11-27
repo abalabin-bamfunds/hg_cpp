@@ -592,6 +592,7 @@ struct equality_overloads {
     overload<eq> eq_i64{[](i64 lhs, i64 rhs) { return lhs == rhs; }};
     overload<eq> eq_double{[](double lhs, double rhs) { return lhs == rhs; }};
     overload<eq> eq_date{[](date_t lhs, date_t rhs) { return lhs == rhs; }};
+    overload<eq> eq_time_of_day{[](time_of_day_t lhs, time_of_day_t rhs) { return lhs == rhs; }};
     overload<eq> eq_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs == rhs; }};
     overload<eq> eq_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs == rhs; }};
 
@@ -599,6 +600,7 @@ struct equality_overloads {
     overload<ne> ne_i64{[](i64 lhs, i64 rhs) { return lhs != rhs; }};
     overload<ne> ne_double{[](double lhs, double rhs) { return lhs != rhs; }};
     overload<ne> ne_date{[](date_t lhs, date_t rhs) { return lhs != rhs; }};
+    overload<ne> ne_time_of_day{[](time_of_day_t lhs, time_of_day_t rhs) { return lhs != rhs; }};
     overload<ne> ne_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs != rhs; }};
     overload<ne> ne_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs != rhs; }};
 };
@@ -608,24 +610,28 @@ struct ordering_overloads {
     overload<lt> lt_i64{[](i64 lhs, i64 rhs) { return lhs < rhs; }};
     overload<lt> lt_double{[](double lhs, double rhs) { return lhs < rhs; }};
     overload<lt> lt_date{[](date_t lhs, date_t rhs) { return lhs < rhs; }};
+    overload<lt> lt_time_of_day{[](time_of_day_t lhs, time_of_day_t rhs) { return lhs < rhs; }};
     overload<lt> lt_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs < rhs; }};
     overload<lt> lt_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs < rhs; }};
 
     overload<le> le_i64{[](i64 lhs, i64 rhs) { return lhs <= rhs; }};
     overload<le> le_double{[](double lhs, double rhs) { return lhs <= rhs; }};
     overload<le> le_date{[](date_t lhs, date_t rhs) { return lhs <= rhs; }};
+    overload<le> le_time_of_day{[](time_of_day_t lhs, time_of_day_t rhs) { return lhs <= rhs; }};
     overload<le> le_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs <= rhs; }};
     overload<le> le_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs <= rhs; }};
 
     overload<gt> gt_i64{[](i64 lhs, i64 rhs) { return lhs > rhs; }};
     overload<gt> gt_double{[](double lhs, double rhs) { return lhs > rhs; }};
     overload<gt> gt_date{[](date_t lhs, date_t rhs) { return lhs > rhs; }};
+    overload<gt> gt_time_of_day{[](time_of_day_t lhs, time_of_day_t rhs) { return lhs > rhs; }};
     overload<gt> gt_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs > rhs; }};
     overload<gt> gt_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs > rhs; }};
 
     overload<ge> ge_i64{[](i64 lhs, i64 rhs) { return lhs >= rhs; }};
     overload<ge> ge_double{[](double lhs, double rhs) { return lhs >= rhs; }};
     overload<ge> ge_date{[](date_t lhs, date_t rhs) { return lhs >= rhs; }};
+    overload<ge> ge_time_of_day{[](time_of_day_t lhs, time_of_day_t rhs) { return lhs >= rhs; }};
     overload<ge> ge_date_time{[](date_time_t lhs, date_time_t rhs) { return lhs >= rhs; }};
     overload<ge> ge_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return lhs >= rhs; }};
 
@@ -641,6 +647,7 @@ struct ordering_overloads {
     overload<cmp_> cmp_double{[](double lhs, double rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_string{[](std::string_view lhs, std::string_view rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_date{[](date_t lhs, date_t rhs) { return compare(lhs, rhs); }};
+    overload<cmp_> cmp_time_of_day{[](time_of_day_t lhs, time_of_day_t rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_date_time{[](date_time_t lhs, date_time_t rhs) { return compare(lhs, rhs); }};
     overload<cmp_> cmp_timedelta{[](timedelta_t lhs, timedelta_t rhs) { return compare(lhs, rhs); }};
 };

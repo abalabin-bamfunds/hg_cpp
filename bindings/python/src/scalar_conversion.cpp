@@ -46,6 +46,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -1381,6 +1382,14 @@ date_t read_python_date(nanobind::handle value, const PythonScalarConversions &)
     return converted;
 }
 
+time_of_day_t read_python_time_of_day(nanobind::handle value, const PythonScalarConversions &) {
+    auto converted = time_of_day_t{};
+    if (read_time_of_day(value, converted, true) != TimestampReadResult::converted) {
+        nanobind::raise_python_error();
+    }
+    return converted;
+}
+
 timedelta_t read_python_timedelta(nanobind::handle value, const PythonScalarConversions &) {
     auto converted = std::chrono::microseconds{};
     if (read_timedelta(value, converted, true) != TimestampReadResult::converted) {
@@ -1481,6 +1490,9 @@ PythonDirectScalarConstructor direct_python_scalar_constructor(PythonToScalar co
     }
     if (conversion == &from_python_primitive<date_t, &read_python_date>) {
         return &construct_python_scalar<date_t, &read_python_date>;
+    }
+    if (conversion == &from_python_primitive<time_of_day_t, &read_python_time_of_day>) {
+        return &construct_python_scalar<time_of_day_t, &read_python_time_of_day>;
     }
     if (conversion == &from_python_primitive<timedelta_t, &read_python_timedelta>) {
         return &construct_python_scalar<timedelta_t, &read_python_timedelta>;
@@ -1882,6 +1894,14 @@ nanobind::object to_python_date(Scalar<> value, const PythonScalarConversions &)
     const auto year = static_cast<int>(date.year());
     const auto date_type = nanobind::module_::import_("datetime").attr("date");
     return date_type(year, static_cast<unsigned>(date.month()), static_cast<unsigned>(date.day()));
+}
+
+nanobind::object to_python_time_of_day(Scalar<> value, const PythonScalarConversions &) {
+    const auto time = unchecked_scalar_cast<time_of_day_t>(value).value().time_since_midnight();
+    const auto clock = std::chrono::hh_mm_ss{time};
+    const auto time_type = nanobind::module_::import_("datetime").attr("time");
+    return time_type(clock.hours().count(), clock.minutes().count(), clock.seconds().count(),
+                     clock.subseconds().count());
 }
 
 nanobind::object to_python_timedelta(Scalar<> value, const PythonScalarConversions &) {
@@ -2375,6 +2395,9 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_shared<Impl
         {.from_python = &from_python_primitive<double, &read_python_double>, .to_python = &to_python_double});
     add_builtin(date_type(),
                 {.from_python = &from_python_primitive<date_t, &read_python_date>, .to_python = &to_python_date});
+    add_builtin(time_of_day_type(),
+        {.from_python = &from_python_primitive<time_of_day_t, &read_python_time_of_day>,
+         .to_python = &to_python_time_of_day});
     add_builtin(evaluation_time_type(),
         {.from_python = &from_python_primitive<date_time_t, &read_python_date_time>,
          .to_python = &to_python_date_time});
@@ -2405,6 +2428,7 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_shared<Impl
     add_python_builtin(builtins.attr("memoryview"), bytes_type());
     const auto datetime = nanobind::module_::import_("datetime");
     add_python_builtin(datetime.attr("date"), date_type());
+    add_python_builtin(datetime.attr("time"), time_of_day_type());
     add_python_builtin(datetime.attr("datetime"), evaluation_time_type());
     add_python_builtin(datetime.attr("timedelta"), timedelta_type());
 }

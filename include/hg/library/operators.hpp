@@ -45,7 +45,8 @@ template <> struct enum_traits<operators::DivideByZero>
 namespace hg::operators {
 
 using EQUALITY_SCALAR = ScalarVariable<"EQUALITY_SCALAR", EqualityComparable>;
-using ORDERED_SCALAR = ScalarVariable<"ORDERED_SCALAR", i64, double, string, date_t, date_time_t, timedelta_t, ENUM>;
+using ORDERED_SCALAR = ScalarVariable<"ORDERED_SCALAR", i64, double, string, date_t, date_time_t, timedelta_t,
+                                      time_of_day_t, ENUM>;
 using BOOL = ScalarVariable<"BOOL", bool>;
 using NUMERIC = ScalarVariable<"NUMERIC", i64, double>;
 using TEXT = ScalarVariable<"TEXT", string, symbol>;

@@ -52,12 +52,13 @@ view retains no owner; referenced storage must remain valid while it is used.
 ## Built-in declarations
 
 The built-in atomic declarations are `byte`, `bool`, `i64`, `double`,
-`date_t`, `date_time_t`, `timedelta_t`, `string`, `bytes`, and `symbol`. They have these C++
+`date_t`, `time_of_day_t`, `date_time_t`, `timedelta_t`, `string`, `bytes`, and `symbol`. They have these C++
 representations:
 
 - `byte` is `std::byte`.
 - `i64` is `std::int64_t`.
 - `date_t` is `std::chrono::sys_days` and represents a calendar date.
+- `time_of_day_t` stores signed 64-bit microseconds since midnight and enforces the range `[0, 24h)`.
 - `date_time_t` is the existing `EvaluationTime` representation.
 - `timedelta_t` is `std::chrono::microseconds`.
 - `bytes` is `std::span<const std::byte>`.
@@ -521,7 +522,7 @@ for nested ownership.
 
 A native C++ aggregate is a compound scalar when it is non-empty,
 standard-layout, trivially copyable, has at most 32 fields, and each field is
-`byte`, `bool`, `i64`, `double`, `date_t`, `date_time_t`, `timedelta_t`, `symbol`, or
+`byte`, `bool`, `i64`, `double`, `date_t`, `time_of_day_t`, `date_time_t`, `timedelta_t`, `symbol`, or
 another compound scalar.
 
 The C++ type gives a compound scalar its nominal identity. The engine

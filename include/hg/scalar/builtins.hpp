@@ -4,6 +4,7 @@
 #include <hg/scalar/buffer.hpp>
 #include <hg/scalar/bytes.hpp>
 #include <hg/scalar/string.hpp>
+#include <hg/scalar/time_of_day.hpp>
 #include <hg/util/symbol.hpp>
 
 #include <tp/tpack.h>
@@ -25,7 +26,7 @@ namespace details {
 
 // Drives generic handling of the atomic scalar declarations supplied by the engine.
 inline constexpr auto builtin_scalar_declarations =
-    tp::tpack_v<byte, bool, i64, double, date_time_t, timedelta_t, string, bytes, symbol, date_t>;
+    tp::tpack_v<byte, bool, i64, double, date_time_t, timedelta_t, string, bytes, symbol, date_t, time_of_day_t>;
 using BuiltinScalarTypes = decltype(builtin_scalar_declarations);
 
 } // namespace details

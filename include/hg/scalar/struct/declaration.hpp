@@ -18,6 +18,7 @@ concept native_struct_atomic = std::same_as<std::remove_cv_t<T>, byte> ||
                                std::same_as<std::remove_cv_t<T>, i64> ||
                                std::same_as<std::remove_cv_t<T>, double> ||
                                std::same_as<std::remove_cv_t<T>, date_t> ||
+                               std::same_as<std::remove_cv_t<T>, time_of_day_t> ||
                                std::same_as<std::remove_cv_t<T>, date_time_t> ||
                                std::same_as<std::remove_cv_t<T>, timedelta_t> ||
                                std::same_as<std::remove_cv_t<T>, symbol> ||

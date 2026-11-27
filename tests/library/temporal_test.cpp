@@ -77,6 +77,75 @@ TEST_CASE("date_time fields extract calendar and clock components",
               .equals<i64>({2024, std::nullopt, 1969}));
 }
 
+TEST_CASE("time of day fields and temporal conversions use clock components",
+          "[feature:operator][series:value][scalar:time-of-day]") {
+    const auto hour = [](wp<TS<time_of_day_t>> value) {
+        return operators::getattr(value, "hour"_sym).as<TS<i64>>();
+    };
+    const auto minute = [](wp<TS<time_of_day_t>> value) {
+        return operators::getattr(value, "minute"_sym).as<TS<i64>>();
+    };
+    const auto second = [](wp<TS<time_of_day_t>> value) {
+        return operators::getattr(value, "second"_sym).as<TS<i64>>();
+    };
+    const auto microsecond = [](wp<TS<time_of_day_t>> value) {
+        return operators::getattr(value, "microsecond"_sym).as<TS<i64>>();
+    };
+    const auto as_text = [](wp<TS<time_of_day_t>> value) {
+        return operators::convert[type<TS<string>>](value);
+    };
+    const auto as_time = [](wp<TS<string>> value) {
+        return operators::convert[type<TS<time_of_day_t>>](value);
+    };
+    const auto as_symbol = [](wp<TS<time_of_day_t>> value) {
+        return operators::convert[type<TS<symbol>>](value);
+    };
+    const auto from_symbol = [](wp<TS<symbol>> value) {
+        return operators::convert[type<TS<time_of_day_t>>](value);
+    };
+    const auto from_timestamp = [](wp<TS<date_time_t>> value) {
+        return operators::convert[type<TS<time_of_day_t>>](value);
+    };
+    const auto clock = std::array{time_of_day_t{12h + 34min + 56s + 123456us}, time_of_day_t{0us}};
+
+    CHECK(hg::run_graph(hour, clock).equals<i64>({12, 0}));
+    CHECK(hg::run_graph(minute, clock).equals<i64>({34, 0}));
+    CHECK(hg::run_graph(second, clock).equals<i64>({56, 0}));
+    CHECK(hg::run_graph(microsecond, clock).equals<i64>({123456, 0}));
+    CHECK(hg::run_graph(as_text, clock).equals<string>({"12:34:56.123456", "00:00:00"}));
+    CHECK(hg::run_graph(as_time, std::array{std::string{"12:34:56.123456"}, std::string{"00:00:00"}})
+              .equals<time_of_day_t>({clock[0], clock[1]}));
+    CHECK(hg::run_graph(as_symbol, clock).equals<symbol>({symbol{"12:34:56.123456"}, symbol{"00:00:00"}}));
+    CHECK(hg::run_graph(from_symbol,
+                        std::array{symbol{"12:34:56.123456"}, symbol{"00:00:00"}})
+              .equals<time_of_day_t>({clock[0], clock[1]}));
+    CHECK(hg::run_graph(from_timestamp,
+                        std::array{date_time_t{timedelta_t{-1}},
+                                   date_time_t{timedelta_t{45'296'123'456}}})
+              .equals<time_of_day_t>({time_of_day_t{23h + 59min + 59s + 999999us}, clock[0]}));
+    CHECK_THROWS_AS(hg::run_graph(as_time, std::array{std::string{"24:00:00"}}), std::invalid_argument);
+}
+
+TEST_CASE("time of day values support variadic minimum and maximum",
+          "[feature:operator][series:value][scalar:time-of-day]") {
+    const auto early = time_of_day_t{8h + 15min};
+    const auto middle = time_of_day_t{12h + 30min};
+    const auto late = time_of_day_t{18h + 45min};
+    const auto minimum = [&] { return operators::min_(middle, late, early); };
+    const auto maximum = [&] { return operators::max_(middle, late, early); };
+
+    CHECK(hg::run_graph(minimum).equals<time_of_day_t>({early}));
+    CHECK(hg::run_graph(maximum).equals<time_of_day_t>({late}));
+
+    const auto set_minimum = [](wp<TSS<time_of_day_t>> values) { return operators::min_(values); };
+    const auto set_maximum = [](wp<TSS<time_of_day_t>> values) { return operators::max_(values); };
+
+    CHECK(hg::run_graph(set_minimum, {{early, late}}).equals<time_of_day_t>({early}));
+    CHECK(hg::run_graph(set_maximum, {{early, late}}).equals<time_of_day_t>({late}));
+    CHECK(hg::run_graph(set_minimum, {{early, late}, {literal::REMOVED(early)}})
+              .equals<time_of_day_t>({early, late}));
+}
+
 TEST_CASE("date fields expose calendar components and weekday conventions",
           "[feature:operator][series:value][scalar:date]") {
     const auto year = [](wp<TS<date_t>> value) { return operators::getattr(value, "year"_sym).as<TS<i64>>(); };

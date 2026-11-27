@@ -72,6 +72,7 @@ template <typename T>
 concept canonical_exact_source =
     std::same_as<std::remove_cvref_t<T>, byte> ||
     std::same_as<std::remove_cvref_t<T>, date_t> ||
+    std::same_as<std::remove_cvref_t<T>, time_of_day_t> ||
     std::same_as<std::remove_cvref_t<T>, date_time_t> ||
     std::same_as<std::remove_cvref_t<T>, timedelta_t> ||
     std::same_as<std::remove_cvref_t<T>, symbol>;

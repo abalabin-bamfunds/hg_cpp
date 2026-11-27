@@ -1008,7 +1008,7 @@ invalid. The delta is `None` on a later unchanged invalid cycle. This also
 applies when a nested TSS or TSD item becomes invalid.
 
 The built-in scalar annotations are `bool`, `int`, `float`, `str`,
-`datetime.date`, `datetime.datetime`, `datetime.timedelta`, and `hgraph.Symbol`.
+`datetime.date`, `datetime.time`, `datetime.datetime`, `datetime.timedelta`, and `hgraph.Symbol`.
 A `date` maps to `date_t`, independently of `datetime`. A `datetime`
 maps to `EvaluationTime` as a timezone-naive UTC timestamp with microsecond
 precision. Conversion uses UTC calendar fields and signed microseconds since
@@ -1017,6 +1017,8 @@ Timestamp conversion rejects timezone-aware values, `date`, and `time` objects.
 See the [UTC datetime decision](../decisions/0099-utc-python-datetimes.md).
 Durations map to signed 64-bit microseconds; conversion rejects values outside
 that range.
+A timezone-naive `time` maps to `time_of_day_t` with microsecond precision.
+Conversion rejects timezone-aware times and preserves clock fields without a date.
 `list[T]` declares an engine scalar list. Conversion copies its items using
 the declared scalar type `T`; conversion back to Python produces a list.
 `hgraph.Symbol` is a `str` subclass. Non-null symbols compare and

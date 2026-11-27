@@ -20,6 +20,7 @@ enum class TimestampReadResult { converted, rejected, error };
 HG_PYTHON_API TimestampReadResult read_evaluation_time(
     nanobind::handle source, EvaluationTime &value, bool strict);
 HG_PYTHON_API TimestampReadResult read_date(nanobind::handle source, date_t &value, bool strict);
+HG_PYTHON_API TimestampReadResult read_time_of_day(nanobind::handle source, time_of_day_t &value, bool strict);
 HG_PYTHON_API TimestampReadResult read_timedelta(
     nanobind::handle source, std::chrono::microseconds &value, bool strict);
 

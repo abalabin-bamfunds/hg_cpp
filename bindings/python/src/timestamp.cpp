@@ -27,6 +27,7 @@ Object interned_name(const char *name) {
 struct TimestampMetadata {
     Object date_type;
     Object datetime_type;
+    Object time_type;
     Object timedelta_type;
     Object year;
     Object month;
@@ -44,6 +45,7 @@ struct TimestampMetadata {
         const auto module = nanobind::module_::import_("datetime");
         date_type = Object{module.attr("date")};
         datetime_type = Object{module.attr("datetime")};
+        time_type = Object{module.attr("time")};
         timedelta_type = Object{module.attr("timedelta")};
         year = interned_name("year");
         month = interned_name("month");
@@ -164,6 +166,45 @@ TimestampReadResult read_date(nanobind::handle source, date_t &value, bool stric
     }
 
     value = sys_days{date};
+    return TimestampReadResult::converted;
+}
+
+TimestampReadResult read_time_of_day(nanobind::handle source, time_of_day_t &value, bool strict) {
+    const auto &cached = metadata();
+    auto *time_type = reinterpret_cast<PyTypeObject *>(cached.time_type.get().ptr());
+    if (PyType_IsSubtype(Py_TYPE(source.ptr()), time_type) == 0) {
+        return rejected_value(strict, "expected datetime.time for hgraph.time_of_day_t");
+    }
+
+    auto *offset_method = PyObject_GetAttr(source.ptr(), cached.utcoffset.get().ptr());
+    if (offset_method == nullptr) {
+        return TimestampReadResult::error;
+    }
+    auto *offset = PyObject_CallNoArgs(offset_method);
+    Py_DECREF(offset_method);
+    if (offset == nullptr) {
+        return TimestampReadResult::error;
+    }
+    const auto naive = offset == Py_None;
+    Py_DECREF(offset);
+    if (!naive) {
+        return rejected_value(strict, "expected a timezone-naive datetime.time for hgraph.time_of_day_t");
+    }
+
+    std::int64_t parts[4];
+    const std::array names{&cached.hour, &cached.minute, &cached.second, &cached.microsecond};
+    for (std::size_t index = 0; index < std::size(parts); ++index) {
+        if (!integer_attribute(source, *names[index], parts[index])) {
+            return TimestampReadResult::error;
+        }
+    }
+    if (parts[0] < 0 || parts[0] >= 24 || parts[1] < 0 || parts[1] >= 60 || parts[2] < 0 || parts[2] >= 60 ||
+        parts[3] < 0 || parts[3] >= 1'000'000) {
+        return rejected_value(strict, "expected a valid timezone-naive datetime.time for hgraph.time_of_day_t");
+    }
+
+    value = time_of_day_t{std::chrono::hours{parts[0]} + std::chrono::minutes{parts[1]} +
+                          std::chrono::seconds{parts[2]} + std::chrono::microseconds{parts[3]}};
     return TimestampReadResult::converted;
 }
 

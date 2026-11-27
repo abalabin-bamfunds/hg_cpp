@@ -145,6 +145,15 @@ void append_repr(std::string &result, Scalar<SCALAR> value, bool quote_strings) 
             }
             result.append(text);
         },
+        [&](const Scalar<time_of_day_t> *item) {
+            const auto time = item->value().time_since_midnight();
+            auto text = fmt::format("{:%H:%M:%S}", std::chrono::floor<std::chrono::seconds>(time));
+            const auto fraction = time - std::chrono::floor<std::chrono::seconds>(time);
+            if (fraction.count() != 0) {
+                text.append(fmt::format(".{:06}", fraction.count()));
+            }
+            result.append(text);
+        },
         [&](const Scalar<timedelta_t> *item) { result.append(duration_text(item->value())); },
         [&](const Scalar<string> *item) {
             const auto text = item->value();

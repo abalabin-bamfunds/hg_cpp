@@ -46,7 +46,7 @@ types; an integer operand does not convert to double to match an overload.
 | `sign` | `i64`, `double` |
 | `neg`, `pos`, `abs` | `i64`, `double`, `timedelta_t` |
 | `eq`, `ne` | Compatible values of an equality-comparable scalar type |
-| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_t`, `date_time_t`, `timedelta_t` |
+| `lt`, `le`, `gt`, `ge` | `i64`, `double`, `string`, `date_t`, `time_of_day_t`, `date_time_t`, `timedelta_t` |
 | `and_`, `or_`, `not_` | `bool` |
 
 Numeric `div` overloads for `i64` and `double` also accept a required scalar
@@ -67,8 +67,8 @@ that same minimum value. Floating-point arithmetic uses normal C++ operations.
 String concatenation, text repetition, string comparison, and substring search process
 UTF-8 bytes, including embedded NUL bytes. Character operations follow the
 [text rules](#text-operations). Temporal operators are native C++ overloads.
-Python `datetime.date`, `datetime.datetime`, and `datetime.timedelta` map to
-`date_t`, `date_time_t`, and `timedelta_t`; datetime values use timezone-naive UTC conversion.
+Python `datetime.date`, `datetime.time`, `datetime.datetime`, and `datetime.timedelta` map to
+`date_t`, `time_of_day_t`, `date_time_t`, and `timedelta_t`; datetime values use timezone-naive UTC conversion.
 
 The operator behavior and supported temporal fields are specified in the public
 [numeric reference](../../user/reference/library-numeric.md) and

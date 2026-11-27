@@ -126,6 +126,16 @@ TEST_CASE("live and retained scalar ticks format the same value",
     CHECK(result.equals<string>({"[42]|[42]", "[INVALID]|[INVALID]"}));
 }
 
+TEST_CASE("live and retained time of day ticks format clock time consistently",
+          "[feature:test-graph][series:value][scalar:time-of-day]") {
+    const auto formatter = node<live_and_retained_tick_formatter<TS<time_of_day_t>>>();
+    const auto graph = [&](wp<TS<time_of_day_t>> input) { return formatter(input); };
+    const auto result = hg::run_graph(
+        graph, {time_of_day_t{std::chrono::microseconds{45'296'123'456}}});
+
+    CHECK(result.equals<string>({"[12:34:56.123456]|[12:34:56.123456]"}));
+}
+
 TEST_CASE("live and retained byte ticks format the same payload",
           "[feature:test-graph][series:value][scalar:bytes]") {
     const auto formatter = node<live_and_retained_tick_formatter<TS<bytes>>>();

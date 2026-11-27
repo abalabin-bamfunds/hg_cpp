@@ -189,6 +189,7 @@ add_executable(
     utils/version_test.cpp
     value/global_state_test.cpp
     value/scalar/builtins_test.cpp
+    value/scalar/time_of_day_test.cpp
     value/scalar/literal_sentinel_test.cpp
     value/scalar/bundle_test.cpp
     value/scalar/capability_test.cpp

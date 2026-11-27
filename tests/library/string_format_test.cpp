@@ -196,6 +196,15 @@ TEST_CASE("format_ retains numeric types for positional and named format fields"
     CHECK(hg::run_graph(no_arguments).equals<string>({std::string_view{"static\0text", 11}}));
 }
 
+TEST_CASE("format_ renders time of day scalar arguments as clock times",
+          "[feature:operator][scalar:string][scalar:time-of-day]") {
+    const auto format_time = [] {
+        return operators::format_("{}", time_of_day_t{std::chrono::microseconds{45'296'123'456}});
+    };
+
+    CHECK(hg::run_graph(format_time).equals<string>({"12:34:56.123456"}));
+}
+
 TEST_CASE("format_ waits for every positional and named argument to be valid",
           "[feature:operator][series:value][scalar:string][scalar:i64][validity:all-valid]"
           "[transition:invalidation]"
