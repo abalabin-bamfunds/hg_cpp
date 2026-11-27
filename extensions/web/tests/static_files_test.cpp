@@ -1,5 +1,7 @@
 #include <hg/web/binary_websocket_server.hpp>
 
+#include "test_data.hpp"
+
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
 #include <boost/beast.hpp>
@@ -27,6 +29,7 @@ namespace websocket = beast::websocket;
 namespace ssl = asio::ssl;
 using tcp = asio::ip::tcp;
 using namespace hg::web;
+using hg::web::test::test_data_file;
 
 struct StaticFiles {
     StaticFiles() {
@@ -94,9 +97,8 @@ TEST_CASE("static files and binary WebSockets share plain and TLS listeners", "[
 
     auto options = ServerOptions{.host = "127.0.0.1", .port = 0};
     if (tls_enabled) {
-        const auto data = std::filesystem::path{__FILE__}.parent_path() / "data";
-        options.tls = ServerTlsOptions{.certificate_chain_file = (data / "test_server_cert.pem").string(),
-                                       .private_key_file = (data / "test_server_key.pem").string()};
+        options.tls = ServerTlsOptions{.certificate_chain_file = test_data_file("test_server_cert.pem"),
+                                       .private_key_file = test_data_file("test_server_key.pem")};
     }
     auto server = std::unique_ptr<BinaryWebSocketServer>{};
     auto callbacks = BinaryWebSocketCallbacks{
