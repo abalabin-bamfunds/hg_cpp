@@ -18,6 +18,8 @@ class TimeSeriesReferenceType : public TimeSeriesType {
     const TimeSeriesType &reference_free_type() const override;
     TimeSeriesGuarantee reference_limit() const;
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
+    [[nodiscard]] const TimeSeriesType &do_with_guarantees_from(
+        const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const override;
     const TimeSeriesType *common_type(const TimeSeriesType &other) const override;
 
   protected:

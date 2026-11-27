@@ -68,6 +68,41 @@ void validate_dispatch_cast(WiringPoint source, const TimeSeriesType &target_typ
     }
 }
 
+class CastWiringRecord final : public WiringRecord {
+  public:
+    CastWiringRecord(WiringPoint source, const TimeSeriesType &target_type)
+        : WiringRecord{target_type}, source_{source} {}
+
+    std::optional<NodeCallIdentity> node_call_identity() const noexcept override {
+        return source_.record()->node_call_identity();
+    }
+
+    const WiringRecord *source_identity() const noexcept override {
+        return source_.record()->source_identity();
+    }
+
+    bool materialisation_ready_impl() const noexcept override {
+        return source_.record()->materialisation_ready();
+    }
+
+  private:
+    MaterialisationPreparation prepare_materialisation(const TimeSeriesType &requested_type) const override {
+        auto preparation = WiringRecord::prepare_materialisation(requested_type);
+        preparation.dependencies.push_back({source_, &requested_type});
+        return preparation;
+    }
+
+    WiringPoint materialize(const TimeSeriesType &requested_type) const override {
+        if (!requested_type.accepts(type())) {
+            throw WiringError{"a cast does not provide the requested time series type"};
+        }
+
+        return wiring().materialize(source_, requested_type);
+    }
+
+    WiringPoint source_;
+};
+
 class DispatchCastWiringRecord final : public WiringRecord {
   public:
     DispatchCastWiringRecord(WiringPoint source, const TimeSeriesType &target_type)
@@ -143,6 +178,24 @@ WiringPoint dispatch_cast(WiringPoint source, const TimeSeriesType &target_type)
         return source;
     }
     return source.record()->wiring().register_record(std::make_unique<DispatchCastWiringRecord>(source, target_type));
+}
+
+WiringPoint wiring_cast(WiringPoint source, const TimeSeriesType &target_type) {
+    if (!source.has_output() || !source.record()->graph_owned()) {
+        throw WiringError{"a wiring cast requires a graph-owned wiring point"};
+    }
+    if (!source.type().is_resolved() || !target_type.is_resolved()) {
+        throw WiringError{"a wiring cast requires resolved time series types"};
+    }
+    if (!target_type.accepts(source.type())) {
+        throw WiringError{"the requested cast type does not accept the source type"};
+    }
+
+    const auto &cast_type = target_type.with_guarantees_from(source.type());
+    if (&source.type() == &cast_type && source.record()->scalar_argument_source() == nullptr) {
+        return source;
+    }
+    return source.record()->wiring().register_record(std::make_unique<CastWiringRecord>(source, cast_type));
 }
 
 } // namespace hg::details

@@ -23,6 +23,42 @@
 #include <string_view>
 #include <utility>
 
+namespace hg::details {
+
+struct cast_operator_invocation {
+    static WiringAnnotations result_annotations(std::span<const WiringArgument> arguments) noexcept {
+        for (const auto &argument : arguments) {
+            if (argument.name() == util::symbol{"value"}) {
+                return argument.annotations();
+            }
+        }
+        return arguments.empty() ? WiringAnnotations{} : arguments.front().annotations();
+    }
+
+    template <typename SelectOverload, typename... Arguments>
+    static auto invoke(const TypeMap &, SelectOverload &&select_overload, Arguments &&...arguments) {
+        auto result = std::invoke(std::forward<SelectOverload>(select_overload),
+                                  std::forward<Arguments>(arguments)...);
+        return annotate(std::move(result), std::forward<Arguments>(arguments)...);
+    }
+
+    template <typename Result, typename Argument, typename... Arguments>
+    static auto annotate(Result &&result, Argument &&argument, Arguments &&...arguments) {
+        using Input = hg::details::argument_value_t<Argument>;
+        if constexpr (hg::details::is_typed_wiring_point<Input>) {
+            using Output = typename hg::details::annotated_wiring_point<
+                hg::OUT, Input::validity == optional, Input::valid_items>::type;
+            return Output::from_validated(static_cast<WiringPoint>(result));
+        } else if constexpr (sizeof...(Arguments) > 0) {
+            return annotate(std::forward<Result>(result), std::forward<Arguments>(arguments)...);
+        } else {
+            return std::forward<Result>(result);
+        }
+    }
+};
+
+} // namespace hg::details
+
 namespace hg::operators {
 
 struct NativeTick {};
@@ -115,6 +151,10 @@ extern HG_LIBRARY_EXPORT operator_<auto(SCALAR) -> SCALAR> abs;
 extern HG_LIBRARY_EXPORT operator_<auto(SCALAR) -> SCALAR> invert;
 
 // Conversion.
+extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T) -> OUT,
+                                    hg::details::cast_operator_invocation> cast;
+extern HG_LIBRARY_EXPORT operator_<OUT, auto(TS_T, bool) -> OUT,
+                                    hg::details::cast_operator_invocation> downcast;
 extern HG_EXPORT operator_<CONVERT_RESULT, auto(TS_T) -> CONVERT_RESULT> convert;
 extern HG_LIBRARY_EXPORT operator_<auto(TS_T) -> TSB<SerialisedMessage>> serialise;
 extern HG_LIBRARY_EXPORT operator_<OUT, auto(TSB<ReceivedMessage>) -> OUT> deserialise;

@@ -683,6 +683,9 @@ For example, construct a bundle with only its `bid` field supplied using
 `combine[TSB[Quote]](bid=bid)` or `combine[type<TSB<Quote>>]("bid"_n = bid)` in C++.
 Supplied scalar fields become constants. Unknown field names and incompatible
 field types fail during wiring.
+An omitted field must accept an always-invalid series with the final guarantee.
+For example, an omitted const REF field fails because its reference guarantee is
+stronger than final.
 
 To group fields stored in separate dictionaries by key, pass their TSB to
 `combine(columns)`. Every field must be a TSD with the same key type, and the

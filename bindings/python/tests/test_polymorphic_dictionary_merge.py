@@ -79,3 +79,39 @@ def test_merge_adapts_derived_dictionary_values_to_base_item_type():
     assert type(result[0]["add"]) is Add
     assert type(result[0]["remove"]) is Remove
     assert type(result[1]["remove"]) is Remove
+
+
+def test_merge_explicitly_casts_add_and_remove_dictionaries_to_request():
+    @hg.compute_node
+    def snapshot(values: hg.TSD[str, hg.TS[hg.Bundle[Request]]]) -> hg.TS[object]:
+        return dict(values.value)
+
+    @hg.graph
+    def merge_requests(
+        adds: hg.TSD[str, hg.TS[hg.Bundle[Add]]],
+        removes: hg.TSD[str, hg.TS[hg.Bundle[Remove]]],
+    ) -> hg.TS[object]:
+        add_requests = hg.operators.cast[hg.TSD[str, hg.TS[hg.Bundle[Request]]]](adds)
+        remove_requests = hg.operators.cast[hg.TSD[str, hg.TS[hg.Bundle[Request]]]](removes)
+        return snapshot(hg.operators.merge(add_requests, remove_requests))
+
+    add = Add("ADD", 2)
+    remove = Remove("REMOVE", "expired")
+    updated_remove = Remove("REMOVE", "cancelled")
+    result = hg.run_graph(
+        merge_requests,
+        [{"add": add}, None, None],
+        [{"remove": remove}, {"remove": updated_remove}, {"remove": hg.REMOVE}],
+    )
+
+    assert result == [
+        {"add": add, "remove": remove},
+        {"add": add, "remove": updated_remove},
+        {"add": add},
+    ]
+    assert type(result[0]["add"]) is Add
+    assert result[0]["add"].quantity == 2
+    assert type(result[0]["remove"]) is Remove
+    assert result[0]["remove"].reason == "expired"
+    assert type(result[1]["remove"]) is Remove
+    assert result[1]["remove"].reason == "cancelled"

@@ -29,10 +29,10 @@ explicitly:
 auto missing = operators::nothing[type<TS<i64>>]();
 ```
 
-The type argument uses normal time-series type-variable matching. A reference
-type argument matches through its target, so `nothing[REF[TS[int]]]()` creates
-an invalid target series. A reference input can receive a valid reference to
-that invalid series.
+The type argument retains its supplied type. Therefore,
+`nothing[REF[TS[int]]]()` creates an invalid reference series. To create a valid
+reference to an invalid target series, supply `nothing[TS[int]]()` where a
+reference is expected; normal reference wiring creates the reference.
 
 ## Feedback
 

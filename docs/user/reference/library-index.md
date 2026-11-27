@@ -21,6 +21,7 @@ specify imports and headers.
 | `bit_or` | [Reference](library-numeric.md#integer-bitwise-operators) |
 | `bit_xor` | [Reference](library-numeric.md#integer-bitwise-operators) |
 | `casefold` | [Reference](library-text.md#construction-and-queries) |
+| `cast` | [Reference](graph-code.md#cast) |
 | `clip` | [Reference](library-numeric.md#clip) |
 | `cmp_` | [Reference](library-numeric.md#arithmetic) |
 | `collapse_keys` | [Reference](library-collections.md#dictionary-transforms) |
@@ -40,6 +41,7 @@ specify imports and headers.
 | `dispatch` | [Reference](operators.md#runtime-dispatch) |
 | `div` | [Reference](library-numeric.md#arithmetic) |
 | `divmod` | [Reference](library-numeric.md#quotient-and-remainder) |
+| `downcast` | [Reference](graph-code.md#downcast) |
 | `drop` | [Reference](library-selection.md#take-drop-step) |
 | `elapsed` | [Reference](library-time.md#elapsed) |
 | `emit` | [Reference](library-collections.md#construction-and-conversion) |

@@ -194,6 +194,35 @@ const TimeSeriesType &TimeSeriesBundleType::with_guarantee(GuaranteeParameter gu
     return time_series_bundle_type(schema_type(), guarantee);
 }
 
+const TimeSeriesType &TimeSeriesBundleType::do_with_guarantees_from(
+    const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const {
+    const auto &bundle = type_cast<TimeSeriesBundleType>(source);
+
+    const auto schema_with_guarantees = [&](auto &&self, const Schema &target,
+                                            const Schema &source_schema) -> const Schema & {
+        auto fields = std::vector<SchemaField>{};
+        fields.reserve(target.direct_fields().size());
+        for (const auto &field : target.direct_fields()) {
+            const auto &source_field = *source_schema.find(field.name);
+            const auto &target_type = static_cast<const TimeSeriesType &>(*field.type);
+            const auto &source_type = static_cast<const TimeSeriesType &>(*source_field.type);
+            fields.push_back(
+                {field.name, &target_type.with_guarantees_from(source_type, reference_limit), field.optional});
+        }
+
+        const auto *base = target.base() == nullptr ? nullptr : &self(self, *target.base(), source_schema);
+        return hg::schema(target.name(), target.identity(), base, fields, target.direct_metadata(),
+                          target.declaration_qualified_name(), std::vector<const Variable *>{}, target.bindings());
+    };
+    const auto &merged_schema = schema_with_guarantees(schema_with_guarantees, schema(), bundle.schema());
+    auto source_guarantee = *bundle.guarantee().value();
+    if (reference_limit) {
+        source_guarantee = weakest(source_guarantee, *reference_limit);
+    }
+    const auto guarantee = strongest(*this->guarantee().value(), source_guarantee);
+    return time_series_bundle_type(merged_schema, guarantee);
+}
+
 const TimeSeriesType &TimeSeriesBundleType::with_guarantee_limit(TimeSeriesGuarantee limit) const {
     if (!is_resolved()) {
         return TimeSeriesType::with_guarantee_limit(limit);

@@ -5,6 +5,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <optional>
 #include <string>
 
 namespace hg {
@@ -30,6 +31,14 @@ class TimeSeriesType : public Type {
     // Return the resolved type observed by a value input, removing contained references recursively.
     virtual const TimeSeriesType &reference_free_type() const;
     [[nodiscard]] virtual const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const;
+    // Requires resolved types and that this type accepts source. The receiver's shape remains unchanged; matching
+    // guarantees are strengthened by source guarantees. Reference limits follow the requested reference forms
+    // recursively.
+    const TimeSeriesType &with_guarantees_from(
+        const TimeSeriesType &source,
+        std::optional<TimeSeriesGuarantee> reference_limit = std::nullopt) const;
+    virtual const TimeSeriesType &do_with_guarantees_from(
+        const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const;
     // Returns a canonical resolved type capped at limit, including contained time series. Extension types with
     // contained time series must override this operation to cap them. A reference caps only its own guarantee and
     // preserves its target. The receiver and its contained time series must be resolved.

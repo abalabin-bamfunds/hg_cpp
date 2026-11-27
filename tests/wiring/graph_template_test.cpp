@@ -135,6 +135,33 @@ TEST_CASE("a graph can map its output type into a nested implementation",
     CHECK(output_name == "REF<TS<i64>, deduplicated>");
 }
 
+TEST_CASE("explicit graph type arguments preserve reference guarantees through a guarantee variable",
+          "[graph_template][feature:type-system][feature:reference][guarantee:const]") {
+    constexpr auto ROOT_G = guarantee_variable<"EXPLICIT_GRAPH_ROOT_G">;
+
+    const auto forward = graph<TS_T>([](wp<TS_T::with<ROOT_G>> value) { return value; });
+    const auto reference_source = node([](Out<REF<TS<i64, TimeSeriesGuarantee::final>,
+                                                  TimeSeriesGuarantee::const_>>) {});
+    const auto list_source = node([](Out<TSL<REF<TS<i64, TimeSeriesGuarantee::final>,
+                                                    TimeSeriesGuarantee::deduplicated>,
+                                               1, TimeSeriesGuarantee::const_>>) {});
+
+    auto wiring = GraphWiring{};
+    const auto context = WiringContext{wiring};
+    const auto reference = reference_source();
+    const auto forwarded_reference =
+        forward[type<TS_T> = REF<TS<i64, TimeSeriesGuarantee::final>, TimeSeriesGuarantee::const_>::type()](
+            reference);
+    CHECK(&forwarded_reference.type() == &reference.type());
+
+    using ContainedReference =
+        REF<TS<i64, TimeSeriesGuarantee::final>, TimeSeriesGuarantee::deduplicated>;
+    using ReferenceList = TSL<ContainedReference, 1, TimeSeriesGuarantee::const_>;
+    const auto list = list_source();
+    const auto forwarded_list = forward[type<TS_T> = ReferenceList::type()](list);
+    CHECK(&forwarded_list.type() == &list.type());
+}
+
 TEST_CASE("a graph template expands into the active graph", "[graph_template][feature:wiring]") {
     GraphWiring wiring;
 

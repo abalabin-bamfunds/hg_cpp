@@ -148,6 +148,20 @@ const TimeSeriesType &TimeSeriesReferenceType::with_guarantee(GuaranteeParameter
     return time_series_reference_type(target_type(), guarantee);
 }
 
+const TimeSeriesType &TimeSeriesReferenceType::do_with_guarantees_from(
+    const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const {
+    const auto *source_reference = type_cast<TimeSeriesReferenceType>(&source);
+    const auto &source_target = source_reference == nullptr ? source : source_reference->target_type();
+    auto source_reference_guarantee =
+        source_reference == nullptr ? TimeSeriesGuarantee::const_ : *source_reference->guarantee().value();
+    if (reference_limit) {
+        source_reference_guarantee = weakest(source_reference_guarantee, *reference_limit);
+    }
+    const auto &target = target_type().with_guarantees_from(source_target);
+    const auto guarantee = strongest(*this->guarantee().value(), source_reference_guarantee);
+    return time_series_reference_type(target, guarantee);
+}
+
 const TimeSeriesType *TimeSeriesReferenceType::common_type(const TimeSeriesType &other) const {
     const auto *reference = type_cast<TimeSeriesReferenceType>(&other);
     if (reference == nullptr || !is_resolved() || !reference->is_resolved()) {

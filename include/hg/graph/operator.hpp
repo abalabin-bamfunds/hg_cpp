@@ -51,6 +51,10 @@ class Operator : public WiringTemplate {
     explicit Operator(Signature prototype, std::span<const Variable *const> type_parameters = {});
     ~Operator() override;
 
+    virtual details::WiringAnnotations result_annotations(std::span<const WiringArgument>) const noexcept {
+        return {};
+    }
+
     template <typename Implementation>
         requires std::derived_from<std::remove_cvref_t<Implementation>, WiringTemplate>
     std::remove_cvref_t<Implementation> &overload(Implementation &&implementation) {

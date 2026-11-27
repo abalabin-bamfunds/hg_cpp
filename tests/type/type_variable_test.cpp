@@ -5,6 +5,7 @@
 #include <hg/type/scalar_variable.hpp>
 #include <hg/type/signature.hpp>
 #include <hg/type/type_variable.hpp>
+#include <hg/type/time_series_variable.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -34,6 +35,25 @@ TEST_CASE("a union type variable matches each alternative",
     REQUIRE(KEY_ARGUMENT::type().match(TS<float>::type(), time_series_type_map));
     CHECK(&KEY::type().resolve(time_series_type_map) == &float_type());
     CHECK(&KEY_ARGUMENT::type().resolve(time_series_type_map) == &TS<float>::type());
+}
+
+TEST_CASE("explicit type binding validates seeded alternatives and retains its exact reference type",
+          "[feature:type-system][declaration:generic][series:reference]") {
+    using TARGET = TimeSeriesVariable<"EXPLICIT_BINDING_TARGET">;
+    using CANDIDATE = TypeVariable<"EXPLICIT_BINDING_CANDIDATE", TARGET, TS<i64>>;
+    using SuppliedReference = REF<TS<i64, TimeSeriesGuarantee::final>, TimeSeriesGuarantee::deduplicated>;
+    using IncompatibleReference = REF<TS<double, TimeSeriesGuarantee::final>, TimeSeriesGuarantee::deduplicated>;
+
+    auto type_map = TypeMap{};
+    REQUIRE(type_map.bind_type_argument(TARGET::type(), TS<i64, TimeSeriesGuarantee::final>::type()));
+
+    const auto before_incompatible = type_map.copy();
+    CHECK_FALSE(type_map.bind_type_argument(CANDIDATE::type(), IncompatibleReference::type()));
+    CHECK(type_map.has_same_mappings(before_incompatible));
+
+    REQUIRE(type_map.bind_type_argument(CANDIDATE::type(), SuppliedReference::type()));
+    CHECK(std::get<const Type *>(*type_map.find(CANDIDATE::type())) == &SuppliedReference::type());
+    CHECK(&TARGET::type().resolve(type_map) == &TS<i64, TimeSeriesGuarantee::final>::type());
 }
 
 TEST_CASE("constrained type variables match every alternative of a supplied variable",

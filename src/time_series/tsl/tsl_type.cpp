@@ -149,6 +149,19 @@ const TimeSeriesType &TimeSeriesListType::with_guarantee(GuaranteeParameter guar
     return time_series_list_type(item_type(), size(), guarantee);
 }
 
+const TimeSeriesType &TimeSeriesListType::do_with_guarantees_from(
+    const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const {
+    const auto &list = type_cast<TimeSeriesListType>(source);
+
+    const auto &item = item_type().with_guarantees_from(list.item_type(), reference_limit);
+    auto source_guarantee = *list.guarantee().value();
+    if (reference_limit) {
+        source_guarantee = weakest(source_guarantee, *reference_limit);
+    }
+    const auto guarantee = strongest(*this->guarantee().value(), source_guarantee);
+    return time_series_list_type(item, item_count(), guarantee);
+}
+
 const TimeSeriesType &TimeSeriesListType::with_guarantee_limit(TimeSeriesGuarantee limit) const {
     if (!is_resolved()) {
         return TimeSeriesType::with_guarantee_limit(limit);

@@ -319,11 +319,9 @@ TypeMap type_map_from_type_arguments(std::span<const TypeDescriptor> parameters,
         if (!argument.is_resolved()) {
             throw std::invalid_argument{"type specialization requires resolved type arguments"};
         }
-        auto trial = type_map.overlay();
-        if (!type_of(parameter).match(type_of(argument), trial)) {
+        if (!type_map.bind_type_argument(parameter, argument)) {
             throw std::invalid_argument{"type argument does not satisfy its declared type parameter"};
         }
-        type_map.apply(std::move(trial));
     }
     return type_map;
 }
@@ -554,7 +552,7 @@ resolve_python_schema_template(const Schema *scalar_template, const Schema &time
         }
 
         const auto *parameter = identity->arguments[index];
-        if (!parameter->match(argument.type(), type_map)) {
+        if (!type_map.bind_type_argument(*parameter, argument.type())) {
             const auto *variable = dynamic_cast<const Variable *>(parameter);
             const auto parameter_name = variable == nullptr ? std::to_string(index + 1)
                                                             : std::string{variable->name().text()};

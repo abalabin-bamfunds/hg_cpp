@@ -60,6 +60,13 @@ arguments, such as generic C++ lambdas, that must be converted while their
 concrete C++ types are available. The preparation code does not select or
 invoke an overload itself.
 
+When an operator forwards an argument's wiring annotations to its result, its
+call-preparation type supplies `result_annotations(arguments)`. The Python
+operator wrapper applies these annotations after successful wiring. Its C++
+`invoke` returns the corresponding annotated `wp`. The default result has no
+annotations. `cast` and `downcast` use this contract to retain `optional` and
+`valid_items`, including when named arguments arrive in a different order.
+
 The prototype determines the C++ return type. An output operator returns `wp<>`
 because overloads can produce different output types. A sink overload returns
 an empty `wp<>`. An outputless operator returns `void` and accepts only sink
@@ -103,9 +110,11 @@ Graph parameters retain scalar arguments when forwarding them; see
 operator has no inputs and no evaluation function. Compilation removes its node
 and binds consumers to the initial invalid state with null value storage. It
 creates no producer subscription, so required inputs remain blocked and
-optional inputs remain invalid. Its explicit type argument uses normal `TS_T`
-matching, which unwraps a reference type to its target. A reference input can
-therefore receive a valid reference to the invalid target series.
+optional inputs remain invalid. Its explicit type argument retains the supplied
+type, including a root or contained reference. Thus
+`nothing[REF[TS[int]]]()` creates an invalid reference series. Passing
+`nothing[TS[int]]()` to a reference input uses normal reference wiring to create
+a valid reference to an invalid target series.
 
 `default_(source, fallback)` adapts a `TS<scalar>` input. A value consumer reads
 `fallback` while `source` is invalid and reads `source` otherwise. The adapter

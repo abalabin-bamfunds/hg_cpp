@@ -136,7 +136,9 @@ nb::object PythonOperator::invoke(std::span<const WiringArgument> arguments) con
         if (!result) {
             return nb::none();
         }
-        return nb::cast(PythonWiringPoint{*result, PythonWiringScope::current()});
+        const auto annotations = operation_->result_annotations(arguments);
+        return nb::cast(PythonWiringPoint{*result, PythonWiringScope::current(), annotations.optional,
+                                          annotations.valid_items});
     } catch (const nb::python_error &) {
         throw;
     } catch (const std::exception &error) {
@@ -159,7 +161,7 @@ PythonOperator PythonOperator::map_type_arguments(nb::handle arguments) const {
         const auto value = tuple ? nb::handle{PyTuple_GetItem(arguments.ptr(), index)} : arguments;
         const auto parameter_index = static_cast<std::size_t>(index);
         const auto &type = python_type_argument(value, *type_parameters_[parameter_index]);
-        if (!type_parameters_[parameter_index]->match(type, type_map)) {
+        if (!type_map.bind_type_argument(*type_parameters_[parameter_index], type)) {
             const auto parameter_name = type_parameters_[parameter_index]->format_name();
             throw std::invalid_argument{"type argument does not match operator parameter '" +
                                         std::string{parameter_name} + "'"};
@@ -313,6 +315,8 @@ void bind_operators(nb::module_ &module) {
     export_operator(operators_module, "sign", operators::sign);
     export_operator(operators_module, "round", operators::round);
     export_operator(operators_module, "convert", operators::convert);
+    export_operator(operators_module, "cast", operators::cast);
+    export_operator(operators_module, "downcast", operators::downcast);
     export_operator(operators_module, "serialise", operators::serialise);
     export_operator(operators_module, "deserialise", operators::deserialise);
     export_operator(operators_module, "combine", operators::combine);

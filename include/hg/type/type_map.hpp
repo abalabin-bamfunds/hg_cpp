@@ -65,6 +65,28 @@ class TypeMap {
 
     void set(const Variable &variable, TypeMapValue value) { values_.insert_or_assign(&variable, std::move(value)); }
 
+    [[nodiscard]] bool bind_type_argument(const Type &parameter, const Type &supplied) {
+        const auto *variable = dynamic_cast<const Variable *>(&parameter);
+        if (variable != nullptr) {
+            const auto *existing = find(*variable);
+            if (existing != nullptr) {
+                const auto *mapped_type = std::get_if<const Type *>(existing);
+                return mapped_type != nullptr && *mapped_type == &supplied;
+            }
+        }
+
+        auto trial = overlay();
+        if (!parameter.match(supplied, trial)) {
+            return false;
+        }
+
+        if (variable != nullptr) {
+            trial.set(*variable, &supplied);
+        }
+
+        return apply_compatible(std::move(trial));
+    }
+
     void apply(TypeMap &&overlay) {
         for (auto &[variable, value] : overlay.values_) {
             set(*variable, std::move(value));

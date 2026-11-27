@@ -1,6 +1,7 @@
 #include "registration.hpp"
 
 #include <hg/graph.hpp>
+#include <hg/graph/details/dispatch_cast.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/library/operators.hpp>
 #include <hg/node.hpp>
@@ -51,6 +52,7 @@ namespace {
 using namespace hg::literals;
 
 inline constexpr auto G = guarantee_variable<"CONVERSION_G">;
+inline constexpr auto DOWNCAST_OUTPUT_G = guarantee_variable<"DOWNCAST_OUTPUT_G">;
 inline constexpr auto DICT_INPUT_G = guarantee_variable<"CONVERSION_DICT_INPUT_G">;
 inline constexpr auto DICT_OUTPUT_G = guarantee_variable<"CONVERSION_DICT_OUTPUT_G">;
 inline constexpr auto DICT_OUTPUT_ITEM_G = guarantee_variable<"CONVERSION_DICT_OUTPUT_ITEM_G">;
@@ -260,6 +262,120 @@ WiringPoint wire_dict_to_tsd(WiringPoint input, const TimeSeriesDictionaryType &
 }
 
 struct conversion_overloads {
+    // Cast.
+    overload<cast> cast_impl{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TS_T, optional, valid_items> value) -> wp<OUT> {
+            const auto *target_type = arguments.resolved_output_type();
+            if (target_type == nullptr || !target_type->is_resolved()) {
+                throw WiringError{"cast requires a resolved target type"};
+            }
+            return wp<OUT>{hg::details::wiring_cast(value, *target_type)};
+        })};
+
+    struct downcast_ts_checked {
+        In<TS<SCALAR, G>, optional> value;
+        Scalar<Opaque<const ScalarType *>> target_type;
+        State<const ScalarType *> last_concrete_type;
+        State<bool> last_type_matches;
+        Out<TS<SCALAR, DOWNCAST_OUTPUT_G>> output;
+
+        static TimeSeriesGuarantee resolve(decltype(DOWNCAST_OUTPUT_G), const WiringArguments &arguments) {
+            const auto &value_type = type_cast<TimeSeriesType>(arguments.resolved_type("value"));
+            return weakest(*value_type.guarantee().value(), TimeSeriesGuarantee::final);
+        }
+
+        bool accepts(const ScalarType &concrete_type) const {
+            if (*last_concrete_type != &concrete_type) {
+                *last_concrete_type = &concrete_type;
+                *last_type_matches = target_type.value()->accepts(concrete_type);
+            }
+            return *last_type_matches;
+        }
+
+        void evaluate() const {
+            if (!value.valid()) {
+                output.invalidate();
+                return;
+            }
+
+            const auto next = value.value_view();
+            if (!accepts(next.concrete_type())) {
+                output.invalidate();
+                return;
+            }
+            output.copy(value);
+        }
+    };
+
+    overload<downcast> downcast_impl{graph<OUT>(
+        [](const WiringArguments &arguments, wp<TS_T, optional, valid_items> value, bool unchecked) -> wp<OUT> {
+            const auto &source_type = value.type();
+            const auto *target_type = arguments.resolved_output_type();
+            if (target_type == nullptr || !target_type->is_resolved()) {
+                throw WiringError{"downcast requires a resolved target type"};
+            }
+            if (target_type->accepts(source_type)) {
+                return wp<OUT>{hg::details::wiring_cast(value, *target_type)};
+            }
+
+            const auto *source_reference = type_cast<TimeSeriesReferenceType>(&source_type);
+            const auto *target_reference = type_cast<TimeSeriesReferenceType>(target_type);
+            const auto &source_series_type =
+                source_reference == nullptr ? source_type : source_reference->target_type();
+            const auto *source_value_type = type_cast<TimeSeriesValueType>(&source_series_type);
+            const auto *target_value_type = type_cast<TimeSeriesValueType>(
+                target_reference == nullptr ? target_type : &target_reference->target_type());
+            if (source_value_type == nullptr || target_value_type == nullptr) {
+                throw WiringError{"downcast supports only scalar TS and REF<TS> forms"};
+            }
+
+            const auto &target_scalar = target_value_type->value_type();
+            const auto source_value_point = source_reference == nullptr
+                                                ? static_cast<WiringPoint>(value)
+                                                : hg::details::wiring_cast(
+                                                      value, source_reference->dereferenced_type());
+
+            if (unchecked) {
+                const auto source_for_dispatch = [&] {
+                    if (target_reference == nullptr) {
+                        return source_value_point;
+                    }
+                    if (source_reference != nullptr) {
+                        return static_cast<WiringPoint>(value);
+                    }
+                    return hg::details::wiring_cast(
+                        value, time_series_reference_type(source_series_type, TimeSeriesGuarantee::const_));
+                }();
+                const auto &source_dispatch_type = source_for_dispatch.type();
+                const auto &source_dispatch_series =
+                    target_reference == nullptr
+                        ? source_dispatch_type
+                        : type_cast<TimeSeriesReferenceType>(source_dispatch_type).target_type();
+                const auto &target_dispatch_series = time_series_value_type(
+                    target_scalar, source_dispatch_series.guarantee().value().value());
+                const auto &target_dispatch_type =
+                    target_reference == nullptr
+                        ? static_cast<const TimeSeriesType &>(target_dispatch_series)
+                        : static_cast<const TimeSeriesType &>(time_series_reference_type(
+                              target_dispatch_series, source_dispatch_type.guarantee().value().value()));
+                const auto narrowed = hg::details::dispatch_cast(source_for_dispatch, target_dispatch_type);
+                return wp<OUT>{hg::details::wiring_cast(narrowed, *target_type)};
+            }
+
+            if (target_reference != nullptr) {
+                throw WiringError{"checked downcast produces a TS value; use unchecked=True for REF<TS> output"};
+            }
+
+            static const auto value_implementation = node<downcast_ts_checked>();
+            const auto checked = value_implementation(
+                "value"_n = source_value_point,
+                "target_type"_n = ScalarValue<Opaque<const ScalarType *>>{&target_scalar});
+            const auto &target_dispatch_type =
+                time_series_value_type(target_scalar, checked.type().guarantee().value().value());
+            const auto narrowed = hg::details::dispatch_cast(checked, target_dispatch_type);
+            return wp<OUT>{hg::details::wiring_cast(narrowed, *target_type)};
+        })};
+
     struct combine_columns_graph {
         wp<TSB<COMBINE_SCHEMA>, "columns"_n> columns;
 
@@ -594,9 +710,8 @@ struct conversion_overloads {
             const auto name = requested_bundle.item_name(index);
             const auto input_index = captured_bundle.find_item_index(name);
             if (!input_index) {
-                const auto &nothing_type = requested_bundle.item_type(index)
-                                               .dereferenced_type()
-                                               .with_guarantee(TimeSeriesGuarantee::final);
+                const auto &nothing_type =
+                    requested_bundle.item_type(index).with_guarantee(TimeSeriesGuarantee::final);
                 if (!requested_bundle.item_type(index).accepts(nothing_type)) {
                     return reject("combine cannot fill TSB field '" + std::string{name.text()} +
                                   "' with nothing under its requested guarantee");

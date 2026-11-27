@@ -54,6 +54,39 @@ TEST_CASE("nothing is a final typed output without a runtime node",
     CHECK(sizeof(ParameterBinding) == 8);
 }
 
+TEST_CASE("explicit output types retain root and contained references",
+          "[feature:operator][feature:type-system][feature:reference][guarantee:final]") {
+    auto wiring = GraphWiring{};
+    const auto context = WiringContext{wiring};
+
+    using RequestedReference = REF<TS<i64, TimeSeriesGuarantee::const_>, TimeSeriesGuarantee::deduplicated>;
+    using ExpectedReference = REF<TS<i64, TimeSeriesGuarantee::const_>, TimeSeriesGuarantee::final>;
+    const auto positional = operators::nothing[type<RequestedReference>]();
+    CHECK(&positional.type() == &ExpectedReference::type());
+
+    const auto named = operators::nothing[type<TS_T> = type<RequestedReference>]();
+    CHECK(&named.type() == &ExpectedReference::type());
+
+    const auto runtime = operators::nothing[type<TS_T> = RequestedReference::type()]();
+    CHECK(&runtime.type() == &ExpectedReference::type());
+
+    const auto repeated = operators::nothing[
+        type<TS_T> = type<RequestedReference>, type<TS_T> = type<RequestedReference>]();
+    CHECK(&repeated.type() == &ExpectedReference::type());
+    CHECK_THROWS_AS((operators::nothing[
+                        type<TS_T> = type<RequestedReference>,
+                        type<TS_T> = type<REF<TS<i64, TimeSeriesGuarantee::final>, TimeSeriesGuarantee::ordinary>>]()),
+                    TypeResolutionError);
+
+    using ContainedReference = REF<TS<i64, TimeSeriesGuarantee::const_>, TimeSeriesGuarantee::deduplicated>;
+    using RequestedList = TSL<ContainedReference, 1>;
+    using ExpectedList = TSL<ContainedReference, 1, TimeSeriesGuarantee::final>;
+    const auto contained = operators::nothing[type<RequestedList>]();
+    CHECK(&contained.type() == &ExpectedList::type());
+
+    CHECK_THROWS_AS((operators::nothing[type<i64>]()), TypeResolutionError);
+}
+
 TEST_CASE("nothing composes with default and conditional selection",
           "[feature:operator][feature:graph-compilation][series:value][guarantee:final]"
           "[feature:wiring][feature:validity][feature:reference]") {

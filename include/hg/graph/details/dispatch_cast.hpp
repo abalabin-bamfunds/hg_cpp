@@ -12,5 +12,8 @@ namespace details {
 // The caller must ensure that a narrowed runtime value has the advertised subtype.
 WiringPoint dispatch_cast(WiringPoint source, const TimeSeriesType &target_type);
 
+// Expose a compatible requested type; materialize its source lazily through GraphWiring.
+WiringPoint wiring_cast(WiringPoint source, const TimeSeriesType &target_type);
+
 } // namespace details
 } // namespace hg

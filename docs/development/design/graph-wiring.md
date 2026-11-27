@@ -85,6 +85,22 @@ TSB in the target order.
 `as<TS_T>()` preserves the point's `optional` and `valid_items` annotations.
 Typed wiring-point conversions reject discarding either annotation.
 
+The [`cast` operator](../../user/reference/graph-code.md#cast) changes the semantic
+type exposed to downstream wiring. It requires the requested type to accept the
+source, retains stronger observed guarantees recursively, and preserves wiring
+annotations and source identity. Its wiring record obtains bindings lazily from
+the source through normal reference and collection adaptations. It copies no
+runtime value. This is separate from the checked C++ view supplied by `as<TS_T>()`.
+
+The [`downcast` operator](../../user/reference/graph-code.md#downcast) narrows
+covariant scalar time series. Checked narrowing uses one node to validate the
+runtime scalar type and invalidate its TS output on mismatch or source
+invalidation. REF output narrowing requires `unchecked=True`; it has no runtime
+subtype check and uses normal reference adaptation. A checked TS output can also
+be adapted to REF by ordinary reference wiring. Both forms validate the declared
+subtype relationship during wiring, retain annotations, and enforce requested
+guarantee minima. Statically compatible requests use `cast` directly.
+
 `point[key]` forwards to `operators::getitem` and returns its `wp<>` unchanged.
 The selected overload determines the result's semantic type, including its
 reference and target guarantees. A scalar index into a fixed TSL selects its

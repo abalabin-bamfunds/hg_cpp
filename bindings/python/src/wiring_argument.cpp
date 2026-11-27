@@ -176,7 +176,7 @@ WiringArgument wiring_argument(nb::handle value, allocator &memory, GraphWiring 
         for (auto index = std::size_t{}; index < type_arguments.size(); ++index) {
             const auto parameter = nb::cast<TypeDescriptor>(hgraph.attr("_native_type")(type_parameters[index]));
             const auto argument = nb::cast<TypeDescriptor>(type_arguments[index]);
-            if (!type_of(parameter.type()).match(type_of(argument.type()), type_map)) {
+            if (!type_map.bind_type_argument(parameter.type(), argument.type())) {
                 throw std::invalid_argument{"type argument does not satisfy its declared type parameter"};
             }
         }

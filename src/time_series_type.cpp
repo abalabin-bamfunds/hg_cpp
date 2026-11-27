@@ -59,6 +59,35 @@ const TimeSeriesType &TimeSeriesType::with_guarantee(GuaranteeParameter guarante
                               "an unresolved time series type cannot change guarantee"};
 }
 
+const TimeSeriesType &TimeSeriesType::with_guarantees_from(
+    const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const {
+    if (this == &source && !reference_limit) {
+        return *this;
+    }
+
+    auto effective_limit = reference_limit;
+    auto *observed_source = &source;
+    if (type_cast<TimeSeriesReferenceType>(this) == nullptr) {
+        if (const auto *source_reference = type_cast<TimeSeriesReferenceType>(&source)) {
+            const auto source_limit = source_reference->reference_limit();
+            effective_limit = effective_limit ? weakest(*effective_limit, source_limit) : source_limit;
+            observed_source = &source_reference->target_type();
+        }
+    }
+
+    return do_with_guarantees_from(*observed_source, effective_limit);
+}
+
+const TimeSeriesType &TimeSeriesType::do_with_guarantees_from(
+    const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const {
+    auto source_guarantee = *source.guarantee().value();
+    if (reference_limit) {
+        source_guarantee = weakest(source_guarantee, *reference_limit);
+    }
+
+    return with_guarantee(strongest(*guarantee().value(), source_guarantee));
+}
+
 const TimeSeriesType &TimeSeriesType::with_guarantee_limit(TimeSeriesGuarantee limit) const {
     if (!is_resolved()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"guarantee"},

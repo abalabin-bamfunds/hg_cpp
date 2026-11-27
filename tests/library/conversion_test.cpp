@@ -907,15 +907,38 @@ TEST_CASE("combine rejects an omitted TSB field when nothing cannot meet its gua
 }
 
 template <template <typename, auto...> typename Field>
+struct ConversionConstReferenceSeriesRecord {
+    Field<TS<i64>> count;
+    Field<REF<TS<i64>, TimeSeriesGuarantee::const_>> reference;
+};
+
+TEST_CASE("combine rejects an omitted const REF TSB field",
+          "[feature:operator][feature:wiring][feature:reference][series:tsb][schema:named][guarantee:const]") {
+    const auto &requested =
+        type_cast<TimeSeriesBundleType>(TSB<ConversionConstReferenceSeriesRecord>::type()).item_type(1);
+    const auto &nothing_type = requested.with_guarantee(TimeSeriesGuarantee::final);
+    CHECK_FALSE(requested.accepts(nothing_type));
+
+    const auto count = node([] { return i64{1}; });
+
+    CHECK_THROWS_WITH(testing::test_wiring([&] {
+                          (void)operators::combine[type<TSB<ConversionConstReferenceSeriesRecord>>](
+                              "count"_n = count());
+                      }),
+                      Catch::Matchers::ContainsSubstring("cannot fill TSB field 'reference' with nothing"));
+}
+
+template <template <typename, auto...> typename Field>
 struct ConversionReferenceSeriesRecord {
     Field<TS<i64>> count;
     Field<REF<TS<i64>>> reference;
 };
 
-TEST_CASE("combine fills an omitted TSB reference field with a reference to its invalid target",
+TEST_CASE("combine fills an omitted TSB REF field with an invalid reference",
           "[feature:operator][feature:reference][series:tsb][schema:named][guarantee:final]") {
-    const auto inspect = node([](In<REF<TS<i64>>> reference, In<TS<i64>, optional> target, i64 count) {
-        return reference.valid() && static_cast<bool>(reference.value()) && !target.valid() && count > 0;
+    const auto inspect = node([](In<REF<TS<i64>, TimeSeriesGuarantee::final>, optional> reference,
+                                 In<TS<i64>, optional> target, i64 count) {
+        return !reference.valid() && !target.valid() && count > 0;
     });
     const auto combine = [&](wp<TS<i64>> count) {
         const auto value = operators::combine[type<TSB<ConversionReferenceSeriesRecord>>]("count"_n = count)
@@ -924,6 +947,12 @@ TEST_CASE("combine fills an omitted TSB reference field with a reference to its 
     };
 
     CHECK(hg::run_graph(combine, {1, 2}).equals<bool>({true, true}));
+
+    const auto all_valid = [](wp<TS<i64>> count) {
+        const auto value = operators::combine[type<TSB<ConversionReferenceSeriesRecord>>]("count"_n = count);
+        return operators::all_valid(value);
+    };
+    CHECK(hg::run_graph(all_valid, {1, 2}).equals<bool>({false, std::nullopt}));
 }
 
 TEST_CASE("combine preserves the requested TSB root guarantee",

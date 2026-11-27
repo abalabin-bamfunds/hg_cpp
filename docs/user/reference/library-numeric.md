@@ -481,6 +481,9 @@ compatible with the requested result type. The requested type checks compatibili
 does not replace the overload's inferred output guarantee.
 
 For dates and timestamps, see [temporal conversion](library-temporal.md#temporal-conversion).
+To expose an existing value through a compatible declaration, use
+[`cast`](graph-code.md#cast). To select a runtime subtype, use
+[`downcast`](graph-code.md#downcast).
 
 Required operands gate evaluation. Their invalidation invalidates the result, and
 revalidation permits another calculation. Equal results from ordinary inputs still

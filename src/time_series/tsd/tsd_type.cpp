@@ -118,6 +118,19 @@ const TimeSeriesType &TimeSeriesDictionaryType::with_guarantee(GuaranteeParamete
     return time_series_dictionary_type(key_type(), value_type(), guarantee);
 }
 
+const TimeSeriesType &TimeSeriesDictionaryType::do_with_guarantees_from(
+    const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const {
+    const auto &dictionary = type_cast<TimeSeriesDictionaryType>(source);
+
+    const auto &value = value_type().with_guarantees_from(dictionary.value_type(), reference_limit);
+    auto source_guarantee = *dictionary.guarantee().value();
+    if (reference_limit) {
+        source_guarantee = weakest(source_guarantee, *reference_limit);
+    }
+    const auto guarantee = strongest(*this->guarantee().value(), source_guarantee);
+    return time_series_dictionary_type(key_type(), value, guarantee);
+}
+
 const TimeSeriesType &TimeSeriesDictionaryType::with_guarantee_limit(TimeSeriesGuarantee limit) const {
     if (!is_resolved()) {
         return TimeSeriesType::with_guarantee_limit(limit);

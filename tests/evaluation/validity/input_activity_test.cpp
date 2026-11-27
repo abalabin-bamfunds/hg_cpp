@@ -88,28 +88,39 @@ TEST_CASE("nothing supports dynamic activity and collection input inspection",
     CHECK(collection_actual.equals({true, false}));
 }
 
-TEST_CASE("nothing unwraps an explicit reference type and supplies a reference to its invalid target",
+TEST_CASE("nothing with an explicit REF type creates an invalid reference series",
           "[evaluation][validity][feature:operator][feature:reference][guarantee:final]") {
-    auto reference_validity = std::vector<bool>{};
-    auto target_validity = std::vector<bool>{};
-    const auto inspect = node([&](In<REF<TS<i64>, TimeSeriesGuarantee::final>, optional> reference,
-                                  In<TS<i64>, optional> target, bool trigger) {
-        reference_validity.push_back(reference.valid());
-        target_validity.push_back(target.valid());
-        return reference.valid() && static_cast<bool>(reference.value()) && !target.valid() && trigger;
+    const auto inspect = node([](In<REF<TS<i64>, TimeSeriesGuarantee::final>, optional> reference,
+                                 In<TS<i64>, optional> target, bool trigger) {
+        return !reference.valid() && !target.valid() && trigger;
     });
 
     const auto actual = hg::run_graph(
         [&](wp<TS<bool>> trigger) {
             const auto missing = operators::nothing[type<REF<TS<i64>>>]();
-            CHECK(&missing.type() == &TS<i64, TimeSeriesGuarantee::final>::type());
+            CHECK(&missing.type() == &REF<TS<i64>, TimeSeriesGuarantee::final>::type());
             return inspect(missing, missing, trigger);
         },
         {true, false});
 
     CHECK(actual.equals({true, false}));
-    CHECK(reference_validity == std::vector<bool>{true, true});
-    CHECK(target_validity == std::vector<bool>{false, false});
+}
+
+TEST_CASE("a reference to nothing TS has a valid identity and invalid target",
+          "[evaluation][validity][feature:operator][feature:reference][guarantee:final]") {
+    const auto inspect = node([](In<REF<TS<i64>, TimeSeriesGuarantee::final>, optional> reference,
+                                 In<TS<i64>, optional> target, bool trigger) {
+        return reference.valid() && static_cast<bool>(reference.value()) && !target.valid() && trigger;
+    });
+
+    const auto actual = hg::run_graph(
+        [&](wp<TS<bool>> trigger) {
+            const auto missing = operators::nothing[type<TS<i64>>]();
+            return inspect(missing, missing, trigger);
+        },
+        {true, false});
+
+    CHECK(actual.equals({true, false}));
 }
 
 TEST_CASE("nothing crosses nested, map, and switch boundaries",

@@ -724,11 +724,12 @@ source[hg::type<RESULT> = hg::TS<hg::i64>::type()]();
 Named mappings also accept a runtime `const Type &` descriptor on the right
 side. Both forms use the same validation.
 
-An explicit type argument can be a partially resolved composite. It acts as a
-type pattern: matching checks its fixed components and binds its remaining
-variables from supplied arguments. Resolution applies those mappings through
-the composite. Signature completion still rejects unresolved parameter and
-output types.
+An explicit type argument may be a partially resolved composite. Matching checks
+its fixed components and binds its remaining variables from supplied arguments.
+The supplied descriptor is retained for that variable, preserving reference
+types at the root and inside collections. Inferred matching continues to store
+the type produced by its normal reference compatibility rules. Signature
+completion still rejects unresolved parameter and output types.
 
 Guarantee variables accept an explicit `TimeSeriesGuarantee` in the same brackets:
 
@@ -746,9 +747,9 @@ explicit mapping. Matching accepts stronger input guarantees while retaining
 the explicitly selected guarantee.
 
 Positional arguments follow only the declared order. Wiring rejects an
-unresolved explicit value, an incompatible value, or a value that conflicts
-with another mapping or a supplied argument. Indexing a wiring construct
-returns a configured value of the same wiring-template type. The value retains
+incompatible value or a value that conflicts with another mapping or a supplied
+argument. Indexing a wiring construct returns a configured value of the same
+wiring-template type. The value retains
 its definition and bindings and supports repeated wiring calls, including when
 the original construct was temporary.
 
@@ -951,6 +952,17 @@ The collection also retains its own guarantee. For example,
 `TSD<K, TS<T, final>, ordinary>` can change over time while each item updates at
 most once. A `final` collection prevents later contained updates. A `const`
 collection has its complete observable value at its start time.
+
+`TimeSeriesType::with_guarantees_from(source)` retains the receiver's requested
+type structure and strengthens each matching guarantee from a compatible,
+resolved source. It carries the inherited reference guarantee limit through
+collections until each requested child's reference form is known, following the
+[reference guarantee rules](#reference-guarantees).
+`do_with_guarantees_from()` reconstructs matching types; the default handles the
+root guarantee. Extension types containing time series override it to retain
+contained guarantees and pass the inherited limit to their children. Collection
+implementations use their canonical constructors; TSB reconstruction retains the
+requested schema declaration and metadata.
 
 ### Reference guarantees
 

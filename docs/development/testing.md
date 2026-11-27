@@ -737,6 +737,9 @@ For each reusable node and graph, test:
 
 ### Standard library
 
+- checked and unchecked downcasts of covariant scalars, subtype mismatches,
+  invalidation and recovery, reference retargeting and target-only changes,
+  output guarantees, source binding reuse, and retained wiring annotations
 - scalar List and Dict indexing with scalar and time-series keys, fixed Tuple
   indexing at wiring, negative and out-of-range indices, missing keys,
   invalidation/revalidation, reference retargeting, and output guarantees

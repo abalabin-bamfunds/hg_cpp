@@ -864,6 +864,21 @@ TEST_CASE("partial type patterns retain fixed components and nested bounds",
     });
 }
 
+TEST_CASE("a partial REF nested in a TSL resolves from its graph input",
+          "[feature:wiring][feature:type-system][feature:reference][declaration:partially-generic]") {
+    const auto identity = graph<PARTIAL_OUTPUT>("name"_n = "partial_reference_identity",
+                                                [](wp<PARTIAL_OUTPUT> value) { return value; });
+    const auto partial = identity[type<PARTIAL_OUTPUT> =
+                                      TSL<REF<TS<PARTIAL_ELEMENT>>, 1>::type()];
+    const auto source = node([](Out<TSL<REF<TS<i64>>, 1>>) {});
+
+    testing::test_wiring([&] {
+        const auto input = source();
+        const auto output = partial(input);
+        CHECK(&output.type() == &input.type());
+    });
+}
+
 TEST_CASE("a repeated variable in a partial type pattern resolves consistently",
           "[feature:wiring][feature:type-system][declaration:partially-generic]") {
     const auto identity = node<PARTIAL_OUTPUT>([](In<PARTIAL_OUTPUT>, Out<PARTIAL_OUTPUT>) {});

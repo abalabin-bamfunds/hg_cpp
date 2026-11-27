@@ -32,6 +32,8 @@ decltype(abs) abs{"abs", {"value"}};
 decltype(invert) invert{"invert", {"value"}};
 
 decltype(combine) combine{"combine", {"values"}};
+decltype(cast) cast{"cast", {"value"}};
+decltype(downcast) downcast{"downcast", {"value", "unchecked"_n = false}};
 decltype(copy_with) copy_with{"copy_with", {{"value"_n, positional_only}}};
 decltype(serialise) serialise{"serialise", {"value"}};
 decltype(deserialise) deserialise{"deserialise", {"data"}};

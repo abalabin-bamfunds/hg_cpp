@@ -59,6 +59,13 @@ class OperatorTemplate final
         return std::array<const Type *, sizeof...(TypeParameters)>{&details::type_parameter<TypeParameters>()...};
     }
 
+    details::WiringAnnotations result_annotations(std::span<const WiringArgument> arguments) const noexcept override {
+        if constexpr (requires { Implementation::result_annotations(arguments); }) {
+            return Implementation::result_annotations(arguments);
+        }
+        return {};
+    }
+
     explicit OperatorTemplate(std::string_view name, std::span<const std::string_view> parameter_names = {})
         : Operator(details::operator_typed_prototype<Prototype>::signature(util::symbol{name}, parameter_names),
                    declared_type_parameters()) {}

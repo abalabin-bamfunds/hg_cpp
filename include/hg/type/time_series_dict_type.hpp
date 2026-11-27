@@ -29,6 +29,8 @@ class TimeSeriesDictionaryType : public FixedItemTimeSeriesType {
     bool contains_reference() const override { return value_type().contains_reference(); }
     const TimeSeriesType &reference_free_type() const override;
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
+    [[nodiscard]] const TimeSeriesType &do_with_guarantees_from(
+        const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const override;
     const TimeSeriesType &with_guarantee_limit(TimeSeriesGuarantee limit) const override;
     const TimeSeriesType *common_type(const TimeSeriesType &other) const override;
 

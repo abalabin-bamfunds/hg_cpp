@@ -132,6 +132,43 @@ def test_generic_graph_can_be_specialized_by_declared_type_parameter_order():
     assert hg.run_graph(constant_graph) == [4]
 
 
+def test_explicit_generic_type_arguments_preserve_root_and_contained_references():
+    @hg.graph
+    def identity[VALUE: hg.TimeSeries](value: VALUE) -> VALUE:
+        return value
+
+    @hg.compute_node(active=("trigger",), valid=("trigger",))
+    def inspect_reference(
+        trigger: hg.TS[bool], reference: hg.REF[hg.TS[int]], target: hg.TS[int]
+    ) -> hg.TS[bool]:
+        return not reference.valid and not target.valid
+
+    @hg.graph
+    def root_reference() -> hg.TS[bool]:
+        missing = hg.operators.nothing[hg.REF[hg.TS[int]]]()
+        forwarded = identity[hg.REF[hg.TS[int], hg.final]](missing)
+        assert forwarded.type_name == "REF<TS<i64>, final>"
+        return inspect_reference(hg.operators.const_(True), forwarded, forwarded)
+
+    @hg.graph
+    def ordinary_reference_argument() -> hg.TS[bool]:
+        missing = hg.operators.nothing[hg.REF[hg.TS[int]]]()
+        forwarded = identity[hg.REF[hg.TS[int]]](missing)
+        assert forwarded.type_name == "REF<TS<i64>, final>"
+        return inspect_reference(hg.operators.const_(True), forwarded, forwarded)
+
+    @hg.graph
+    def contained_reference() -> hg.TSL[hg.REF[hg.TS[int]], 1]:
+        missing = hg.operators.nothing[hg.TSL[hg.REF[hg.TS[int]], 1]]()
+        forwarded = identity[hg.TSL[hg.REF[hg.TS[int]], 1, hg.final]](missing)
+        assert forwarded.type_name == "TSL<REF<TS<i64>, final>, 1, final>"
+        return forwarded
+
+    assert hg.run_graph(root_reference) == [True]
+    assert hg.run_graph(ordinary_reference_argument) == [True]
+    assert hg.run_graph(contained_reference, capture_output=False) is None
+
+
 def test_multiple_generic_graph_parameters_use_python_declaration_order():
     @hg.graph
     def select[VALUE, KEY](key: hg.TS[KEY], value: hg.TS[VALUE]) -> hg.TS[KEY]:

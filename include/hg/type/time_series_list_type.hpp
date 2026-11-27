@@ -28,6 +28,8 @@ class TimeSeriesListType : public FixedItemTimeSeriesType {
     std::size_t item_count() const noexcept final { return size_.value().value_or(std::dynamic_extent); }
     const TimeSeriesType &item_type(std::size_t index) const final;
     [[nodiscard]] const TimeSeriesType &with_guarantee(GuaranteeParameter guarantee) const override;
+    [[nodiscard]] const TimeSeriesType &do_with_guarantees_from(
+        const TimeSeriesType &source, std::optional<TimeSeriesGuarantee> reference_limit) const override;
     const TimeSeriesType &with_guarantee_limit(TimeSeriesGuarantee limit) const override;
     const TimeSeriesType *common_type(const TimeSeriesType &other) const override;
     [[nodiscard]] bool do_match(const Type &supplied, TypeMap &type_map) const override;

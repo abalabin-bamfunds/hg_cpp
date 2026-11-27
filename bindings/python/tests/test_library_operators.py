@@ -1576,17 +1576,30 @@ def test_nothing_operator_is_typed_final_and_never_publishes():
     assert hg.run_graph(inspect_collection, [True, False]) == [True, True]
 
     @hg.compute_node(active=("trigger",), valid=("trigger",))
-    def reference_valid(
+    def reference_invalid(
+        trigger: hg.TS[bool], reference: hg.REF[hg.TS[int]], target: hg.TS[int]
+    ) -> hg.TS[bool]:
+        return trigger.value and not reference.valid and not target.valid
+
+    @hg.graph
+    def inspect_invalid_reference(trigger: hg.TS[bool]) -> hg.TS[bool]:
+        missing = hg.operators.nothing[hg.REF[hg.TS[int]]]()
+        return reference_invalid(trigger, missing, missing)
+
+    assert hg.run_graph(inspect_invalid_reference, [True, False]) == [True, False]
+
+    @hg.compute_node(active=("trigger",), valid=("trigger",))
+    def valid_reference_to_invalid_target(
         trigger: hg.TS[bool], reference: hg.REF[hg.TS[int]], target: hg.TS[int]
     ) -> hg.TS[bool]:
         return trigger.value and reference.valid and reference.value.valid and not target.valid
 
     @hg.graph
-    def inspect_reference(trigger: hg.TS[bool]) -> hg.TS[bool]:
-        missing = hg.operators.nothing[hg.REF[hg.TS[int]]]()
-        return reference_valid(trigger, missing, missing)
+    def inspect_invalid_target(trigger: hg.TS[bool]) -> hg.TS[bool]:
+        missing = hg.operators.nothing[hg.TS[int]]()
+        return valid_reference_to_invalid_target(trigger, missing, missing)
 
-    assert hg.run_graph(inspect_reference, [True, False]) == [True, False]
+    assert hg.run_graph(inspect_invalid_target, [True, False]) == [True, False]
 
 
 def test_add_optional_overload_substitutes_zero_for_invalid_inputs():

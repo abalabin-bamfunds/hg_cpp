@@ -137,6 +137,8 @@ required by `run_graph`.
 Python generic functions such as `def identity[VALUE](...)` specialize by
 their declared type variables: `identity[int]`. The order follows the function's
 type parameter declaration, including variables used only in its output.
+Explicit bracket arguments retain their supplied type, including references at
+the root or inside collections.
 See the [generic migration example](../how-to/migrate-from-hgraph.md#generic-definitions-and-type-arguments).
 
 C++ `ScalarVariable<"VALUE">` declares a scalar variable and
@@ -182,3 +184,83 @@ graph boundary needs a concrete output type; use `.as` when its return expressio
 otherwise retains an unresolved type variable. It does not perform a scalar conversion. Use [`convert`](library-numeric.md#convert) for that.
 Python connections expire when construction returns; they are not runtime input views.
 See [errors](../how-to/errors.md) for signature and overload failures.
+
+### cast
+
+To expose a derived value through a compatible base declaration, use `cast` with
+the full result time series type. Downstream overload resolution uses that type.
+For example, when `Add` and `Remove` derive from `Request`, select a common
+declaration explicitly before merging their dictionaries:
+
+```python
+from hgraph import Bundle, TS, TSD
+from hgraph.operators import cast, merge
+
+merge(cast[TSD[str, TS[Bundle[Request]]]](adds),
+      cast[TSD[str, TS[Bundle[Request]]]](removes))
+```
+
+```cpp
+using namespace hg;
+
+operators::merge(
+    operators::cast[type<TSD<string, TS<Bundle<Request>>>>](adds),
+    operators::cast[type<TSD<string, TS<Bundle<Request>>>>](removes));
+```
+
+The requested type must accept the source type. An incompatible cast or a cast
+that requires checking a value's runtime subtype fails during wiring. Stronger
+source guarantees are retained, including guarantees on contained time series;
+requested guarantees are minimum requirements. Reference guarantees follow the
+normal [observation rules](types.md#references).
+
+The cast retains the source values, including derived fields, and its `opt` and
+`valid_items` annotations. It reuses the source bindings without copying values.
+If the input originally came from a scalar, the explicit cast forwards its result
+as a time series argument.
+Reference and collection adaptations use the normal wiring operations. C++
+`.as<T>()` supplies a checked C++ view and retains its existing adaptation behavior;
+use `cast` when downstream wiring must see a different semantic type.
+
+### downcast
+
+To access a derived scalar through a time series declared with its base type,
+use `downcast` with the full result time series type:
+
+```python
+from hgraph import Bundle, TS
+from hgraph.operators import downcast
+
+adds = downcast[TS[Bundle[Add]]](requests)
+```
+
+```cpp
+using namespace hg;
+
+auto adds = operators::downcast[type<TS<Bundle<Add>>>](requests);
+```
+
+The default `unchecked=False` checks the runtime scalar type. A matching value
+retains its derived fields. A type mismatch or invalid input invalidates the
+result; a later matching value revalidates it. Checked narrowing adds one native
+node. Shared scalar values retain their shared storage. When the declared source
+type already satisfies the requested type, wiring uses `cast` directly.
+
+Use `downcast[TYPE](value, unchecked=True)` when the caller has established that
+every valid value has the requested subtype for the lifetime of the target. This
+form performs no runtime subtype check. It preserves source bindings and applies
+normal reference adaptation; TS-to-REF adaptation can create the usual
+reference-making node. In C++, pass `"unchecked"_n = true` with
+`using namespace hg::literals;`.
+
+Checked narrowing supports covariant scalar `TS` types and returns a `TS` value.
+To use its result as a reference, let normal reference wiring adapt the checked
+output. REF narrowing requires `unchecked=True`, which supports covariant scalar
+`REF<TS>` types. Both modes reject unrelated types and unsupported narrowing
+forms during wiring. Requested guarantees are minima. Checked `TS` results retain
+the observed source guarantee up to `final`, because a subtype mismatch can
+suppress the first matching publication. Unchecked results retain source
+guarantees through the normal [reference observation rules](types.md#references).
+
+Both modes preserve `opt` and `valid_items` annotations. An explicit result type
+keeps scalar-origin arguments in time series form for downstream wiring.
