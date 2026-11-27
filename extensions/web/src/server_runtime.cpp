@@ -433,6 +433,9 @@ class ServerImplementation final {
   public:
     ServerImplementation(ServerOptions options, Queue output)
         : output_{std::move(output)}, acceptor_{io_}, accept_retry_{io_} {
+        for (const auto &directory : options.static_directories) {
+            serve_files(directory.route_prefix, directory.directory);
+        }
         if (options.tls) {
             tls_context_ = std::make_unique<ssl::context>(ssl::context::tls_server);
             tls_context_->set_options(ssl::context::default_workarounds | ssl::context::no_sslv2 |

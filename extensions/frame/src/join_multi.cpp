@@ -6,6 +6,8 @@
 #include <hg/operators.hpp>
 #include <hg/time_series/tsb/details/wiring.hpp>
 
+#include "registration.hpp"
+
 namespace hg::frame::details {
 namespace {
 
@@ -72,41 +74,44 @@ template <bool View> struct MultiJoinNode {
 const auto multi_join_node = node<MultiJoinNode<false>>();
 const auto multi_join_view_node = node<MultiJoinNode<true>>();
 
-const auto registered_multi_join = operators::join.overload(graph<OUT>(
-    {"keys", "inputs"}, "name"_n = "frame_multi_join",
-    [](const WiringArguments &arguments, Scalar<List<symbol>> keys,
-       wp<TSB<MULTI_JOIN_SPECIFICATIONS>, var_kwargs> inputs) -> wp<OUT> {
-        auto names = std::vector<util::symbol>{};
-        names.reserve(keys.size());
-        for (auto index = std::size_t{}; index != keys.size(); ++index)
-            names.push_back(keys[index].value());
-        auto resolved = resolve_named_join(inputs, names, requested_join_output_schema(arguments.type_map()));
-
-        auto sources = std::vector<WiringArgument>{};
-        auto source_fields = std::vector<SchemaField>{};
-        auto modes = std::vector<JoinInputMode>{};
-        sources.reserve(resolved.inputs.size());
-        source_fields.reserve(resolved.inputs.size());
-        modes.reserve(resolved.inputs.size());
-        for (const auto &input : resolved.inputs) {
-            sources.emplace_back(input.name, wp<>{input.source});
-            source_fields.push_back({input.name, &input.source.type().dereferenced_type()});
-            modes.push_back(input.mode);
-        }
-        // Request frame values so bundle materialization adapts reference sources.
-        const auto &source_type = TimeSeriesBundleType::from_fields(source_fields);
-        const auto source_bundle = wp<TSB<MULTI_JOIN_SOURCES>>{
-            hg::details::make_free_time_series_bundle(sources, source_type)};
-        const auto &result_schema = *resolved.result_schema;
-        const auto view_output = resolved.definition.view.has_value();
-        auto configuration = ScalarValue<Opaque<MultiJoinConfiguration>>{
-            MultiJoinConfiguration{std::move(resolved.definition), modes}};
-        if (view_output)
-            return wp<OUT>{multi_join_view_node[type<schema_type<MULTI_JOIN_RESULT>> = result_schema](
-                source_bundle, std::move(configuration))};
-        return wp<OUT>{multi_join_node[type<schema_type<MULTI_JOIN_RESULT>> = result_schema](
-            source_bundle, std::move(configuration))};
-    }));
-
 } // namespace
+
+void register_multi_join_operators() {
+    operators::join.overload(graph<OUT>(
+        {"keys", "inputs"}, "name"_n = "frame_multi_join",
+        [](const WiringArguments &arguments, Scalar<List<symbol>> keys,
+           wp<TSB<MULTI_JOIN_SPECIFICATIONS>, var_kwargs> inputs) -> wp<OUT> {
+            auto names = std::vector<util::symbol>{};
+            names.reserve(keys.size());
+            for (auto index = std::size_t{}; index != keys.size(); ++index)
+                names.push_back(keys[index].value());
+            auto resolved = resolve_named_join(inputs, names, requested_join_output_schema(arguments.type_map()));
+
+            auto sources = std::vector<WiringArgument>{};
+            auto source_fields = std::vector<SchemaField>{};
+            auto modes = std::vector<JoinInputMode>{};
+            sources.reserve(resolved.inputs.size());
+            source_fields.reserve(resolved.inputs.size());
+            modes.reserve(resolved.inputs.size());
+            for (const auto &input : resolved.inputs) {
+                sources.emplace_back(input.name, wp<>{input.source});
+                source_fields.push_back({input.name, &input.source.type().dereferenced_type()});
+                modes.push_back(input.mode);
+            }
+            // Request frame values so bundle materialization adapts reference sources.
+            const auto &source_type = TimeSeriesBundleType::from_fields(source_fields);
+            const auto source_bundle = wp<TSB<MULTI_JOIN_SOURCES>>{
+                hg::details::make_free_time_series_bundle(sources, source_type)};
+            const auto &result_schema = *resolved.result_schema;
+            const auto view_output = resolved.definition.view.has_value();
+            auto configuration = ScalarValue<Opaque<MultiJoinConfiguration>>{
+                MultiJoinConfiguration{std::move(resolved.definition), modes}};
+            if (view_output)
+                return wp<OUT>{multi_join_view_node[type<schema_type<MULTI_JOIN_RESULT>> = result_schema](
+                    source_bundle, std::move(configuration))};
+            return wp<OUT>{multi_join_node[type<schema_type<MULTI_JOIN_RESULT>> = result_schema](
+                source_bundle, std::move(configuration))};
+        }));
+}
+
 } // namespace hg::frame::details

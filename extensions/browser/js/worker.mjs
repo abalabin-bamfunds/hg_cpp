@@ -73,7 +73,9 @@ async function initialize(message) {
     graph.onCycleOutputs(publishCycleOutputs);
     graph.onError(error => self.postMessage({type: "error", message: formatBrowserError(error)}));
     for (const port of [...graph.queues.values(), ...graph.sinks.values()]) ports.set(port.id, port);
-    const adaptors = [...graph.adaptors.values()].map(({key, contract, config}) => ({key, contract, config}));
+    const adaptors = [...graph.adaptors.values()].map(({key, contract, config, role, arguments: values}) =>
+        ({key, contract, config, role,
+          arguments: [...values].map(([name, argument]) => ({name, ...argument}))}));
     const descriptions = [...ports.values()].map(port => ({
         id: port.id,
         adaptor: port.adaptor,
@@ -137,7 +139,7 @@ async function writeBatch(message) {
 
 async function writeChange(message) {
     try {
-        const written = await graph._writeChange(message.portId, message.kind);
+        const written = await graph._writeChange(message.portId, message.operation);
         self.postMessage({type: "write_result", requestId: message.requestId, written, error: null});
     } catch (error) {
         self.postMessage({type: "write_result", requestId: message.requestId, written: false,

@@ -1,36 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {createBrowserCodecRegistry, decodeQueueValue, encodeQueueValue, encodeSinkValue} from "../../browser/js/codec.mjs";
+import {createBrowserCodecRegistry, decodeQueueValue, encodeQueueValue, encodeSinkValue} from "../../js/codec.mjs";
 import {registerBrowserCodecs} from "../js/frame-codecs.mjs";
 
 const registry = createBrowserCodecRegistry();
 registerBrowserCodecs(registry);
 
 const columnType = cellType => ({
-    id: 1, kind: "bytes", codecId: "hg.frame.column", encodingVersion: 1,
+    id: 1, category: "bytes", codecId: "hg.frame.column", encodingVersion: 1,
     children: [cellType],
 });
 const frameType = {
     id: 2,
-    kind: "bytes",
+    category: "bytes",
     codecId: "hg.frame.frame",
     encodingVersion: 1,
     fields: [
-        {name: "boolean", type: {kind: "boolean"}, optional: false},
-        {name: "integer", type: {kind: "integer64"}, optional: false},
-        {name: "real", type: {kind: "float64"}, optional: false},
-        {name: "text", type: {kind: "string"}, optional: false},
-        {name: "symbol", type: {kind: "symbol"}, optional: false},
+        {name: "boolean", type: {category: "boolean"}, optional: false},
+        {name: "integer", type: {category: "integer64"}, optional: false},
+        {name: "real", type: {category: "float64"}, optional: false},
+        {name: "text", type: {category: "string"}, optional: false},
+        {name: "symbol", type: {category: "symbol"}, optional: false},
     ],
 };
 const columnSeriesType = cellType => ({
-    id: 10 + ["boolean", "integer64", "float64", "string", "symbol"].indexOf(cellType.kind),
-    kind: "bytes", timeSeries: true, codecId: "hg.frame.tsc", encodingVersion: 1,
+    id: 10 + ["boolean", "integer64", "float64", "string", "symbol"].indexOf(cellType.category),
+    category: "bytes", timeSeries: true, codecId: "hg.frame.tsc", encodingVersion: 1,
     children: [cellType],
 });
 const frameSeriesType = {
-    id: 4, kind: "bytes", timeSeries: true, codecId: "hg.frame.tsf", encodingVersion: 1,
+    id: 4, category: "bytes", timeSeries: true, codecId: "hg.frame.tsf", encodingVersion: 1,
     keyFields: [0],
     fields: frameType.fields.map((field, index) => ({...field, optional: false, key: index === 0})),
 };
@@ -53,22 +53,22 @@ function reencodeSinkOutput(type, bytes, value, borrowed) {
 
 test("Column snapshots preserve every frame cell type and null cells", () => {
     const cases = [
-        [{kind: "boolean"}, {values: Uint8Array.of(1, 0, 0), valid: Uint8Array.of(1, 0, 1)}],
-        [{kind: "integer64"}, {values: BigInt64Array.of(-(1n << 63n), 0n, (1n << 63n) - 1n),
+        [{category: "boolean"}, {values: Uint8Array.of(1, 0, 0), valid: Uint8Array.of(1, 0, 1)}],
+        [{category: "integer64"}, {values: BigInt64Array.of(-(1n << 63n), 0n, (1n << 63n) - 1n),
             valid: Uint8Array.of(1, 0, 1)}],
-        [{kind: "float64"}, {values: Float64Array.of(-1.5, 0, Number.NaN), valid: Uint8Array.of(1, 0, 1)}],
-        [{kind: "string"}, {values: ["α", "ignored", ""], valid: Uint8Array.of(1, 0, 1)}],
-        [{kind: "symbol"}, {values: ["", "ignored", undefined], valid: Uint8Array.of(1, 0, 1)}],
+        [{category: "float64"}, {values: Float64Array.of(-1.5, 0, Number.NaN), valid: Uint8Array.of(1, 0, 1)}],
+        [{category: "string"}, {values: ["α", "ignored", ""], valid: Uint8Array.of(1, 0, 1)}],
+        [{category: "symbol"}, {values: ["", "ignored", undefined], valid: Uint8Array.of(1, 0, 1)}],
     ];
     for (const [type, source] of cases) {
         const descriptor = columnType(type);
         const encoded = encodeQueueValue(descriptor, source, null, registry);
         const decoded = decodeQueueValue(descriptor, encoded, registry);
-        const nullValue = type.kind === "string" || type.kind === "symbol" ? undefined
-            : type.kind === "integer64" ? 0n : 0;
+        const nullValue = type.category === "string" || type.category === "symbol" ? undefined
+            : type.category === "integer64" ? 0n : 0;
         const expected = [...source.values].map((value, index) => source.valid[index] ? value : nullValue);
-        assert.deepEqual([...decoded.values], expected, type.kind);
-        assert.deepEqual([...decoded.valid], [...source.valid], type.kind);
+        assert.deepEqual([...decoded.values], expected, type.category);
+        assert.deepEqual([...decoded.valid], [...source.valid], type.category);
     }
 });
 
@@ -85,8 +85,8 @@ test("flat Frame preserves mixed cell types, field order and null cells", () => 
     assert.equal(decoded.rowCount, source.rowCount);
     for (const field of frameType.fields) {
         const column = source.columns[field.name];
-        const nullValue = field.type.kind === "string" || field.type.kind === "symbol" ? undefined
-            : field.type.kind === "integer64" ? 0n : 0;
+        const nullValue = field.type.category === "string" || field.type.category === "symbol" ? undefined
+            : field.type.category === "integer64" ? 0n : 0;
         const expected = [...column.values].map((value, index) => column.valid[index] ? value : nullValue);
         assert.deepEqual([...decoded.columns[field.name].values], expected, field.name);
         assert.deepEqual([...decoded.columns[field.name].valid], [...source.columns[field.name].valid], field.name);
@@ -95,11 +95,11 @@ test("flat Frame preserves mixed cell types, field order and null cells", () => 
 
 test("TSC queue cells encode all scalar types, nulls, symbols, and large integers", () => {
     const cases = [
-        [{kind: "boolean"}, [true, null], [1, 0]],
-        [{kind: "integer64"}, [-(1n << 63n), null], [1, 0]],
-        [{kind: "float64"}, [2.5, null], [1, 0]],
-        [{kind: "string"}, ["λ", null], [1, 0]],
-        [{kind: "symbol"}, [undefined, "Σ", null], [1, 1, 0]],
+        [{category: "boolean"}, [true, null], [1, 0]],
+        [{category: "integer64"}, [-(1n << 63n), null], [1, 0]],
+        [{category: "float64"}, [2.5, null], [1, 0]],
+        [{category: "string"}, ["λ", null], [1, 0]],
+        [{category: "symbol"}, [undefined, "Σ", null], [1, 1, 0]],
     ];
     for (const [cellType, values, validity] of cases) {
         const type = columnSeriesType(cellType);
@@ -111,15 +111,15 @@ test("TSC queue cells encode all scalar types, nulls, symbols, and large integer
         for (let index = 0; index < values.length; ++index) {
             assert.equal(view.getUint8(offset++), validity[index]);
             if (!validity[index]) continue;
-            if (cellType.kind === "boolean") offset += 1;
-            else if (cellType.kind === "integer64" || cellType.kind === "float64") offset += 8;
-            else if (cellType.kind === "string") offset += 4 + new TextEncoder().encode(values[index]).length;
+            if (cellType.category === "boolean") offset += 1;
+            else if (cellType.category === "integer64" || cellType.category === "float64") offset += 8;
+            else if (cellType.category === "string") offset += 4 + new TextEncoder().encode(values[index]).length;
             else if (values[index] === undefined) offset += 1;
             else offset += 5 + new TextEncoder().encode(values[index]).length;
         }
-        assert.equal(offset, encoded.byteLength, cellType.kind);
+        assert.equal(offset, encoded.byteLength, cellType.category);
     }
-    assert.throws(() => encodeQueueValue(columnSeriesType({kind: "boolean"}), [2], null, registry),
+    assert.throws(() => encodeQueueValue(columnSeriesType({category: "boolean"}), [2], null, registry),
                   /must be a boolean or null/);
 });
 
@@ -138,7 +138,7 @@ test("TSF queue preserves null key cells and encodes ordered row operations", ()
     for (const fieldIndex of fieldOrder) {
         assert.equal(view.getUint32(offset, true), fieldIndex);
         offset += 5;
-        const cell = frameSeriesType.fields[fieldIndex].type.kind;
+        const cell = frameSeriesType.fields[fieldIndex].type.category;
         if (cell === "boolean") offset += 1;
         if (cell === "float64") offset += 8;
         if (cell === "string") offset += 4 + new TextEncoder().encode("row").length;
@@ -152,7 +152,7 @@ test("TSF queue preserves null key cells and encodes ordered row operations", ()
 });
 
 test("TSC sink decodes row operations, remappings, nulls, and aligned values", () => {
-    const type = columnSeriesType({kind: "integer64"});
+    const type = columnSeriesType({category: "integer64"});
     const bytes = packed(48, (view, bytes) => {
         view.setUint32(0, 0x31534348, true);
         view.setUint32(4, 2, true);

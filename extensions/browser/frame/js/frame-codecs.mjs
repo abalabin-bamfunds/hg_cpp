@@ -55,7 +55,7 @@ function requireColumn(value, length, name, type) {
     if (!(valid instanceof Uint8Array) || valid.length !== length) {
         throw new TypeError(`${name} must contain a matching Uint8Array validity`);
     }
-    switch (type.kind) {
+    switch (type.category) {
     case "boolean":
         if (!(values instanceof Uint8Array) || values.length !== length) {
             throw new TypeError(`${name} values must be a matching Uint8Array`);
@@ -80,31 +80,31 @@ function requireColumn(value, length, name, type) {
     default:
         throw new TypeError(`${name} has an unsupported frame cell type`);
     }
-    const text = type.kind === "string" || type.kind === "symbol" ? new Array(length) : null;
+    const text = type.category === "string" || type.category === "symbol" ? new Array(length) : null;
     let payloadSize = 0;
     for (let index = 0; index < length; ++index) {
         if (valid[index] > 1) throw new RangeError(`${name} validity entries must be zero or one`);
-        if (type.kind === "boolean" && valid[index] && values[index] > 1) {
+        if (type.category === "boolean" && valid[index] && values[index] > 1) {
             throw new RangeError(`${name} boolean values must be zero or one`);
         }
         if (!valid[index]) {
-            if (type.kind === "boolean") payloadSize = checkedAdd(payloadSize, 1, "column payload");
-            if (type.kind === "integer64" || type.kind === "float64") {
+            if (type.category === "boolean") payloadSize = checkedAdd(payloadSize, 1, "column payload");
+            if (type.category === "integer64" || type.category === "float64") {
                 payloadSize = checkedAdd(payloadSize, 8, "column payload");
             }
             continue;
         }
-        if (type.kind === "boolean") payloadSize = checkedAdd(payloadSize, 1, "column payload");
-        if (type.kind === "integer64" || type.kind === "float64") {
+        if (type.category === "boolean") payloadSize = checkedAdd(payloadSize, 1, "column payload");
+        if (type.category === "integer64" || type.category === "float64") {
             payloadSize = checkedAdd(payloadSize, 8, "column payload");
         }
-        if (type.kind === "string") {
+        if (type.category === "string") {
             const encoded = textEncoder.encode(requireWellFormedString(values[index]));
             if (encoded.length > 0xffffffff) throw new RangeError(`${name} string exceeds the wire format`);
             text[index] = encoded;
             payloadSize = checkedAdd(payloadSize, 4 + encoded.length, "column payload");
         }
-        if (type.kind === "symbol") {
+        if (type.category === "symbol") {
             const symbol = values[index];
             if (symbol !== undefined && typeof symbol !== "string") {
                 throw new TypeError(`${name} symbols must be strings or undefined`);
@@ -131,22 +131,22 @@ function writeText(view, bytes, offset, encoded) {
 function writeColumnPayload(view, bytes, offset, column) {
     const {values, valid, text, type} = column;
     for (let index = 0; index < valid.length; ++index) {
-        if (type.kind === "boolean") {
+        if (type.category === "boolean") {
             view.setUint8(offset++, valid[index] ? values[index] : 0);
             continue;
         }
-        if (type.kind === "integer64") {
+        if (type.category === "integer64") {
             view.setBigInt64(offset, valid[index] ? values[index] : 0n, true);
             offset += 8;
             continue;
         }
-        if (type.kind === "float64") {
+        if (type.category === "float64") {
             view.setFloat64(offset, valid[index] ? values[index] : 0, true);
             offset += 8;
             continue;
         }
         if (!valid[index]) continue;
-        if (type.kind === "string") {
+        if (type.category === "string") {
             offset = writeText(view, bytes, offset, text[index]);
             continue;
         }
@@ -186,29 +186,29 @@ function decodeText(view, bytes, offset) {
 }
 
 function decodeColumnPayload(view, bytes, offset, valid, type) {
-    if (type.kind === "boolean") {
+    if (type.category === "boolean") {
         if (bytes.byteLength - offset < valid.length) throw new RangeError("boolean column is truncated");
         const values = bytes.subarray(offset, offset + valid.length);
         for (const value of values) if (value > 1) throw new RangeError("boolean column contains an invalid value");
         return [{values, valid}, offset + valid.length];
     }
-    if (type.kind === "integer64" || type.kind === "float64") {
+    if (type.category === "integer64" || type.category === "float64") {
         const width = 8;
         const byteLength = valid.length * width;
         if (!Number.isSafeInteger(byteLength) || byteLength > bytes.byteLength - offset ||
             (bytes.byteOffset + offset) % width !== 0) {
             throw new RangeError("numeric column has an invalid size or alignment");
         }
-        const values = type.kind === "integer64"
+        const values = type.category === "integer64"
             ? new BigInt64Array(bytes.buffer, bytes.byteOffset + offset, valid.length)
             : new Float64Array(bytes.buffer, bytes.byteOffset + offset, valid.length);
         return [{values, valid}, offset + byteLength];
     }
-    if (type.kind !== "string" && type.kind !== "symbol") throw new TypeError("unsupported frame cell type");
+    if (type.category !== "string" && type.category !== "symbol") throw new TypeError("unsupported frame cell type");
     const values = new Array(valid.length);
     for (let index = 0; index < valid.length; ++index) {
         if (!valid[index]) continue;
-        if (type.kind === "symbol") {
+        if (type.category === "symbol") {
             if (offset >= bytes.byteLength) throw new RangeError("symbol marker is truncated");
             const hasValue = view.getUint8(offset++);
             if (hasValue > 1) throw new RangeError("symbol marker is invalid");
@@ -311,7 +311,7 @@ function decodeFrame(bytes, type) {
 
 function prepareCell(type, value, name) {
     if (value === null) return {valid: false};
-    switch (type.kind) {
+    switch (type.category) {
     case "boolean":
         if (typeof value !== "boolean") throw new TypeError(`${name} must be a boolean or null`);
         return {valid: true, value: value ? 1 : 0};
@@ -335,7 +335,7 @@ function prepareCell(type, value, name) {
 
 function preparedCellSize(type, cell) {
     if (!cell.valid) return 0;
-    switch (type.kind) {
+    switch (type.category) {
     case "boolean": return 1;
     case "integer64":
     case "float64": return 8;
@@ -348,7 +348,7 @@ function preparedCellSize(type, cell) {
 function writeCell(view, bytes, offset, type, cell) {
     view.setUint8(offset++, cell.valid ? 1 : 0);
     if (!cell.valid) return offset;
-    switch (type.kind) {
+    switch (type.category) {
     case "boolean":
         view.setUint8(offset++, cell.value);
         break;

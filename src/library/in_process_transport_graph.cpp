@@ -25,8 +25,8 @@ namespace {
 
 using namespace hg::literals;
 using namespace hg::operators;
-using details::InProcessDestination;
-using details::InProcessTransport;
+using hg::details::InProcessDestination;
+using hg::details::InProcessTransport;
 
 template <template <typename, auto...> typename Field> struct InProcessConnectionOutput {
     Field<TS<i64>> connection_id;
@@ -167,9 +167,8 @@ auto in_process_client_connection_graph(std::shared_ptr<InProcessTransport> tran
             wp<TSS<string>> addresses,
             wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> requests,
             wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> initial) {
-            const auto incoming = details::in_process_transport_input(transport)
-                                      .as<TSD<i64, TS<List<buffer>>>>();
-            const auto incoming_connections = keys_(incoming).as<TSS<i64>>();
+            const auto incoming = hg::details::in_process_transport_input(transport);
+            const auto incoming_connections = keys_(incoming);
             const auto connection_for_address = graph(
                 [transport, reconnect_options](
                     wp<TS<string, TimeSeriesGuarantee::const_>, "key"_n> address,
@@ -182,23 +181,18 @@ auto in_process_client_connection_graph(std::shared_ptr<InProcessTransport> tran
                     return state;
                 });
             const auto connections =
-                map(connection_for_address, addresses, pass_through(incoming_connections), "__key_arg__"_n = 0)
-                    .as<TSD<string, TSB<InProcessConnectionOutput>>>();
+                map(connection_for_address, addresses, pass_through(incoming_connections), "__key_arg__"_n = 0);
 
-            const auto receive = [](wp<TSB<InProcessConnectionOutput>> connection,
-                                    wp<TSD<i64, TS<List<buffer>>>> incoming_messages) {
-                const auto received_frames = getitem(incoming_messages, connection->connection_id);
-                const auto data_frames =
-                    filter_(len_(received_frames) > i64{0}, received_frames).as<TS<List<buffer>>>();
+            const auto receive = graph([](wp<TSB<InProcessConnectionOutput>> connection,
+                                          wp<TSD<i64, TS<List<buffer>>>> incoming_messages) {
+                const auto received_frames = incoming_messages[connection->connection_id];
+                const auto data_frames = filter_(len_(received_frames) > i64{0}, received_frames);
                 const auto receiver = protocol_receiver(data_frames, connection->successes);
-                const auto replies = protocol_received_messages(
-                    receiver->clients, receiver->symbols.as<TSD<i64, TS<symbol>>>());
+                const auto replies = protocol_received_messages(receiver->clients, receiver->symbols);
                 log_(receiver->error);
                 return bundle<InProcessReceiveOutput>("replies"_n = replies, "error"_n = receiver->error);
-            };
-            const auto received =
-                map(receive, connections, pass_through(incoming))
-                    .as<TSD<string, TSB<InProcessReceiveOutput>>>();
+            });
+            const auto received = map(receive, connections, pass_through(incoming));
 
             const auto send = graph(
                 [transport](wp<TS<string, TimeSeriesGuarantee::const_>, "key"_n> address,
@@ -206,14 +200,11 @@ auto in_process_client_connection_graph(std::shared_ptr<InProcessTransport> tran
                             wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> request_sets,
                             wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> initial_sets,
                             wp<TSD<string, TS<string>>> receiver_errors) {
-                    const auto outgoing =
-                        getitem(request_sets, address).as<TSD<service_client_id_t, TSB<SerialisedMessage>>>();
-                    const auto initial =
-                        getitem(initial_sets, address).as<TSD<service_client_id_t, TSB<SerialisedMessage>>>();
-                    const auto receiver_error = getitem(receiver_errors, address);
+                    const auto outgoing = request_sets[address];
+                    const auto initial = initial_sets[address];
+                    const auto receiver_error = receiver_errors[address];
                     const auto gated_requests = gate(connection->connected, outgoing,
-                                                     "reset"_n = connection->failures)
-                                                    .as<TSD<service_client_id_t, TSB<SerialisedMessage>>>();
+                                                     "reset"_n = connection->failures);
                     const auto sender = protocol_sender(gated_requests, connection->successes, initial);
                     const auto protocol_error = valid(sender->error) || valid(receiver_error);
                     in_process_transport_writer_node(transport.get(),
@@ -221,13 +212,12 @@ auto in_process_client_connection_graph(std::shared_ptr<InProcessTransport> tran
                                                  sender->messages, protocol_error);
                     log_(sender->error);
                 });
-            const auto receiver_errors = map(getattr, received, symbol{"error"}).as<TSD<string, TS<string>>>();
+            const auto receiver_errors = map(getattr, received, symbol{"error"});
             map(send, connections, pass_through(requests), pass_through(initial),
                 pass_through(receiver_errors), "__key_arg__"_n = 0);
 
-            const auto connected = map(getattr, connections, symbol{"connected"}).as<TSD<string, TS<bool>>>();
-            const auto replies = map(getattr, received, symbol{"replies"})
-                                     .as<TSD<string, TSD<service_client_id_t, TSB<ReceivedMessage>>>>();
+            const auto connected = map(getattr, connections, symbol{"connected"});
+            const auto replies = map(getattr, received, symbol{"replies"});
             return bundle<RemoteTransportOutput>("connected"_n = connected, "replies"_n = replies);
         });
 }
@@ -236,7 +226,8 @@ const auto native_encoder = graph<TS_T>([](wp<TS_T> value) {
     return serialise(value, "encoding"_n = native_tick).as<TSB<SerialisedMessage>>();
 });
 
-const auto native_decoder = graph<OUT>([](const WiringArguments &arguments, wp<TSB<ReceivedMessage>> message) {
+const auto native_decoder = graph<OUT>([](const WiringArguments &arguments,
+                                         wp<TSB<ReceivedMessage>> message) {
     return deserialise[arguments.type_map()](message, "encoding"_n = native_tick).as<OUT>();
 });
 
@@ -254,40 +245,34 @@ WiringTemplate in_process_handler(std::string address, WiringTemplate process_re
     return graph(
         "name"_n = "in_process_protocol_handler",
         [transport = std::move(transport), process_requests = std::move(process_requests)] {
-            const auto incoming = details::in_process_transport_input(transport)
-                                      .as<TSD<i64, TS<List<buffer>>>>();
+            const auto incoming = hg::details::in_process_transport_input(transport);
             const auto receive = graph([](wp<TS<i64, TimeSeriesGuarantee::const_>, "key"_n> connection_id,
                                           wp<TSD<i64, TS<List<buffer>>>> incoming_messages) {
-                const auto frames = getitem(incoming_messages, connection_id);
-                const auto data_frames = filter_(len_(frames) > i64{0}, frames).as<TS<List<buffer>>>();
-                const auto receiver = protocol_receiver(
-                    data_frames, nothing[type<TS<bool>>]().as<TS<bool>>());
-                return bundle("messages"_n = protocol_received_messages(
-                                  receiver->clients, receiver->symbols.as<TSD<i64, TS<symbol>>>()),
+                const auto frames = incoming_messages[connection_id];
+                const auto data_frames = filter_(len_(frames) > i64{0}, frames);
+                const auto receiver = protocol_receiver(data_frames, nothing[type<TS<bool>>]());
+                return bundle("messages"_n = protocol_received_messages(receiver->clients, receiver->symbols),
                               "error"_n = receiver->error);
             });
             const auto received = map(receive, "__keys__"_n = keys_(incoming), pass_through(incoming),
                                       "__key_arg__"_n = 0);
-            const auto requests = map(getattr, received, symbol{"messages"})
-                                      .as<TSD<i64, TSD<i64, TSB<ReceivedMessage>>>>();
-            const auto receiver_errors = map(getattr, received, symbol{"error"})
-                                             .as<TSD<i64, TS<string>>>();
-            const auto replies = process_requests(requests)
-                                     ->as<TSD<i64, TSD<i64, TSB<SerialisedMessage>>>>();
+            const auto requests = map(getattr, received, symbol{"messages"});
+            const auto receiver_errors = map(getattr, received, symbol{"error"});
+            const auto replies = *process_requests(requests);
 
             const auto send = graph(
                 [transport](wp<TS<i64, TimeSeriesGuarantee::const_>, "key"_n> connection_id,
                             wp<TSD<i64, TSD<i64, TSB<SerialisedMessage>>>> replies_by_connection,
                             wp<TSD<i64, TS<string>>> receiver_errors) {
-                    const auto outgoing = getitem(replies_by_connection, connection_id)
-                                              .as<TSD<i64, TSB<SerialisedMessage>>>();
-                    const auto sender = protocol_sender(outgoing, nothing[type<TS<bool>>]().as<TS<bool>>());
+                    const auto outgoing = replies_by_connection[connection_id];
+                    const auto receiver_error = receiver_errors[connection_id];
+                    const auto sender = protocol_sender(outgoing, nothing[type<TS<bool>>]());
                     const auto protocol_error = valid(sender->error) ||
-                                                valid(getitem(receiver_errors, connection_id));
+                                                valid(receiver_error);
                     in_process_transport_writer_node(transport.get(),
                                                  connection_id, const_(true), sender->messages, protocol_error);
                     log_(sender->error);
-                    log_(getitem(receiver_errors, connection_id));
+                    log_(receiver_error);
                 });
             map(send, "__keys__"_n = keys_(incoming), pass_through(replies), pass_through(receiver_errors),
                 "__key_arg__"_n = 0);

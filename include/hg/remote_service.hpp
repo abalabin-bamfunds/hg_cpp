@@ -273,13 +273,9 @@ inline auto make_remote_proxy(std::shared_ptr<RemoteServiceEntry> entry, RemoteT
         decode_cases.emplace_back(std::move(key), std::move(decoder));
     }
 
-    encode_cases.emplace_back(DEFAULT, graph<TS_T>([](wp<TS_T>) {
-        return nothing[type<TSB<SerialisedMessage>>]().as<TSB<SerialisedMessage>>();
-    }));
+    encode_cases.emplace_back(DEFAULT, graph([](wp<TS_T>) {}));
 
-    decode_cases.emplace_back(DEFAULT, graph<OUT>([output_type = entry->service_output](wp<TSB<ReceivedMessage>>) {
-        return nothing[type<TS_T> = *output_type]().as<OUT>();
-    })[type<OUT> = *entry->service_output]);
+    decode_cases.emplace_back(DEFAULT, graph([](wp<TSB<ReceivedMessage>>) {}));
 
     return graph(
         "name"_n = "remote_service_proxy",

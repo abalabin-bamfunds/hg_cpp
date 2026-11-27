@@ -6,6 +6,7 @@
 #include <hg/queue_handle.hpp>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -37,6 +38,8 @@ class GraphHost {
     GraphHost &operator=(const GraphHost &) = delete;
 
     void start(EvaluationTime start_time);
+    // The callback schedules evaluation only. It must not reenter this GraphHost.
+    void set_wakeup_callback(std::function<void()> callback);
     EvaluationResult evaluate(EvaluationTime now, std::size_t cycle_budget);
     std::vector<std::shared_ptr<CycleOutputs>> drain_outputs();
     std::vector<BrowserPortDescription> ports();

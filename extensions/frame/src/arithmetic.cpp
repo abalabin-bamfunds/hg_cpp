@@ -5,6 +5,7 @@
 
 #include "operand_type.hpp"
 #include "mixed_expression.hpp"
+#include "registration.hpp"
 
 #include <bit>
 #include <cmath>
@@ -193,7 +194,9 @@ template <cell_type TARGET, cell_type SOURCE> void register_column_conversion() 
     operators::convert.overload(conversion_graph);
 }
 
-const auto registered = [] {
+} // namespace
+
+void details::register_arithmetic_operators() {
     register_column_block_function<double, i64>();
     register_column_block_function<i64, double>();
     register_column_block_function<i64, i64, i64>();
@@ -226,8 +229,5 @@ const auto registered = [] {
     register_overloads<details::MixedBinaryOverloads<operators::div, details::ExpressionOperation::div,
                                                       details::MIXED_NUMERIC_SCALAR,
                                                       details::MIXED_NUMERIC_SERIES>>();
-    return true;
-}();
-
-} // namespace
+}
 } // namespace hg::frame

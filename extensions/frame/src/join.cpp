@@ -13,6 +13,7 @@
 
 #include "expression_evaluation.hpp"
 #include "join_definition.hpp"
+#include "registration.hpp"
 #include "join_key_storage.hpp"
 
 #include <algorithm>
@@ -2539,34 +2540,33 @@ const auto join_view_node = node<JoinViewNode>();
 } // namespace hg::frame::details
 
 namespace hg::frame {
-namespace {
+void details::register_join_operators() {
+    using namespace hg::literals;
 
-using namespace hg::literals;
+    operators::join.overload(graph<OUT>(
+        "name"_n = "frame_join",
+        [](const WiringArguments &arguments, wp<TSF<details::LEFT_SCHEMA>, "left"_n> left,
+           wp<TSF<details::RIGHT_SCHEMA>, "right"_n> right,
+           wp<TSB<operators::JOIN_OPTIONS>, var_kwargs> options) -> wp<OUT> {
+            auto definition = details::make_definition(
+                details::resolved_frame_schema(left), details::resolved_frame_schema(right),
+                details::parse_options(details::join_bundle_arguments(options, "frame::join options")),
+                details::requested_join_output_schema(arguments.type_map()));
 
-const auto registered_join = operators::join.overload(graph<OUT>(
-    "name"_n = "frame_join",
-    [](const WiringArguments &arguments, wp<TSF<details::LEFT_SCHEMA>, "left"_n> left,
-       wp<TSF<details::RIGHT_SCHEMA>, "right"_n> right,
-       wp<TSB<operators::JOIN_OPTIONS>, var_kwargs> options) -> wp<OUT> {
-        auto definition = details::make_definition(
-            details::resolved_frame_schema(left), details::resolved_frame_schema(right),
-            details::parse_options(details::join_bundle_arguments(options, "frame::join options")),
-            details::requested_join_output_schema(arguments.type_map()));
-
-        const auto &result_schema = *definition.result_schema;
-        const auto view_output = definition.preserved_domain_input.has_value();
-        auto definition_value = ScalarValue<Opaque<details::JoinDefinition>>{std::move(definition)};
-        if (view_output) {
-            auto result = details::join_view_node[type<schema_type<details::RESULT_SCHEMA>> = result_schema](
+            const auto &result_schema = *definition.result_schema;
+            const auto view_output = definition.preserved_domain_input.has_value();
+            auto definition_value = ScalarValue<Opaque<details::JoinDefinition>>{std::move(definition)};
+            if (view_output) {
+                auto result = details::join_view_node[type<schema_type<details::RESULT_SCHEMA>> = result_schema](
+                    wp<TSF<details::LEFT_SCHEMA>>{left}, wp<TSF<details::RIGHT_SCHEMA>>{right},
+                    std::move(definition_value));
+                return wp<OUT>{result};
+            }
+            auto result = details::join_node[type<schema_type<details::RESULT_SCHEMA>> = result_schema](
                 wp<TSF<details::LEFT_SCHEMA>>{left}, wp<TSF<details::RIGHT_SCHEMA>>{right},
                 std::move(definition_value));
             return wp<OUT>{result};
-        }
-        auto result = details::join_node[type<schema_type<details::RESULT_SCHEMA>> = result_schema](
-            wp<TSF<details::LEFT_SCHEMA>>{left}, wp<TSF<details::RIGHT_SCHEMA>>{right},
-            std::move(definition_value));
-        return wp<OUT>{result};
-    }));
+        }));
+}
 
-} // namespace
 } // namespace hg::frame

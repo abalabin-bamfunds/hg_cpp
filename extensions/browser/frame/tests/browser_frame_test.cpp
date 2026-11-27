@@ -11,6 +11,7 @@
 #include <memory>
 #include <memory_resource>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -19,6 +20,14 @@ using namespace hg;
 
 template <template <typename, auto...> typename Field> struct FlatFrame {
     Field<i64> value;
+};
+
+template <template <typename, auto...> typename Field> struct DateFrame {
+    Field<date_t> value;
+};
+
+template <template <typename, auto...> typename Field> struct DateTimeFrame {
+    Field<date_time_t> value;
 };
 
 template <template <typename, auto...> typename Field> struct GroupedFrame {
@@ -75,7 +84,7 @@ TEST_CASE("browser frame scalar codecs round trip i64 columns and flat frames", 
     write_i64(column_bytes, 0);
     write_i64(column_bytes, std::numeric_limits<i64>::max());
     auto column_input = browser::BrowserPreparedValue{};
-    column_input.kind = browser::BrowserPreparedValue::Kind::bytes;
+    column_input.category = browser::BrowserPreparedValue::Category::bytes;
     column_input.descriptor_id = types.describe(column_type).id;
     column_input.payload = column_bytes;
 
@@ -89,7 +98,7 @@ TEST_CASE("browser frame scalar codecs round trip i64 columns and flat frames", 
 
     auto handles = std::vector<browser::BrowserValueHandle>{};
     const auto column_output = types.view_scalar(column.view(), values, handles);
-    REQUIRE(column_output.kind == browser::BrowserPreparedValue::Kind::handle);
+    REQUIRE(column_output.category == browser::BrowserPreparedValue::Category::handle);
     const auto column_handle = std::get<browser::BrowserValueHandle>(column_output.payload);
     CHECK(scalar_cast<bytes>(values.get(column_handle)).value().size() == column_bytes.size());
     CHECK(values.release(column_handle));
@@ -105,7 +114,7 @@ TEST_CASE("browser frame scalar codecs round trip i64 columns and flat frames", 
     write_i64(frame_bytes, i64{8});
     write_i64(frame_bytes, i64{13});
     auto frame_input = browser::BrowserPreparedValue{};
-    frame_input.kind = browser::BrowserPreparedValue::Kind::bytes;
+    frame_input.category = browser::BrowserPreparedValue::Category::bytes;
     frame_input.descriptor_id = types.describe(frame_type).id;
     frame_input.payload = frame_bytes;
 
@@ -118,7 +127,7 @@ TEST_CASE("browser frame scalar codecs round trip i64 columns and flat frames", 
 
     handles.clear();
     const auto frame_output = types.view_scalar(flat.view(), values, handles);
-    REQUIRE(frame_output.kind == browser::BrowserPreparedValue::Kind::handle);
+    REQUIRE(frame_output.category == browser::BrowserPreparedValue::Category::handle);
     const auto frame_handle = std::get<browser::BrowserValueHandle>(frame_output.payload);
     CHECK(scalar_cast<bytes>(values.get(frame_handle)).value().size() == frame_bytes.size());
     CHECK(values.release(frame_handle));
@@ -139,7 +148,7 @@ TEST_CASE("browser frame scalar output keeps the actual derived schema", "[cover
     auto handles = std::vector<browser::BrowserValueHandle>{};
 
     const auto output = types.view_scalar(Scalar<>::from(base), values, handles);
-    REQUIRE(output.kind == browser::BrowserPreparedValue::Kind::handle);
+    REQUIRE(output.category == browser::BrowserPreparedValue::Category::handle);
     const auto &actual_type = types.type(output.descriptor_id);
     const auto &actual_frame_type = static_cast<const frame::FrameType &>(actual_type);
     const auto &actual_schema = static_cast<const Schema &>(actual_frame_type.schema_type());
@@ -161,7 +170,7 @@ TEST_CASE("browser frame scalar reader rejects invalid Boolean payloads", "[cove
     auto memory = allocator{*resource};
 
     auto input = browser::BrowserPreparedValue{};
-    input.kind = browser::BrowserPreparedValue::Kind::bytes;
+    input.category = browser::BrowserPreparedValue::Category::bytes;
     input.descriptor_id = types.describe(cpp_scalar_type<frame::Column<bool>>()).id;
     auto &payload = input.payload.emplace<std::vector<std::byte>>(17, std::byte{});
     payload[0] = std::byte{0x48};
@@ -184,6 +193,33 @@ TEST_CASE("browser frame descriptors reject grouped schemas", "[coverage-exempt]
         CHECK_THROWS_AS(types.describe(frame::TSF<GroupedFrame>::type()), std::invalid_argument);
         CHECK(types.descriptor_count() == 0);
     }
+}
+
+TEST_CASE("browser frame descriptors reject date and datetime cells", "[coverage-exempt]") {
+    browser_frame::register_codecs();
+    auto types = browser::BrowserTypes{};
+    constexpr auto error =
+        "browser frame codec supports only Boolean, i64, double, string, and symbol cells";
+    const auto reject = [&](const Type &type) {
+        auto rejected = false;
+        try {
+            static_cast<void>(types.describe(type));
+        } catch (const std::invalid_argument &exception) {
+            rejected = true;
+            CHECK(std::string_view{exception.what()} == error);
+        }
+        CHECK(rejected);
+        CHECK(types.descriptor_count() == 0);
+    };
+
+    reject(cpp_scalar_type<frame::Column<date_t>>());
+    reject(cpp_scalar_type<frame::Column<date_time_t>>());
+    reject(cpp_scalar_type<frame::Frame<DateFrame>>());
+    reject(cpp_scalar_type<frame::Frame<DateTimeFrame>>());
+    reject(frame::TSC<date_t>::type());
+    reject(frame::TSC<date_time_t>::type());
+    reject(frame::TSF<DateFrame>::type());
+    reject(frame::TSF<DateTimeFrame>::type());
 }
 
 } // namespace

@@ -39,6 +39,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -120,6 +122,30 @@ struct ServerTest {
   private:
     std::jthread client;
     std::exception_ptr client_failure;
+};
+
+struct GraphStaticFiles {
+    GraphStaticFiles() {
+        static auto sequence = std::atomic<unsigned>{};
+        directory = std::filesystem::temp_directory_path() /
+                    ("hg-web-graph-static-" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+                     std::to_string(sequence.fetch_add(1)));
+        std::filesystem::create_directories(directory);
+    }
+
+    ~GraphStaticFiles() {
+        auto error = std::error_code{};
+        std::filesystem::remove_all(directory, error);
+    }
+
+    void write(std::string_view name, std::string_view content) const {
+        auto file = std::ofstream{directory / name, std::ios::binary};
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        file.write(content.data(), static_cast<std::streamsize>(content.size()));
+    }
+
+    std::filesystem::path directory;
 };
 
 template <template <typename, auto...> typename Field> struct RichHandlerOutput {
@@ -503,13 +529,16 @@ TEST_CASE("WebSocket payload owns chained buffers through asynchronous writes an
         expected.push_back(static_cast<char>('a' + index % 26));
     }
     const auto payload = [&expected] {
-        const auto buffers = std::array{make_websocket_test_chain(expected, 64 * 1024)};
+        const auto buffers = std::array{make_websocket_test_chain(expected, 256)};
         const auto value = ScalarValue<List<buffer>>{buffers};
         return hg::web::details::WebSocketPayload{ScalarValue<>{value}};
     }();
     CHECK_FALSE(payload.text());
     CHECK(payload.gathered());
-    CHECK(payload.gather_buffers().size() > 1);
+    CHECK(payload.gather_buffers().size() > 1'000);
+    const auto descriptors = payload.gather_buffers();
+    const auto copied_descriptors = descriptors;
+    CHECK(copied_descriptors.data() == descriptors.data());
 
     auto context = asio::io_context{};
     auto acceptor = tcp::acceptor{context, {asio::ip::address_v4::loopback(), 0}};
@@ -713,6 +742,116 @@ TEST_CASE("WebSocket authentication rejects connections and closes accepted conn
     CHECK(AuthenticatedWebSocketHandler::starts.load() == 1);
     CHECK(close_received);
     CHECK(close_code == 1008);
+}
+
+TEST_CASE("graph-managed HTTP server serves configured static files beside graph and WebSocket routes",
+          "[feature:http][feature:websocket]") {
+    namespace asio = boost::asio;
+    namespace beast = boost::beast;
+    namespace http = beast::http;
+    namespace websocket = beast::websocket;
+    using tcp = asio::ip::tcp;
+
+    auto files = GraphStaticFiles{};
+    files.write("index.html", "static index");
+    files.write("client.mjs", "export const ready = true;");
+    files.write("client.wasm", std::string_view{"\0asm", 4});
+    files.write("api", "static route");
+
+    const auto api = http_handler("/api", graph([](wp<TS<Bundle<HttpServerRequest>>>) {
+        return operators::const_(make_http_response(200, "graph route"));
+    }));
+    const auto socket = websocket_handler("/socket", websocket_echo_handler);
+    auto server = ServerTest{};
+    auto graph_route_body = std::string{};
+    auto index_body = std::string{};
+    auto module_body = std::string{};
+    auto index_content_type = std::string{};
+    auto module_content_type = std::string{};
+    auto wasm_content_type = std::string{};
+    auto wasm_body = std::string{};
+    auto websocket_handshake_status = 0U;
+    auto websocket_echo = std::string{};
+    auto websocket_closed = false;
+    server.run_with_services(
+        [&] {
+            (void)api();
+            (void)socket();
+            (void)http_server();
+        },
+        [&](std::uint16_t port) {
+            auto context = asio::io_context{};
+            const auto get = [&](std::string_view target) {
+                auto connection = tcp::socket{context};
+                connection.connect({asio::ip::make_address("127.0.0.1"), port});
+                auto request = http::request<http::empty_body>{http::verb::get, target, 11};
+                request.set(http::field::host, "localhost");
+                http::write(connection, request);
+                auto buffer = beast::flat_buffer{};
+                auto response = http::response<http::string_body>{};
+                http::read(connection, buffer, response);
+                return response;
+            };
+
+            const auto index = get("/");
+            index_body = index.body();
+            index_content_type = index[http::field::content_type];
+
+            const auto module = get("/client.mjs");
+            module_content_type = module[http::field::content_type];
+            module_body = module.body();
+
+            const auto wasm = get("/client.wasm");
+            wasm_content_type = wasm[http::field::content_type];
+            wasm_body = wasm.body();
+
+            graph_route_body = get("/api").body();
+
+            auto connection = websocket::stream<tcp::socket>{context};
+            connection.next_layer().connect({asio::ip::make_address("127.0.0.1"), port});
+            auto response = websocket::response_type{};
+            connection.handshake(response, "localhost", "/socket");
+            websocket_handshake_status = response.result_int();
+            connection.binary(true);
+            const auto final_message = std::array{std::byte{0x7f}};
+            connection.write(asio::buffer(final_message));
+            auto message = beast::flat_buffer{};
+            connection.read(message);
+            websocket_echo = beast::buffers_to_string(message.data());
+            auto error = beast::error_code{};
+            connection.read(message, error);
+            websocket_closed = error == websocket::error::closed;
+            server.stop.request_stop();
+        },
+        [](ServiceCatalogue &) {},
+        ServerOptions{.host = "127.0.0.1", .port = 0,
+                      .static_directories = {{.route_prefix = "/", .directory = files.directory}}});
+
+    CHECK(index_body == "static index");
+    CHECK(module_body == "export const ready = true;");
+    CHECK(index_content_type == "text/html; charset=utf-8");
+    CHECK(module_content_type == "text/javascript; charset=utf-8");
+    CHECK(wasm_content_type == "application/wasm");
+    CHECK((wasm_body == std::string_view{"\0asm", 4}));
+    CHECK(graph_route_body == "graph route");
+    CHECK(websocket_handshake_status == 101);
+    CHECK(websocket_echo == std::string(1, '\x7f'));
+    CHECK(websocket_closed);
+}
+
+TEST_CASE("graph-managed HTTP server rejects a missing configured static directory",
+          "[feature:http][feature:lifecycle]") {
+    auto files = GraphStaticFiles{};
+    auto catalogue = ServiceCatalogue{};
+    register_http_server(catalogue, ServerOptions{
+        .static_directories = {{.route_prefix = "/missing", .directory = files.directory / "missing"}},
+    });
+
+    CHECK_THROWS(run_graph(
+        [] { (void)http_server(); },
+        GraphRunOptions{.services = &catalogue,
+                        .engine = EvaluationEngine::realtime,
+                        .run_time = std::chrono::seconds{1}}));
 }
 
 TEST_CASE("HTTP and WebSocket routes can share a path and WebSocket route removal closes active sessions",

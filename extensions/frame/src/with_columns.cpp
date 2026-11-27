@@ -8,6 +8,8 @@
 #include <hg/time_series/tsb/details/wiring.hpp>
 #include <hg/type/time_series_value_type.hpp>
 
+#include "registration.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -16,14 +18,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
-
-namespace hg::operators {
-
-operator_<OUT, auto(frame::TSF<SCHEMA>, TSB<FIELDS>) -> OUT> with_columns{"with_columns", {"source", "assignments"}};
-operator_<OUT, auto(frame::TSF<SCHEMA>, TSB<FIELDS>) -> OUT> select{"select", {"source", "selections"}};
-operator_<OUT, auto(frame::TSF<SCHEMA>, TSB<FIELDS>) -> OUT> rename{"rename", {"source", "mappings"}};
-
-} // namespace hg::operators
 
 namespace hg::frame::details {
 namespace {
@@ -610,74 +604,75 @@ WiringPoint select_frame_field(WiringPoint source, util::symbol name) {
 } // namespace hg::frame::details
 
 namespace hg::frame {
-namespace {
+void details::register_with_columns_operators() {
+    using namespace hg::literals;
 
-using namespace hg::literals;
+    operators::with_columns.overload(graph<OUT>(
+        "name"_n = "frame_with_columns",
+        require = [](const WiringArguments &arguments) {
+            return details::require_frame_output(arguments, hg::details::resolver_variable<OUT>());
+        },
+        [](const WiringArguments &arguments,
+           wp<TSF<SCHEMA>, "source"_n> source,
+           wp<TSB<operators::FIELDS>, "assignments"_n> assignments) -> wp<OUT> {
+            const auto fields = details::bundle_arguments(assignments);
+            return wp<OUT>{details::build_with_columns(
+                source, fields,
+                details::requested_frame_schema(arguments.type_map(), hg::details::resolver_variable<OUT>()))};
+        }));
 
-const auto registered_with_columns = operators::with_columns.overload(graph<OUT>(
-    "name"_n = "frame_with_columns",
-    require = [](const WiringArguments &arguments) {
-        return details::require_frame_output(
-            arguments, hg::details::resolver_variable<OUT>());
-    },
-    [](const WiringArguments &arguments,
-       wp<TSF<SCHEMA>, "source"_n> source, wp<TSB<operators::FIELDS>, "assignments"_n> assignments) -> wp<OUT> {
-        const auto fields = details::bundle_arguments(assignments);
-        return wp<OUT>{details::build_with_columns(
-            source, fields, details::requested_frame_schema(
-                               arguments.type_map(), hg::details::resolver_variable<OUT>()))};
-    }));
+    operators::select.overload(graph<OUT>(
+        "name"_n = "frame_select",
+        require = [](const WiringArguments &arguments) {
+            return details::require_frame_output(arguments, hg::details::resolver_variable<OUT>());
+        },
+        [](const WiringArguments &arguments,
+           wp<TSF<SCHEMA>, "source"_n> source,
+           wp<TSB<operators::FIELDS>, "selections"_n> selections) -> wp<OUT> {
+            const auto fields = details::bundle_arguments(selections);
+            return wp<OUT>{details::select(
+                source, fields,
+                details::requested_frame_schema(arguments.type_map(), hg::details::resolver_variable<OUT>()))};
+        }));
 
-const auto registered_select = operators::select.overload(graph<OUT>(
-    "name"_n = "frame_select",
-    require = [](const WiringArguments &arguments) {
-        return details::require_frame_output(arguments, hg::details::resolver_variable<OUT>());
-    },
-    [](const WiringArguments &arguments,
-       wp<TSF<SCHEMA>, "source"_n> source, wp<TSB<operators::FIELDS>, "selections"_n> selections) -> wp<OUT> {
-        const auto fields = details::bundle_arguments(selections);
-        return wp<OUT>{details::select(
-            source, fields, details::requested_frame_schema(
-                               arguments.type_map(), hg::details::resolver_variable<OUT>()))};
-    }));
+    operators::rename.overload(graph<OUT>(
+        "name"_n = "frame_rename",
+        require = [](const WiringArguments &arguments) {
+            return details::require_frame_output(arguments, hg::details::resolver_variable<OUT>());
+        },
+        [](const WiringArguments &arguments,
+           wp<TSF<SCHEMA>, "source"_n> source,
+           wp<TSB<operators::FIELDS>, "mappings"_n> mappings) -> wp<OUT> {
+            const auto fields = details::bundle_arguments(mappings);
+            auto names = std::vector<std::pair<util::symbol, util::symbol>>{};
+            names.reserve(fields.size());
+            for (const auto &field : fields) {
+                if (!field.is_scalar() ||
+                    std::addressof(field.type()) != std::addressof(cpp_scalar_type<symbol>()))
+                    throw WiringError{"frame::rename mappings must map column names to symbols"};
+                names.emplace_back(*field.name(), scalar_cast<symbol>(field.scalar()).value());
+            }
+            return wp<OUT>{details::rename(
+                source, names,
+                details::requested_frame_schema(arguments.type_map(), hg::details::resolver_variable<OUT>()))};
+        }));
 
-const auto registered_rename = operators::rename.overload(graph<OUT>(
-    "name"_n = "frame_rename",
-    require = [](const WiringArguments &arguments) {
-        return details::require_frame_output(arguments, hg::details::resolver_variable<OUT>());
-    },
-    [](const WiringArguments &arguments,
-       wp<TSF<SCHEMA>, "source"_n> source, wp<TSB<operators::FIELDS>, "mappings"_n> mappings) -> wp<OUT> {
-        const auto fields = details::bundle_arguments(mappings);
-        auto names = std::vector<std::pair<util::symbol, util::symbol>>{};
-        names.reserve(fields.size());
-        for (const auto &field : fields) {
-            if (!field.is_scalar() ||
-                std::addressof(field.type()) != std::addressof(cpp_scalar_type<symbol>()))
-                throw WiringError{"frame::rename mappings must map column names to symbols"};
-            names.emplace_back(*field.name(), scalar_cast<symbol>(field.scalar()).value());
-        }
-        return wp<OUT>{details::rename(
-            source, names, details::requested_frame_schema(
-                               arguments.type_map(), hg::details::resolver_variable<OUT>()))};
-    }));
+    operators::drop.overload(graph<OUT>(
+        "name"_n = "frame_drop",
+        require = [](const WiringArguments &arguments) {
+            return details::require_frame_output(arguments, hg::details::resolver_variable<OUT>());
+        },
+        [](const WiringArguments &arguments, wp<TSF<SCHEMA>, "value"_n> source,
+           Scalar<List<symbol>> names) -> wp<OUT> {
+            auto removed = std::vector<util::symbol>{};
+            removed.reserve(names.size());
+            for (auto index = std::size_t{}; index != names.size(); ++index)
+                removed.push_back(names[index].value());
+            return wp<OUT>{details::drop(
+                source, removed,
+                details::requested_frame_schema(arguments.type_map(), hg::details::resolver_variable<OUT>()))};
+        }));
 
-const auto registered_drop = operators::drop.overload(graph<OUT>(
-    "name"_n = "frame_drop",
-    require = [](const WiringArguments &arguments) {
-        return details::require_frame_output(arguments, hg::details::resolver_variable<OUT>());
-    },
-    [](const WiringArguments &arguments, wp<TSF<SCHEMA>, "value"_n> source, Scalar<List<symbol>> names) -> wp<OUT> {
-        auto removed = std::vector<util::symbol>{};
-        removed.reserve(names.size());
-        for (auto index = std::size_t{}; index != names.size(); ++index)
-            removed.push_back(names[index].value());
-        return wp<OUT>{details::drop(
-            source, removed, details::requested_frame_schema(
-                                arguments.type_map(), hg::details::resolver_variable<OUT>()))};
-    }));
-
-const auto frame_column_accessors_registered = [] {
     operators::getattr.overload(
         details::frame_column_accessor<util::symbol>({"bundle"_n, "name"_n}));
     operators::getattr.overload(
@@ -686,8 +681,6 @@ const auto frame_column_accessors_registered = [] {
         details::frame_column_accessor<util::symbol>({"collection"_n, "key"_n}));
     operators::getitem.overload(
         details::frame_column_accessor<std::string_view>({"collection"_n, "key"_n}));
-    return true;
-}();
+}
 
-} // namespace
 } // namespace hg::frame

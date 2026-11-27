@@ -68,24 +68,22 @@ TEST_CASE("remote service isolates a repeated protocol client ID by connection",
             const auto initial = map(identity, pass_through(initial_message), "__keys__"_n = protocol_ids)
                                      .template as<TSD<i64, TSB<SerialisedMessage>>>();
             const auto sender = protocol::protocol_sender(
-                outgoing, nothing[type<TS<bool>>]().as<TS<bool>>(), initial);
+                outgoing, nothing[type<TS<bool>>](), initial);
             const auto receiver = protocol::protocol_receiver(
-                emit(sender->messages).as<TS<List<buffer>>>(),
-                nothing[type<TS<bool>>]().as<TS<bool>>());
-            return protocol::protocol_received_messages(
-                receiver->clients, receiver->symbols.as<TSD<i64, TS<symbol>>>());
+                emit(sender->messages),
+                nothing[type<TS<bool>>]());
+            return protocol::protocol_received_messages(receiver->clients, receiver->symbols);
         });
 
     const auto decode_reply = graph([](wp<TSB<ReceivedMessage>> message) {
         return deserialise[type<OUT> = type<TSD<i64, TS<float>>>](message);
     });
     const auto decode_connection = graph([decode_reply](wp<TSD<i64, TSB<SerialisedMessage>>> replies) {
-        const auto sender = protocol::protocol_sender(replies, nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto sender = protocol::protocol_sender(replies, nothing[type<TS<bool>>]());
         const auto receiver = protocol::protocol_receiver(
-            emit(sender->messages).as<TS<List<buffer>>>(),
-            nothing[type<TS<bool>>]().as<TS<bool>>());
-        const auto messages = protocol::protocol_received_messages(
-            receiver->clients, receiver->symbols.as<TSD<i64, TS<symbol>>>());
+            emit(sender->messages),
+            nothing[type<TS<bool>>]());
+        const auto messages = protocol::protocol_received_messages(receiver->clients, receiver->symbols);
         return map(decode_reply, messages).template as<TSD<i64, TSD<i64, TS<float>>>>();
     });
     auto replies_seen = std::vector<std::tuple<i64, i64, i64, float>>{};

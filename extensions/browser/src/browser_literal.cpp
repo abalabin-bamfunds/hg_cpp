@@ -1,19 +1,27 @@
 #include <hg/browser/browser_literal.hpp>
 
+#include <array>
+
 namespace hg::browser {
 
 literal::TimeSeriesLiteral BrowserLiteralBuilder::scalar(ScalarValue<> value) {
-    entries_.emplace_back();
-    auto &entry = entries_.back();
-    entry.scalar.emplace(std::move(value));
-    return literal::TimeSeriesLiteral(*entry.scalar);
+    auto &entry = entries_.emplace_back(std::in_place_type<ScalarValue<>>, std::move(value));
+    return literal::TimeSeriesLiteral(std::get<ScalarValue<>>(entry));
 }
 
 literal::TimeSeriesLiteral BrowserLiteralBuilder::sequence(std::vector<literal::TimeSeriesLiteral> values) {
-    entries_.emplace_back();
-    auto &entry = entries_.back();
-    entry.children = std::move(values);
-    return literal::TimeSeriesLiteral(std::span<const literal::TimeSeriesLiteral>{entry.children});
+    auto &entry = entries_.emplace_back(std::in_place_type<std::vector<literal::TimeSeriesLiteral>>,
+                                        std::move(values));
+    const auto &children = std::get<std::vector<literal::TimeSeriesLiteral>>(entry);
+    return literal::TimeSeriesLiteral(std::span<const literal::TimeSeriesLiteral>{children});
+}
+
+literal::TimeSeriesLiteral BrowserLiteralBuilder::pair(literal::TimeSeriesLiteral first,
+                                                       literal::TimeSeriesLiteral second) {
+    auto &entry = entries_.emplace_back(std::in_place_type<std::array<literal::TimeSeriesLiteral, 2>>,
+                                        std::array<literal::TimeSeriesLiteral, 2>{first, second});
+    const auto &children = std::get<std::array<literal::TimeSeriesLiteral, 2>>(entry);
+    return literal::TimeSeriesLiteral(std::span<const literal::TimeSeriesLiteral>{children});
 }
 
 literal::TimeSeriesLiteral BrowserLiteralBuilder::removed(const literal::TimeSeriesLiteral &value) {
@@ -22,11 +30,8 @@ literal::TimeSeriesLiteral BrowserLiteralBuilder::removed(const literal::TimeSer
 
 literal::TimeSeriesLiteral BrowserLiteralBuilder::tagged(const literal::Sentinel &sentinel,
                                                          const literal::TimeSeriesLiteral &value) {
-    entries_.emplace_back();
-    auto &entry = entries_.back();
-    entry.children.push_back(value);
-    entry.tagged.emplace(sentinel(entry.children.front()));
-    return literal::TimeSeriesLiteral(*entry.tagged);
+    auto &entry = entries_.emplace_back(std::in_place_type<TaggedEntry>, sentinel, value);
+    return literal::TimeSeriesLiteral(std::get<TaggedEntry>(entry).tagged);
 }
 
 } // namespace hg::browser

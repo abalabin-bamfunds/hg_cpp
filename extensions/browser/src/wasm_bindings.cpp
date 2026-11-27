@@ -40,34 +40,34 @@ val handle_value(BrowserValueHandle handle) {
 class WasmBrowserValues;
 val scalar_to_js(Scalar<> value, const WasmBrowserValues &values, bool apply_provider_view = true);
 
-std::string_view kind_name(BrowserTypeKind kind) {
-    switch (kind) {
-    case BrowserTypeKind::boolean: return "boolean";
-    case BrowserTypeKind::byte: return "byte";
-    case BrowserTypeKind::integer: return "integer";
-    case BrowserTypeKind::integer64: return "integer64";
-    case BrowserTypeKind::float32: return "float32";
-    case BrowserTypeKind::float64: return "float64";
-    case BrowserTypeKind::time: return "time";
-    case BrowserTypeKind::duration: return "duration";
-    case BrowserTypeKind::string: return "string";
-    case BrowserTypeKind::bytes: return "bytes";
-    case BrowserTypeKind::symbol: return "symbol";
-    case BrowserTypeKind::list: return "list";
-    case BrowserTypeKind::set: return "set";
-    case BrowserTypeKind::dictionary: return "dictionary";
-    case BrowserTypeKind::tuple: return "tuple";
-    case BrowserTypeKind::structure: return "structure";
-    case BrowserTypeKind::record: return "record";
-    case BrowserTypeKind::time_series: return "time_series";
-    case BrowserTypeKind::time_series_bundle: return "time_series_bundle";
-    case BrowserTypeKind::time_series_list: return "time_series_list";
-    case BrowserTypeKind::time_series_set: return "time_series_set";
-    case BrowserTypeKind::time_series_dictionary: return "time_series_dictionary";
-    case BrowserTypeKind::reference: return "reference";
-    case BrowserTypeKind::opaque: return "opaque";
+std::string_view type_category_name(BrowserTypeCategory category) {
+    switch (category) {
+    case BrowserTypeCategory::boolean: return "boolean";
+    case BrowserTypeCategory::byte: return "byte";
+    case BrowserTypeCategory::integer: return "integer";
+    case BrowserTypeCategory::integer64: return "integer64";
+    case BrowserTypeCategory::float32: return "float32";
+    case BrowserTypeCategory::float64: return "float64";
+    case BrowserTypeCategory::time: return "time";
+    case BrowserTypeCategory::duration: return "duration";
+    case BrowserTypeCategory::string: return "string";
+    case BrowserTypeCategory::bytes: return "bytes";
+    case BrowserTypeCategory::symbol: return "symbol";
+    case BrowserTypeCategory::list: return "list";
+    case BrowserTypeCategory::set: return "set";
+    case BrowserTypeCategory::dictionary: return "dictionary";
+    case BrowserTypeCategory::tuple: return "tuple";
+    case BrowserTypeCategory::structure: return "structure";
+    case BrowserTypeCategory::record: return "record";
+    case BrowserTypeCategory::time_series: return "time_series";
+    case BrowserTypeCategory::time_series_bundle: return "time_series_bundle";
+    case BrowserTypeCategory::time_series_list: return "time_series_list";
+    case BrowserTypeCategory::time_series_set: return "time_series_set";
+    case BrowserTypeCategory::time_series_dictionary: return "time_series_dictionary";
+    case BrowserTypeCategory::reference: return "reference";
+    case BrowserTypeCategory::opaque: return "opaque";
     }
-    throw std::logic_error{"browser type kind is invalid"};
+    throw std::logic_error{"browser type category is invalid"};
 }
 
 val descriptor_value(BrowserTypes &types, std::uint32_t id, BrowserDescriptorCache &cache,
@@ -81,7 +81,7 @@ val descriptor_value(BrowserTypes &types, std::uint32_t id, BrowserDescriptorCac
     const auto &descriptor = types.descriptor(id);
     auto result = val::object();
     result.set("id", descriptor.id);
-    result.set("kind", std::string{kind_name(descriptor.kind)});
+    result.set("category", std::string{type_category_name(descriptor.category)});
     result.set("timeSeries", descriptor.time_series);
     result.set("name", descriptor.name);
     result.set("codecId", descriptor.codec_id);
@@ -144,14 +144,14 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
     auto result = BrowserPreparedValue{};
     result.descriptor_id = descriptor_id;
     if (prepared_input.isNull() || prepared_input.isUndefined()) {
-        if (!descriptor.time_series && descriptor.kind != BrowserTypeKind::time_series &&
-            descriptor.kind != BrowserTypeKind::time_series_list &&
-            descriptor.kind != BrowserTypeKind::time_series_bundle &&
-            descriptor.kind != BrowserTypeKind::time_series_set &&
-            descriptor.kind != BrowserTypeKind::time_series_dictionary) {
+        if (!descriptor.time_series && descriptor.category != BrowserTypeCategory::time_series &&
+            descriptor.category != BrowserTypeCategory::time_series_list &&
+            descriptor.category != BrowserTypeCategory::time_series_bundle &&
+            descriptor.category != BrowserTypeCategory::time_series_set &&
+            descriptor.category != BrowserTypeCategory::time_series_dictionary) {
             throw std::invalid_argument{"null is only valid as a time-series invalidation"};
         }
-        result.kind = BrowserPreparedValue::Kind::null_value;
+        result.category = BrowserPreparedValue::Category::null_value;
         return result;
     }
 
@@ -159,8 +159,8 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
         val::global("Object")["prototype"]["hasOwnProperty"].call<bool>(
             "call", prepared_input, std::string{"__hgBrowserValueHandle"}) &&
         prepared_input["__hgBrowserValueHandle"].isTrue()) {
-        if (descriptor.kind == BrowserTypeKind::bytes || descriptor.kind == BrowserTypeKind::string) {
-            result.kind = BrowserPreparedValue::Kind::handle;
+        if (descriptor.category == BrowserTypeCategory::bytes || descriptor.category == BrowserTypeCategory::string) {
+            result.category = BrowserPreparedValue::Category::handle;
             result.payload = BrowserValueHandle{prepared_input["slot"].as<std::uint32_t>()};
             return result;
         }
@@ -193,28 +193,28 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
                                                                                  name);
     };
 
-    switch (descriptor.kind) {
-    case BrowserTypeKind::boolean:
+    switch (descriptor.category) {
+    case BrowserTypeCategory::boolean:
         if (!prepared_input.isTrue() && !prepared_input.isFalse()) {
             throw std::invalid_argument{"browser boolean value must be boolean"};
         }
-        result.kind = BrowserPreparedValue::Kind::boolean;
+        result.category = BrowserPreparedValue::Category::boolean;
         result.payload = prepared_input.as<bool>();
         break;
-    case BrowserTypeKind::byte:
-    case BrowserTypeKind::integer:
-    case BrowserTypeKind::integer64:
-    case BrowserTypeKind::time:
-    case BrowserTypeKind::duration: {
-        if (descriptor.kind == BrowserTypeKind::byte || descriptor.kind == BrowserTypeKind::integer) {
+    case BrowserTypeCategory::byte:
+    case BrowserTypeCategory::integer:
+    case BrowserTypeCategory::integer64:
+    case BrowserTypeCategory::time:
+    case BrowserTypeCategory::duration: {
+        if (descriptor.category == BrowserTypeCategory::byte || descriptor.category == BrowserTypeCategory::integer) {
             const auto numeric = number(prepared_input);
             if (std::trunc(numeric) != numeric) {
                 throw std::invalid_argument{"browser integer value must be integral"};
             }
-            if (descriptor.kind == BrowserTypeKind::byte && (numeric < 0 || numeric > 255)) {
+            if (descriptor.category == BrowserTypeCategory::byte && (numeric < 0 || numeric > 255)) {
                 throw std::out_of_range{"browser byte value is outside its range"};
             }
-            if (descriptor.kind == BrowserTypeKind::integer &&
+            if (descriptor.category == BrowserTypeCategory::integer &&
                 (numeric < std::numeric_limits<std::int32_t>::min() ||
                  numeric > std::numeric_limits<std::int32_t>::max())) {
                 throw std::out_of_range{"browser integer value is outside its range"};
@@ -223,28 +223,29 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
         } else {
             result.payload = prepared_input.as<std::int64_t>();
         }
-        result.kind = descriptor.kind == BrowserTypeKind::byte ? BrowserPreparedValue::Kind::byte
-                      : descriptor.kind == BrowserTypeKind::integer ? BrowserPreparedValue::Kind::integer
-                      : descriptor.kind == BrowserTypeKind::integer64 ? BrowserPreparedValue::Kind::integer64
-                      : descriptor.kind == BrowserTypeKind::time ? BrowserPreparedValue::Kind::time
-                                                                  : BrowserPreparedValue::Kind::duration;
+        result.category = descriptor.category == BrowserTypeCategory::byte ? BrowserPreparedValue::Category::byte
+                      : descriptor.category == BrowserTypeCategory::integer ? BrowserPreparedValue::Category::integer
+                      : descriptor.category == BrowserTypeCategory::integer64
+                            ? BrowserPreparedValue::Category::integer64
+                      : descriptor.category == BrowserTypeCategory::time ? BrowserPreparedValue::Category::time
+                                                                  : BrowserPreparedValue::Category::duration;
         break;
     }
-    case BrowserTypeKind::float32:
-    case BrowserTypeKind::float64:
+    case BrowserTypeCategory::float32:
+    case BrowserTypeCategory::float64:
         result.payload = number(prepared_input);
-        result.kind = descriptor.kind == BrowserTypeKind::float32 ? BrowserPreparedValue::Kind::float32
-                                                                  : BrowserPreparedValue::Kind::float64;
+        result.category = descriptor.category == BrowserTypeCategory::float32 ? BrowserPreparedValue::Category::float32
+                                                                  : BrowserPreparedValue::Category::float64;
         break;
-    case BrowserTypeKind::string:
-        result.kind = BrowserPreparedValue::Kind::string;
+    case BrowserTypeCategory::string:
+        result.category = BrowserPreparedValue::Category::string;
         result.payload = prepared_input.as<std::string>();
         break;
-    case BrowserTypeKind::symbol:
-        result.kind = BrowserPreparedValue::Kind::symbol;
+    case BrowserTypeCategory::symbol:
+        result.category = BrowserPreparedValue::Category::symbol;
         result.payload = prepared_input.as<std::string>();
         break;
-    case BrowserTypeKind::bytes: {
+    case BrowserTypeCategory::bytes: {
         if (!prepared_input.instanceof(val::global("Uint8Array"))) {
             throw std::invalid_argument{"browser bytes value must be a Uint8Array"};
         }
@@ -257,32 +258,32 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
         val::module_property("HEAPU8").call<void>("set", prepared_input,
                                                     reinterpret_cast<std::uintptr_t>(writable.bytes.data()));
         values.seal_bytes(writable.handle, length);
-        result.kind = BrowserPreparedValue::Kind::handle;
+        result.category = BrowserPreparedValue::Category::handle;
         result.payload = writable.handle;
         break;
     }
-    case BrowserTypeKind::list:
-    case BrowserTypeKind::set:
-    case BrowserTypeKind::tuple: {
+    case BrowserTypeCategory::list:
+    case BrowserTypeCategory::set:
+    case BrowserTypeCategory::tuple: {
         const auto length = array_length(prepared_input);
-        result.kind = descriptor.kind == BrowserTypeKind::list ? BrowserPreparedValue::Kind::list
-                      : descriptor.kind == BrowserTypeKind::set ? BrowserPreparedValue::Kind::set
-                                                                : BrowserPreparedValue::Kind::tuple;
-        if (descriptor.kind == BrowserTypeKind::tuple && length != descriptor.children.size()) {
+        result.category = descriptor.category == BrowserTypeCategory::list ? BrowserPreparedValue::Category::list
+                      : descriptor.category == BrowserTypeCategory::set ? BrowserPreparedValue::Category::set
+                                                                : BrowserPreparedValue::Category::tuple;
+        if (descriptor.category == BrowserTypeCategory::tuple && length != descriptor.children.size()) {
             throw std::invalid_argument{"browser tuple value has the wrong number of items"};
         }
         auto &items = result.payload.emplace<BrowserPreparedValueItems>();
         items.reserve(length);
         for (auto index = std::size_t{}; index != length; ++index) {
-            const auto child_id = descriptor.kind == BrowserTypeKind::tuple ? descriptor.children[index]
+            const auto child_id = descriptor.category == BrowserTypeCategory::tuple ? descriptor.children[index]
                                                                             : descriptor.children.at(0);
             items.push_back(prepared_value(types, values, owned_handles, child_id, prepared_input[index]));
         }
         break;
     }
-    case BrowserTypeKind::dictionary: {
+    case BrowserTypeCategory::dictionary: {
         const auto length = array_length(prepared_input);
-        result.kind = BrowserPreparedValue::Kind::dictionary;
+        result.category = BrowserPreparedValue::Category::dictionary;
         auto &items = result.payload.emplace<BrowserPreparedValueItems>();
         items.reserve(length * 2);
         for (auto index = std::size_t{}; index != length; ++index) {
@@ -295,14 +296,15 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
         }
         break;
     }
-    case BrowserTypeKind::structure:
-    case BrowserTypeKind::record: {
+    case BrowserTypeCategory::structure:
+    case BrowserTypeCategory::record: {
         if (prepared_input.isNull() || prepared_input.typeOf().as<std::string>() != "object" ||
             prepared_input.isArray()) {
             throw std::invalid_argument{"browser structure value must be an object"};
         }
-        result.kind = descriptor.kind == BrowserTypeKind::structure ? BrowserPreparedValue::Kind::structure
-                                                                     : BrowserPreparedValue::Kind::record;
+        result.category = descriptor.category == BrowserTypeCategory::structure
+                              ? BrowserPreparedValue::Category::structure
+                              : BrowserPreparedValue::Category::record;
         auto &fields = result.payload.emplace<BrowserPreparedValueItems>();
         fields.reserve(descriptor.fields.size());
         const auto object_keys = val::global("Object").call<val>("keys", prepared_input);
@@ -320,7 +322,7 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
                     throw std::invalid_argument{"browser structure is missing a required field"};
                 }
                 auto missing = BrowserPreparedValue{};
-                missing.kind = BrowserPreparedValue::Kind::missing;
+                missing.category = BrowserPreparedValue::Category::missing;
                 missing.descriptor_id = field.type_id;
                 fields.push_back(std::move(missing));
             } else {
@@ -330,17 +332,17 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
         }
         break;
     }
-    case BrowserTypeKind::time_series: {
+    case BrowserTypeCategory::time_series: {
         if (descriptor.children.empty()) throw std::logic_error{"browser time-series descriptor has no value type"};
         return prepared_value(types, values, owned_handles, descriptor.children.front(), prepared_input);
     }
-    case BrowserTypeKind::time_series_list:
-    case BrowserTypeKind::time_series_bundle: {
-        result.kind = descriptor.kind == BrowserTypeKind::time_series_list
-                          ? BrowserPreparedValue::Kind::time_series_list
-                          : BrowserPreparedValue::Kind::time_series_bundle;
+    case BrowserTypeCategory::time_series_list:
+    case BrowserTypeCategory::time_series_bundle: {
+        result.category = descriptor.category == BrowserTypeCategory::time_series_list
+                          ? BrowserPreparedValue::Category::time_series_list
+                          : BrowserPreparedValue::Category::time_series_bundle;
         auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
-        if (descriptor.kind == BrowserTypeKind::time_series_list) {
+        if (descriptor.category == BrowserTypeCategory::time_series_list) {
             const auto length = array_length(prepared_input);
             entries.reserve(length);
             for (auto index = std::size_t{}; index != length; ++index) {
@@ -369,12 +371,12 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
         }
         break;
     }
-    case BrowserTypeKind::time_series_set:
-    case BrowserTypeKind::time_series_dictionary: {
+    case BrowserTypeCategory::time_series_set:
+    case BrowserTypeCategory::time_series_dictionary: {
         const auto length = array_length(prepared_input);
-        result.kind = descriptor.kind == BrowserTypeKind::time_series_set
-                          ? BrowserPreparedValue::Kind::time_series_set
-                          : BrowserPreparedValue::Kind::time_series_dictionary;
+        result.category = descriptor.category == BrowserTypeCategory::time_series_set
+                          ? BrowserPreparedValue::Category::time_series_set
+                          : BrowserPreparedValue::Category::time_series_dictionary;
         auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
         entries.reserve(length);
         for (auto index = std::size_t{}; index != length; ++index) {
@@ -384,7 +386,7 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
             prepared.operation = entry_operation;
             prepared.key = prepared_value(types, values, owned_handles, descriptor.children.at(0),
                                           entry["key"]);
-            if (descriptor.kind == BrowserTypeKind::time_series_dictionary &&
+            if (descriptor.category == BrowserTypeCategory::time_series_dictionary &&
                 entry_operation != BrowserPreparedValueEntry::Operation::remove) {
                 prepared.value = prepared_value(types, values, owned_handles, descriptor.children.at(1),
                                                 entry["value"]);
@@ -393,8 +395,8 @@ BrowserPreparedValue prepared_value(BrowserTypes &types, BrowserValues &values,
         }
         break;
     }
-    case BrowserTypeKind::reference:
-    case BrowserTypeKind::opaque:
+    case BrowserTypeCategory::reference:
+    case BrowserTypeCategory::opaque:
         throw std::invalid_argument{"browser type has no built-in JavaScript write codec"};
     }
     return result;
@@ -484,28 +486,28 @@ class BrowserValueMaterializer {
           preserve_composite_type_{preserve_composite_type} {}
 
     val materialize(const BrowserPreparedValue &value) const {
-        switch (value.kind) {
-        case BrowserPreparedValue::Kind::null_value: return val::null();
-        case BrowserPreparedValue::Kind::missing:
+        switch (value.category) {
+        case BrowserPreparedValue::Category::null_value: return val::null();
+        case BrowserPreparedValue::Category::missing:
             throw std::logic_error{"missing browser prepared value cannot be materialized"};
-        case BrowserPreparedValue::Kind::boolean: return val{std::get<bool>(value.payload)};
-        case BrowserPreparedValue::Kind::byte:
+        case BrowserPreparedValue::Category::boolean: return val{std::get<bool>(value.payload)};
+        case BrowserPreparedValue::Category::byte:
             return val{static_cast<std::uint8_t>(std::get<std::int64_t>(value.payload))};
-        case BrowserPreparedValue::Kind::integer:
+        case BrowserPreparedValue::Category::integer:
             return val{static_cast<std::int32_t>(std::get<std::int64_t>(value.payload))};
-        case BrowserPreparedValue::Kind::integer64:
-        case BrowserPreparedValue::Kind::time:
-        case BrowserPreparedValue::Kind::duration: return val{std::get<std::int64_t>(value.payload)};
-        case BrowserPreparedValue::Kind::float32:
+        case BrowserPreparedValue::Category::integer64:
+        case BrowserPreparedValue::Category::time:
+        case BrowserPreparedValue::Category::duration: return val{std::get<std::int64_t>(value.payload)};
+        case BrowserPreparedValue::Category::float32:
             return val{static_cast<float>(std::get<double>(value.payload))};
-        case BrowserPreparedValue::Kind::float64: return val{std::get<double>(value.payload)};
-        case BrowserPreparedValue::Kind::string:
-        case BrowserPreparedValue::Kind::symbol: return val{std::get<std::string>(value.payload)};
-        case BrowserPreparedValue::Kind::bytes:
+        case BrowserPreparedValue::Category::float64: return val{std::get<double>(value.payload)};
+        case BrowserPreparedValue::Category::string:
+        case BrowserPreparedValue::Category::symbol: return val{std::get<std::string>(value.payload)};
+        case BrowserPreparedValue::Category::bytes:
             return byte_array(std::get<std::vector<std::byte>>(value.payload));
-        case BrowserPreparedValue::Kind::handle: return materialize_handle(value);
-        case BrowserPreparedValue::Kind::list:
-        case BrowserPreparedValue::Kind::tuple: {
+        case BrowserPreparedValue::Category::handle: return materialize_handle(value);
+        case BrowserPreparedValue::Category::list:
+        case BrowserPreparedValue::Category::tuple: {
             const auto &items = std::get<BrowserPreparedValueItems>(value.payload);
             auto result = val::array();
             for (auto index = std::size_t{}; index != items.size(); ++index) {
@@ -513,13 +515,13 @@ class BrowserValueMaterializer {
             }
             return result;
         }
-        case BrowserPreparedValue::Kind::set: {
+        case BrowserPreparedValue::Category::set: {
             const auto &items = std::get<BrowserPreparedValueItems>(value.payload);
             auto result = val::global("Set").new_();
             for (const auto &item : items) result.call<val>("add", materialize(item));
             return result;
         }
-        case BrowserPreparedValue::Kind::dictionary: {
+        case BrowserPreparedValue::Category::dictionary: {
             const auto &items = std::get<BrowserPreparedValueItems>(value.payload);
             if (items.size() % 2 != 0) {
                 throw std::logic_error{"browser prepared dictionary has an incomplete entry"};
@@ -530,8 +532,8 @@ class BrowserValueMaterializer {
             }
             return result;
         }
-        case BrowserPreparedValue::Kind::structure:
-        case BrowserPreparedValue::Kind::record: {
+        case BrowserPreparedValue::Category::structure:
+        case BrowserPreparedValue::Category::record: {
             const auto &descriptor = values_.types().descriptor(value.descriptor_id);
             const auto &fields = std::get<BrowserPreparedValueItems>(value.payload);
             if (descriptor.fields.size() != fields.size()) {
@@ -539,25 +541,25 @@ class BrowserValueMaterializer {
             }
             auto result = val::global("Object").call<val>("create", val::null());
             for (auto index = std::size_t{}; index != fields.size(); ++index) {
-                if (fields[index].kind == BrowserPreparedValue::Kind::missing) {
+                if (fields[index].category == BrowserPreparedValue::Category::missing) {
                     continue;
                 }
                 result.set(descriptor.fields[index].name, materialize(fields[index]));
             }
-            if (!preserve_composite_type_ || value.kind == BrowserPreparedValue::Kind::structure) return result;
+            if (!preserve_composite_type_ || value.category == BrowserPreparedValue::Category::structure) return result;
             auto typed = val::object();
             typed.set("__hgBrowserTypedValue", true);
             typed.set("type", values_.descriptor(value.descriptor_id));
             typed.set("value", std::move(result));
             return typed;
         }
-        case BrowserPreparedValue::Kind::time_series_list: {
+        case BrowserPreparedValue::Category::time_series_list: {
             const auto &entries = std::get<BrowserPreparedValueEntries>(value.payload);
             auto result = val::global("Map").new_();
             for (const auto &entry : entries) result.call<val>("set", entry.index, materialize(entry.value));
             return result;
         }
-        case BrowserPreparedValue::Kind::time_series_bundle: {
+        case BrowserPreparedValue::Category::time_series_bundle: {
             const auto &descriptor = values_.types().descriptor(value.descriptor_id);
             const auto &entries = std::get<BrowserPreparedValueEntries>(value.payload);
             auto result = val::global("Object").call<val>("create", val::null());
@@ -569,7 +571,7 @@ class BrowserValueMaterializer {
             }
             return result;
         }
-        case BrowserPreparedValue::Kind::time_series_set: {
+        case BrowserPreparedValue::Category::time_series_set: {
             const auto &entries = std::get<BrowserPreparedValueEntries>(value.payload);
             auto add = val::array();
             auto remove = val::array();
@@ -587,7 +589,7 @@ class BrowserValueMaterializer {
             result.set("remove", std::move(remove));
             return result;
         }
-        case BrowserPreparedValue::Kind::time_series_dictionary: {
+        case BrowserPreparedValue::Category::time_series_dictionary: {
             const auto &entries = std::get<BrowserPreparedValueEntries>(value.payload);
             auto add = val::global("Map").new_();
             auto update = val::global("Map").new_();
@@ -609,7 +611,7 @@ class BrowserValueMaterializer {
             return result;
         }
         }
-        throw std::logic_error{"browser prepared value kind is invalid"};
+        throw std::logic_error{"browser prepared value category is invalid"};
     }
 
   private:
@@ -634,7 +636,8 @@ class BrowserValueMaterializer {
                 representation);
         }
         const auto &descriptor = values_.types().descriptor(value.descriptor_id);
-        if (!preserve_composite_type_ || descriptor.kind != BrowserTypeKind::bytes || descriptor.codec_id.empty()) {
+        if (!preserve_composite_type_ || descriptor.category != BrowserTypeCategory::bytes ||
+            descriptor.codec_id.empty()) {
             return materialized;
         }
         auto typed = val::object();
@@ -766,6 +769,7 @@ class WasmGraphHost {
             auto item = val::object();
             item.set("key", adaptor.key);
             item.set("contract", adaptor.contract);
+            item.set("role", adaptor.role);
             if (adaptor.config) {
                 auto values = WasmBrowserValues{values_, host_->types(), descriptors_};
                 const auto handle = values_->retain(*adaptor.config);
@@ -781,6 +785,23 @@ class WasmGraphHost {
             } else {
                 item.set("config", val::null());
             }
+            auto arguments = val::array();
+            for (auto argument_index = std::size_t{}; argument_index != adaptor.arguments.size(); ++argument_index) {
+                const auto &argument = adaptor.arguments[argument_index];
+                auto values = WasmBrowserValues{values_, host_->types(), descriptors_};
+                const auto handle = values_->retain(argument.value);
+                auto release = util::scope_exit{[&]() noexcept {
+                    static_cast<void>(values_->release(handle));
+                }};
+                auto value = val::object();
+                value.set("name", argument.name);
+                value.set("type", descriptor_value(host_->types(),
+                                                     host_->types().describe(argument.value.type()).id,
+                                                     *descriptors_));
+                value.set("value", values.read(handle.slot));
+                arguments.set(argument_index, std::move(value));
+            }
+            item.set("arguments", std::move(arguments));
             result.set(index, std::move(item));
         }
         return result;
@@ -798,6 +819,17 @@ class WasmGraphHost {
         } catch (const std::exception &error) {
             return val{error.what()};
         }
+    }
+
+    void set_wakeup(val callback) {
+        if (callback.isNull() || callback.isUndefined()) {
+            host_->set_wakeup_callback({});
+            return;
+        }
+        if (callback.typeOf().as<std::string>() != "function") {
+            throw std::invalid_argument{"browser graph wakeup callback must be a function"};
+        }
+        host_->set_wakeup_callback([callback = std::move(callback)]() mutable { callback(); });
     }
 
     bool write_skip(std::uint32_t port_id) {
@@ -929,6 +961,7 @@ EMSCRIPTEN_BINDINGS(hg_browser_wasm) {
         .function("values", &WasmGraphHost::values)
         .function("queueIsOpen", &WasmGraphHost::queue_is_open)
         .function("start", &WasmGraphHost::start)
+        .function("setWakeup", &WasmGraphHost::set_wakeup)
         .function("writeSkip", &WasmGraphHost::write_skip)
         .function("writeInvalidation", &WasmGraphHost::write_invalidation)
         .function("writeJs", &WasmGraphHost::write_js)

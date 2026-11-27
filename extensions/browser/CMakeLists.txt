@@ -15,14 +15,15 @@ else()
     set(browser_library_type SHARED)
 endif()
 
-add_library(hg_browser ${browser_library_type} src/adaptor.cpp src/adaptor_definition.cpp src/cycle_outputs.cpp
+add_library(hg_browser ${browser_library_type} src/adaptor.cpp src/adaptor_definition.cpp src/browser_wiring_scope.cpp
+                       src/cycle_outputs.cpp
                        src/browser_literal.cpp src/browser_types.cpp src/browser_values.cpp src/graph_host.cpp
-                       src/port_nodes.cpp
+                       src/port_nodes.cpp src/service_adaptors.cpp
                        src/wasm_registry.cpp)
 add_library(hg::browser ALIAS hg_browser)
 target_compile_features(hg_browser PUBLIC cxx_std_23)
 target_compile_definitions(hg_browser PRIVATE HG_BROWSER_BUILDING_LIBRARY)
-target_link_libraries(hg_browser PUBLIC hg::hg)
+target_link_libraries(hg_browser PUBLIC hg::hg hg::library)
 target_include_directories(hg_browser PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 set_target_properties(hg_browser PROPERTIES CXX_EXTENSIONS OFF WINDOWS_EXPORT_ALL_SYMBOLS ON)
 

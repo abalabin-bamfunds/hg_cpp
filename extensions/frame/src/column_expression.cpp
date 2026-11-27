@@ -1,4 +1,5 @@
 #include "expression_evaluation.hpp"
+#include "registration.hpp"
 
 #include <hg/frame/frame.hpp>
 #include <hg/frame/expression.hpp>
@@ -499,35 +500,39 @@ using FILTER_CONDITION = Union<"FRAME_FILTER_CONDITION", TSC<bool>, TSB<FILTER_E
 template <template <typename, auto...> typename Field>
 using FILTER_SCHEMA = SchemaVariableDeclaration<"FRAME_FILTER_SCHEMA">;
 
-const auto registered_filter = operators::filter_.overload(graph<schema_type<FILTER_SCHEMA>>(
-    "name"_n = "frame_filter",
-    require = [](const WiringArguments &arguments) {
-        return expression_cell_type(arguments.original_type("condition")) == std::addressof(cpp_scalar_type<bool>())
-                   ? accept
-                   : reject("frame filter condition must produce bool");
-    },
-    [](wp<FILTER_CONDITION, "condition"_n> condition,
-       wp<TSF<FILTER_SCHEMA>, "value"_n> value) -> wp<TSF<FILTER_SCHEMA>> {
-        auto &wiring = WiringContext::current().wiring();
-        const auto &output_type = value.type().with_guarantee(TimeSeriesGuarantee::ordinary);
-        const auto arguments = hg::details::make_wiring_arguments(condition, value);
-        auto output = wiring.create_wp(output_type, arguments);
-
-        const auto builder = [](wp<FILTER_CONDITION, "condition"_n> condition,
-                                wp<TSF<FILTER_SCHEMA>, "value"_n> value) {
-            return materialize_column_filter(static_cast<WiringPoint>(condition), wp<TSF<FILTER_SCHEMA>>{value});
-        };
-        auto input_signature = hg::details::make_graph_input_signature<decltype(builder)>(
-            util::symbol{"materialisation"});
-        auto erased_builder = [builder](std::span<const WiringArgument> builder_arguments) -> WiringPoint {
-            return hg::details::invoke_graph_function(builder, builder_arguments);
-        };
-        output.add_materialisation_option(output_type, 0.0, std::move(input_signature),
-                                          WiringMaterialisationBuilder{std::move(erased_builder)});
-        return output.template as<TSF<FILTER_SCHEMA>>();
-    }));
-
 } // namespace
+
+void details::register_column_expression_operators() {
+    operators::filter_.overload(graph<schema_type<FILTER_SCHEMA>>(
+        "name"_n = "frame_filter",
+        require = [](const WiringArguments &arguments) {
+            return expression_cell_type(arguments.original_type("condition")) ==
+                           std::addressof(cpp_scalar_type<bool>())
+                       ? accept
+                       : reject("frame filter condition must produce bool");
+        },
+        [](wp<FILTER_CONDITION, "condition"_n> condition,
+           wp<TSF<FILTER_SCHEMA>, "value"_n> value) -> wp<TSF<FILTER_SCHEMA>> {
+            auto &wiring = WiringContext::current().wiring();
+            const auto &output_type = value.type().with_guarantee(TimeSeriesGuarantee::ordinary);
+            const auto arguments = hg::details::make_wiring_arguments(condition, value);
+            auto output = wiring.create_wp(output_type, arguments);
+
+            const auto builder = [](wp<FILTER_CONDITION, "condition"_n> condition,
+                                    wp<TSF<FILTER_SCHEMA>, "value"_n> value) {
+                return materialize_column_filter(static_cast<WiringPoint>(condition),
+                                                 wp<TSF<FILTER_SCHEMA>>{value});
+            };
+            auto input_signature = hg::details::make_graph_input_signature<decltype(builder)>(
+                util::symbol{"materialisation"});
+            auto erased_builder = [builder](std::span<const WiringArgument> builder_arguments) -> WiringPoint {
+                return hg::details::invoke_graph_function(builder, builder_arguments);
+            };
+            output.add_materialisation_option(output_type, 0.0, std::move(input_signature),
+                                              WiringMaterialisationBuilder{std::move(erased_builder)});
+            return output.template as<TSF<FILTER_SCHEMA>>();
+        }));
+}
 
 hg::frame::details::ExpressionNodeInputs hg::frame::details::compile_column_expression(WiringPoint point,
                                                                                    std::size_t first_column) {

@@ -25,6 +25,8 @@
 #include <utility>
 #include <vector>
 
+#include "registration.hpp"
+
 namespace hg::frame {
 namespace {
 
@@ -280,11 +282,6 @@ struct collection_overloads {
     }};
 };
 
-const auto registered = [] {
-    register_overloads<collection_overloads>();
-    return true;
-}();
-
 RequirementResult require_frame_output(const WiringArguments &arguments) {
     const auto *frame = requested_frame_type(arguments);
     if (frame == nullptr || !frame->guarantee().is_resolved() ||
@@ -295,60 +292,64 @@ RequirementResult require_frame_output(const WiringArguments &arguments) {
 
 } // namespace
 
-const auto registered_collect_bundle = operators::collect.overload(graph<hg::OUT>(
-    "name"_n = "frame_collect_bundle_row",
-    require = require_frame_output,
-    [](const WiringArguments &arguments, wp<TS<Bundle<COLLECT_ROW>, INPUT_G>, "value"_n> value)
-        -> wp<hg::OUT> {
-        const auto *requested = requested_frame_schema(arguments);
-        const auto &target = requested == nullptr ? inferred_frame_schema(value, false) : *requested;
-        auto layout = make_layout(value, target, false);
-        const auto result = collect_bundle_node[
-            type<schema_type<COLLECT_RESULT>> = target](
-                value, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
-        return wp<hg::OUT>{result};
-    }));
+void details::register_collection_operators() {
+    register_overloads<collection_overloads>();
 
-const auto registered_collect_bundle_reset = operators::collect.overload(graph<hg::OUT>(
-    "name"_n = "frame_collect_bundle_row_with_reset",
-    require = require_frame_output,
-    [](const WiringArguments &arguments, wp<TS<Bundle<COLLECT_ROW>, INPUT_G>, "value"_n> value,
-       wp<operators::SIGNAL, "reset"_n> reset) -> wp<hg::OUT> {
-        const auto *requested = requested_frame_schema(arguments);
-        const auto &target = requested == nullptr ? inferred_frame_schema(value, false) : *requested;
-        auto layout = make_layout(value, target, false);
-        const auto result = collect_bundle_reset_node[
-            type<schema_type<COLLECT_RESULT>> = target](
-                value, reset, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
-        return wp<hg::OUT>{result};
-    }));
+    operators::collect.overload(graph<hg::OUT>(
+        "name"_n = "frame_collect_bundle_row",
+        require = require_frame_output,
+        [](const WiringArguments &arguments, wp<TS<Bundle<COLLECT_ROW>, INPUT_G>, "value"_n> value)
+            -> wp<hg::OUT> {
+            const auto *requested = requested_frame_schema(arguments);
+            const auto &target = requested == nullptr ? inferred_frame_schema(value, false) : *requested;
+            auto layout = make_layout(value, target, false);
+            const auto result = collect_bundle_node[
+                type<schema_type<COLLECT_RESULT>> = target](
+                    value, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
+            return wp<hg::OUT>{result};
+        }));
 
-const auto registered_collect_tsb = operators::collect.overload(graph<hg::OUT>(
-    "name"_n = "frame_collect_tsb_row",
-    require = require_frame_output,
-    [](const WiringArguments &arguments, wp<TSB<COLLECT_ROW, INPUT_G>, "value"_n> value)
-        -> wp<hg::OUT> {
-        const auto *requested = requested_frame_schema(arguments);
-        const auto &target = requested == nullptr ? inferred_frame_schema(value, true) : *requested;
-        auto layout = make_layout(value, target, true);
-        const auto result = collect_tsb_node[
-            type<schema_type<COLLECT_RESULT>> = target](
-                value, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
-        return wp<hg::OUT>{result};
-    }));
+    operators::collect.overload(graph<hg::OUT>(
+        "name"_n = "frame_collect_bundle_row_with_reset",
+        require = require_frame_output,
+        [](const WiringArguments &arguments, wp<TS<Bundle<COLLECT_ROW>, INPUT_G>, "value"_n> value,
+           wp<operators::SIGNAL, "reset"_n> reset) -> wp<hg::OUT> {
+            const auto *requested = requested_frame_schema(arguments);
+            const auto &target = requested == nullptr ? inferred_frame_schema(value, false) : *requested;
+            auto layout = make_layout(value, target, false);
+            const auto result = collect_bundle_reset_node[
+                type<schema_type<COLLECT_RESULT>> = target](
+                    value, reset, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
+            return wp<hg::OUT>{result};
+        }));
 
-const auto registered_collect_tsb_reset = operators::collect.overload(graph<hg::OUT>(
-    "name"_n = "frame_collect_tsb_row_with_reset",
-    require = require_frame_output,
-    [](const WiringArguments &arguments, wp<TSB<COLLECT_ROW, INPUT_G>, "value"_n> value,
-       wp<operators::SIGNAL, "reset"_n> reset) -> wp<hg::OUT> {
-        const auto *requested = requested_frame_schema(arguments);
-        const auto &target = requested == nullptr ? inferred_frame_schema(value, true) : *requested;
-        auto layout = make_layout(value, target, true);
-        const auto result = collect_tsb_reset_node[
-            type<schema_type<COLLECT_RESULT>> = target](
-                value, reset, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
-        return wp<hg::OUT>{result};
-    }));
+    operators::collect.overload(graph<hg::OUT>(
+        "name"_n = "frame_collect_tsb_row",
+        require = require_frame_output,
+        [](const WiringArguments &arguments, wp<TSB<COLLECT_ROW, INPUT_G>, "value"_n> value)
+            -> wp<hg::OUT> {
+            const auto *requested = requested_frame_schema(arguments);
+            const auto &target = requested == nullptr ? inferred_frame_schema(value, true) : *requested;
+            auto layout = make_layout(value, target, true);
+            const auto result = collect_tsb_node[
+                type<schema_type<COLLECT_RESULT>> = target](
+                    value, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
+            return wp<hg::OUT>{result};
+        }));
 
+    operators::collect.overload(graph<hg::OUT>(
+        "name"_n = "frame_collect_tsb_row_with_reset",
+        require = require_frame_output,
+        [](const WiringArguments &arguments, wp<TSB<COLLECT_ROW, INPUT_G>, "value"_n> value,
+           wp<operators::SIGNAL, "reset"_n> reset) -> wp<hg::OUT> {
+            const auto *requested = requested_frame_schema(arguments);
+            const auto &target = requested == nullptr ? inferred_frame_schema(value, true) : *requested;
+            auto layout = make_layout(value, target, true);
+            const auto result = collect_tsb_reset_node[
+                type<schema_type<COLLECT_RESULT>> = target](
+                    value, reset, ScalarValue<Opaque<FrameCollectLayout>>{std::move(layout)});
+            return wp<hg::OUT>{result};
+        }));
+
+}
 } // namespace hg::frame

@@ -32,7 +32,7 @@ namespace hg::browser {
 class BrowserValues;
 class BrowserTypes;
 
-enum class BrowserTypeKind : std::uint8_t {
+enum class BrowserTypeCategory : std::uint8_t {
     boolean,
     byte,
     integer,
@@ -69,7 +69,7 @@ struct BrowserTypeDescriptor {
     std::uint32_t id{};
     std::uint32_t encoding_version{1};
     std::string codec_id;
-    BrowserTypeKind kind{BrowserTypeKind::opaque};
+    BrowserTypeCategory category{BrowserTypeCategory::opaque};
     bool time_series{};
     std::string name;
     std::optional<std::size_t> extent;
@@ -94,7 +94,7 @@ using BrowserPreparedValuePayload = std::variant<std::monostate, bool, std::int6
                                                  BrowserPreparedValueItems, BrowserPreparedValueEntries>;
 
 struct BrowserPreparedValue {
-    enum class Kind : std::uint8_t {
+    enum class Category : std::uint8_t {
         null_value,
         missing,
         boolean,
@@ -121,7 +121,7 @@ struct BrowserPreparedValue {
         handle,
     };
 
-    Kind kind{Kind::null_value};
+    Category category{Category::null_value};
     std::uint32_t descriptor_id{};
     BrowserPreparedValuePayload payload;
 };
@@ -236,9 +236,14 @@ class BrowserTypes {
     BrowserTypes &operator=(const BrowserTypes &) = delete;
 
     const BrowserTypeDescriptor &describe(const Type &type);
+    const BrowserTypeDescriptor &describe_queue_input(const Type &type, QueueMode mode);
     const BrowserTypeDescriptor &descriptor(std::uint32_t id) const;
     const Type &type(std::uint32_t id) const;
     std::size_t descriptor_count() const noexcept { return descriptors_.size(); }
+    // Queue binding calls validate_queue before constructing literals. Returned literals borrow builder storage.
+    literal::TimeSeriesLiteral construct_literal(const TimeSeriesRuntimeType &runtime_type,
+                                                 const BrowserPreparedValue &value, BrowserLiteralBuilder &builder,
+                                                 BrowserValues &values, allocator &memory) const;
     literal::TimeSeriesLiteral construct_literal(const ScalarRuntimeType &runtime_type,
                                                  const BrowserPreparedValue &value, BrowserLiteralBuilder &builder,
                                                  BrowserValues &values, allocator &memory) const;
@@ -274,21 +279,39 @@ class BrowserTypes {
     struct TimeSeriesOperationHash {
         std::size_t operator()(const TimeSeriesOperationKey &key) const noexcept;
     };
+    struct DescriptorKey {
+        const Type *type;
+        bool batch_input;
 
-    const BrowserTypeDescriptor &describe_new(const Type &type);
-    void describe_children(const Type &type, BrowserTypeDescriptor &descriptor);
+        bool operator==(const DescriptorKey &) const noexcept = default;
+    };
+    struct DescriptorHash {
+        std::size_t operator()(const DescriptorKey &key) const noexcept;
+    };
+
+    const BrowserTypeDescriptor &describe(const Type &type, bool batch_input);
+    const BrowserTypeDescriptor &describe_new(const Type &type, bool batch_input);
+    void describe_children(const Type &type, BrowserTypeDescriptor &descriptor, bool batch_input);
+    const ScalarRuntimeType &source_scalar_runtime(std::uint32_t descriptor_id) const;
     void validate_scalar_browser(const ScalarRuntimeType &runtime_type, BrowserScalarOperation operation,
                                  std::unordered_set<const ScalarRuntimeType *> &visited);
     void validate_scalar_queue(const ScalarRuntimeType &runtime_type);
     ScalarValue<> construct_scalar_leaf(const ScalarRuntimeType &runtime_type, const BrowserPreparedValue &value,
-                                        BrowserValues &values, allocator &memory) const;
+                                        const BrowserScalarOperations *operations, BrowserValues &values,
+                                        allocator &memory) const;
     void construct_scalar_leaf_into(const ScalarRuntimeType &runtime_type, const BrowserPreparedValue &value,
-                                    BrowserValues &values, void *destination, allocator &memory) const;
+                                    const BrowserScalarOperations *operations, BrowserValues &values,
+                                    void *destination, allocator &memory) const;
+    literal::TimeSeriesLiteral construct_scalar_literal(const ScalarRuntimeType &runtime_type,
+                                                       const BrowserPreparedValue &value,
+                                                       BrowserLiteralBuilder &builder, BrowserValues &values,
+                                                       allocator &memory) const;
     void rollback_descriptors(std::size_t first_id) noexcept;
 
-    std::unordered_map<const Type *, std::uint32_t> descriptor_ids_;
+    std::unordered_map<DescriptorKey, std::uint32_t, DescriptorHash> descriptor_ids_;
     std::deque<BrowserTypeDescriptor> descriptors_;
     std::vector<const Type *> descriptor_types_;
+    mutable std::vector<const ScalarRuntimeType *> scalar_runtimes_;
     mutable std::unordered_map<ScalarOperationKey, const BrowserScalarOperations *, ScalarOperationHash>
         scalar_operations_;
     mutable std::unordered_map<TimeSeriesOperationKey, const BrowserTimeSeriesOperations *, TimeSeriesOperationHash>

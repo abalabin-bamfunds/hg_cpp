@@ -15,6 +15,7 @@
 #include <bit>
 #include <concepts>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -36,6 +37,20 @@ constexpr auto column_series_magic = std::uint32_t{0x31534348};
 constexpr auto frame_series_magic = std::uint32_t{0x31534648};
 constexpr auto codec_version = std::uint32_t{1};
 constexpr auto wire_alignment = std::size_t{8};
+
+template <typename Function> decltype(auto) visit_browser_cell_type(const Type &type, Function &&function) {
+    if (std::addressof(type) == std::addressof(bool_type()))
+        return std::invoke(std::forward<Function>(function), std::type_identity<bool>{});
+    if (std::addressof(type) == std::addressof(int64_type()))
+        return std::invoke(std::forward<Function>(function), std::type_identity<i64>{});
+    if (std::addressof(type) == std::addressof(double_type()))
+        return std::invoke(std::forward<Function>(function), std::type_identity<double>{});
+    if (std::addressof(type) == std::addressof(string_type()))
+        return std::invoke(std::forward<Function>(function), std::type_identity<string>{});
+    if (std::addressof(type) == std::addressof(symbol_type()))
+        return std::invoke(std::forward<Function>(function), std::type_identity<symbol>{});
+    throw std::invalid_argument{"browser frame codec supports only Boolean, i64, double, string, and symbol cells"};
+}
 
 class Writer {
   public:
@@ -126,9 +141,9 @@ class Reader {
 };
 
 std::span<const std::byte> byte_payload(const BrowserPreparedValue &value, BrowserValues &values) {
-    if (value.kind == BrowserPreparedValue::Kind::bytes)
+    if (value.category == BrowserPreparedValue::Category::bytes)
         return std::get<std::vector<std::byte>>(value.payload);
-    if (value.kind == BrowserPreparedValue::Kind::handle) {
+    if (value.category == BrowserPreparedValue::Category::handle) {
         const auto scalar = values.get(std::get<BrowserValueHandle>(value.payload));
         if (std::addressof(scalar.type()) != std::addressof(bytes_type()))
             throw std::invalid_argument{"browser frame payload handle must contain bytes"};
@@ -295,7 +310,7 @@ std::vector<ErasedColumn> bind_columns(const frame::FrameReadStorage &storage) {
         const auto &field = storage.schema->field(index);
         if (field.optional) throw std::invalid_argument{"browser frame codec does not support optional fields"};
         const auto generic = storage.generic_column(index);
-        columns.push_back(frame::visit_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
+        columns.push_back(visit_browser_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
             return ErasedColumn{generic.view<Cell>()};
         }));
     }
@@ -365,7 +380,7 @@ ScalarValue<> unpack_column(const ScalarType &type, const BrowserPreparedValue &
     for (const auto bit : validity)
         if (bit > 1) throw std::invalid_argument{"browser frame validity bit is invalid"};
     reader.align(wire_alignment);
-    auto result = frame::visit_cell_type(static_cast<const frame::ColumnType &>(type).cell_type(),
+    auto result = visit_browser_cell_type(static_cast<const frame::ColumnType &>(type).cell_type(),
                                          [&]<typename Cell>(std::type_identity<Cell>) -> ScalarValue<> {
         return ScalarValue<>{read_column_values<Cell>(reader, validity, memory)};
     });
@@ -398,7 +413,7 @@ ScalarValue<> unpack_frame(const frame::FrameType &type, const BrowserPreparedVa
         const auto &field = schema.field(index);
         if (field.optional) throw std::invalid_argument{"browser frame codec does not support optional fields"};
         const auto column_validity = std::span<const std::uint8_t>{validity}.subspan(index * rows, rows);
-        auto owner = frame::visit_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
+        auto owner = visit_browser_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
             return ScalarValue<>{read_column_values<Cell>(reader, column_validity, memory)};
         });
         owners.push_back(std::move(owner));
@@ -408,7 +423,7 @@ ScalarValue<> unpack_frame(const frame::FrameType &type, const BrowserPreparedVa
     views.resize(columns);
     for (auto index = std::size_t{}; index != columns; ++index) {
         const auto &field = schema.field(index);
-        views[index] = frame::visit_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
+        views[index] = visit_browser_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
             const auto owner = owners[index].view();
             return frame::ColumnView<>{Scalar<frame::Column<Cell>>::from(owner).value()};
         });
@@ -457,7 +472,7 @@ literal::TimeSeriesLiteral construct_column_series(const frame::ColumnSeriesType
     for (auto index = std::uint32_t{}; index != count; ++index) {
         const auto present = reader.read<std::uint8_t>();
         if (present > 1) throw std::invalid_argument{"browser TSC cell validity is invalid"};
-        cells.push_back(frame::visit_cell_type(type.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+        cells.push_back(visit_browser_cell_type(type.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
             return read_literal_cell<Cell>(reader, present != 0, builder, memory);
         }));
     }
@@ -508,10 +523,10 @@ literal::TimeSeriesLiteral construct_frame_series(const frame::FrameSeriesType &
             const auto &field = schema.field(field_index);
             auto field_name = builder.scalar(
                 ScalarValue<>{ScalarValue<symbol>{field.name, memory}, memory});
-            auto cell = frame::visit_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
+            auto cell = visit_browser_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
                 return read_literal_cell<Cell>(reader, present != 0, builder, memory);
             });
-            fields.push_back(builder.sequence({field_name, cell}));
+            fields.push_back(builder.pair(field_name, cell));
         }
         for (const auto key_index : layout.key_fields)
             if (supplied[key_index] == 0)
@@ -671,7 +686,7 @@ BrowserValueHandle pack_frame_series_tick(NativeTickReadContext &reader, const f
     }
     for (auto field_index = std::size_t{}; field_index != rows.cells_by_field.size(); ++field_index) {
         const auto &field = schema.field(field_index);
-        frame::visit_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
+        visit_browser_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
             for (const auto &entry : rows.cells_by_field[field_index])
                 add_cell_size<Cell>(payload_size, entry.value);
         });
@@ -700,7 +715,7 @@ BrowserValueHandle pack_frame_series_tick(NativeTickReadContext &reader, const f
         writer.write(static_cast<std::uint32_t>(column.size()));
         for (const auto &entry : column) writer.write(entry.row_index);
         const auto &field = schema.field(field_index);
-        frame::visit_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
+        visit_browser_cell_type(*field.type, [&]<typename Cell>(std::type_identity<Cell>) {
             for (const auto &entry : column)
                 writer.write(static_cast<std::uint8_t>(cell_value<Cell>(entry.value).has_value()));
             writer.align(wire_alignment);
@@ -714,29 +729,31 @@ BrowserValueHandle pack_frame_series_tick(NativeTickReadContext &reader, const f
 }
 
 void describe_column(const ScalarType &type, BrowserTypeDescriptor &descriptor, BrowserTypes &types) {
-    descriptor.kind = BrowserTypeKind::bytes;
+    descriptor.category = BrowserTypeCategory::bytes;
     descriptor.codec_id = "hg.frame.column";
     descriptor.encoding_version = codec_version;
-    descriptor.children.push_back(types.describe(static_cast<const frame::ColumnType &>(type).cell_type()).id);
+    const auto &cell_type = static_cast<const frame::ColumnType &>(type).cell_type();
+    static_cast<void>(visit_browser_cell_type(cell_type, []<typename Cell>(std::type_identity<Cell>) {}));
+    descriptor.children.push_back(types.describe(cell_type).id);
 }
 
 void describe_frame(const ScalarType &type, BrowserTypeDescriptor &descriptor, BrowserTypes &types) {
     const auto &schema = static_cast<const Schema &>(static_cast<const frame::FrameType &>(type).schema_type());
-    descriptor.kind = BrowserTypeKind::bytes;
+    descriptor.category = BrowserTypeCategory::bytes;
     descriptor.codec_id = "hg.frame.frame";
     descriptor.encoding_version = codec_version;
     for (const auto &field : schema.fields()) {
         if (field.optional) throw std::invalid_argument{"browser frame codec does not support optional fields"};
         const auto &cell_type = static_cast<const ScalarType &>(*field.type);
-        static_cast<void>(frame::visit_cell_type(cell_type, []<typename Cell>(std::type_identity<Cell>) {}));
+        static_cast<void>(visit_browser_cell_type(cell_type, []<typename Cell>(std::type_identity<Cell>) {}));
         descriptor.fields.push_back({std::string{field.name.text()}, types.describe(cell_type).id, false});
     }
 }
 
 void describe_column_series(const TimeSeriesType &type, BrowserTypeDescriptor &descriptor, BrowserTypes &types) {
     const auto &column = static_cast<const frame::ColumnSeriesType &>(type);
-    static_cast<void>(frame::visit_cell_type(column.cell_type(), []<typename Cell>(std::type_identity<Cell>) {}));
-    descriptor.kind = BrowserTypeKind::bytes;
+    static_cast<void>(visit_browser_cell_type(column.cell_type(), []<typename Cell>(std::type_identity<Cell>) {}));
+    descriptor.category = BrowserTypeCategory::bytes;
     descriptor.time_series = true;
     descriptor.codec_id = "hg.frame.tsc";
     descriptor.encoding_version = codec_version;
@@ -748,7 +765,7 @@ void describe_frame_series(const TimeSeriesType &type, BrowserTypeDescriptor &de
     const auto &schema = static_cast<const Schema &>(series.schema_type());
     const auto &layout = frame::details::native_frame_layout(schema);
     layout.require_flat("browser TSF description");
-    descriptor.kind = BrowserTypeKind::bytes;
+    descriptor.category = BrowserTypeCategory::bytes;
     descriptor.time_series = true;
     descriptor.codec_id = "hg.frame.tsf";
     descriptor.encoding_version = codec_version;
@@ -756,7 +773,7 @@ void describe_frame_series(const TimeSeriesType &type, BrowserTypeDescriptor &de
         const auto &field = schema.field(index);
         if (field.optional) throw std::invalid_argument{"browser frame codec does not support optional fields"};
         const auto &cell_type = static_cast<const ScalarType &>(*field.type);
-        static_cast<void>(frame::visit_cell_type(cell_type, []<typename Cell>(std::type_identity<Cell>) {}));
+        static_cast<void>(visit_browser_cell_type(cell_type, []<typename Cell>(std::type_identity<Cell>) {}));
         descriptor.fields.push_back({std::string{field.name.text()}, types.describe(cell_type).id, false});
     }
     for (const auto index : layout.key_fields) descriptor.key_fields.push_back(static_cast<std::uint32_t>(index));
@@ -775,7 +792,7 @@ void register_codecs() {
         });
         column.set_view([](Scalar<> value, BrowserValues &values) {
             const auto &type = static_cast<const frame::ColumnType &>(value.runtime_type().type());
-            return frame::visit_cell_type(type.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+            return visit_browser_cell_type(type.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
                 return pack_column(Scalar<frame::Column<Cell>>::from(value).value(), values);
             });
         });
@@ -803,7 +820,7 @@ void register_codecs() {
         column_series.set_read([](NativeTickReadContext &reader, const TimeSeriesRuntimeType &type,
                                   BrowserValues &values) {
             const auto &series = static_cast<const frame::ColumnSeriesType &>(type.type());
-            return frame::visit_cell_type(series.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
+            return visit_browser_cell_type(series.cell_type(), [&]<typename Cell>(std::type_identity<Cell>) {
                 return pack_column_series_tick<Cell>(reader, series, values);
             });
         });

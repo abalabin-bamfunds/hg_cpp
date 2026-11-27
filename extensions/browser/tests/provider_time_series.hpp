@@ -66,7 +66,7 @@ inline void register_browser_provider_time_series_operations() {
         browser.codec_id = "test.browser-provider-series";
         browser.set_describe([](const TimeSeriesType &, browser::BrowserTypeDescriptor &descriptor,
                                 browser::BrowserTypes &) {
-            descriptor.kind = browser::BrowserTypeKind::integer64;
+            descriptor.category = browser::BrowserTypeCategory::integer64;
         });
         browser.set_construct([](const TimeSeriesType &, const browser::BrowserPreparedValue &value,
                                  browser::BrowserLiteralBuilder &builder, browser::BrowserValues &,

@@ -12,12 +12,14 @@
 
 #include <concepts>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace hg::web {
 
@@ -26,10 +28,16 @@ struct ServerTlsOptions {
     std::string private_key_file;
 };
 
+struct StaticDirectory {
+    std::string route_prefix;
+    std::filesystem::path directory;
+};
+
 struct ServerOptions {
     std::string host{"127.0.0.1"};
     std::uint16_t port{};
     std::optional<ServerTlsOptions> tls;
+    std::vector<StaticDirectory> static_directories;
 };
 
 extern HG_WEB_EXPORT const service<auto(TS<string, TimeSeriesGuarantee::final>,

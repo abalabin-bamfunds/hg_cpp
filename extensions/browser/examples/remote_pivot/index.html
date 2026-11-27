@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>HG warehouse inventory pivot</title>
+    <style>
+      :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+      body { margin: 0; padding: 1.25rem; }
+      main { max-width: 960px; margin: 0 auto; }
+      h1 { margin: 0 0 .35rem; font-size: 1.5rem; }
+      #status { color: #64748b; margin: 0 0 1rem; }
+      form { display: flex; align-items: center; gap: .5rem; margin-bottom: 1rem; }
+      input { flex: 1; min-width: 0; padding: .6rem; font: inherit; }
+      button { padding: .6rem 1rem; font: inherit; }
+      .table-wrap { overflow-x: auto; border: 1px solid #64748b55; border-radius: .5rem; }
+      table { width: 100%; border-collapse: collapse; min-width: 680px; }
+      th, td { padding: .55rem .7rem; border-bottom: 1px solid #64748b33; text-align: right; }
+      th:first-child, td:first-child, th:nth-child(2), td:nth-child(2), th:nth-child(3), td:nth-child(3) {
+        text-align: left;
+      }
+      thead { background: #64748b20; }
+      tbody tr[data-depth="0"] { font-weight: 700; background: #64748b18; }
+      tbody tr[data-depth="1"] td:first-child { padding-left: 1.1rem; }
+      tbody tr[data-depth="2"] td:first-child { padding-left: 2rem; }
+      #error { color: #dc2626; white-space: pre-wrap; }
+      @media (max-width: 600px) {
+        body { padding: .75rem; }
+        form { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+        label { grid-column: 1 / -1; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Warehouse inventory pivot</h1>
+      <p id="status" role="status">Starting Wasm graph…</p>
+      <p id="error" hidden></p>
+      <form id="connection">
+        <label for="endpoint">Service WebSocket</label>
+        <input id="endpoint" type="url" spellcheck="false" autocomplete="url">
+        <button id="connect" type="submit" disabled>Connect</button>
+      </form>
+      <div class="table-wrap">
+        <table aria-label="Live warehouse inventory pivot">
+          <thead>
+            <tr>
+              <th>Depth</th><th>Warehouse</th><th>Category</th><th>Units</th>
+              <th>Reserved units</th><th>Bins</th><th>Max revision</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </main>
+    <script type="module" src="./main.mjs"></script>
+  </body>
+</html>

@@ -5,6 +5,7 @@
 
 #include "operand_type.hpp"
 #include "mixed_expression.hpp"
+#include "registration.hpp"
 
 #include <functional>
 #include <string_view>
@@ -80,7 +81,9 @@ void register_comparison(Operator &operation, std::string_view name) {
     operation.overload(parameter_column_graph);
 }
 
-const auto registered = [] {
+} // namespace
+
+void details::register_comparison_operators() {
     register_column_block_function<bool, i64, i64>();
     register_column_block_function<bool, double, double>();
     register_column_block_function<bool, date_t, date_t>();
@@ -139,8 +142,5 @@ const auto registered = [] {
     register_overloads<details::MixedBinaryOverloads<operators::ge, details::ExpressionOperation::ge,
                                                       details::MIXED_ORDERED_SCALAR,
                                                       details::MIXED_ORDERED_SERIES>>();
-    return true;
-}();
-
-} // namespace
+}
 } // namespace hg::frame

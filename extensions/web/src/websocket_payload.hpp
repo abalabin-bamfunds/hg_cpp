@@ -85,7 +85,9 @@ class WebSocketPayload {
     bool text() const noexcept { return text_; }
     bool gathered() const noexcept { return !gather_buffers_.empty(); }
     boost::asio::const_buffer single_buffer() const noexcept { return single_buffer_; }
-    const std::vector<boost::asio::const_buffer> &gather_buffers() const noexcept { return gather_buffers_; }
+    // Async writers copy the sequence, so the span keeps that copy to a pointer and size.
+    // Keep this payload alive until an asynchronous write completes.
+    std::span<const boost::asio::const_buffer> gather_buffers() const noexcept { return gather_buffers_; }
 
   private:
     void append_buffer(boost::asio::const_buffer buffer) {

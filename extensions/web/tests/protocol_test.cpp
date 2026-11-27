@@ -345,6 +345,63 @@ TEST_CASE("remote transport routes WebSocket service replies",
     CHECK(connections.load() == 1);
 }
 
+TEST_CASE("remote transport routes reply-driven service calls with request resending",
+          "[protocol][feature:websocket][feature:remote-service][feature:service]") {
+    const auto echo = service<auto(TS<i64>) -> TS<i64>>{"remote_web_reconnect_echo", {"value"}};
+    auto published = RemoteServices{};
+    published.publish("public_web_reconnect_echo", echo);
+
+    auto server_transports = RemoteTransports{};
+    web::register_remote_transport(server_transports);
+    const auto handler = remote_service_handler(published, server_transports, symbol{"ws"});
+
+    auto client_transports = RemoteTransports{};
+    web::register_remote_transport(client_transports,
+                                   {.initial_delay = std::chrono::milliseconds{1},
+                                    .max_delay = std::chrono::milliseconds{4}});
+
+    auto connections = std::atomic<int>{};
+    auto handshakes = 0;
+    auto first_replies = std::vector<i64>{};
+    auto received = std::optional<i64>{};
+    const auto client_graph = [&](symbol address, std::stop_source &client_stop, ServiceCatalogue &catalogue) {
+        client_transports.register_services(catalogue);
+        remote_service(catalogue, echo, address.text(), "public_web_reconnect_echo", client_transports,
+                       resend_requests);
+        const auto first = echo("value"_n = const_(i64{42}));
+        const auto second = echo("value"_n = first);
+        node([&](i64 value) { first_replies.push_back(value); })(first);
+        node([&](i64 value) {
+            received = value;
+            client_stop.request_stop();
+        })(second);
+    };
+
+    auto server_requests = std::vector<i64>{};
+    const auto add_one = node([&](i64 value) {
+        server_requests.push_back(value);
+        return value + 1;
+    });
+    const auto implementation = graph([add_one](wp<TSD<service_client_id_t, TS<i64>>, "value"_n> requests) {
+        return map(add_one, requests);
+    });
+    const auto server_setup = [&](ServiceCatalogue &catalogue) { catalogue.register_impl(echo, implementation); };
+
+    run_protocol_loopback(false, 0, client_graph,
+                          {.initial_delay = std::chrono::milliseconds{1},
+                           .max_delay = std::chrono::milliseconds{4}},
+                          connections, handshakes, std::chrono::seconds{5}, handler, server_setup,
+                          {});
+
+    REQUIRE_FALSE(first_replies.empty());
+    CHECK(first_replies.front() == 43);
+    CHECK(server_requests == std::vector<i64>{42, 43});
+    REQUIRE(received.has_value());
+    CHECK(*received == 44);
+    CHECK(connections.load() == 1);
+    CHECK(handshakes == 1);
+}
+
 TEST_CASE("remote service resends its current request after reconnect",
           "[protocol][feature:websocket][feature:remote-service][feature:service][transition:restart]") {
     const auto echo = service<auto(TS<i64>)->TS<i64>>{"remote_reconnect_echo", {"value"}};

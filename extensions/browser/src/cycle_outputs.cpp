@@ -14,6 +14,7 @@
 #include <hg/util/buffer.hpp>
 #include <hg/util/scope_exit.hpp>
 
+#include <concepts>
 #include <exception>
 #include <stdexcept>
 #include <utility>
@@ -46,111 +47,110 @@ BrowserPreparedValue read_scalar(util::buffer_reader &reader, const ScalarType &
     return std::move(*result);
 }
 
-
 BrowserPreparedValue read_series_payload(util::buffer_reader &reader, const TimeSeriesRuntimeType &runtime_type,
                                          BrowserTypes &types, BrowserValues &values,
                                          std::shared_ptr<const void> borrow_owner,
                                          std::vector<BrowserValueHandle> &handles) {
-    const auto &type = runtime_type.type();
-    const auto descriptor_id = types.describe(type).id;
-    if (const auto *value_type = type_cast<TimeSeriesValueType>(&type)) {
-        return read_scalar(reader, value_type->value_type(), types, values, borrow_owner, handles);
-    }
-
-    if (type_cast<TimeSeriesListType>(&type) != nullptr || type_cast<TimeSeriesBundleType>(&type) != nullptr) {
-        const auto is_list = type_cast<TimeSeriesListType>(&type) != nullptr;
-        auto result = BrowserPreparedValue{};
-        result.kind = is_list ? BrowserPreparedValue::Kind::time_series_list
-                              : BrowserPreparedValue::Kind::time_series_bundle;
-        result.descriptor_id = descriptor_id;
-        auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
-        for (;;) {
-            const auto header = TickHeader::read(reader);
-            if (header.operation == TickOperation::end) break;
-            if (header.operation != TickOperation::tick) {
-                throw std::logic_error{"browser frame has an invalid list or bundle entry"};
+    const auto descriptor_id = types.describe(runtime_type.type()).id;
+    return runtime_type.type().visit(
+        [&](const TimeSeriesValueType *value_type) -> BrowserPreparedValue {
+            return read_scalar(reader, value_type->value_type(), types, values, borrow_owner, handles);
+        },
+        [&]<typename Collection>(const Collection *collection) -> BrowserPreparedValue
+            requires(std::same_as<Collection, TimeSeriesListType> ||
+                     std::same_as<Collection, TimeSeriesBundleType>) {
+            constexpr auto is_list = std::same_as<Collection, TimeSeriesListType>;
+            auto result = BrowserPreparedValue{};
+            result.category = is_list ? BrowserPreparedValue::Category::time_series_list
+                                      : BrowserPreparedValue::Category::time_series_bundle;
+            result.descriptor_id = descriptor_id;
+            auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
+            const auto item_count = collection->item_count();
+            for (;;) {
+                const auto header = TickHeader::read(reader);
+                if (header.operation == TickOperation::end) break;
+                if (header.operation != TickOperation::tick) {
+                    throw std::logic_error{"browser frame has an invalid list or bundle entry"};
+                }
+                const auto index = reader.read_raw<item_id_t>();
+                if (index >= item_count) {
+                    throw std::logic_error{"browser frame has an invalid item index"};
+                }
+                const auto &child_type = runtime_type.item_runtime_type(index);
+                auto child = header.valid
+                                 ? read_series_payload(reader, child_type, types, values, borrow_owner, handles)
+                                 : BrowserPreparedValue{.category = BrowserPreparedValue::Category::null_value,
+                                                        .descriptor_id = types.describe(child_type.type()).id};
+                entries.push_back({BrowserPreparedValueEntry::Operation::tick, index, {}, std::move(child)});
             }
-            const auto index = reader.read_raw<item_id_t>();
-            const auto item_count = is_list ? type_cast<TimeSeriesListType>(&type)->item_count()
-                                            : type_cast<TimeSeriesBundleType>(&type)->item_count();
-            if (index >= item_count) {
-                throw std::logic_error{"browser frame has an invalid item index"};
+            return result;
+        },
+        [&](const TimeSeriesSetType *) -> BrowserPreparedValue {
+            const auto &set_runtime = static_cast<const details::TimeSeriesSetRuntimeType &>(runtime_type);
+            auto result = BrowserPreparedValue{};
+            result.category = BrowserPreparedValue::Category::time_series_set;
+            result.descriptor_id = descriptor_id;
+            auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
+            for (;;) {
+                const auto header = TickHeader::read(reader);
+                if (header.operation == TickOperation::end) break;
+                if (header.valid || (header.operation != TickOperation::add &&
+                                     header.operation != TickOperation::remove)) {
+                    throw std::logic_error{"browser frame has an invalid TSS entry"};
+                }
+                auto entry = BrowserPreparedValueEntry{};
+                entry.operation = header.operation == TickOperation::add ? BrowserPreparedValueEntry::Operation::add
+                                                                         : BrowserPreparedValueEntry::Operation::remove;
+                entry.key = read_scalar(reader, set_runtime.key_runtime_type().type(), types, values, borrow_owner,
+                                        handles);
+                entries.push_back(std::move(entry));
             }
-            const auto &child_type = runtime_type.item_runtime_type(index);
-            auto child = header.valid
-                             ? read_series_payload(reader, child_type, types, values, borrow_owner, handles)
-                             : BrowserPreparedValue{.kind = BrowserPreparedValue::Kind::null_value,
-                                                    .descriptor_id = types.describe(child_type.type()).id};
-            entries.push_back({BrowserPreparedValueEntry::Operation::tick, index, {}, std::move(child)});
-        }
-        return result;
-    }
-
-    if (type_cast<TimeSeriesSetType>(&type) != nullptr) {
-        const auto &set_runtime = static_cast<const details::TimeSeriesSetRuntimeType &>(runtime_type);
-        auto result = BrowserPreparedValue{};
-        result.kind = BrowserPreparedValue::Kind::time_series_set;
-        result.descriptor_id = descriptor_id;
-        auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
-        for (;;) {
-            const auto header = TickHeader::read(reader);
-            if (header.operation == TickOperation::end) break;
-            if (header.valid || (header.operation != TickOperation::add && header.operation != TickOperation::remove)) {
-                throw std::logic_error{"browser frame has an invalid TSS entry"};
+            return result;
+        },
+        [&](const TimeSeriesDictionaryType *) -> BrowserPreparedValue {
+            const auto &dictionary = static_cast<const details::TimeSeriesDictionaryRuntimeType &>(runtime_type);
+            auto result = BrowserPreparedValue{};
+            result.category = BrowserPreparedValue::Category::time_series_dictionary;
+            result.descriptor_id = descriptor_id;
+            auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
+            for (;;) {
+                const auto header = TickHeader::read(reader);
+                if (header.operation == TickOperation::end) break;
+                if (header.operation != TickOperation::add && header.operation != TickOperation::tick &&
+                    header.operation != TickOperation::remove) {
+                    throw std::logic_error{"browser frame has an invalid TSD entry"};
+                }
+                auto entry = BrowserPreparedValueEntry{};
+                entry.operation = header.operation == TickOperation::add ? BrowserPreparedValueEntry::Operation::add
+                                 : header.operation == TickOperation::remove
+                                     ? BrowserPreparedValueEntry::Operation::remove
+                                     : BrowserPreparedValueEntry::Operation::tick;
+                entry.key = read_scalar(reader, dictionary.key_runtime_type().type(), types, values, borrow_owner,
+                                        handles);
+                if (header.operation != TickOperation::remove) {
+                    entry.value = header.valid
+                                      ? read_series_payload(reader, dictionary.item_runtime_type(), types, values,
+                                                            borrow_owner, handles)
+                                      : BrowserPreparedValue{.category = BrowserPreparedValue::Category::null_value,
+                                                             .descriptor_id = types.describe(
+                                                                 dictionary.item_runtime_type().type()).id};
+                }
+                entries.push_back(std::move(entry));
             }
-            auto entry = BrowserPreparedValueEntry{};
-            entry.operation = header.operation == TickOperation::add ? BrowserPreparedValueEntry::Operation::add
-                                                                     : BrowserPreparedValueEntry::Operation::remove;
-            entry.key = read_scalar(reader, set_runtime.key_runtime_type().type(), types, values, borrow_owner,
-                                    handles);
-            entries.push_back(std::move(entry));
-        }
-        return result;
-    }
-
-    if (type_cast<TimeSeriesDictionaryType>(&type) != nullptr) {
-        const auto &dictionary = static_cast<const details::TimeSeriesDictionaryRuntimeType &>(runtime_type);
-        auto result = BrowserPreparedValue{};
-        result.kind = BrowserPreparedValue::Kind::time_series_dictionary;
-        result.descriptor_id = descriptor_id;
-        auto &entries = result.payload.emplace<BrowserPreparedValueEntries>();
-        for (;;) {
-            const auto header = TickHeader::read(reader);
-            if (header.operation == TickOperation::end) break;
-            if (header.operation != TickOperation::add && header.operation != TickOperation::tick &&
-                header.operation != TickOperation::remove) {
-                throw std::logic_error{"browser frame has an invalid TSD entry"};
+            return result;
+        },
+        [&]() -> BrowserPreparedValue {
+            const auto plan = types.resolve(runtime_type, BrowserTimeSeriesOperation::read);
+            if (plan == nullptr || !plan->has_read()) {
+                throw std::invalid_argument{"browser frame has no read operation for its time-series type"};
             }
-            auto entry = BrowserPreparedValueEntry{};
-            entry.operation = header.operation == TickOperation::add ? BrowserPreparedValueEntry::Operation::add
-                             : header.operation == TickOperation::remove ? BrowserPreparedValueEntry::Operation::remove
-                                                                         : BrowserPreparedValueEntry::Operation::tick;
-            entry.key = read_scalar(reader, dictionary.key_runtime_type().type(), types, values, borrow_owner,
-                                    handles);
-            if (header.operation != TickOperation::remove) {
-                entry.value = header.valid
-                                  ? read_series_payload(reader, dictionary.item_runtime_type(), types, values,
-                                                        borrow_owner, handles)
-                                  : BrowserPreparedValue{.kind = BrowserPreparedValue::Kind::null_value,
-                                                         .descriptor_id =
-                                                             types.describe(dictionary.item_runtime_type().type()).id};
-            }
-            entries.push_back(std::move(entry));
-        }
-        return result;
-    }
-
-    const auto plan = types.resolve(runtime_type, BrowserTimeSeriesOperation::read);
-    if (plan != nullptr && plan->has_read()) {
-        auto result = BrowserPreparedValue{};
-        result.kind = BrowserPreparedValue::Kind::handle;
-        result.descriptor_id = descriptor_id;
-        auto context = NativeTickReadContext{reader, false};
-        result.payload = internal::track_handle(handles, [&] { return plan->read(context, runtime_type, values); });
-        return result;
-    }
-
-    throw std::invalid_argument{"browser frame has no read operation for its time-series type"};
+            auto result = BrowserPreparedValue{};
+            result.category = BrowserPreparedValue::Category::handle;
+            result.descriptor_id = descriptor_id;
+            auto context = NativeTickReadContext{reader, false};
+            result.payload = internal::track_handle(handles, [&] { return plan->read(context, runtime_type, values); });
+            return result;
+        }).value();
 }
 
 } // namespace

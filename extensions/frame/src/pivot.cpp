@@ -8,11 +8,7 @@
 
 #include "mixed_expression.hpp"
 #include "aggregation_execution.hpp"
-
-namespace hg::operators {
-operator_<OUT, auto(frame::TSF<SCHEMA>, Opaque<frame::PivotConfiguration>, TSB<AGGREGATIONS>) -> OUT>
-    pivot{"pivot", {"source", "configuration", "measures"}};
-}
+#include "registration.hpp"
 
 namespace hg::frame {
 
@@ -1145,14 +1141,17 @@ WiringPoint wire_pivot(wp<TSF<SCHEMA>> source, Scalar<Opaque<PivotConfiguration>
     return output;
 }
 
-const auto registered_pivot = operators::pivot.overload(graph<OUT>(
-    "name"_n = "frame_pivot",
-    [](wp<TSF<SCHEMA>> source, Scalar<Opaque<PivotConfiguration>> configuration,
-       wp<TSB<operators::AGGREGATIONS>> measures) -> wp<OUT> {
-        return wp<OUT>{wire_pivot(source, configuration, measures)};
-    }));
-
 } // namespace
+
+void register_pivot_operators() {
+    operators::pivot.overload(graph<OUT>(
+        "name"_n = "frame_pivot",
+        [](wp<TSF<SCHEMA>> source, Scalar<Opaque<PivotConfiguration>> configuration,
+           wp<TSB<operators::AGGREGATIONS>> measures) -> wp<OUT> {
+            return wp<OUT>{wire_pivot(source, configuration, measures)};
+        }));
+}
+
 WiringPoint build_pivot(WiringPoint source, const PivotSpecification &specification) {
     auto configuration = PivotConfiguration{};
     configuration.rows = specification.rows;

@@ -10,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 
 using namespace hg;
@@ -82,6 +83,38 @@ TEST_CASE("an item reference retains its parent and item ID",
     source.set_parent(Reference{&root});
     CHECK(source.parent() == Reference{&root});
     CHECK(source.source_parent() == nullptr);
+}
+
+TEST_CASE("reference alternatives keep the low three pointer bits clear",
+          "[value][time-series][reference][feature:time-series-storage]") {
+    auto roots = std::array<details::RootReference, 3>{};
+    auto items = std::array{
+        details::ItemReference{Reference{&roots[0]}, 0},
+        details::ItemReference{Reference{&roots[1]}, 1},
+        details::ItemReference{Reference{&roots[2]}, 2},
+    };
+    auto representations = std::array{
+        details::RepresentationReference{Reference{&roots[0]}, 0},
+        details::RepresentationReference{Reference{&roots[1]}, 1},
+        details::RepresentationReference{Reference{&roots[2]}, 2},
+    };
+
+    for (const auto &root : roots) {
+        CHECK((reinterpret_cast<std::uintptr_t>(&root) & 7) == 0);
+    }
+    for (const auto &item : items) {
+        CHECK((reinterpret_cast<std::uintptr_t>(&item) & 7) == 0);
+    }
+    for (const auto &representation : representations) {
+        CHECK((reinterpret_cast<std::uintptr_t>(&representation) & 7) == 0);
+    }
+
+    auto source = details::ItemReference{Reference{&roots[0]}, 17};
+    source.set_source_parent(representations[0]);
+    CHECK(source.parent() == Reference{&representations[0]});
+    CHECK(source.source_parent() == &representations[0]);
+    CHECK(items[1].parent() == Reference{&roots[1]});
+    CHECK(representations[2].base() == Reference{&roots[2]});
 }
 
 TEST_CASE("a representation reference retains its base reference and representation index",

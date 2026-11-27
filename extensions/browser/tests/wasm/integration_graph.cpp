@@ -1,7 +1,9 @@
 #include <hg/browser/adaptor_definition.hpp>
 #include <hg/browser/browser_types.hpp>
 #include <hg/browser/browser_values.hpp>
+#include <hg/browser/services.hpp>
 #include <hg/browser/wasm.hpp>
+#include <hg/graph.hpp>
 #include <hg/graph/compiled_graph.hpp>
 #include <hg/graph/graph_wiring.hpp>
 #include <hg/graph/wiring_context.hpp>
@@ -15,6 +17,8 @@
 #include <hg/time_series/tsb/tsb.hpp>
 #include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tss/tss_type.hpp>
+#include <hg/service.hpp>
+#include <hg/service_catalogue.hpp>
 
 #include "../provider_time_series.hpp"
 
@@ -64,7 +68,7 @@ const auto registered_word = [] {
     operations.encoding_version = 1;
     operations.set_describe([](const ScalarType &, browser::BrowserTypeDescriptor &descriptor,
                                browser::BrowserTypes &) {
-        descriptor.kind = browser::BrowserTypeKind::integer64;
+        descriptor.category = browser::BrowserTypeCategory::integer64;
     });
     operations.set_construct([](const ScalarRuntimeType &, const browser::BrowserPreparedValue &value,
                                 browser::BrowserValues &, allocator &memory) {
@@ -85,7 +89,7 @@ const auto registered_blob = [] {
     operations.codec_id = "integration.blob";
     operations.set_describe([](const ScalarType &, browser::BrowserTypeDescriptor &descriptor,
                                browser::BrowserTypes &types) {
-        descriptor.kind = browser::BrowserTypeKind::record;
+        descriptor.category = browser::BrowserTypeCategory::record;
         descriptor.fields = {{"body", types.describe(bytes_type()).id, false},
                              {"__proto__", types.describe(integration_blob_metadata_type()).id, true}};
     });
@@ -93,7 +97,7 @@ const auto registered_blob = [] {
                                 browser::BrowserValues &values, allocator &memory) {
         const auto &fields = std::get<browser::BrowserPreparedValueItems>(value.payload);
         const auto &body_value = fields.at(0);
-        auto body = body_value.kind == browser::BrowserPreparedValue::Kind::handle
+        auto body = body_value.category == browser::BrowserPreparedValue::Category::handle
                         ? std::make_shared<ScalarValue<bytes>>(
                               scalar_cast<bytes>(values.get(std::get<browser::BrowserValueHandle>(body_value.payload))),
                               memory)
@@ -157,6 +161,8 @@ std::unique_ptr<browser::GraphHost> make_integration_graph(browser::BrowserLimit
         output.sink(util::symbol{"tsd"}, input.queue(util::symbol{"tsd"},
                                                        TSD<string, TSL<TS<i64>, 2>>::type()));
         output.sink(util::symbol{"scalar"}, input.queue(util::symbol{"scalar"}, TS<i64>::type()));
+        output.sink(util::symbol{"batch"},
+                    input.queue(util::symbol{"batch"}, TS<List<i64>>::type(), QueueMode::batch));
         output.sink(util::symbol{"text"}, input.queue(util::symbol{"text"}, TS<string>::type()));
         output.sink(util::symbol{"tsb"}, input.queue(util::symbol{"tsb"}, TSB<IntegrationBundleSchema>::type()));
         output.sink(util::symbol{"tss"}, input.queue(util::symbol{"tss"}, TSS<string>::type()));
@@ -181,4 +187,19 @@ const auto registered_graph = [] {
 
 } // namespace
 
-int main() { return registered_word && registered_blob && registered_graph ? 0 : 1; }
+int main() {
+    if (!registered_word || !registered_blob || !registered_graph) return 1;
+
+    using namespace hg::literals;
+    using VALUE = ScalarVariable<"INTEGRATION_VALUE">;
+    using ROUTE = ScalarVariable<"INTEGRATION_ROUTE">;
+    auto echo = service<VALUE, ROUTE, auto(TS<VALUE>, ROUTE)->TS<VALUE>>{
+        "integration_echo", {"value", "route"}};
+    auto catalogue = ServiceCatalogue{};
+    catalogue.register_impl(echo, browser::implementation(echo));
+    auto application = graph([&] {
+        static_cast<void>(browser::client(echo[type<VALUE> = type<i64>], "route"_n = "integration-route"));
+    });
+    browser::register_graph("service-integration", application, catalogue);
+    return 0;
+}

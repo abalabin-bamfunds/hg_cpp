@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>HG browser remote WebAssembly integration</title>
+  </head>
+  <body>
+    <h1>HG browser remote WebAssembly integration</h1>
+    <pre id="result">Running…</pre>
+    <script type="module">
+      import {run} from "./remote_integration.mjs";
+
+      const result = document.querySelector("#result");
+      try {
+        const outcomes = [];
+        for (const route of ["local", "worker"]) {
+          try {
+            outcomes.push({route, pass: true, ...(await run(route))});
+          } catch (error) {
+            outcomes.push({route, pass: false, error: error?.stack ?? String(error)});
+          }
+        }
+        result.textContent = JSON.stringify(outcomes, null, 2);
+        document.body.dataset.status = outcomes.every(outcome => outcome.pass) ? "passed" : "failed";
+      } catch (error) {
+        result.textContent = error?.stack ?? String(error);
+        document.body.dataset.status = "failed";
+      }
+    </script>
+  </body>
+</html>

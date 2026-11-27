@@ -15,9 +15,36 @@ graph.onError(error => {
     status.textContent = `Graph error: ${error.message}`;
 });
 
+function connectEcho(contract, portName) {
+    const client = graph.services.find(item => item.role === "client" && item.contract === contract);
+    const implementation = graph.services.find(item => item.role === "implementation" &&
+                                                        item.contract === contract);
+    if (client === undefined || implementation === undefined) {
+        throw new Error(`Missing service adaptors for ${contract}`);
+    }
+
+    let pendingWrite = Promise.resolve();
+    implementation.requests.get(portName).subscribeCycleOutputs((cycleOutputs, frame) => {
+        const reader = cycleOutputs.retain();
+        pendingWrite = pendingWrite.then(async () => {
+            try {
+                if (!await implementation.results.get("result").write(frame.valid ? frame.value : null)) {
+                    throw new Error(`${contract} implementation result queue is closed`);
+                }
+            } finally {
+                reader.release();
+            }
+        }).catch(error => {
+            status.textContent = error.message;
+        });
+    });
+
+    return client.requests.get(portName);
+}
+
 await graph.init();
 for (const adaptor of graph.adaptors.values()) {
-    output.textContent += `${adaptor.key} (${adaptor.contract})\n`;
+    output.textContent += `${adaptor.key} (${adaptor.contract}, ${adaptor.role})\n`;
 }
 
 graph.onCycleOutputs(cycleOutputs => {
@@ -36,6 +63,9 @@ graph.onCycleOutputs(cycleOutputs => {
     output.scrollTop = output.scrollHeight;
 });
 
+const numberQueue = connectEcho("demo_number", "number");
+const bytesQueue = connectEcho("demo_bytes", "bytes");
+
 await graph.start();
 status.textContent = "Graph running";
 sendInteger.disabled = false;
@@ -43,8 +73,8 @@ sendBytes.disabled = false;
 
 sendInteger.addEventListener("click", async () => {
     try {
-        const written = await graph.queue("inputs", "number").write(BigInt(integerInput.value));
-        status.textContent = written ? "Integer queued" : "Integer queue is closed";
+        const written = await numberQueue.write(BigInt(integerInput.value));
+        status.textContent = written ? "Integer request queued" : "Integer queue is closed";
     } catch (error) {
         status.textContent = error.message;
     }
@@ -52,9 +82,9 @@ sendInteger.addEventListener("click", async () => {
 
 sendBytes.addEventListener("click", async () => {
     try {
-        const bytes = new TextEncoder().encode(bytesInput.value);
-        const written = await graph.queue("inputs", "bytes").write(bytes);
-        status.textContent = written ? "Bytes queued" : "Bytes queue is closed";
+        const value = new TextEncoder().encode(bytesInput.value);
+        const written = await bytesQueue.write(value);
+        status.textContent = written ? "Bytes request queued" : "Bytes queue is closed";
     } catch (error) {
         status.textContent = error.message;
     }

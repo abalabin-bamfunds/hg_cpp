@@ -51,13 +51,12 @@ auto make_websocket_connection_setup(ReconnectOptions reconnect_options) {
             const auto client_id = service_client_id();
             const auto websocket_reply = websocket_client_buffers.client_replies(client_id)
                                              .as<TSB<WebSocketClientReply<List<buffer>>::schema>>();
-            const auto status = getattr(websocket_reply->connect_response, symbol{"status"}).as<TS<i64>>();
+            const auto status = getattr(websocket_reply->connect_response, symbol{"status"});
             const auto connected = status == i64{101};
-            const auto disconnect = sample(websocket_reply->close, const_(true)).as<TS<bool>>();
-            const auto failures = merge(if_true(status != i64{101}), disconnect).as<TS<bool>>();
-            const auto successes = if_true(connected).as<TS<bool>>();
+            const auto disconnect = sample(websocket_reply->close, const_(true));
+            const auto failures = merge(if_true(status != i64{101}), disconnect);
+            const auto successes = if_true(connected);
             const auto connection_reset = merge(failures, successes);
-            const auto receive_reset = successes.as<TS<bool>>();
             const auto retry = protocol::retry_with_backoff(failures, successes, reconnect_options);
             const auto ready = connected && !valid(websocket_reply->close);
 
@@ -70,7 +69,7 @@ auto make_websocket_connection_setup(ReconnectOptions reconnect_options) {
 
             return bundle<WebSocketConnectionState>(
                 "client_id"_n = client_id, "disconnect"_n = disconnect,
-                "connection_reset"_n = connection_reset, "receive_reset"_n = receive_reset, "ready"_n = ready,
+                "connection_reset"_n = connection_reset, "receive_reset"_n = successes, "ready"_n = ready,
                 "connect_request"_n = connect_request, "messages"_n = websocket_reply->messages);
         });
 }
@@ -78,10 +77,9 @@ auto make_websocket_connection_setup(ReconnectOptions reconnect_options) {
 auto websocket_protocol_receive_graph() {
     return graph([](wp<TS<List<List<buffer>>>> messages, wp<TS<bool>> receive_reset) {
         const auto receiver = protocol::protocol_receiver(
-            emit(messages, "reset"_n = receive_reset).as<TS<List<buffer>>>(), receive_reset);
+            emit(messages, "reset"_n = receive_reset), receive_reset);
         log_(receiver->error);
-        const auto replies = protocol::protocol_received_messages(
-            receiver->clients, receiver->symbols.as<TSD<i64, TS<symbol>>>());
+        const auto replies = protocol::protocol_received_messages(receiver->clients, receiver->symbols);
         return bundle<WebSocketReceiveOutput>("replies"_n = replies, "error"_n = receiver->error);
     });
 }
@@ -94,10 +92,9 @@ auto websocket_send_requests_graph() {
                                              wp<TSD<service_client_id_t, TSB<SerialisedMessage>>> requests,
                                              wp<TSD<service_client_id_t, TSB<SerialisedMessage>>> initial,
                                              wp<TS<string>> receiver_error) {
-        const auto initial_outgoing = getattr(if_(state->ready, initial), symbol{"true_value"})
-                                          .as<TSD<i64, TSB<SerialisedMessage>>>();
+        const auto initial_outgoing = getattr(if_(state->ready, initial), symbol{"true_value"});
         const auto sender = protocol::protocol_sender(
-            gate(state->ready, requests, "reset"_n = state->disconnect).as<TSD<i64, TSB<SerialisedMessage>>>(),
+            gate(state->ready, requests, "reset"_n = state->disconnect),
             state->connection_reset, initial_outgoing);
         log_(sender->error);
         const auto error = if_true(valid(sender->error) || valid(receiver_error));
@@ -121,8 +118,8 @@ auto websocket_protocol_connection_graph(ReconnectOptions reconnect_options) {
         [setup, decode, send](wp<TS<string>> address,
                               wp<TSD<service_client_id_t, TSB<SerialisedMessage>>> requests,
                               wp<TSD<service_client_id_t, TSB<SerialisedMessage>>> initial) {
-            const auto state = setup(address).as<TSB<WebSocketConnectionState>>();
-            const auto received = decode(state->messages, state->receive_reset).as<TSB<WebSocketReceiveOutput>>();
+            const auto state = setup(address);
+            const auto received = decode(state->messages, state->receive_reset);
             send(state, requests, initial, received->error);
             return bundle<WebSocketConnectionOutput>("connected"_n = state->ready, "replies"_n = received->replies);
         });
@@ -132,41 +129,34 @@ auto websocket_remote_connection_graph(ReconnectOptions reconnect_options) {
     const auto setup = make_websocket_connection_setup(reconnect_options);
     const auto decode = websocket_protocol_receive_graph();
     const auto send_requests = websocket_send_requests_graph();
-    const auto receive = [decode](wp<TS<string, TimeSeriesGuarantee::const_>> address,
-                                  wp<REF<TSB<WebSocketConnectionState>>> state_reference,
-                                  wp<TSD<string, TS<List<List<buffer>>>>> ingresses) {
-        const auto state = state_reference.as<TSB<WebSocketConnectionState>>();
-        const auto messages = getitem(ingresses, address).as<TS<List<List<buffer>>>>();
-        return decode(messages, state->receive_reset).as<TSB<WebSocketReceiveOutput>>();
-    };
-    const auto send = [send_requests](
-                          wp<TS<string, TimeSeriesGuarantee::const_>> address,
-                          wp<REF<TSB<WebSocketConnectionState>>> state_reference,
-                          wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> request_sets,
-                          wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> initial_sets,
-                          wp<TSD<string, TS<string>>> receiver_errors) {
-        const auto state = state_reference.as<TSB<WebSocketConnectionState>>();
-        send_requests(state, getitem(request_sets, address), getitem(initial_sets, address),
-                      getitem(receiver_errors, address));
-    };
+    const auto receive = graph([decode](wp<TS<string, TimeSeriesGuarantee::const_>> address,
+                                        wp<TSB<WebSocketConnectionState>> state,
+                                        wp<TSD<string, TS<List<List<buffer>>>>> ingresses) {
+        const auto messages = ingresses[address];
+        return decode(messages, state->receive_reset);
+    });
+    const auto send = graph([send_requests](wp<TS<string, TimeSeriesGuarantee::const_>> address,
+                                            wp<TSB<WebSocketConnectionState>> state,
+                                            wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> request_sets,
+                                            wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> initial_sets,
+                                            wp<TSD<string, TS<string>>> receiver_errors) {
+        send_requests(state, request_sets[address], initial_sets[address], receiver_errors[address]);
+    });
 
     return graph(
         "name"_n = "websocket_remote_transport",
         [setup, receive, send](wp<TSS<string>> addresses,
                                wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> requests,
                                wp<TSD<string, TSD<service_client_id_t, TSB<SerialisedMessage>>>> initial) {
-            const auto states =
-                map(setup, addresses, "__key_arg__"_n = 0).as<TSD<string, REF<TSB<WebSocketConnectionState>>>>();
-            const auto ingresses = map(getattr, states, symbol{"messages"}).as<TSD<string, TS<List<List<buffer>>>>>();
-            const auto received = map(receive, states, pass_through(ingresses), "__key_arg__"_n = 0)
-                                      .as<TSD<string, REF<TSB<WebSocketReceiveOutput>>>>();
-            const auto receiver_errors = map(getattr, received, symbol{"error"}).as<TSD<string, TS<string>>>();
+            const auto states = map(setup, addresses, "__key_arg__"_n = 0);
+            const auto ingresses = map(getattr, states, symbol{"messages"});
+            const auto received = map(receive, states, pass_through(ingresses), "__key_arg__"_n = 0);
+            const auto receiver_errors = map(getattr, received, symbol{"error"});
             map(send, states, pass_through(requests), pass_through(initial), pass_through(receiver_errors),
                 "__key_arg__"_n = 0);
 
-            const auto connected = map(getattr, states, symbol{"ready"}).as<TSD<string, TS<bool>>>();
-            const auto replies = map(getattr, received, symbol{"replies"})
-                                     .as<TSD<string, TSD<service_client_id_t, TSB<ReceivedMessage>>>>();
+            const auto connected = map(getattr, states, symbol{"ready"});
+            const auto replies = map(getattr, received, symbol{"replies"});
             return bundle<RemoteTransportOutput>("connected"_n = connected, "replies"_n = replies);
         });
 }
@@ -188,11 +178,9 @@ void register_websocket_protocol_client(ServiceCatalogue &catalogue, symbol endp
         "name"_n = "websocket_protocol_client_impl",
         [url = std::move(url), endpoint, connection] {
             const auto service_requests = protocol::protocol_client.implementation_requests(endpoint);
-            const auto requests = getattr(service_requests, symbol{"request"})
-                                      .as<TSD<service_client_id_t, TSB<SerialisedMessage>>>();
-            const auto initial = getattr(service_requests, symbol{"initial"})
-                                     .as<TSD<service_client_id_t, TSB<SerialisedMessage>>>();
-            const auto state = connection(const_(url), requests, initial).as<TSB<WebSocketConnectionOutput>>();
+            const auto requests = getattr(service_requests, symbol{"request"});
+            const auto initial = getattr(service_requests, symbol{"initial"});
+            const auto state = connection(const_(url), requests, initial);
             protocol::protocol_client.implementation_replies(state->replies, endpoint);
             protocol::connection_ready.implementation_replies(state->connected, endpoint);
         });

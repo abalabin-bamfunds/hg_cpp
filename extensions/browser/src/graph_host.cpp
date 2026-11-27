@@ -1,4 +1,5 @@
 #include <hg/browser/graph_host.hpp>
+#include <hg/browser/details/graph_host_wakeup.hpp>
 #include <hg/browser/browser_values.hpp>
 #include <hg/browser/browser_types.hpp>
 
@@ -13,17 +14,6 @@
 #include <hg/queue.hpp>
 #include <hg/scalar/opaque.hpp>
 #include <hg/scalar/value.hpp>
-#include <hg/scalar/list/runtime_type.hpp>
-#include <hg/scalar/list/scalar_type.hpp>
-#include <hg/time_series/time_series_state.hpp>
-#include <hg/time_series/tsd/tsd_runtime_type.hpp>
-#include <hg/time_series/tss/tss_runtime_type.hpp>
-#include <hg/time_series/tick_serializer.hpp>
-#include <hg/type/time_series_bundle_type.hpp>
-#include <hg/type/time_series_dict_type.hpp>
-#include <hg/type/time_series_list_type.hpp>
-#include <hg/type/time_series_set_type.hpp>
-#include <hg/type/time_series_value_type.hpp>
 #include <hg/util/scope_exit.hpp>
 #include <hg/wall_clock.hpp>
 
@@ -31,6 +21,7 @@
 #include <deque>
 #include <limits>
 #include <memory_resource>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -41,153 +32,68 @@ namespace hg::browser {
 
 namespace {
 
-const TimeSeriesType &batch_input_type(const TimeSeriesType &type) {
-    if (const auto *value = type_cast<TimeSeriesValueType>(&type)) {
-        const auto *list = type_cast<ListScalarType>(&value->value_type());
-        if (list == nullptr) {
-            throw std::invalid_argument{"browser batch queue leaves require scalar lists"};
-        }
-        return time_series_value_type(list->item_type(), *type.guarantee().value());
-    }
-
-    if (const auto *list = type_cast<TimeSeriesListType>(&type)) {
-        if (list->item_count() == std::dynamic_extent) {
-            throw std::invalid_argument{"browser batch queues require fixed-size TSL"};
-        }
-        return time_series_list_type(batch_input_type(list->item_type()), list->item_count(),
-                                     *type.guarantee().value());
-    }
-
-    if (const auto *bundle = type_cast<TimeSeriesBundleType>(&type)) {
-        auto fields = std::vector<SchemaField>{};
-        fields.reserve(bundle->item_count());
-        const auto &schema = bundle->schema();
-        for (auto index = std::size_t{}; index != bundle->item_count(); ++index) {
-            const auto &field = schema.field(index);
-            fields.push_back({bundle->item_name(index), &batch_input_type(bundle->item_type(index)), field.optional});
-        }
-        return TimeSeriesBundleType::from_fields(fields, *type.guarantee().value());
-    }
-
-    if (const auto *dictionary = type_cast<TimeSeriesDictionaryType>(&type)) {
-        return time_series_dictionary_type(dictionary->key_type(), batch_input_type(dictionary->value_type()),
-                                           *type.guarantee().value());
-    }
-
-    throw std::invalid_argument{"browser batch queue type has no scalar list leaves"};
-}
-
-literal::TimeSeriesLiteral construct_series_literal(BrowserTypes &types, const TimeSeriesRuntimeType &runtime_type,
-                                                    const BrowserPreparedValue &value, BrowserLiteralBuilder &builder,
-                                                    BrowserValues &values, allocator &memory) {
-    if (value.kind == BrowserPreparedValue::Kind::null_value) {
-        return literal::TimeSeriesLiteral(literal::INVALID);
-    }
-    const auto &type = runtime_type.type();
-    if (type_cast<TimeSeriesValueType>(&type) != nullptr) {
-        const auto &scalar_runtime = static_cast<const TimeSeriesValueRuntimeType &>(runtime_type).scalar_runtime_type();
-        return types.construct_literal(scalar_runtime, value, builder, values, memory);
-    }
-
-    if (const auto *list = type_cast<TimeSeriesListType>(&type)) {
-        if (value.kind != BrowserPreparedValue::Kind::time_series_list) {
-            throw std::invalid_argument{"browser TSL value must contain indexed changes"};
-        }
-        auto entries = std::vector<literal::TimeSeriesLiteral>{};
-        const auto &prepared_entries = std::get<BrowserPreparedValueEntries>(value.payload);
-        entries.reserve(prepared_entries.size());
-        for (const auto &entry : prepared_entries) {
-            if (entry.operation != BrowserPreparedValueEntry::Operation::tick || entry.index >= list->item_count()) {
-                throw std::invalid_argument{"browser TSL entry has an invalid index or operation"};
-            }
-            auto index_value = ScalarValue<i64>{static_cast<i64>(entry.index), memory};
-            const auto index = builder.scalar(ScalarValue<>{std::move(index_value)});
-            auto child = construct_series_literal(types, runtime_type.item_runtime_type(entry.index), entry.value,
-                                                  builder, values, memory);
-            entries.push_back(builder.sequence({index, child}));
-        }
-        return builder.sequence(std::move(entries));
-    }
-
-    if (const auto *bundle = type_cast<TimeSeriesBundleType>(&type)) {
-        if (value.kind != BrowserPreparedValue::Kind::time_series_bundle) {
-            throw std::invalid_argument{"browser TSB value must contain field changes"};
-        }
-        auto entries = std::vector<literal::TimeSeriesLiteral>{};
-        const auto &prepared_entries = std::get<BrowserPreparedValueEntries>(value.payload);
-        entries.reserve(prepared_entries.size());
-        for (const auto &entry : prepared_entries) {
-            if (entry.operation != BrowserPreparedValueEntry::Operation::tick || entry.index >= bundle->item_count()) {
-                throw std::invalid_argument{"browser TSB entry has an invalid field or operation"};
-            }
-            auto name_value = ScalarValue<util::symbol>{bundle->item_name(entry.index), memory};
-            const auto name = builder.scalar(ScalarValue<>{std::move(name_value)});
-            auto child = construct_series_literal(types, runtime_type.item_runtime_type(entry.index), entry.value,
-                                                  builder, values, memory);
-            entries.push_back(builder.sequence({name, child}));
-        }
-        return builder.sequence(std::move(entries));
-    }
-
-    if (type_cast<TimeSeriesSetType>(&type) != nullptr) {
-        if (value.kind != BrowserPreparedValue::Kind::time_series_set) {
-            throw std::invalid_argument{"browser TSS value must contain add and remove keys"};
-        }
-        const auto &set = static_cast<const details::TimeSeriesSetRuntimeType &>(runtime_type);
-        auto entries = std::vector<literal::TimeSeriesLiteral>{};
-        const auto &prepared_entries = std::get<BrowserPreparedValueEntries>(value.payload);
-        entries.reserve(prepared_entries.size());
-        for (const auto &entry : prepared_entries) {
-            if (entry.operation != BrowserPreparedValueEntry::Operation::add &&
-                entry.operation != BrowserPreparedValueEntry::Operation::remove) {
-                throw std::invalid_argument{"browser TSS entries must add or remove keys"};
-            }
-            auto key = types.construct_literal(set.key_runtime_type(), entry.key, builder, values, memory);
-            entries.push_back(entry.operation == BrowserPreparedValueEntry::Operation::remove
-                                  ? builder.removed(key)
-                                  : key);
-        }
-        return builder.sequence(std::move(entries));
-    }
-
-    if (type_cast<TimeSeriesDictionaryType>(&type) != nullptr) {
-        if (value.kind != BrowserPreparedValue::Kind::time_series_dictionary) {
-            throw std::invalid_argument{"browser TSD value must contain add, update, and remove entries"};
-        }
-        const auto &dictionary = static_cast<const details::TimeSeriesDictionaryRuntimeType &>(runtime_type);
-        auto entries = std::vector<literal::TimeSeriesLiteral>{};
-        const auto &prepared_entries = std::get<BrowserPreparedValueEntries>(value.payload);
-        entries.reserve(prepared_entries.size());
-        for (const auto &entry : prepared_entries) {
-            if (entry.operation != BrowserPreparedValueEntry::Operation::add &&
-                entry.operation != BrowserPreparedValueEntry::Operation::tick &&
-                entry.operation != BrowserPreparedValueEntry::Operation::remove) {
-                throw std::invalid_argument{"browser TSD entry has an invalid operation"};
-            }
-            auto key = types.construct_literal(dictionary.key_runtime_type(), entry.key, builder, values, memory);
-            auto item = entry.operation == BrowserPreparedValueEntry::Operation::remove
-                            ? literal::TimeSeriesLiteral(literal::REMOVE)
-                            : construct_series_literal(types, dictionary.item_runtime_type(), entry.value, builder,
-                                                       values, memory);
-            entries.push_back(builder.sequence({key, item}));
-        }
-        return builder.sequence(std::move(entries));
-    }
-
-    if (type_cast<TimeSeriesReferenceType>(&type) != nullptr) {
-        throw std::invalid_argument{"browser queues do not support reference time series"};
-    }
-
-    const auto plan = types.resolve(runtime_type, BrowserTimeSeriesOperation::construct);
-    const auto &descriptor = types.describe(type);
-    if (plan == nullptr || descriptor.codec_id.empty() || plan->codec_id != descriptor.codec_id ||
-        plan->encoding_version != descriptor.encoding_version) {
-        throw std::invalid_argument{"browser queue provider codec does not match its type descriptor"};
-    }
-    return plan->construct(type, value, builder, values, memory);
-}
+const auto graph_host_wakeup_key = util::symbol{"__hg_browser_graph_host_wakeup"};
 
 } // namespace
+
+namespace internal {
+
+void GraphHostWakeup::set_callback(std::function<void()> callback) {
+    const auto lock = std::scoped_lock{mutex_};
+    if (closed_ && callback) {
+        throw std::logic_error{"browser graph wakeup is closed"};
+    }
+    callback_ = std::move(callback);
+}
+
+void GraphHostWakeup::notify() noexcept {
+    const auto lock = std::scoped_lock{mutex_};
+    if (closed_ || !callback_) {
+        return;
+    }
+    try {
+        callback_();
+    } catch (...) {
+    }
+}
+
+void GraphHostWakeup::report_failure(std::exception_ptr failure) noexcept {
+    const auto lock = std::scoped_lock{mutex_};
+    if (closed_) {
+        return;
+    }
+    if (failure_ == nullptr) {
+        failure_ = std::move(failure);
+    }
+    if (!callback_) {
+        return;
+    }
+    try {
+        callback_();
+    } catch (...) {
+    }
+}
+
+std::exception_ptr GraphHostWakeup::take_failure() noexcept {
+    const auto lock = std::scoped_lock{mutex_};
+    return std::exchange(failure_, {});
+}
+
+void GraphHostWakeup::close() noexcept {
+    const auto lock = std::scoped_lock{mutex_};
+    closed_ = true;
+    callback_ = {};
+}
+
+std::shared_ptr<GraphHostWakeup> graph_host_wakeup(EvaluationContext &context) {
+    auto result = std::shared_ptr<GraphHostWakeup>{};
+    context.global_state().read([&](const GlobalState::ReadAccess &state) {
+        result = scalar_cast<Opaque<std::shared_ptr<GraphHostWakeup>>>(state.at(graph_host_wakeup_key)).value();
+    });
+    return result;
+}
+
+} // namespace internal
 
 class GraphHost::Implementation {
   public:
@@ -208,13 +114,14 @@ class GraphHost::Implementation {
         values_ = std::make_shared<BrowserValues>(lifetime_, lifetime_->memory, limits.max_values);
         lifetime_->values = values_;
         global_state_ = std::make_unique<GlobalState>(allocator{*lifetime_->memory});
+        wakeup_ = std::make_shared<internal::GraphHostWakeup>();
         validate_descriptions();
     }
 
     ~Implementation() { dispose(); }
 
     void start(EvaluationTime start_time) {
-        if (disposed_ || runtime_graph_ != nullptr) {
+        if (stopped_ || disposed_ || runtime_graph_ != nullptr) {
             throw std::logic_error{"browser graph host has already started or been disposed"};
         }
         if (!TimeSeriesState::can_represent(start_time)) {
@@ -223,6 +130,8 @@ class GraphHost::Implementation {
 
         auto memory = allocator{*lifetime_->memory};
         global_state_->write([&](GlobalState::WriteAccess &state) {
+            state.set(graph_host_wakeup_key,
+                      ScalarValue<Opaque<std::shared_ptr<internal::GraphHostWakeup>>>{wakeup_, memory});
             for (const auto &[key, adaptor] : adaptors_) {
                 state.set(internal::global_state_key(adaptor->description().key()),
                           ScalarValue<Opaque<std::shared_ptr<Adaptor>>>{adaptor, memory});
@@ -248,6 +157,10 @@ class GraphHost::Implementation {
     EvaluationResult evaluate(EvaluationTime now, std::size_t cycle_budget) {
         if (!running_ || disposed_) {
             throw std::logic_error{"browser graph host is not running"};
+        }
+        if (const auto failure = wakeup_->take_failure(); failure != nullptr) {
+            fail_run();
+            std::rethrow_exception(failure);
         }
 
         auto result = EvaluationResult{};
@@ -297,7 +210,7 @@ class GraphHost::Implementation {
                 result.push_back({std::string{description->key().text()}, port.id, port.slot, port.name,
                                   port.direction, port.mode,
                                   port.direction == PortDirection::queue
-                                      ? types_->describe(queue_ports_.at(port.id).input_runtime_type->type()).id
+                                      ? queue_ports_.at(port.id).input_descriptor_id
                                       : types_->describe(*port.type).id});
             }
         }
@@ -312,7 +225,7 @@ class GraphHost::Implementation {
         result.reserve(lifetime_->adaptors.size());
         for (const auto &description : lifetime_->adaptors) {
             result.push_back({std::string{description->key().text()}, std::string{description->contract().text()},
-                              description->config()});
+                              description->config(), std::string{description->role()}, description->arguments()});
         }
         return result;
     }
@@ -349,12 +262,14 @@ class GraphHost::Implementation {
         }
         auto memory = allocator{*lifetime_->memory};
         auto builder = BrowserLiteralBuilder{};
-        const auto value_literal = construct_series_literal(*types_, *found->second.input_runtime_type, value, builder,
-                                                            *values_, memory);
+        const auto value_literal = types_->construct_literal(*found->second.output_runtime_type, value, builder,
+                                                              *values_, memory);
         return found->second.adaptor->write(port_id, value_literal);
     }
 
     void stop() noexcept {
+        stopped_ = true;
+        wakeup_->close();
         if (runtime_graph_ == nullptr) {
             return;
         }
@@ -362,6 +277,7 @@ class GraphHost::Implementation {
     }
 
     void fail_run() noexcept {
+        wakeup_->close();
         runtime_graph_->close_queue();
         for (auto &[key, adaptor] : adaptors_) {
             adaptor->end_cycle();
@@ -391,13 +307,15 @@ class GraphHost::Implementation {
     }
 
     bool running() const noexcept { return running_; }
+    void set_wakeup_callback(std::function<void()> callback) { wakeup_->set_callback(std::move(callback)); }
     std::shared_ptr<BrowserValues> values() const noexcept { return values_; }
     BrowserTypes &types() noexcept { return *types_; }
 
   private:
     struct QueuePortBinding {
         Adaptor *adaptor;
-        const TimeSeriesRuntimeType *input_runtime_type;
+        const TimeSeriesRuntimeType *output_runtime_type;
+        std::uint32_t input_descriptor_id;
     };
 
     void validate_descriptions() {
@@ -425,10 +343,9 @@ class GraphHost::Implementation {
                     const auto &runtime_type = resolve_default_time_series_runtime_type(*port.type);
                     details::validate_queue_output_type(runtime_type, port.mode);
                     types_->validate_queue(runtime_type, port.mode);
-                    const auto &input_type = port.mode == QueueMode::batch ? batch_input_type(*port.type) : *port.type;
-                    const auto &input_runtime_type = resolve_default_time_series_runtime_type(input_type);
-                    queue_ports_.emplace(port.id,
-                                         QueuePortBinding{adaptor_pointer, &input_runtime_type});
+                    const auto input_descriptor_id = types_->describe_queue_input(*port.type, port.mode).id;
+                    queue_ports_.emplace(port.id, QueuePortBinding{adaptor_pointer, &runtime_type,
+                                                                   input_descriptor_id});
                 } else {
                     const auto &runtime_type = resolve_default_time_series_runtime_type(*port.type);
                     types_->validate_sink(runtime_type);
@@ -503,6 +420,7 @@ class GraphHost::Implementation {
     std::shared_ptr<internal::CycleOutputsLifetime> lifetime_;
     std::shared_ptr<BrowserValues> values_;
     std::shared_ptr<BrowserTypes> types_;
+    std::shared_ptr<internal::GraphHostWakeup> wakeup_;
     std::unique_ptr<GlobalState> global_state_;
     std::unique_ptr<RuntimeGraph> runtime_graph_;
     std::unique_ptr<hg::details::EvaluationScratch> scratch_;
@@ -511,6 +429,7 @@ class GraphHost::Implementation {
     std::unordered_map<std::uint32_t, QueuePortBinding> queue_ports_;
     std::deque<std::shared_ptr<CycleOutputs>> ready_outputs_;
     bool running_{};
+    bool stopped_{};
     bool disposed_{};
 };
 
@@ -521,6 +440,10 @@ GraphHost::GraphHost(std::shared_ptr<const CompiledGraph> graph,
 GraphHost::~GraphHost() = default;
 
 void GraphHost::start(EvaluationTime start_time) { implementation_->start(start_time); }
+
+void GraphHost::set_wakeup_callback(std::function<void()> callback) {
+    implementation_->set_wakeup_callback(std::move(callback));
+}
 
 EvaluationResult GraphHost::evaluate(EvaluationTime now, std::size_t cycle_budget) {
     return implementation_->evaluate(now, cycle_budget);

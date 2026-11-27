@@ -251,7 +251,7 @@ function mapRecord(value, fields, mapField) {
 function encodeOutputValue(type, value, transfer, codecs) {
     if (value === null) {
         if (type.timeSeries || ["time_series", "time_series_list", "time_series_bundle", "time_series_set",
-                                "time_series_dictionary"].includes(type.kind)) return null;
+                                "time_series_dictionary"].includes(type.category)) return null;
         throw new TypeError("null is only valid as a time-series invalidation");
     }
     if (value?.[browserTypedValueField] === true) {
@@ -267,7 +267,7 @@ function encodeOutputValue(type, value, transfer, codecs) {
             value = codec.encode(value, type);
         }
     }
-    switch (type.kind) {
+    switch (type.category) {
     case "boolean":
     case "byte":
     case "integer":
@@ -324,15 +324,15 @@ function encodeOutputValue(type, value, transfer, codecs) {
     }
     case "reference":
     case "opaque":
-        throw new TypeError(`queue type ${type.kind} requires a registered codec`);
+        throw new TypeError(`queue type ${type.category} requires a registered codec`);
     default:
-        throw new TypeError(`queue type ${type.kind} has no JavaScript output codec`);
+        throw new TypeError(`queue type ${type.category} has no JavaScript output codec`);
     }
 }
 
 function encodeValue(type, value, transfer, codecs, nativeValues, valueUses) {
-    if ((type.timeSeries || type.kind === "time_series") && value === null) return null;
-    if (type.kind === "time_series") {
+    if ((type.timeSeries || type.category === "time_series") && value === null) return null;
+    if (type.category === "time_series") {
         return encodeValue(type.children[0], value, transfer, codecs, nativeValues, valueUses);
     }
     if (value?.[browserTypedValueField] === true) {
@@ -342,7 +342,7 @@ function encodeValue(type, value, transfer, codecs, nativeValues, valueUses) {
     }
     if (value === null) {
         if (type.timeSeries || ["time_series", "time_series_list", "time_series_bundle", "time_series_set",
-                                "time_series_dictionary"].includes(type.kind)) return null;
+                                "time_series_dictionary"].includes(type.category)) return null;
         throw new TypeError("null is only valid as a time-series invalidation");
     }
     const codec = codecFor(type, codecs);
@@ -350,7 +350,7 @@ function encodeValue(type, value, transfer, codecs, nativeValues, valueUses) {
         value = codec.encode(value, type);
         type = {...type, codecId: ""};
     }
-    switch (type.kind) {
+    switch (type.category) {
     case "boolean":
         if (typeof value !== "boolean") throw new TypeError("boolean queue values must be booleans");
         return value;
@@ -369,13 +369,13 @@ function encodeValue(type, value, transfer, codecs, nativeValues, valueUses) {
     case "float32":
     case "float64":
         if (typeof value !== "number") throw new TypeError("floating-point queue values must be Numbers");
-        return type.kind === "float32" ? Math.fround(value) : value;
+        return type.category === "float32" ? Math.fround(value) : value;
     case "time":
     case "duration":
         return requireSigned64(value, "queue value");
     case "string":
     case "symbol":
-        if (type.kind === "string") {
+        if (type.category === "string") {
             const handle = encodeBrowserValue(value, nativeValues, valueUses);
             if (handle !== null) return handle;
         }
@@ -465,12 +465,12 @@ function encodeValue(type, value, transfer, codecs, nativeValues, valueUses) {
         let operations;
         if (Array.isArray(value)) {
             operations = value;
-        } else if (type.kind === "time_series_set" && value !== null && typeof value === "object") {
+        } else if (type.category === "time_series_set" && value !== null && typeof value === "object") {
             const added = value.add ?? [];
             const removed = value.remove ?? [];
             operations = iterableValues(added, "TSS add changes").map(key => ({op: "add", key}));
             operations.push(...iterableValues(removed, "TSS remove changes").map(key => ({op: "remove", key})));
-        } else if (type.kind === "time_series_dictionary" && value !== null && typeof value === "object") {
+        } else if (type.category === "time_series_dictionary" && value !== null && typeof value === "object") {
             const entries = (operation, collection) => {
                 if (collection === undefined) return [];
                 if (!(collection instanceof Map) && !Array.isArray(collection)) {
@@ -487,13 +487,13 @@ function encodeValue(type, value, transfer, codecs, nativeValues, valueUses) {
         }
         const seen = new Set();
         return operations.map(entry => {
-            const operations = type.kind === "time_series_set" ? ["add", "remove"] : ["add", "tick", "remove"];
+            const operations = type.category === "time_series_set" ? ["add", "remove"] : ["add", "tick", "remove"];
             if (!entry || !operations.includes(entry.op)) throw new TypeError("collection update has an invalid operation");
             if (seen.has(entry.key)) throw new TypeError("collection update repeats a key");
             seen.add(entry.key);
             const result = {op: entry.op,
                             key: encodeValue(type.children[0], entry.key, transfer, codecs, nativeValues, valueUses)};
-            if (type.kind === "time_series_dictionary" && entry.op !== "remove") {
+            if (type.category === "time_series_dictionary" && entry.op !== "remove") {
                 result.value = encodeValue(type.children[1], entry.value, transfer, codecs, nativeValues, valueUses);
             }
             return result;
@@ -501,9 +501,9 @@ function encodeValue(type, value, transfer, codecs, nativeValues, valueUses) {
     }
     case "reference":
     case "opaque":
-        throw new TypeError(`queue type ${type.kind} requires a registered codec`);
+        throw new TypeError(`queue type ${type.category} requires a registered codec`);
     default:
-        throw new TypeError(`queue type ${type.kind} has no JavaScript write codec`);
+        throw new TypeError(`queue type ${type.category} has no JavaScript write codec`);
     }
 }
 
@@ -526,7 +526,7 @@ function releaseBrowserValue(handle) {
 }
 
 function decodeValue(type, value, codecs) {
-    if (type.kind === "time_series" && value !== null) {
+    if (type.category === "time_series" && value !== null) {
         return decodeValue(type.children[0], value, codecs);
     }
     if (value?.[browserTypedValueField] === true) {
@@ -536,12 +536,12 @@ function decodeValue(type, value, codecs) {
     }
     if (value === null) {
         if (type.timeSeries || ["time_series", "time_series_list", "time_series_bundle", "time_series_set",
-                                "time_series_dictionary"].includes(type.kind)) return null;
+                                "time_series_dictionary"].includes(type.category)) return null;
         throw new TypeError("null is only valid as a time-series invalidation");
     }
     const codec = codecFor(type, codecs);
     if (codec !== undefined) return codec.decode(value, type);
-    switch (type.kind) {
+    switch (type.category) {
     case "boolean":
     case "byte":
     case "integer":
@@ -591,8 +591,8 @@ function decodeValue(type, value, codecs) {
     }
     case "reference":
     case "opaque":
-        throw new TypeError(`queue type ${type.kind} requires a registered codec`);
+        throw new TypeError(`queue type ${type.category} requires a registered codec`);
     default:
-        throw new TypeError(`queue type ${type.kind} has no JavaScript read codec`);
+        throw new TypeError(`queue type ${type.category} has no JavaScript read codec`);
     }
 }

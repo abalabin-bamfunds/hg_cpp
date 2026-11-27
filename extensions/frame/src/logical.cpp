@@ -5,6 +5,7 @@
 
 #include "operand_type.hpp"
 #include "mixed_expression.hpp"
+#include "registration.hpp"
 
 #include <memory>
 
@@ -118,7 +119,9 @@ void register_binary_logical_operator(Operator &operation, std::string_view name
     operation.overload(parameter_column_graph);
 }
 
-const auto registered = [] {
+} // namespace
+
+void details::register_logical_operators() {
     register_column_block_function<bool, bool, bool>();
     register_column_block_function<bool, bool>();
     register_binary_logical_operator(operators::and_, "boolean_and", &logical_and);
@@ -141,8 +144,5 @@ const auto registered = [] {
                                                       details::MIXED_BOOLEAN_SCALAR,
                                                       details::MIXED_BOOLEAN_SERIES>>();
     register_overloads<details::MixedUnaryOverloads<operators::not_, details::ExpressionOperation::not_>>();
-    return true;
-}();
-
-} // namespace
+}
 } // namespace hg::frame

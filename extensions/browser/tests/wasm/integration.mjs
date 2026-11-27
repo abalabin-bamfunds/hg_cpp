@@ -12,7 +12,7 @@ function equal(actual, expected, message) {
     if (!Object.is(actual, expected)) throw new Error(`${message}: ${String(actual)} !== ${String(expected)}`);
 }
 
-function receive(graph, name) {
+function receiveSink(sink, name, matches = () => true) {
     return new Promise((resolve, reject) => {
         let unsubscribe;
         let settled = false;
@@ -22,8 +22,8 @@ function receive(graph, name) {
             unsubscribe?.();
             reject(new Error(`timed out waiting for ${name} cycle outputs`));
         }, 10000);
-        unsubscribe = graph.sink("out", name).subscribeCycleOutputs((cycleOutputs, frame) => {
-            if (settled) return;
+        unsubscribe = sink.subscribeCycleOutputs((cycleOutputs, frame) => {
+            if (settled || !matches(frame)) return;
             settled = true;
             clearTimeout(timeout);
             const reader = cycleOutputs.retain();
@@ -32,6 +32,10 @@ function receive(graph, name) {
         });
         if (settled) unsubscribe();
     });
+}
+
+function receive(graph, name) {
+    return receiveSink(graph.sink("out", name), name);
 }
 
 async function roundTrip(graph, name, value) {
@@ -69,19 +73,75 @@ async function check(name, action) {
     }
 }
 
-async function createGraph(route) {
+async function createGraph(route, graphName = "integration") {
     if (route === "worker") {
         const graph = new Graph({
-            graphName: "integration",
+            graphName,
             moduleUrl: new URL("./hg_browser_wasm_integration.mjs", import.meta.url),
             codecModules,
         });
         await graph.init();
         return graph;
     }
-    const graph = createLocalGraph(createModule, "integration", {codecModules});
+    const graph = createLocalGraph(createModule, graphName, {codecModules});
     await graph.init();
     return graph;
+}
+
+async function checkServiceAdaptors(route) {
+    const graph = await createGraph(route, "service-integration");
+    try {
+        const services = graph.services;
+        equal(services.length, 2, `${route} service adaptor count`);
+        const client = services.find(service => service.role === "client");
+        const implementation = services.find(service => service.role === "implementation");
+        assert(client !== undefined, `${route} service client metadata`);
+        assert(implementation !== undefined, `${route} service implementation metadata`);
+        equal(client.contract, "integration_echo", `${route} client service contract`);
+        equal(implementation.contract, client.contract, `${route} implementation service contract`);
+        const clientRoute = client.arguments.get("route");
+        const implementationRoute = implementation.arguments.get("route");
+        equal(clientRoute.value, "integration-route", `${route} client scalar argument value`);
+        equal(clientRoute.type.category, "string", `${route} client scalar argument type`);
+        equal(implementationRoute.value, "integration-route", `${route} implementation scalar argument value`);
+        equal(implementationRoute.type.category, "string", `${route} implementation scalar argument type`);
+        assert(client.requests.get("value") !== undefined, `${route} client request queue facade`);
+        assert(client.results.get("result") !== undefined, `${route} client result sink facade`);
+        assert(implementation.requests.get("value") !== undefined, `${route} implementation request sink facade`);
+        assert(implementation.results.get("result") !== undefined, `${route} implementation result queue facade`);
+
+        await graph.start();
+        const implementationRequest = receiveSink(
+            implementation.requests.get("value"), `${route} implementation request`,
+            frame => frame.valid && frame.value.add.size + frame.value.update.size > 0);
+        equal(await client.requests.get("value").write(19n), true, `${route} request queue admission`);
+        const requestRead = await implementationRequest;
+        let clientId;
+        try {
+            assert(requestRead.frame.valid, `${route} implementation request is valid`);
+            assert(requestRead.frame.value.add instanceof Map, `${route} implementation request has added client`);
+            const changed = new Map([...requestRead.frame.value.add, ...requestRead.frame.value.update]);
+            equal(changed.size, 1, `${route} implementation receives one client request`);
+            const [[id, value]] = changed;
+            equal(value, 19n, `${route} implementation receives client request`);
+            clientId = id;
+        } finally {
+            requestRead.reader.release();
+        }
+
+        const clientResult = receiveSink(client.results.get("result"), `${route} client result`);
+        equal(await implementation.results.get("result").write({add: new Map([[clientId, 42n]])}), true,
+              `${route} implementation result queue admission`);
+        const resultRead = await clientResult;
+        try {
+            assert(resultRead.frame.valid, `${route} client result is valid`);
+            equal(resultRead.frame.value, 42n, `${route} implementation reply reaches client`);
+        } finally {
+            resultRead.reader.release();
+        }
+    } finally {
+        await graph.dispose();
+    }
 }
 
 async function checkGraphRoute(route) {
@@ -145,6 +205,12 @@ async function checkTimeSeriesFamilies(route) {
         await expectOutput(graph, "scalar", 19n, frame => {
             assert(frame.valid, "TS<i64> revalidation is valid");
             equal(frame.value, 19n, "TS<i64> revalidation value");
+        });
+
+        await expectOutput(graph, "batch", 23n, frame => {
+            assert(frame.valid, "batch queue output is valid");
+            equal(frame.value.length, 1, "batch queue produces one scalar-list item");
+            equal(frame.value[0], 23n, "batch queue scalar item value");
         });
 
         await expectOutput(graph, "text", "first", frame => {
@@ -358,6 +424,53 @@ async function checkTimeSeriesFamilies(route) {
             firstProviderRead?.reader.release();
             secondProviderRead?.reader.release();
         }
+    } finally {
+        await graph.dispose();
+    }
+
+    await checkCollectionLiteralStorageGrowth(route);
+}
+
+async function checkCollectionLiteralStorageGrowth(route) {
+    const graph = await createGraph(route);
+    try {
+        await graph.start();
+
+        const keys = Array.from({length: 128}, (_, index) => `growth-${index}`);
+        await expectOutput(graph, "tss", {add: keys}, frame => {
+            assert(frame.valid, `${route} TSS growth additions are valid`);
+            equal(frame.value.add.length, keys.length, `${route} TSS growth addition count`);
+            for (const key of keys) assert(frame.value.add.includes(key), `${route} TSS addition ${key}`);
+        });
+        await expectOutput(graph, "tss", {remove: keys}, frame => {
+            assert(frame.valid, `${route} TSS growth removals are valid`);
+            equal(frame.value.remove.length, keys.length, `${route} TSS growth removal count`);
+            for (const key of keys) assert(frame.value.remove.includes(key), `${route} TSS removal ${key}`);
+        });
+
+        const additions = new Map(keys.map((key, index) => [
+            key, new Map([[0, BigInt(index)], [1, BigInt(index + 1000)]]),
+        ]));
+        await expectOutput(graph, "tsd", {add: additions}, frame => {
+            assert(frame.valid, `${route} TSD growth additions are valid`);
+            equal(frame.value.add.size, keys.length, `${route} TSD growth addition count`);
+            for (let index = 0; index < keys.length; index++) {
+                const value = frame.value.add.get(keys[index]);
+                equal(value.get(0), BigInt(index), `${route} TSD growth first TSL value ${index}`);
+                equal(value.get(1), BigInt(index + 1000), `${route} TSD growth second TSL value ${index}`);
+            }
+        });
+
+        const updates = new Map(keys.map((key, index) => [key, new Map([[1, BigInt(index + 2000)]])]));
+        await expectOutput(graph, "tsd", {update: updates}, frame => {
+            assert(frame.valid, `${route} TSD nested growth updates are valid`);
+            equal(frame.value.update.size, keys.length, `${route} TSD nested growth update count`);
+            for (let index = 0; index < keys.length; index++) {
+                const value = frame.value.update.get(keys[index]);
+                equal(value.size, 1, `${route} TSD nested growth partial update ${index}`);
+                equal(value.get(1), BigInt(index + 2000), `${route} TSD nested growth value ${index}`);
+            }
+        });
     } finally {
         await graph.dispose();
     }
@@ -699,7 +812,9 @@ async function checkStringReservation() {
 export async function run() {
     for (const route of ["local", "worker"]) {
         await check(`${route}: TSL, nested TSD, and provider codecs`, () => checkGraphRoute(route));
-        await check(`${route}: time-series values, invalidations, and deltas`, () => checkTimeSeriesFamilies(route));
+        await check(`${route}: time-series values, invalidations, deltas, and storage growth`,
+                    () => checkTimeSeriesFamilies(route));
+        await check(`${route}: service metadata and request/reply facades`, () => checkServiceAdaptors(route));
     }
     await check("native frame reads repeat after host disposal", checkRepeatedProviderRead);
     await check("cycle outputs reader survives graph disposal", checkCycleOutputsReaderSurvivesDispose);

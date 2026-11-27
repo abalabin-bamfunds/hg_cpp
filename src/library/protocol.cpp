@@ -205,32 +205,20 @@ const service<auto(TSB<operators::SerialisedMessage>, symbol, TSB<operators::Ser
 
 const reference_service<auto(symbol)->TS<bool>> connection_ready{"protocol_connection_ready", {"endpoint"}};
 
-wp<TSB<SenderOutput>> protocol_sender(wp<TSD<i64, TSB<operators::SerialisedMessage>>> outgoing,
-                                      wp<TS<bool>> reset) {
-    return protocol_sender(std::move(outgoing), std::move(reset),
-                           operators::nothing[type<TSD<i64, TSB<operators::SerialisedMessage>>>]()
-                               .as<TSD<i64, TSB<operators::SerialisedMessage>>>());
+wp<TSB<SenderOutput>> details::protocol_sender::wire() const {
+    return protocol_sender_node(outgoing, reset, initial);
 }
 
-wp<TSB<SenderOutput>> protocol_sender(wp<TSD<i64, TSB<operators::SerialisedMessage>>> outgoing,
-                                      wp<TS<bool>> reset,
-                                      wp<TSD<i64, TSB<operators::SerialisedMessage>>> initial) {
-    return protocol_sender_node(std::move(outgoing), std::move(reset), std::move(initial));
+wp<TSB<ReceiverOutput>> details::protocol_receiver::wire() const {
+    return protocol_receiver_node(incoming, reset);
 }
 
-wp<TSB<ReceiverOutput>> protocol_receiver(wp<TS<List<buffer>>> incoming, wp<TS<bool>> reset) {
-    return protocol_receiver_node(std::move(incoming), std::move(reset));
-}
-
-wp<TSD<i64, TSB<operators::ReceivedMessage>>>
-protocol_received_messages(wp<TSD<i64, TS<List<buffer>>>> clients,
-                           wp<TSD<i64, TS<symbol>>> symbols) {
+wp<TSD<i64, TSB<operators::ReceivedMessage>>> details::protocol_received_messages::wire() const {
     const auto make_message = graph([](wp<TS<List<buffer>>> buffers,
                                        wp<TSD<i64, TS<symbol>>, optional> shared_symbols) {
         return bundle<operators::ReceivedMessage>("buffers"_n = buffers, "symbols"_n = shared_symbols);
     });
-    return map(make_message, std::move(clients), pass_through(std::move(symbols)))
-        .as<TSD<i64, TSB<operators::ReceivedMessage>>>();
+    return map(make_message, clients, pass_through(symbols)).as<TSD<i64, TSB<operators::ReceivedMessage>>>();
 }
 
 } // namespace hg::protocol

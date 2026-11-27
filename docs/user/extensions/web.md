@@ -175,6 +175,18 @@ unsupported methods return 405, and paths outside the mounted directory return 4
 Keep mounted files immutable while they are being served. The server maps GET files and
 writes them in bounded chunks; replace files atomically when updating assets.
 
+Graph-managed listeners use `ServerOptions::static_directories` to mount the same files:
+
+```cpp
+register_http_server(catalogue, ServerOptions{
+    .host = "127.0.0.1",
+    .static_directories = {{.route_prefix = "/", .directory = "public"}},
+});
+```
+
+Each entry uses the same prefix validation and containment checks. Exact graph routes
+take precedence over static files; WebSocket routes continue to handle upgrades.
+
 ## Request and response values
 
 To read incoming request data or construct a reply, use these value types. Their

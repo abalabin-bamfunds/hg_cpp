@@ -1,13 +1,14 @@
 # Browser extension
 
-The experimental `extensions/browser` project connects JavaScript implementations
-to graph queues and sinks. Applications supply the compiled graph and its adaptor
-definitions. The extension owns conversion, execution, and payload lifetime.
+The experimental `extensions/browser` project connects JavaScript code to graph
+services, queues, and sinks. Applications declare service implementations and
+clients in graph code. The extension owns conversion, execution, and payload
+lifetime.
 
 ## Dependency boundary
 
 ```text
-hg::browser      -> hg::hg
+hg::browser      -> hg::hg + hg::library
 hg::browser_wasm -> hg::browser + Emscripten bindings
 ```
 
@@ -16,9 +17,19 @@ to the browser extension or its provider bridges. Core, library, web, and frame
 have no browser dependencies. Emscripten support in core and library is independent
 of the browser extension.
 
-The optional [frame bridge](../../../extensions/browser_frame/README.md) links
+The optional [frame bridge](../../../extensions/browser/frame/README.md) links
 `hg::browser` and `hg::frame`. It registers provider codecs for column and frame
 scalars and time series. Frame itself has no browser dependency.
+
+The optional [remote transport](../../../extensions/browser/remote/README.md) links
+`hg::browser` and `hg::library`. It connects remote services through browser
+WebSocket using the wire protocol.
+
+The [remote pivot example](../../../extensions/browser/examples/remote_pivot/README.md)
+combines the browser frame bridge, remote transport, and frame pivot operations.
+
+`extensions/browser/frame` and `extensions/browser/remote` are optional CMake
+subprojects. Applications add and link the targets they use.
 
 `hg::browser_wasm` links reusable bindings. Applications register graph factories
 with `register_graph_factory(name, factory)` and supply their own executable.
@@ -46,9 +57,37 @@ Run JavaScript tests with `node --test extensions/browser/js/*.test.mjs`.
 
 ## Graph binding
 
-`AdaptorDefinition` declares named queues and sinks, an instance key, a contract,
-and optional typed configuration. `freeze` records resolved port types and assigns
-unique port IDs after graph wiring finalization and service expansion.
+`browser::implementation(service)` declares the service implementation boundary.
+Its request inputs become sinks and its results become queues. `browser::client`
+declares a root graph service client. Its requests become queues and its results
+become sinks. `browser::register_graph(name, application, catalogue)` compiles the
+application and registers independent hosts for that graph.
+
+```cpp
+auto echo = service<auto(TS<i64>) -> TS<i64>>{"echo", {"value"}};
+catalogue.register_impl(echo, browser::implementation(echo));
+auto application = graph([&] { static_cast<void>(browser::client(echo)); });
+browser::register_graph("demo", application, catalogue);
+```
+
+After `init()`, `graph.services` lists each service adaptor's `key`, `contract`,
+`role`, scalar `arguments`, `requests`, and `results`. The role names the adaptor's
+graph perspective. `arguments` is a `Map<name, {type, value}>`. The `requests` and
+`results` maps contain named queue or sink objects according to the role: client
+requests are queues and client results are sinks; implementation requests are
+sinks and implementation results are queues. JavaScript writes service requests
+and implementation results, then observes implementation requests and client
+results.
+
+Declare browser service adaptors in the root `GraphWiring`. `graph()` expansion
+stays in the current wiring. Ordinary service clients may run in nested graphs.
+Types written to browser queues must have ordinary guarantee, contain no
+references, and have supported browser codecs.
+
+Use `AdaptorDefinition` for a boundary that is not a service. It declares named
+queues and sinks, an instance key, a contract, and optional typed configuration.
+`freeze` records resolved port types and assigns unique port IDs after graph
+wiring finalization and service expansion.
 
 `GraphHost` injects one owning `Adaptor` per instance into
 [global state](global-state.md). Queue and sink nodes cache that binding during
@@ -61,12 +100,17 @@ lifecycle, reference routing, and [input sampling](time-series-references.md#inp
 JavaScript subscriptions observe sink publication.
 
 `createLocalGraph(module, name, options)` creates the direct wasm API. `Graph`
-provides the worker API. `init()` discovers adaptors before `start()` opens queue
-admission. `queue(adaptor, port).write(change)` submits a change;
+provides the worker API. `init()` discovers services and ports before `start()`
+opens queue admission. `queue(adaptor, port).write(change)` submits a change;
 `sink(adaptor, port).subscribeCycleOutputs(callback)` observes captured changes.
 `graph.onCycleOutputs(callback)` observes outputs from all sinks.
 `writeBatch(changes)` returns admission results in input order. If a later write
 fails, earlier accepted writes remain scheduled for evaluation. Stop is terminal.
+
+Mapped subscription clients follow the same dependency rules as graph service
+clients. When an output implementation reads its own subscription requests,
+register it with `feedback_service_implementation`, as described in
+[graph services](services.md). Other service calls use ordinary registration.
 
 | Time series | JavaScript input |
 | --- | --- |
@@ -89,10 +133,13 @@ descriptor. The wasm binding prepares the value, constructs a native
 `TimeSeriesLiteral`, and writes it through the attached HG `Queue`. HG owns queue
 framing, admission, and queue consumption.
 
-For `QueueMode::batch`, `GraphHost` maps the declared queue type to its input
-type before publishing the descriptor. Each scalar `TS<List<T>>` leaf becomes
-`TS<T>`. The mapping recurses through fixed `TSL`, `TSB`, and `TSD`; the
-JavaScript codec uses the published input type directly.
+For `QueueMode::batch`, `BrowserTypes` describes each `TS<List<T>>` input leaf
+with scalar child `T`. Descriptor construction propagates this input shape
+through fixed `TSL`, `TSB`, and `TSD`. Input descriptors remain distinct from
+output descriptors for the same declared type. Queue binding retains the
+declared output runtime; it creates no synthetic input types or runtimes.
+Scalar leaves construct typed values using their prepared descriptor IDs.
+HG validates destination compatibility and retains shared scalar storage.
 
 Sinks serialize captured ticks into retained `CycleOutputs`. Evaluation calls
 no JavaScript. The host publishes outputs after successful complete outer
@@ -127,7 +174,7 @@ payload handles through `BrowserValues`. Time-series `construct(type, prepared,
 builder, values, allocator)` constructs provider queue values using the resolved
 time series type. `read(reader, runtime,
 values)` exposes provider tick values captured in `CycleOutputs`. Both operation
-records use browser-neutral prepared values. `BrowserPreparedValue` stores its kind,
+records use browser-neutral prepared values. `BrowserPreparedValue` stores its category,
 descriptor ID, and one active payload in a `std::variant`.
 `BrowserPreparedValueItems` holds scalar collection items and ordered record
 fields; scalar dictionaries alternate keys and values. Optional record fields use
@@ -186,7 +233,9 @@ let value;
 try {
     reservation.bytes.set(body);
     value = reservation.seal(body.byteLength);
-    await graph.queue("inputs", "bytes").write(value);
+    const service = graph.services.find(item => item.role === "client" &&
+                                                  item.contract === "demo_bytes");
+    await service.requests.get("bytes").write(value);
 } finally {
     value?.release();
     reservation.release();
@@ -227,6 +276,15 @@ storage.
 The running graph owns one timer and one `MessageChannel`. An immediate message
 requests evaluation of current ready work. Stop cancels the timer, removes the
 message handler, and closes both ports. Further starts and scheduling are rejected.
+
+`GraphHost::set_wakeup_callback` binds the scheduler callback before start.
+`GraphHost` injects its shared `internal::GraphHostWakeup` into global state.
+Native browser transports obtain it through `internal::graph_host_wakeup(context)`
+and notify it after queue submission. The callback runs while `GraphHostWakeup`
+holds its mutex and schedules evaluation; it must not reenter the host. Stop, failure, and
+disposal close `GraphHostWakeup` before runtime cleanup and wait for any callback
+to finish. Transport queue failures stop the host at its next evaluation and
+rethrow the first recorded exception.
 
 Unshared wasm memory requires no cross-origin isolation. Run network transports
 beside wasm in the worker to fill native input storage directly. Sending output

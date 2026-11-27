@@ -47,6 +47,7 @@ add_library(
     src/join_runtime.cpp
     src/literal.cpp
     src/logical.cpp
+    src/operators.cpp
     src/reduction.cpp
     src/reference_sample.cpp
     src/tick_capture.cpp
@@ -60,6 +61,12 @@ add_library(hg::frame ALIAS hg_frame)
 
 target_compile_features(hg_frame PUBLIC cxx_std_23)
 target_link_libraries(hg_frame PUBLIC hg::hg hg::library)
+if(EMSCRIPTEN)
+    target_link_options(hg_frame INTERFACE -Wl,--undefined=hg_frame_registration_anchor
+                         -Wl,--export=hg_frame_registration_anchor)
+    # Frame overload registrations require library operator globals before frame operator globals.
+    set_property(TARGET hg_frame APPEND PROPERTY INTERFACE_LINK_LIBRARIES_DIRECT hg::library)
+endif()
 target_compile_definitions(hg_frame PRIVATE HG_FRAME_BUILDING_LIBRARY)
 if(APPLE)
     set(frame_library_install_rpath "@loader_path")

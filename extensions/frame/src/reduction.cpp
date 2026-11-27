@@ -10,6 +10,8 @@
 #include <hg/scalar/opaque.hpp>
 #include <hg/time_series/tsb/details/wiring.hpp>
 
+#include "registration.hpp"
+
 #include <array>
 #include <memory>
 #include <memory_resource>
@@ -155,7 +157,7 @@ void add_reduction_overload(OP &operation, const ScalarDispatch<AggregationFunct
 
 } // namespace
 
-void register_count_non_null_reductions() {
+void details::register_reduction_operators() {
     add_reduction_overload<bool, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<i64, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<double, i64>(count_non_null, count_non_null_aggregation_kernels());
@@ -163,11 +165,6 @@ void register_count_non_null_reductions() {
     add_reduction_overload<date_time_t, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<string, i64>(count_non_null, count_non_null_aggregation_kernels());
     add_reduction_overload<symbol, i64>(count_non_null, count_non_null_aggregation_kernels());
-}
-
-namespace {
-
-const auto registered = [] {
     add_reduction_overload<i64, i64>(operators::sum_, sum_aggregation_kernels());
     add_reduction_overload<double, double>(operators::sum_, sum_aggregation_kernels());
     add_reduction_overload<i64, double>(operators::mean, mean_aggregation_kernels());
@@ -180,8 +177,5 @@ const auto registered = [] {
     add_reduction_overload<double, double>(operators::max_, max_aggregation_kernels());
     add_reduction_overload<date_t, date_t>(operators::max_, max_aggregation_kernels());
     add_reduction_overload<date_time_t, date_time_t>(operators::max_, max_aggregation_kernels());
-    return true;
-}();
-
-} // namespace
+}
 } // namespace hg::frame

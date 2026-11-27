@@ -6,7 +6,7 @@
 
 The bridge supports flat schemas with Boolean, `i64`, `double`, string, and
 symbol cells. Grouped schemas are rejected during initialization, following
-the frame extension's [queue limits](../frame/README.md#queued-literals).
+the frame extension's [queue limits](../../frame/README.md#queued-literals).
 
 ## Setup
 
@@ -16,7 +16,7 @@ Add the source projects after finding an installed Emscripten HG package:
 find_package(hg CONFIG REQUIRED)
 add_subdirectory("${HG_SOURCE_DIR}/extensions/browser" browser)
 add_subdirectory("${HG_SOURCE_DIR}/extensions/frame" frame)
-add_subdirectory("${HG_SOURCE_DIR}/extensions/browser_frame" browser_frame)
+add_subdirectory("${HG_SOURCE_DIR}/extensions/browser/frame" browser_frame)
 target_link_libraries(app PRIVATE hg::browser_frame hg::browser_wasm)
 ```
 
@@ -52,8 +52,8 @@ series accept ordered row operations:
 
 ```js
 await queue.write([
-    {operation: "upsert", row: {id: 1n, price: 10.5}},
-    {operation: "upsert", row: {id: 1n, price: null}},
+    {operation: "upsert", row: {id: 1n, units: 20n}},
+    {operation: "upsert", row: {id: 1n, units: null}},
     {operation: "remove", row: {id: 1n}},
 ]);
 ```
@@ -87,7 +87,7 @@ Apply removals, apply all remappings simultaneously, then apply additions and
 updates. Root invalidation discards the accumulated rows.
 
 These outputs use the browser extension's
-[retained-reader lifetime](../../docs/development/design/browser.md#payload-ownership).
+[retained-reader lifetime](../../../docs/development/design/browser.md#payload-ownership).
 Retain `CycleOutputs` while reading its borrowed typed arrays, and release the
 reader after use.
 
@@ -98,7 +98,7 @@ installed HG prefixes built for the native and Emscripten targets. Configure
 and run the native bridge tests:
 
 ```sh
-cmake -S extensions/browser_frame/tests -B build/browser-frame-native \
+cmake -S extensions/browser/frame/tests -B build/browser-frame-native \
   -DCMAKE_PREFIX_PATH="$NATIVE_HG_PREFIX" -DBUILD_TESTING=ON
 cmake --build build/browser-frame-native --target hg_browser_frame_test hg_browser_test
 ctest --test-dir build/browser-frame-native --output-on-failure -R 'hg_browser_test|hg_browser_frame'
@@ -107,7 +107,7 @@ ctest --test-dir build/browser-frame-native --output-on-failure -R 'hg_browser_t
 With Emscripten active in the environment, build the WebAssembly graph fixture:
 
 ```sh
-cmake -S extensions/browser_frame/tests -B build/browser-frame-wasm \
+cmake -S extensions/browser/frame/tests -B build/browser-frame-wasm \
   -DCMAKE_TOOLCHAIN_FILE="$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake" \
   -DCMAKE_PREFIX_PATH="$WASM_HG_PREFIX" \
   -DCMAKE_FIND_ROOT_PATH="$WASM_HG_PREFIX" \
@@ -119,7 +119,7 @@ Run the generated local and worker fixtures in Chromium. Python Playwright must
 be installed in the selected Python environment:
 
 ```sh
-python extensions/browser_frame/tests/wasm/run_frame_validation.py \
+python extensions/browser/frame/tests/wasm/run_frame_validation.py \
   --build-dir build/browser-frame-wasm/browser_frame/tests/wasm
 ```
 

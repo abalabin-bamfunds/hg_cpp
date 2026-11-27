@@ -267,11 +267,10 @@ TEST_CASE("serialise and deserialise preserve a resolved generic scalar schema",
     const auto round_trip = [&] {
         const auto outgoing = map(serialise_value, make_client())
                                   .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
-        const auto incoming = operators::emit(sent->messages).as<TS<List<buffer>>>();
-        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
-        const auto messages = protocol::protocol_received_messages(
-            received->clients, received->symbols.as<TSD<i64, TS<symbol>>>());
+        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]());
+        const auto incoming = operators::emit(sent->messages);
+        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]());
+        const auto messages = protocol::protocol_received_messages(received->clients, received->symbols);
         return operators::getitem(map(deserialise_value, messages), i64{1});
     };
 

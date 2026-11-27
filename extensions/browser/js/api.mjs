@@ -6,6 +6,46 @@ export {typedValue};
 
 const defaultTime = () => BigInt(Math.floor((performance.timeOrigin + performance.now()) * 1000));
 
+function serviceStreams(adaptors) {
+    return [...adaptors.values()].filter(adaptor => adaptor.role === "client" || adaptor.role === "implementation")
+        .map(adaptor => Object.freeze({
+            key: adaptor.key,
+            contract: adaptor.contract,
+            role: adaptor.role,
+            arguments: adaptor.arguments,
+            requests: adaptor.role === "client" ? adaptor.queues : adaptor.sinks,
+            results: adaptor.role === "client" ? adaptor.sinks : adaptor.queues,
+        }));
+}
+
+function buildAdaptorMaps(graph, descriptions, ports) {
+    const adaptors = new Map(descriptions.map(description => [description.key, {
+        key: description.key,
+        contract: description.contract,
+        role: description.role ?? "",
+        config: description.config,
+        arguments: new Map((description.arguments ?? []).map(({name, type, value}) => [name, {type, value}])),
+        queues: new Map(),
+        sinks: new Map(),
+    }]));
+    const queues = new Map();
+    const sinks = new Map();
+    for (const description of ports) {
+        const key = `${description.adaptor}\u0000${description.name}`;
+        const adaptor = adaptors.get(description.adaptor);
+        if (description.direction === "queue") {
+            const port = new QueuePort(graph, description);
+            queues.set(key, port);
+            adaptor.queues.set(description.name, port);
+        } else {
+            const port = new SinkPort(graph, description);
+            sinks.set(key, port);
+            adaptor.sinks.set(description.name, port);
+        }
+    }
+    return {adaptors, queues, sinks};
+}
+
 export class CycleOutputs {
     constructor(graph, id, time, frames) {
         this.time = time;
@@ -177,6 +217,10 @@ export class Graph {
         this.stopped = false;
         this.disposed = false;
         this.disposePromise = null;
+    }
+
+    get services() {
+        return serviceStreams(this.adaptors);
     }
 
     init() {
@@ -422,7 +466,7 @@ export class Graph {
         }
     }
 
-    async _writeChange(portId, kind) {
+    async _writeChange(portId, operation) {
         if (this.worker === null || this.disposed || this.stopped) {
             return false;
         }
@@ -431,7 +475,7 @@ export class Graph {
             this.pendingWrites.set(requestId, {resolveReady: () => {}, rejectReady: reject,
                                                resolveResult: resolve, rejectResult: reject});
         });
-        this.worker.postMessage({type: "write_change", requestId, portId, kind});
+        this.worker.postMessage({type: "write_change", requestId, portId, operation});
         return result;
     }
 
@@ -504,9 +548,16 @@ export class Graph {
         }
         if (message.type === "cycle_outputs") {
             this.pendingCycleOutputs.add(message.cycleId);
-            const frames = message.frames.map(frame => ({...frame,
-                value: frame.valid ? decodeQueueValue(frame.type, frame.value, this.codecs) : undefined,
-            }));
+            let frames;
+            try {
+                frames = message.frames.map(frame => ({...frame,
+                    value: frame.valid ? decodeQueueValue(frame.type, frame.value, this.codecs) : undefined,
+                }));
+            } catch (error) {
+                this._releaseCycleOutputs(message.cycleId);
+                this._notifyError(error);
+                return;
+            }
             const cycleOutputs = new CycleOutputs(this, message.cycleId, message.time, frames);
             try {
                 for (const frame of cycleOutputs.frames) {
@@ -549,28 +600,7 @@ export class Graph {
 
     _buildAdaptors(descriptions, ports) {
         for (const port of ports) validateBrowserCodecs(port.type, this.codecs);
-        for (const description of descriptions) {
-            this.adaptors.set(description.key, {
-                key: description.key,
-                contract: description.contract,
-                config: description.config,
-                queues: new Map(),
-                sinks: new Map(),
-            });
-        }
-        for (const description of ports) {
-            const key = `${description.adaptor}\u0000${description.name}`;
-            const adaptor = this.adaptors.get(description.adaptor);
-            if (description.direction === "queue") {
-                const port = new QueuePort(this, description);
-                this.queues.set(key, port);
-                adaptor.queues.set(description.name, port);
-            } else {
-                const port = new SinkPort(this, description);
-                this.sinks.set(key, port);
-                adaptor.sinks.set(description.name, port);
-            }
-        }
+        Object.assign(this, buildAdaptorMaps(this, descriptions, ports));
     }
 
     _fail(error) {
@@ -626,13 +656,13 @@ class LocalValueTable {
         return this._reserve(capacity, "string");
     }
 
-    _reserve(capacity, kind) {
+    _reserve(capacity, category) {
         if (this.isDisposed()) throw new Error("graph has been disposed");
-        const label = kind === "bytes" ? "byte" : "string";
+        const label = category === "bytes" ? "byte" : "string";
         if (!Number.isSafeInteger(capacity) || capacity < 0 || capacity > 0xffffffff) {
             throw new RangeError(`${label} reservation capacity must be a non-negative wasm32 integer`);
         }
-        const reserve = kind === "bytes" ? this.native.reserveBytes : this.native.reserveString;
+        const reserve = category === "bytes" ? this.native.reserveBytes : this.native.reserveString;
         let handle;
         try {
             handle = reserve.call(this.native, capacity);
@@ -664,7 +694,7 @@ class LocalValueTable {
                 if (!Number.isSafeInteger(length) || length < 0 || length > handle.capacity) {
                     throw new RangeError(`sealed ${label} length exceeds its reservation`);
                 }
-                const seal = kind === "bytes" ? this.native.sealBytes : this.native.sealString;
+                const seal = category === "bytes" ? this.native.sealBytes : this.native.sealString;
                 try {
                     seal.call(this.native, handle.slot, length);
                 } catch (error) {
@@ -736,6 +766,10 @@ export class LocalGraph {
                 this._evaluate();
             };
         }
+    }
+
+    get services() {
+        return serviceStreams(this.adaptors);
     }
 
     init() {
@@ -818,6 +852,7 @@ export class LocalGraph {
                 if (controller.signal.aborted) {
                     throw new Error("local graph start was cancelled");
                 }
+                this.host.setWakeup(() => this._scheduleEvaluation(0));
                 const error = this.host.start(time);
                 if (error !== null) throw new Error(error);
                 this.transportCleanups = startupCleanups.splice(0);
@@ -826,6 +861,7 @@ export class LocalGraph {
                 return this;
             } catch (error) {
                 controller.abort();
+                this.host?.setWakeup(null);
                 await this._runTransportCleanups(startupCleanups);
                 throw error;
             } finally {
@@ -846,6 +882,7 @@ export class LocalGraph {
         this.stopPromise = (async () => {
             await starting?.catch(() => {});
             if (this.started) {
+                this.host.setWakeup(null);
                 this.host.stop();
                 this.started = false;
             }
@@ -930,11 +967,11 @@ export class LocalGraph {
         return results;
     }
 
-    async _writeChange(portId, kind) {
+    async _writeChange(portId, operation) {
         if (!this._queueIsOpen(portId)) return false;
         let written;
         try {
-            written = kind === "skip" ? this.host.writeSkip(portId)
+            written = operation === "skip" ? this.host.writeSkip(portId)
                                       : this.host.writeInvalidation(portId);
         } catch (error) {
             throw new Error(formatBrowserError(error, this.module));
@@ -956,29 +993,11 @@ export class LocalGraph {
     }
 
     _buildAdaptors(descriptions, ports) {
-        for (const description of descriptions) {
-            this.adaptors.set(description.key, {
-                key: description.key,
-                contract: description.contract,
-                config: description.config,
-                queues: new Map(),
-                sinks: new Map(),
-            });
-        }
-        for (const description of ports) {
-            const key = `${description.adaptor}\u0000${description.name}`;
-            const adaptor = this.adaptors.get(description.adaptor);
-            if (description.direction === "queue") {
-                const port = new QueuePort(this, description);
-                this.queues.set(key, port);
-                adaptor.queues.set(description.name, port);
-            } else {
-                const port = new SinkPort(this, description);
-                this.sinks.set(key, port);
-                this.sinksById.set(port.id, port);
-                adaptor.sinks.set(description.name, port);
-            }
-        }
+        const maps = buildAdaptorMaps(this, descriptions, ports);
+        this.adaptors = maps.adaptors;
+        this.queues = maps.queues;
+        this.sinks = maps.sinks;
+        for (const port of this.sinks.values()) this.sinksById.set(port.id, port);
     }
 
     async _attachTransports(signal, cleanups) {
@@ -1058,6 +1077,7 @@ export class LocalGraph {
             const result = this.host.evaluate(defaultTime(), this.cycleBudget);
             for (const cycleOutputs of result.outputs) this._publishCycleOutputs(cycleOutputs);
             if (result.error !== null) {
+                this.host.setWakeup(null);
                 this._notifyError(new Error(result.error));
                 void this.stop().catch(error => this._notifyError(error));
                 return;

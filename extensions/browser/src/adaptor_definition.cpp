@@ -11,8 +11,11 @@
 
 namespace hg::browser {
 
-AdaptorDefinition::AdaptorDefinition(util::symbol key, util::symbol contract, std::optional<ScalarValue<>> config)
-    : key_{key}, contract_{contract}, config_{std::move(config)} {
+AdaptorDefinition::AdaptorDefinition(util::symbol key, util::symbol contract,
+                                     std::optional<ScalarValue<>> config, std::string role,
+                                     std::vector<AdaptorScalarArgument> arguments)
+    : key_{key}, contract_{contract}, config_{std::move(config)}, role_{std::move(role)},
+      arguments_{std::move(arguments)} {
     if (key_.text().empty() || contract_.text().empty()) {
         throw std::invalid_argument{"browser adaptor key and contract must not be empty"};
     }
@@ -38,7 +41,6 @@ WiringPoint AdaptorDefinition::queue(util::symbol name, const TimeSeriesType &ty
 }
 
 void AdaptorDefinition::sink(util::symbol name, WiringPoint input) {
-    require_open();
     if (!input) {
         throw std::invalid_argument{"browser sink input is empty"};
     }
@@ -46,9 +48,20 @@ void AdaptorDefinition::sink(util::symbol name, WiringPoint input) {
     if (input_type.contains_reference()) {
         throw std::invalid_argument{"browser sink ports do not support nested time-series references"};
     }
-    add_port(name, PortDirection::sink, input_type, QueueMode::standard);
+    sink(name, input, input_type);
+}
+
+void AdaptorDefinition::sink(util::symbol name, WiringPoint input, const TimeSeriesType &type) {
+    require_open();
+    if (!input) {
+        throw std::invalid_argument{"browser sink input is empty"};
+    }
+    if (type.contains_reference() || !type.is_resolved()) {
+        throw std::invalid_argument{"browser sink port type must be resolved and reference-free"};
+    }
+    add_port(name, PortDirection::sink, type, QueueMode::standard);
     auto node = RuntimeSignatureNodeTemplate<internal::SinkPortDefinition>{
-        internal::SinkPortDefinition{key_, ports_.back().slot, input_type}};
+        internal::SinkPortDefinition{key_, ports_.back().slot, type}};
     (void)std::move(node)(input);
 }
 
@@ -78,7 +91,9 @@ std::shared_ptr<const AdaptorDescription> AdaptorDefinition::freeze(const GraphW
         });
     }
 
-    auto description = std::make_shared<const AdaptorDescription>(key_, contract_, std::move(config_), std::move(ports));
+    auto description = std::make_shared<const AdaptorDescription>(key_, contract_, std::move(config_),
+                                                                  std::move(ports), std::move(role_),
+                                                                  std::move(arguments_));
     frozen_ = true;
     return description;
 }
@@ -95,7 +110,7 @@ void AdaptorDefinition::add_port(util::symbol name, PortDirection direction, con
         throw std::invalid_argument{"browser port name must not be empty"};
     }
     for (const auto &port : ports_) {
-        if (port.name == name) {
+        if (port.name == name && port.direction == direction) {
             throw std::invalid_argument{"browser adaptor port name is duplicated"};
         }
     }

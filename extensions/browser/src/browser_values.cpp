@@ -233,7 +233,7 @@ BrowserValueHandle BrowserValues::seal_string(BrowserValueHandle handle, std::si
 }
 
 bool BrowserValues::release(BrowserValueHandle handle) noexcept {
-    if (handle.slot >= slots_.size() || slots_[handle.slot] == nullptr) {
+    if (handle.slot >= slots_.size()) {
         return false;
     }
     auto &stored = *slots_[handle.slot];
@@ -249,8 +249,7 @@ bool BrowserValues::release(BrowserValueHandle handle) noexcept {
 }
 
 bool BrowserValues::valid(BrowserValueHandle handle) const noexcept {
-    return handle.slot < slots_.size() && slots_[handle.slot] != nullptr &&
-           slots_[handle.slot]->state == State::sealed;
+    return handle.slot < slots_.size() && slots_[handle.slot]->state == State::sealed;
 }
 
 BrowserValueHandle BrowserValues::reserve_slot(State state) {
@@ -266,7 +265,18 @@ BrowserValueHandle BrowserValues::reserve_slot(State state) {
         if (slots_.size() >= std::numeric_limits<std::uint32_t>::max()) {
             throw std::length_error{"browser value handle space was exhausted"};
         }
-        free_slots_.reserve(slots_.size() + 1);
+        const auto required_capacity = slots_.size() + 1;
+        if (free_slots_.capacity() < required_capacity) {
+            const auto current_capacity = free_slots_.capacity();
+            const auto maximum_capacity = static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+            auto grown_capacity = std::size_t{1};
+            if (current_capacity != 0) {
+                grown_capacity = current_capacity > maximum_capacity - current_capacity
+                                     ? maximum_capacity
+                                     : current_capacity * 2;
+            }
+            free_slots_.reserve(std::max(required_capacity, grown_capacity));
+        }
         slots_.push_back(std::make_unique<Slot>());
         index = static_cast<std::uint32_t>(slots_.size() - 1);
     }
@@ -278,7 +288,7 @@ BrowserValueHandle BrowserValues::reserve_slot(State state) {
 }
 
 BrowserValues::Slot &BrowserValues::slot(BrowserValueHandle handle) {
-    if (handle.slot >= slots_.size() || slots_[handle.slot] == nullptr) {
+    if (handle.slot >= slots_.size()) {
         throw std::out_of_range{"browser value handle slot is out of range"};
     }
     auto &stored = *slots_[handle.slot];
@@ -289,7 +299,7 @@ BrowserValues::Slot &BrowserValues::slot(BrowserValueHandle handle) {
 }
 
 const BrowserValues::Slot &BrowserValues::slot(BrowserValueHandle handle) const {
-    if (handle.slot >= slots_.size() || slots_[handle.slot] == nullptr) {
+    if (handle.slot >= slots_.size()) {
         throw std::out_of_range{"browser value handle slot is out of range"};
     }
     const auto &stored = *slots_[handle.slot];

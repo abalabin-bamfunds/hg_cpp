@@ -49,24 +49,22 @@ auto protocol_handler(ProcessRequests &&process_requests) {
             const auto receive = graph([](wp<TSB<WebSocketServerRequest<List<buffer>>::schema>> request) {
                 const auto frames = operators::emit(request->messages);
                 const auto receiver = protocol::protocol_receiver(
-                    frames.as<TS<List<buffer>>>(), operators::nothing[type<TS<bool>>]().as<TS<bool>>());
-                const auto received = protocol::protocol_received_messages(
-                    receiver->clients, receiver->symbols.as<TSD<i64, TS<symbol>>>());
+                    frames, operators::nothing[type<TS<bool>>]());
+                const auto received = protocol::protocol_received_messages(receiver->clients, receiver->symbols);
                 operators::log_(receiver->error);
                 return bundle("received"_n = received, "error"_n = receiver->error);
             });
             const auto receiver_outputs = map(receive, requests);
             const auto received = map(operators::getattr, receiver_outputs, util::symbol{"received"});
             const auto receiver_errors = map(operators::getattr, receiver_outputs, util::symbol{"error"});
-            const auto replies = process_requests(received).template as<
-                TSD<i64, TSD<i64, TSB<operators::SerialisedMessage>>>>();
+            const auto replies = process_requests(received);
 
             const auto send = graph([](wp<TSB<WebSocketServerRequest<List<buffer>>::schema>> request,
                                        wp<TSD<i64, TSB<operators::SerialisedMessage>>> replies,
                                        wp<TS<string>> receiver_error) {
                 (void)request;
                 const auto sender = protocol::protocol_sender(
-                    replies, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+                    replies, operators::nothing[type<TS<bool>>]());
                 operators::log_(sender->error);
 
                 const auto sender_error = operators::valid(sender->error);

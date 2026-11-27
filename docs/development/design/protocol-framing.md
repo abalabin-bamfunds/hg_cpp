@@ -37,7 +37,7 @@ payloads or maintain symbol dictionaries. Tick replay uses the
 
 ## Connection processing
 
-Transport implementations use the graph functions in
+Transport implementations use the [graph templates](graph-wiring.md#graph-templates) in
 `<hg/protocol/connection.hpp>` for one connection and one direction at a time.
 
 `protocol_sender(outgoing, reset)` accepts
@@ -48,12 +48,12 @@ record. Removing a client produces a removal record. Its `messages` output is
 Use `emit(messages, reset=reset)` to deliver these messages in order.
 
 `protocol_sender(outgoing, reset, initial)` also accepts an initial-message
-dictionary with the same type as `outgoing`. The sender samples each client's
-initial value when that client first appears in either dictionary. A valid value
-produces symbol definitions and a data record before request data. An invalid
-value opens the client without an initial record; later initial updates do not
-produce frames on that connection. Removing a client from both dictionaries
-produces one removal record.
+dictionary with the same type as `outgoing`. The `initial` argument defaults to
+invalid. The sender samples each client's initial value when that client first
+appears in either dictionary. A valid value produces symbol definitions and a
+data record before request data. An invalid value opens the client without an
+initial record. Later initial updates do not produce frames on that connection.
+Removing a client from both dictionaries produces one removal record.
 
 A valid reset clears sent-symbol and opened-client state. The sender then samples
 the current initial values for active clients and emits them before request data
@@ -161,8 +161,10 @@ disconnects the affected connection.
 
 ## WebSocket transport
 
-`register_remote_transport(transports, options)` registers the `ws` and `wss`
-schemes with wire encoding. Both use the existing WebSocket client service.
+`web::register_remote_transport(transports, options)` registers the `ws` and `wss`
+schemes with wire encoding. Both use the native WebSocket client service.
+The optional [browser remote transport](../../../extensions/browser/remote/README.md)
+registers the same schemes for Wasm graphs through browser WebSocket.
 
 `<hg/web/protocol.hpp>` provides
 `register_websocket_protocol_client(catalogue, endpoint, url, options)`. It registers
@@ -194,4 +196,5 @@ receiver consumes the complete buffer list supplied by the WebSocket transport.
 
 Each connection has one sender and one receiver shared by its logical clients.
 Client request and reply wiring remains separate. A protocol error is logged and
-closes the affected WebSocket connection with code 1002.
+closes the affected WebSocket connection. Native WebSocket uses code 1002;
+browser WebSocket uses application code 4002.

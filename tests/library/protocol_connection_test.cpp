@@ -6,16 +6,21 @@
 #include <hg/protocol.hpp>
 #include <hg/protocol/connection.hpp>
 #include <hg/protocol/framing.hpp>
+#include <hg/protocol/reconnect.hpp>
 #include <hg/run_graph.hpp>
 #include <hg/scalar/bundle/value.hpp>
 #include <hg/scalar/list/scalar.hpp>
 #include <hg/scalar/set/scalar.hpp>
 #include <hg/scalar/value.hpp>
+#include <hg/testing/test_wiring.hpp>
+#include <hg/type/type_resolution_error.hpp>
 #include <hg/util/buffer.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <utility>
 #include <vector>
@@ -112,7 +117,8 @@ TEST_CASE("protocol sender defines each symbol once and orders definitions befor
     const auto second_symbol = symbol{"protocol.connection.second"};
     const auto send = [](wp<TSD<i64, TS<symbol>>> clients) {
         const auto outgoing = map(serialise_symbols, clients).as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>())->messages;
+        return protocol::protocol_sender("outgoing"_n = outgoing, "reset"_n = operators::nothing[type<TS<bool>>]())
+            ->messages;
     };
 
     const auto result = run_graph(
@@ -145,6 +151,48 @@ TEST_CASE("protocol sender defines each symbol once and orders definitions befor
     CHECK(std::get<protocol::ClientRemoval>(protocol::decode(gather(removed[0]))).client_id == 2);
 }
 
+TEST_CASE("protocol graph helpers reject incompatible input time series",
+          "[feature:protocol][feature:wiring]") {
+    CHECK_THROWS_AS(testing::test_wiring([] {
+                         const auto reset = operators::nothing[type<TS<bool>>]();
+                         (void)protocol::protocol_sender("outgoing"_n = operators::const_(i64{1}),
+                                                         "reset"_n = reset);
+                     }),
+                     TypeResolutionError);
+    CHECK_THROWS_AS(testing::test_wiring([] {
+                         const auto reset = operators::nothing[type<TS<bool>>]();
+                         (void)protocol::protocol_receiver("incoming"_n = operators::const_(i64{1}),
+                                                           "reset"_n = reset);
+                     }),
+                     TypeResolutionError);
+    CHECK_THROWS_AS(testing::test_wiring([] {
+                         (void)protocol::protocol_received_messages(
+                             "clients"_n = operators::nothing[type<TSD<i64, TS<i64>>>](),
+                             "symbols"_n = operators::nothing[type<TSD<i64, TS<symbol>>>]());
+                     }),
+                     TypeResolutionError);
+}
+
+TEST_CASE("retry graph defaults options and validates them when wired",
+          "[feature:protocol][feature:wiring][feature:wiring-defaults]") {
+    testing::test_wiring([] {
+        (void)protocol::retry_with_backoff("failures"_n = operators::const_(true),
+                                           "success"_n = operators::const_(false));
+    });
+    CHECK_THROWS_AS(testing::test_wiring([&] {
+                         (void)protocol::retry_with_backoff("failures"_n = operators::const_(i64{1}),
+                                                            "success"_n = operators::const_(false));
+                     }),
+                     TypeResolutionError);
+    CHECK_THROWS_WITH(testing::test_wiring([&] {
+                          (void)protocol::retry_with_backoff(
+                              "failures"_n = operators::const_(true), "success"_n = operators::const_(false),
+                              "options"_n = protocol::ReconnectOptions{.initial_delay = timedelta_t{},
+                                                                       .max_delay = std::chrono::seconds{1}});
+                      }),
+                      Catch::Matchers::ContainsSubstring("reconnect initial_delay must be positive"));
+}
+
 TEST_CASE("protocol sender emits an initial payload before same-cycle request data",
           "[protocol][series:tsd][scalar:symbol][transition:update]") {
     const auto opening_value = symbol{"protocol.connection.opening"};
@@ -155,7 +203,7 @@ TEST_CASE("protocol sender emits an initial payload before same-cycle request da
                                  .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
         const auto outgoing = map(serialise_symbols, request_values)
                                   .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>(), initial)
+        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>](), initial)
             ->messages;
     };
 
@@ -194,12 +242,13 @@ TEST_CASE("protocol sender delivers initial and request symbols in order",
                                  .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
         const auto outgoing = map(serialise_symbols, request_values)
                                   .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>(),
-                                                     initial);
-        const auto incoming = operators::emit(sent->messages).as<TS<List<buffer>>>();
-        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
-        const auto messages = protocol::protocol_received_messages(
-            received->clients, received->symbols.as<TSD<i64, TS<symbol>>>());
+        const auto sent = protocol::protocol_sender("outgoing"_n = outgoing,
+                                                    "reset"_n = operators::nothing[type<TS<bool>>](),
+                                                    "initial"_n = initial);
+        const auto received = protocol::protocol_receiver("incoming"_n = operators::emit(sent->messages),
+                                                          "reset"_n = operators::nothing[type<TS<bool>>]());
+        const auto messages = protocol::protocol_received_messages("clients"_n = received->clients,
+                                                                   "symbols"_n = received->symbols);
         return copy_symbol_dictionary(map(deserialise_symbols, messages));
     };
 
@@ -218,7 +267,7 @@ TEST_CASE("protocol sender preserves symbol definitions across interleaved clien
                                  .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
         const auto outgoing = map(serialise_symbols, request_values)
                                   .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>(), initial)
+        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>](), initial)
             ->messages;
     };
 
@@ -247,7 +296,7 @@ TEST_CASE("protocol sender reopens clients after removal and readdition",
                                  .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
         const auto outgoing = map(serialise_symbols, request_values)
                                   .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>(), initial)
+        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>](), initial)
             ->messages;
     };
 
@@ -293,7 +342,7 @@ TEST_CASE("protocol sender retains a client while either dictionary contains its
                                  .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
         const auto outgoing = map(serialise_symbols, request_values)
                                   .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>(), initial)
+        return protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>](), initial)
             ->messages;
     };
 
@@ -410,7 +459,7 @@ TEST_CASE("protocol sender ignores symbol-only updates to a serialized message",
         output[1]->symbols.set_value(new_symbols);
     });
     const auto send = [&](wp<TS<i64>> cycle) {
-        return protocol::protocol_sender(outgoing(cycle), operators::nothing[type<TS<bool>>]().as<TS<bool>>())
+        return protocol::protocol_sender(outgoing(cycle), operators::nothing[type<TS<bool>>]())
             ->messages;
     };
 
@@ -429,11 +478,11 @@ TEST_CASE("protocol round trip handles payloads before any symbol definition",
           "[protocol][series:tsd][series:value]") {
     const auto round_trip = [](wp<TSD<i64, TS<i64>>> values) {
         const auto outgoing = map(serialise_integers, values).as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
-        const auto incoming = operators::emit(sent->messages).as<TS<List<buffer>>>();
-        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]());
+        const auto incoming = operators::emit(sent->messages);
+        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]());
         const auto messages = protocol::protocol_received_messages(
-            received->clients, received->symbols.as<TSD<i64, TS<symbol>>>());
+            received->clients, received->symbols);
         return copy_integer_dictionary(map(deserialise_integers, messages));
     };
 
@@ -445,11 +494,11 @@ TEST_CASE("protocol round trip shares symbol definitions with client payloads",
     const auto value = symbol{"protocol.connection.roundtrip"};
     const auto round_trip = [](wp<TSD<i64, TS<symbol>>> values) {
         const auto outgoing = map(serialise_symbols, values).as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
-        const auto incoming = operators::emit(sent->messages).as<TS<List<buffer>>>();
-        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]());
+        const auto incoming = operators::emit(sent->messages);
+        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]());
         const auto messages = protocol::protocol_received_messages(
-            received->clients, received->symbols.as<TSD<i64, TS<symbol>>>());
+            received->clients, received->symbols);
         return copy_symbol_dictionary(map(deserialise_symbols, messages));
     };
 
@@ -476,11 +525,11 @@ TEST_CASE("protocol round trip preserves a derived hierarchical scalar schema",
     const auto round_trip = [&] {
         const auto outgoing = map(serialise_base_values, make_client())
                                   .as<TSD<i64, TSB<operators::SerialisedMessage>>>();
-        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
-        const auto incoming = operators::emit(sent->messages).as<TS<List<buffer>>>();
-        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto sent = protocol::protocol_sender(outgoing, operators::nothing[type<TS<bool>>]());
+        const auto incoming = operators::emit(sent->messages);
+        const auto received = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]());
         const auto messages = protocol::protocol_received_messages(
-            received->clients, received->symbols.as<TSD<i64, TS<symbol>>>());
+            received->clients, received->symbols);
         return read_extra(operators::getitem(map(deserialise_base_values, messages), i64{1}));
     };
 
@@ -513,13 +562,13 @@ TEST_CASE("protocol receiver maintains shared symbols, clients, and removals",
     const auto client_count = [&](wp<TS<i64>> index) {
         const auto incoming = publish_messages(
             {definition_value.view(), data_value_framed.view(), removal_value.view()})(index);
-        const auto output = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto output = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]());
         return operators::len_(output->clients);
     };
     const auto symbol_count = [&](wp<TS<i64>> index) {
         const auto incoming = publish_messages(
             {definition_value.view(), data_value_framed.view(), removal_value.view()})(index);
-        const auto output = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]().as<TS<bool>>());
+        const auto output = protocol::protocol_receiver(incoming, operators::nothing[type<TS<bool>>]());
         return operators::len_(output->symbols);
     };
 

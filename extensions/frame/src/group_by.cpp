@@ -9,6 +9,7 @@
 
 #include "mixed_expression.hpp"
 #include "aggregation_execution.hpp"
+#include "registration.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,21 +23,6 @@
 #include <unordered_map>
 #include <variant>
 #include <vector>
-
-namespace hg::operators {
-
-operator_<auto(frame::TSF<SCHEMA>, List<symbol>) -> frame::GroupByExpression>
-    group_by{"group_by", {"source", "keys"}};
-operator_<OUT, auto(frame::GroupByExpression, TSB<AGGREGATIONS>) -> OUT> agg{"agg", {"group", "aggregations"}};
-
-} // namespace hg::operators
-
-namespace hg::frame {
-
-operator_<OUT, auto(TS_T) -> OUT> count_non_null{"count_non_null", {"values"}};
-void register_count_non_null_reductions();
-
-} // namespace hg::frame
 
 namespace hg::frame::details {
 namespace {
@@ -621,36 +607,35 @@ void add_aggregation_expression_overloads(OP &operation, const ScalarDispatch<Ag
         [bind](wp<details::MIXED_SERIES_LEFT> expression) { return bind(expression); }));
 }
 
-const auto aggregation_expression_overloads = [] {
+} // namespace
+
+void details::register_group_by_operators() {
     add_aggregation_expression_overloads(operators::sum_, sum_aggregation_kernels());
     add_aggregation_expression_overloads(frame::count_non_null, count_non_null_aggregation_kernels());
     add_aggregation_expression_overloads(operators::len_, row_count_aggregation_kernels());
     add_aggregation_expression_overloads(operators::mean, mean_aggregation_kernels());
     add_aggregation_expression_overloads(operators::min_, min_aggregation_kernels());
     add_aggregation_expression_overloads(operators::max_, max_aggregation_kernels());
-    register_count_non_null_reductions();
-    return true;
-}();
 
-const auto group_by_graph = operators::group_by.overload(graph(
-    "name"_n = "frame_group_by",
-    [](wp<TSF<SCHEMA>> source, Scalar<List<symbol>> keys) -> wp<GroupByExpression> {
-        auto names = std::vector<util::symbol>{};
-        names.reserve(keys.size());
-        for (auto index = std::size_t{}; index != keys.size(); ++index)
-            names.push_back(keys[index].value());
-        details::validate_grouping(details::resolved_frame_schema(source), names);
+    operators::group_by.overload(graph(
+        "name"_n = "frame_group_by",
+        [](wp<TSF<SCHEMA>> source, Scalar<List<symbol>> keys) -> wp<GroupByExpression> {
+            auto names = std::vector<util::symbol>{};
+            names.reserve(keys.size());
+            for (auto index = std::size_t{}; index != keys.size(); ++index)
+                names.push_back(keys[index].value());
+            details::validate_grouping(details::resolved_frame_schema(source), names);
 
-        return bundle<GroupByExpression>("source"_n = source, "keys"_n = keys);
-    }));
+            return bundle<GroupByExpression>("source"_n = source, "keys"_n = keys);
+        }));
 
-const auto aggregate_expression = operators::agg.overload(graph<OUT>(
-    "name"_n = "frame_agg",
-    require = [](const WiringArguments &arguments) { return details::require_frame_output(arguments); },
-    [](wp<GroupByExpression> group,
-       wp<TSB<operators::AGGREGATIONS>, var_kwargs> aggregations) -> wp<OUT> {
-        return wp<OUT>{details::build_aggregation(group, wp<TSB<operators::AGGREGATIONS>>{aggregations})};
-    }));
+    operators::agg.overload(graph<OUT>(
+        "name"_n = "frame_agg",
+        require = [](const WiringArguments &arguments) { return details::require_frame_output(arguments); },
+        [](wp<GroupByExpression> group,
+           wp<TSB<operators::AGGREGATIONS>, var_kwargs> aggregations) -> wp<OUT> {
+            return wp<OUT>{details::build_aggregation(group, wp<TSB<operators::AGGREGATIONS>>{aggregations})};
+        }));
+}
 
-} // namespace
 } // namespace hg::frame

@@ -30,7 +30,7 @@ struct RepresentationReference;
 } // namespace details
 
 // ItemReference stores a Reference, so these alternatives are incomplete here.
-// Their shared pointer alignment provides the two tag bits required for three alternatives.
+// Eight-byte alignment reserves bit 2 in ItemReference::parent_ for its source-parent flag.
 using Reference = util::variant_ptr_with_alignment<alignof(void *), details::RootReference, details::ItemReference,
                                                    details::RepresentationReference>;
 
@@ -123,7 +123,7 @@ class ReferenceSubscriptionDetail {
     ItemNotificationDescriptor item_notification_descriptor_;
 };
 
-struct ItemReference {
+struct alignas(8) ItemReference {
     ItemReference() = default;
     ItemReference(Reference parent, item_id_t item_id) noexcept : parent_{parent.raw()}, item_id_{item_id} {}
 
@@ -137,7 +137,9 @@ struct ItemReference {
     item_id_t item_id() const noexcept { return item_id_; }
     void set_parent(Reference parent) noexcept { parent_ = parent.raw(); }
     void set_source_parent(RepresentationReference &parent) noexcept {
-        parent_ = Reference{&parent}.raw() | source_parent_flag;
+        const auto reference = Reference{&parent};
+        assert((reference.raw() & source_parent_flag) == 0);
+        parent_ = reference.raw() | source_parent_flag;
     }
     ReferenceSubscriptionDetail &subscriptions() noexcept { return subscriptions_; }
     const ReferenceSubscriptionDetail &subscriptions() const noexcept { return subscriptions_; }
@@ -151,7 +153,7 @@ struct ItemReference {
     ReferenceSubscriptionDetail subscriptions_;
 };
 
-struct RepresentationReference {
+struct alignas(8) RepresentationReference {
     RepresentationReference() = default;
     RepresentationReference(Reference base, std::uint32_t representation_index) noexcept
         : base_{base}, representation_index_{representation_index} {}
@@ -168,7 +170,7 @@ struct RepresentationReference {
     ReferenceSubscriptionDetail subscriptions_;
 };
 
-struct RootReference {
+struct alignas(8) RootReference {
     void set_input_node(const CompiledNode &node) noexcept { set_node(node, false); }
     void set_output_node(const CompiledNode &node) noexcept { set_node(node, true); }
 
@@ -223,9 +225,9 @@ struct RootReference {
 
 static_assert(sizeof(ReferenceSubscriptionDetail) == 3 * sizeof(std::uint32_t));
 static_assert(sizeof(Reference) == sizeof(void *));
-static_assert(alignof(RootReference) >= 4);
-static_assert(alignof(ItemReference) >= 4);
-static_assert(alignof(RepresentationReference) >= 4);
+static_assert(alignof(RootReference) >= 8);
+static_assert(alignof(ItemReference) >= 8);
+static_assert(alignof(RepresentationReference) >= 8);
 static_assert(std::is_trivially_copyable_v<ReferenceSubscriptionDetail>);
 static_assert(std::is_trivially_copyable_v<ItemReference>);
 static_assert(std::is_trivially_copyable_v<RepresentationReference>);

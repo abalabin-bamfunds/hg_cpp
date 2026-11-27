@@ -24,10 +24,10 @@ test("sealed values remain owned while queue encoding invokes reentrant getters"
     const value = createBrowserValue(nativeValues, 4, () => {});
     const uses = [];
     const record = {
-        kind: "record",
+        category: "record",
         fields: [
-            {name: "body", type: {kind: "bytes"}},
-            {name: "note", type: {kind: "string"}},
+            {name: "body", type: {category: "bytes"}},
+            {name: "note", type: {category: "string"}},
         ],
     };
     const input = {body: value};
@@ -44,7 +44,7 @@ test("sealed values remain owned while queue encoding invokes reentrant getters"
     const encoded = encodeQueueValue(record, input, null, new Map(), nativeValues, uses);
     assert.equal(encoded.body.slot, 4);
     assert.equal(releases, 0);
-    assert.throws(() => encodeQueueValue({kind: "bytes"}, encoded.body, null, new Map(), nativeValues),
+    assert.throws(() => encodeQueueValue({category: "bytes"}, encoded.body, null, new Map(), nativeValues),
                   /Uint8Array/, "copying the internal marker cannot create a sealed value");
     releaseBrowserValueUses(uses);
     assert.equal(releases, 1);
@@ -52,15 +52,15 @@ test("sealed values remain owned while queue encoding invokes reentrant getters"
 });
 
 test("recursive queue codec validates scalar values and preserves floating-point values", () => {
-    const integer64 = {kind: "integer64", children: []};
-    const timeSeries = {kind: "time_series", children: [integer64]};
-    const float32 = {kind: "float32", children: []};
-    const float64 = {kind: "float64", children: []};
+    const integer64 = {category: "integer64", children: []};
+    const timeSeries = {category: "time_series", children: [integer64]};
+    const float32 = {category: "float32", children: []};
+    const float64 = {category: "float64", children: []};
 
     assert.equal(encodeQueueValue(timeSeries, 19n), 19n);
     assert.equal(encodeQueueValue(timeSeries, null), null);
     assert.throws(() => encodeQueueValue(integer64, null), /null is only valid/);
-    assert.throws(() => encodeQueueValue({kind: "list", children: [integer64]}, [1n, null]), /null is only valid/);
+    assert.throws(() => encodeQueueValue({category: "list", children: [integer64]}, [1n, null]), /null is only valid/);
     assert.equal(Object.is(encodeQueueValue(float64, -0), -0), true);
     assert.equal(Number.isNaN(encodeQueueValue(float64, Number.NaN)), true);
     assert.equal(encodeQueueValue(float32, 1 / 3), Math.fround(1 / 3));
@@ -68,11 +68,11 @@ test("recursive queue codec validates scalar values and preserves floating-point
 });
 
 test("recursive queue codec normalizes fixed TSL, TSS, and TSD changes", () => {
-    const integer64 = {kind: "integer64", children: []};
-    const leaf = {kind: "time_series", children: [integer64]};
-    const list = {kind: "time_series_list", extent: 3, children: [leaf]};
-    const set = {kind: "time_series_set", children: [integer64]};
-    const dictionary = {kind: "time_series_dictionary", children: [integer64, leaf]};
+    const integer64 = {category: "integer64", children: []};
+    const leaf = {category: "time_series", children: [integer64]};
+    const list = {category: "time_series_list", extent: 3, children: [leaf]};
+    const set = {category: "time_series_set", children: [integer64]};
+    const dictionary = {category: "time_series_dictionary", children: [integer64, leaf]};
 
     assert.deepEqual(encodeQueueValue(list, new Map([[2, 7n], [0, null]])), [
         {index: 2, value: 7n}, {index: 0, value: null},
@@ -91,8 +91,8 @@ test("recursive queue codec normalizes fixed TSL, TSS, and TSD changes", () => {
 });
 
 test("recursive queue codec copies transferable byte values and validates records", () => {
-    const bytes = {kind: "bytes", children: []};
-    const tuple = {kind: "tuple", children: [bytes, {kind: "integer", children: []}]};
+    const bytes = {category: "bytes", children: []};
+    const tuple = {category: "tuple", children: [bytes, {category: "integer", children: []}]};
     const transfers = [];
     const source = new Uint8Array([1, 2, 3]);
     const encoded = encodeQueueValue(tuple, [source.subarray(1), 4], transfers);
@@ -101,9 +101,9 @@ test("recursive queue codec copies transferable byte values and validates record
     assert.deepEqual(transfers, [encoded[0].buffer]);
     assert.deepEqual([...source], [1, 2, 3]);
 
-    const record = {kind: "record", fields: [
-        {name: "required", optional: false, type: {kind: "integer64", children: []}},
-        {name: "maybe", optional: true, type: {kind: "string", children: []}},
+    const record = {category: "record", fields: [
+        {name: "required", optional: false, type: {category: "integer64", children: []}},
+        {name: "maybe", optional: true, type: {category: "string", children: []}},
     ]};
     const recordInput = {required: 8n};
     const prepared = encodeQueueValue(record, recordInput);
@@ -113,9 +113,9 @@ test("recursive queue codec copies transferable byte values and validates record
 });
 
 test("recursive queue codec decodes time-series collection output and custom values", () => {
-    const integer64 = {kind: "integer64", children: []};
-    const leaf = {kind: "time_series", children: [integer64]};
-    const dictionary = {kind: "time_series_dictionary", children: [integer64, leaf]};
+    const integer64 = {category: "integer64", children: []};
+    const leaf = {category: "time_series", children: [integer64]};
+    const dictionary = {category: "time_series_dictionary", children: [integer64, leaf]};
     assert.deepEqual(decodeQueueValue(dictionary, {
         add: new Map([[1n, 2n]]), update: new Map([[3n, null]]), remove: [4n],
     }), {
@@ -128,7 +128,7 @@ test("recursive queue codec decodes time-series collection output and custom val
         created.push(type.id);
         return {encode: value => ({raw: value.value}), decode: value => ({value: value.raw})};
     });
-    const first = {id: 7, kind: "structure", codecId: "sample", encodingVersion: 2,
+    const first = {id: 7, category: "structure", codecId: "sample", encodingVersion: 2,
         fields: [{name: "raw", optional: false, type: integer64}]};
     const second = {...first, id: 8};
     assert.deepEqual(encodeQueueValue(first, {value: 12n}, [], registry), {raw: 12n});
@@ -139,9 +139,9 @@ test("recursive queue codec decodes time-series collection output and custom val
 });
 
 test("scalar list output stays an array while scalar set output stays a Set", () => {
-    const integer = {kind: "integer", children: []};
-    const list = {kind: "list", children: [integer]};
-    const set = {kind: "set", children: [integer]};
+    const integer = {category: "integer", children: []};
+    const list = {category: "list", children: [integer]};
+    const set = {category: "set", children: [integer]};
     const decodedList = decodeQueueValue(list, [1, 2]);
     const decodedSet = decodeQueueValue(set, [1, 2]);
     assert.ok(Array.isArray(decodedList));
@@ -153,13 +153,13 @@ test("scalar list output stays an array while scalar set output stays a Set", ()
 test("local bytes encoding validates without creating a JavaScript copy", () => {
     const value = new Uint8Array([2, 4, 8]);
     value.slice = () => { throw new Error("unexpected byte copy"); };
-    assert.equal(encodeQueueValue({kind: "bytes"}, value, null), value);
+    assert.equal(encodeQueueValue({category: "bytes"}, value, null), value);
 });
 
 test("TSS and TSD removals accept general iterables", () => {
-    const integer = {kind: "integer", children: []};
-    const set = {kind: "time_series_set", children: [integer]};
-    const dictionary = {kind: "time_series_dictionary", children: [integer, {kind: "time_series",
+    const integer = {category: "integer", children: []};
+    const set = {category: "time_series_set", children: [integer]};
+    const dictionary = {category: "time_series_dictionary", children: [integer, {category: "time_series",
         children: [integer]}]};
     assert.deepEqual(encodeQueueValue(set, {remove: new Uint32Array([1, 2])}), [
         {op: "remove", key: 1}, {op: "remove", key: 2},
@@ -170,15 +170,15 @@ test("TSS and TSD removals accept general iterables", () => {
 });
 
 test("typed values preserve derived record descriptors across queue encoding", () => {
-    const integer64 = {id: 1, kind: "integer64", children: []};
-    const base = {id: 2, kind: "record", children: [], fields: [
+    const integer64 = {id: 1, category: "integer64", children: []};
+    const base = {id: 2, category: "record", children: [], fields: [
         {name: "base", optional: false, type: integer64},
     ]};
-    const derived = {id: 3, kind: "record", children: [], fields: [
+    const derived = {id: 3, category: "record", children: [], fields: [
         {name: "base", optional: false, type: integer64},
         {name: "extra", optional: false, type: integer64},
     ]};
-    const portType = {kind: "time_series", children: [base]};
+    const portType = {category: "time_series", children: [base]};
     const change = typedValue(derived, {base: 4n, extra: 5n});
     const encoded = encodeQueueValue(portType, change);
     assert.equal(encoded.__hgBrowserTypedValue, true);
@@ -192,11 +192,11 @@ test("typed values preserve derived record descriptors across queue encoding", (
 });
 
 test("sink wire encoding preserves collection shapes and provider normalization", () => {
-    const integer = {kind: "integer", children: []};
-    const leaf = {kind: "time_series", children: [integer]};
-    const list = {kind: "time_series_list", extent: 2, children: [leaf]};
+    const integer = {category: "integer", children: []};
+    const leaf = {category: "time_series", children: [integer]};
+    const list = {category: "time_series_list", extent: 2, children: [leaf]};
     const sink = new Map([[1, 2]]);
-    const set = {kind: "set", children: [integer]};
+    const set = {category: "set", children: [integer]};
     const transfer = [];
     const normalized = encodeSinkValue(list, sink, transfer);
     assert.deepEqual(normalized, sink);
@@ -204,17 +204,17 @@ test("sink wire encoding preserves collection shapes and provider normalization"
 
     const registry = createBrowserCodecRegistry();
     registry.register("provider", 1, () => ({encode: value => value.amount, decode: value => ({amount: value})}));
-    const provider = {id: 9, kind: "integer", codecId: "provider", encodingVersion: 1};
-    const encoded = encodeSinkValue({kind: "time_series", children: [provider]}, {amount: 42n}, [], registry);
+    const provider = {id: 9, category: "integer", codecId: "provider", encodingVersion: 1};
+    const encoded = encodeSinkValue({category: "time_series", children: [provider]}, {amount: 42n}, [], registry);
     assert.equal(encoded, 42n);
-    assert.deepEqual(decodeQueueValue({kind: "time_series", children: [provider]}, encoded, registry),
+    assert.deepEqual(decodeQueueValue({category: "time_series", children: [provider]}, encoded, registry),
                      {amount: 42n});
 });
 
 test("unchanged collections retain identity and changed collections copy without mutating inputs", () => {
-    const integer64 = {kind: "integer64", children: []};
-    const list = {kind: "list", children: [integer64]};
-    const nestedList = {kind: "list", children: [list]};
+    const integer64 = {category: "integer64", children: []};
+    const list = {category: "list", children: [integer64]};
+    const nestedList = {category: "list", children: [list]};
     const values = [[1n, 2n], [3n, 4n]];
     Object.freeze(values[0]);
     Object.freeze(values[1]);
@@ -222,22 +222,22 @@ test("unchanged collections retain identity and changed collections copy without
     assert.equal(encodeQueueValue(nestedList, values), values);
     assert.equal(decodeQueueValue(nestedList, values), values);
 
-    const set = {kind: "set", children: [integer64]};
+    const set = {category: "set", children: [integer64]};
     const unchangedSet = new Set([1n, 2n]);
     assert.equal(decodeQueueValue(set, unchangedSet), unchangedSet);
     assert.deepEqual(decodeQueueValue(set, [1n, 2n]), new Set([1n, 2n]));
 
-    const dictionary = {kind: "dictionary", children: [integer64, integer64]};
+    const dictionary = {category: "dictionary", children: [integer64, integer64]};
     const unchangedMap = new Map([[1n, 2n], [3n, 4n]]);
     assert.equal(decodeQueueValue(dictionary, unchangedMap), unchangedMap);
     assert.equal(encodeSinkValue(dictionary, unchangedMap), unchangedMap);
 
-    const float = {kind: "float64", children: []};
+    const float = {category: "float64", children: []};
     const negativeZero = [-0];
     const zeroCodec = createBrowserCodecRegistry();
     zeroCodec.register("zero", 1, () => ({encode: () => 0, decode: () => 0}));
     const providerFloat = {...float, id: 23, codecId: "zero", encodingVersion: 1};
-    const providerList = {kind: "list", children: [providerFloat]};
+    const providerList = {category: "list", children: [providerFloat]};
     const encodedZero = encodeQueueValue(providerList, negativeZero, [], zeroCodec);
     assert.notEqual(encodedZero, negativeZero);
     assert.equal(Object.is(encodedZero[0], 0), true);
@@ -245,14 +245,14 @@ test("unchanged collections retain identity and changed collections copy without
 });
 
 test("record and TSB identity keeps own __proto__ fields safe", () => {
-    const integer64 = {kind: "integer64", children: []};
-    const provider = {kind: "integer64", id: 31, codecId: "offset", encodingVersion: 1};
+    const integer64 = {category: "integer64", children: []};
+    const provider = {category: "integer64", id: 31, codecId: "offset", encodingVersion: 1};
     const registry = createBrowserCodecRegistry();
     registry.register("offset", 1, () => ({encode: value => value + 1n, decode: value => value + 1n}));
 
-    const record = {kind: "record", fields: [
+    const record = {category: "record", fields: [
         {name: "__proto__", optional: false, type: integer64},
-        {name: "nested", optional: false, type: {kind: "list", children: [provider]}},
+        {name: "nested", optional: false, type: {category: "list", children: [provider]}},
     ]};
     const source = Object.create(null);
     Object.defineProperty(source, "__proto__", {value: 9n, enumerable: true, writable: true});
@@ -276,7 +276,7 @@ test("record and TSB identity keeps own __proto__ fields safe", () => {
     assert.deepEqual(decoded.nested, [4n, 5n]);
     assert.deepEqual(wire.nested, [3n, 4n]);
 
-    const bundle = {kind: "time_series_bundle", fields: record.fields};
+    const bundle = {category: "time_series_bundle", fields: record.fields};
     const output = encodeSinkValue(bundle, wire, [], registry);
     assert.equal(Object.getPrototypeOf(output), null);
     assert.equal(Object.hasOwn(output, "__proto__"), true);
@@ -284,9 +284,9 @@ test("record and TSB identity keeps own __proto__ fields safe", () => {
 });
 
 test("collection decoders preserve legacy iterable normalization", () => {
-    const integer = {kind: "integer", children: []};
-    const set = {kind: "time_series_set", children: [integer]};
-    const dictionary = {kind: "time_series_dictionary", children: [integer, integer]};
+    const integer = {category: "integer", children: []};
+    const set = {category: "time_series_set", children: [integer]};
+    const dictionary = {category: "time_series_dictionary", children: [integer, integer]};
     const setDecoded = decodeQueueValue(set, {add: new Set([1, 2]), remove: new Uint32Array([3, 4])});
     assert.deepEqual(setDecoded, {add: [1, 2], remove: [3, 4]});
     const dictionaryDecoded = decodeQueueValue(dictionary, {

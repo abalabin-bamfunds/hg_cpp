@@ -32,6 +32,7 @@
 #include <hg/util/scope_exit.hpp>
 
 #include <algorithm>
+#include <concepts>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -50,19 +51,19 @@ TimeSeriesDispatch<BrowserTimeSeriesOperations> &browser_time_series_dispatch() 
 
 namespace {
 
-BrowserTypeKind scalar_kind(const ScalarType &type) noexcept {
-    if (&type == &bool_type()) return BrowserTypeKind::boolean;
-    if (&type == &byte_type()) return BrowserTypeKind::byte;
-    if (&type == &int_type()) return BrowserTypeKind::integer;
-    if (&type == &int64_type()) return BrowserTypeKind::integer64;
-    if (&type == &float_type()) return BrowserTypeKind::float32;
-    if (&type == &double_type()) return BrowserTypeKind::float64;
-    if (&type == &evaluation_time_type()) return BrowserTypeKind::time;
-    if (&type == &timedelta_type()) return BrowserTypeKind::duration;
-    if (&type == &string_type()) return BrowserTypeKind::string;
-    if (&type == &bytes_type()) return BrowserTypeKind::bytes;
-    if (&type == &symbol_type()) return BrowserTypeKind::symbol;
-    return BrowserTypeKind::opaque;
+BrowserTypeCategory scalar_category(const ScalarType &type) noexcept {
+    if (&type == &bool_type()) return BrowserTypeCategory::boolean;
+    if (&type == &byte_type()) return BrowserTypeCategory::byte;
+    if (&type == &int_type()) return BrowserTypeCategory::integer;
+    if (&type == &int64_type()) return BrowserTypeCategory::integer64;
+    if (&type == &float_type()) return BrowserTypeCategory::float32;
+    if (&type == &double_type()) return BrowserTypeCategory::float64;
+    if (&type == &evaluation_time_type()) return BrowserTypeCategory::time;
+    if (&type == &timedelta_type()) return BrowserTypeCategory::duration;
+    if (&type == &string_type()) return BrowserTypeCategory::string;
+    if (&type == &bytes_type()) return BrowserTypeCategory::bytes;
+    if (&type == &symbol_type()) return BrowserTypeCategory::symbol;
+    return BrowserTypeCategory::opaque;
 }
 
 bool has_browser_scalar_operation(const BrowserScalarOperations &operations, BrowserScalarOperation operation) {
@@ -89,9 +90,15 @@ std::size_t combine_hash(std::size_t seed, std::size_t value) noexcept {
 }
 
 bool is_scalar_composite(const ScalarType &type) noexcept {
-    return type_cast<ListScalarType>(&type) != nullptr || type_cast<SetScalarType>(&type) != nullptr ||
-           type_cast<DictScalarType>(&type) != nullptr || type_cast<TupleScalarType>(&type) != nullptr ||
-           type_cast<StructScalarType>(&type) != nullptr || type_cast<HierarchicalScalarType>(&type) != nullptr;
+    auto composite = false;
+    type.visit(
+        [&](const ListScalarType *) { composite = true; },
+        [&](const SetScalarType *) { composite = true; },
+        [&](const DictScalarType *) { composite = true; },
+        [&](const TupleScalarType *) { composite = true; },
+        [&](const StructScalarType *) { composite = true; },
+        [&](const HierarchicalScalarType *) { composite = true; }, ddv::noop);
+    return composite;
 }
 
 } // namespace
@@ -106,6 +113,11 @@ std::size_t BrowserTypes::TimeSeriesOperationHash::operator()(const TimeSeriesOp
     return combine_hash(result, std::hash<std::uint8_t>{}(static_cast<std::uint8_t>(key.browser_operation)));
 }
 
+std::size_t BrowserTypes::DescriptorHash::operator()(const DescriptorKey &key) const noexcept {
+    auto result = std::hash<const Type *>{}(key.type);
+    return combine_hash(result, std::hash<bool>{}(key.batch_input));
+}
+
 BrowserPreparedValue BrowserTypes::view_scalar(Scalar<> value, BrowserValues &values,
                                                std::vector<BrowserValueHandle> &handles,
                                                std::shared_ptr<const void> borrow_owner,
@@ -117,179 +129,187 @@ BrowserPreparedValue BrowserTypes::view_scalar(Scalar<> value, BrowserValues &va
                           ? resolve(value.runtime_type(), BrowserScalarOperation::view)
                           : nullptr;
     if (plan != nullptr) {
-        result.kind = BrowserPreparedValue::Kind::handle;
+        result.category = BrowserPreparedValue::Category::handle;
         result.payload = internal::track_handle(handles, [&] { return plan->make_view(value, values); });
         return result;
     }
     if (&type == &bool_type()) {
-        result.kind = BrowserPreparedValue::Kind::boolean;
+        result.category = BrowserPreparedValue::Category::boolean;
         result.payload = scalar_cast<bool>(value).value();
         return result;
     }
     if (&type == &byte_type()) {
-        result.kind = BrowserPreparedValue::Kind::byte;
+        result.category = BrowserPreparedValue::Category::byte;
         result.payload = static_cast<std::int64_t>(static_cast<std::uint8_t>(scalar_cast<byte>(value).value()));
         return result;
     }
     if (&type == &int_type()) {
-        result.kind = BrowserPreparedValue::Kind::integer;
+        result.category = BrowserPreparedValue::Category::integer;
         result.payload = static_cast<std::int64_t>(scalar_cast<int>(value).value());
         return result;
     }
     if (&type == &int64_type()) {
-        result.kind = BrowserPreparedValue::Kind::integer64;
+        result.category = BrowserPreparedValue::Category::integer64;
         result.payload = static_cast<std::int64_t>(scalar_cast<i64>(value).value());
         return result;
     }
     if (&type == &float_type()) {
-        result.kind = BrowserPreparedValue::Kind::float32;
+        result.category = BrowserPreparedValue::Category::float32;
         result.payload = static_cast<double>(scalar_cast<float>(value).value());
         return result;
     }
     if (&type == &double_type()) {
-        result.kind = BrowserPreparedValue::Kind::float64;
+        result.category = BrowserPreparedValue::Category::float64;
         result.payload = scalar_cast<double>(value).value();
         return result;
     }
     if (&type == &evaluation_time_type()) {
-        result.kind = BrowserPreparedValue::Kind::time;
+        result.category = BrowserPreparedValue::Category::time;
         result.payload = static_cast<std::int64_t>(
             scalar_cast<EvaluationTime>(value).value().time_since_epoch().count());
         return result;
     }
     if (&type == &timedelta_type()) {
-        result.kind = BrowserPreparedValue::Kind::duration;
+        result.category = BrowserPreparedValue::Category::duration;
         result.payload = static_cast<std::int64_t>(scalar_cast<std::chrono::microseconds>(value).value().count());
         return result;
     }
     if (&type == &string_type()) {
-        result.kind = BrowserPreparedValue::Kind::string;
+        result.category = BrowserPreparedValue::Category::string;
         const auto text = scalar_cast<string>(value).value();
         result.payload = std::string{text};
         return result;
     }
     if (&type == &bytes_type()) {
         if (borrow_owner != nullptr) {
-            result.kind = BrowserPreparedValue::Kind::handle;
+            result.category = BrowserPreparedValue::Category::handle;
             result.payload = internal::track_handle(
                 handles, [&] { return values.retain_borrowed(value, std::move(borrow_owner)); });
             return result;
         }
-        result.kind = BrowserPreparedValue::Kind::handle;
+        result.category = BrowserPreparedValue::Category::handle;
         result.payload = internal::track_handle(handles, [&] { return values.retain(value); });
         return result;
     }
     if (&type == &symbol_type()) {
-        result.kind = BrowserPreparedValue::Kind::symbol;
+        result.category = BrowserPreparedValue::Category::symbol;
         result.payload = std::string{scalar_cast<util::symbol>(value).value().text()};
         return result;
     }
-    if (type_cast<ListScalarType>(&type) != nullptr) {
-        const auto &list = static_cast<const ScalarListRuntimeType &>(value.runtime_type());
-        result.kind = BrowserPreparedValue::Kind::list;
-        auto &items = result.payload.emplace<BrowserPreparedValueItems>();
-        items.reserve(list.item_count(value.data()));
-        for (auto index = std::size_t{}; index != list.item_count(value.data()); ++index) {
-            items.push_back(view_scalar(
-                Scalar<>::from(list.item_runtime_type(), list.item(value.data(), index)), values, handles,
-                borrow_owner, true));
-        }
-        return result;
-    }
-    if (type_cast<SetScalarType>(&type) != nullptr) {
-        const auto &set = static_cast<const ScalarSetRuntimeType &>(value.runtime_type());
-        struct Context {
-            BrowserTypes *types;
-            BrowserValues *values;
-            std::shared_ptr<const void> borrow_owner;
-            std::vector<BrowserValueHandle> *handles;
-            std::vector<BrowserPreparedValue> *items;
-        };
-        result.kind = BrowserPreparedValue::Kind::set;
-        auto &items = result.payload.emplace<BrowserPreparedValueItems>();
-        items.reserve(set.item_count(value.data()));
-        auto context = Context{this, &values, borrow_owner, &handles, &items};
-        set.for_each(value.data(), &context, [](void *opaque, ScalarSetRuntimeType::Item item) {
-            auto &context = *static_cast<Context *>(opaque);
-            context.items->push_back(context.types->view_scalar(
-                Scalar<>::from(item.runtime_type, item.data), *context.values, *context.handles,
-                context.borrow_owner, true));
-        });
-        return result;
-    }
-    if (type_cast<DictScalarType>(&type) != nullptr) {
-        const auto &dictionary = static_cast<const ScalarDictRuntimeType &>(value.runtime_type());
-        struct Context {
-            BrowserTypes *types;
-            BrowserValues *values;
-            std::shared_ptr<const void> borrow_owner;
-            std::vector<BrowserValueHandle> *handles;
-            std::vector<BrowserPreparedValue> *items;
-        };
-        result.kind = BrowserPreparedValue::Kind::dictionary;
-        auto &items = result.payload.emplace<BrowserPreparedValueItems>();
-        items.reserve(dictionary.item_count(value.data()) * 2);
-        auto context = Context{this, &values, borrow_owner, &handles, &items};
-        dictionary.for_each(value.data(), &context, [](void *opaque, ScalarDictRuntimeType::Entry entry) {
-            auto &context = *static_cast<Context *>(opaque);
-            context.items->push_back(context.types->view_scalar(
-                Scalar<>::from(entry.key.runtime_type, entry.key.data), *context.values, *context.handles,
-                context.borrow_owner, true));
-            context.items->push_back(context.types->view_scalar(
-                Scalar<>::from(entry.value.runtime_type, entry.value.data), *context.values, *context.handles,
-                context.borrow_owner, true));
-        });
-        return result;
-    }
-    if (type_cast<TupleScalarType>(&type) != nullptr) {
-        const auto &tuple = static_cast<const ScalarTupleRuntimeType &>(value.runtime_type());
-        result.kind = BrowserPreparedValue::Kind::tuple;
-        auto &items = result.payload.emplace<BrowserPreparedValueItems>();
-        items.reserve(tuple.type().size());
-        for (auto index = std::size_t{}; index != tuple.type().size(); ++index) {
-            items.push_back(view_scalar(
-                Scalar<>::from(tuple.item(details::scalar_data(value), index)), values, handles, borrow_owner, true));
-        }
-        return result;
-    }
-    if (type_cast<StructScalarType>(&type) != nullptr) {
-        const auto structure = Scalar<STRUCT>::from(value);
-        result.kind = BrowserPreparedValue::Kind::structure;
-        auto &fields = result.payload.emplace<BrowserPreparedValueItems>();
-        fields.reserve(structure.field_count());
-        for (auto index = std::size_t{}; index != structure.field_count(); ++index) {
-            const auto field = structure[index];
-            fields.push_back(view_scalar(Scalar<>::from(field), values, handles, borrow_owner, true));
-        }
-        return result;
-    }
-    if (type_cast<HierarchicalScalarType>(&type) != nullptr) {
-        const auto record = Scalar<HIERARCHICAL>::from(value);
-        result.kind = BrowserPreparedValue::Kind::record;
-        auto &fields = result.payload.emplace<BrowserPreparedValueItems>();
-        fields.reserve(record.field_count());
-        for (auto index = std::size_t{}; index != record.field_count(); ++index) {
-            if (record.present(index)) {
-                const auto field = record[index];
-                fields.push_back(view_scalar(Scalar<>::from(field), values, handles, borrow_owner, true));
-            } else {
-                auto missing = BrowserPreparedValue{};
-                missing.kind = BrowserPreparedValue::Kind::missing;
-                fields.push_back(std::move(missing));
+    type.visit(
+        [&](const ListScalarType *) {
+            const auto &list = static_cast<const ScalarListRuntimeType &>(value.runtime_type());
+            result.category = BrowserPreparedValue::Category::list;
+            auto &items = result.payload.emplace<BrowserPreparedValueItems>();
+            items.reserve(list.item_count(value.data()));
+            for (auto index = std::size_t{}; index != list.item_count(value.data()); ++index) {
+                items.push_back(view_scalar(
+                    Scalar<>::from(list.item_runtime_type(), list.item(value.data(), index)), values, handles,
+                    borrow_owner, true));
             }
-        }
-        return result;
-    }
-
-    throw std::invalid_argument{"browser value type has no scalar view operation"};
+        },
+        [&](const SetScalarType *) {
+            const auto &set = static_cast<const ScalarSetRuntimeType &>(value.runtime_type());
+            struct Context {
+                BrowserTypes *types;
+                BrowserValues *values;
+                std::shared_ptr<const void> borrow_owner;
+                std::vector<BrowserValueHandle> *handles;
+                std::vector<BrowserPreparedValue> *items;
+            };
+            result.category = BrowserPreparedValue::Category::set;
+            auto &items = result.payload.emplace<BrowserPreparedValueItems>();
+            items.reserve(set.item_count(value.data()));
+            auto context = Context{this, &values, borrow_owner, &handles, &items};
+            set.for_each(value.data(), &context, [](void *opaque, ScalarSetRuntimeType::Item item) {
+                auto &context = *static_cast<Context *>(opaque);
+                context.items->push_back(context.types->view_scalar(
+                    Scalar<>::from(item.runtime_type, item.data), *context.values, *context.handles,
+                    context.borrow_owner, true));
+            });
+        },
+        [&](const DictScalarType *) {
+            const auto &dictionary = static_cast<const ScalarDictRuntimeType &>(value.runtime_type());
+            struct Context {
+                BrowserTypes *types;
+                BrowserValues *values;
+                std::shared_ptr<const void> borrow_owner;
+                std::vector<BrowserValueHandle> *handles;
+                std::vector<BrowserPreparedValue> *items;
+            };
+            result.category = BrowserPreparedValue::Category::dictionary;
+            auto &items = result.payload.emplace<BrowserPreparedValueItems>();
+            items.reserve(dictionary.item_count(value.data()) * 2);
+            auto context = Context{this, &values, borrow_owner, &handles, &items};
+            dictionary.for_each(value.data(), &context, [](void *opaque, ScalarDictRuntimeType::Entry entry) {
+                auto &context = *static_cast<Context *>(opaque);
+                context.items->push_back(context.types->view_scalar(
+                    Scalar<>::from(entry.key.runtime_type, entry.key.data), *context.values, *context.handles,
+                    context.borrow_owner, true));
+                context.items->push_back(context.types->view_scalar(
+                    Scalar<>::from(entry.value.runtime_type, entry.value.data), *context.values, *context.handles,
+                    context.borrow_owner, true));
+            });
+        },
+        [&](const TupleScalarType *) {
+            const auto &tuple = static_cast<const ScalarTupleRuntimeType &>(value.runtime_type());
+            result.category = BrowserPreparedValue::Category::tuple;
+            auto &items = result.payload.emplace<BrowserPreparedValueItems>();
+            items.reserve(tuple.type().size());
+            for (auto index = std::size_t{}; index != tuple.type().size(); ++index) {
+                items.push_back(view_scalar(
+                    Scalar<>::from(tuple.item(details::scalar_data(value), index)), values, handles, borrow_owner,
+                    true));
+            }
+        },
+        [&](const StructScalarType *) {
+            const auto structure = Scalar<STRUCT>::from(value);
+            result.category = BrowserPreparedValue::Category::structure;
+            auto &fields = result.payload.emplace<BrowserPreparedValueItems>();
+            fields.reserve(structure.field_count());
+            for (auto index = std::size_t{}; index != structure.field_count(); ++index) {
+                const auto field = structure[index];
+                fields.push_back(view_scalar(Scalar<>::from(field), values, handles, borrow_owner, true));
+            }
+        },
+        [&](const HierarchicalScalarType *) {
+            const auto record = Scalar<HIERARCHICAL>::from(value);
+            result.category = BrowserPreparedValue::Category::record;
+            auto &fields = result.payload.emplace<BrowserPreparedValueItems>();
+            fields.reserve(record.field_count());
+            for (auto index = std::size_t{}; index != record.field_count(); ++index) {
+                if (record.present(index)) {
+                    const auto field = record[index];
+                    fields.push_back(view_scalar(Scalar<>::from(field), values, handles, borrow_owner, true));
+                } else {
+                    auto missing = BrowserPreparedValue{};
+                    missing.category = BrowserPreparedValue::Category::missing;
+                    fields.push_back(std::move(missing));
+                }
+            }
+        },
+        [] {
+            throw std::invalid_argument{"browser value type has no scalar view operation"};
+        });
+    return result;
 }
 
 
 const BrowserTypeDescriptor &BrowserTypes::describe(const Type &type) {
-    if (const auto found = descriptor_ids_.find(&type); found != descriptor_ids_.end()) {
+    return describe(type, false);
+}
+
+const BrowserTypeDescriptor &BrowserTypes::describe_queue_input(const Type &type, QueueMode mode) {
+    return describe(type, mode == QueueMode::batch);
+}
+
+const BrowserTypeDescriptor &BrowserTypes::describe(const Type &type, bool batch_input) {
+    batch_input = batch_input && type_cast<TimeSeriesType>(&type) != nullptr;
+    const auto key = DescriptorKey{&type, batch_input};
+    if (const auto found = descriptor_ids_.find(key); found != descriptor_ids_.end()) {
         return descriptors_[found->second];
     }
-    return describe_new(type);
+    return describe_new(type, batch_input);
 }
 
 const BrowserTypeDescriptor &BrowserTypes::descriptor(std::uint32_t id) const {
@@ -306,46 +326,59 @@ const Type &BrowserTypes::type(std::uint32_t id) const {
     return *descriptor_types_[id];
 }
 
-const BrowserTypeDescriptor &BrowserTypes::describe_new(const Type &type) {
+const ScalarRuntimeType &BrowserTypes::source_scalar_runtime(std::uint32_t descriptor_id) const {
+    auto &cached = scalar_runtimes_.at(descriptor_id);
+    if (cached != nullptr) return *cached;
+    const auto *scalar_type = type_cast<ScalarType>(&type(descriptor_id));
+    if (scalar_type == nullptr) {
+        throw std::invalid_argument{"browser prepared value descriptor is not a scalar type"};
+    }
+    const auto &runtime_type = resolve_default_scalar_runtime_type(*scalar_type);
+    cached = std::addressof(runtime_type);
+    return runtime_type;
+}
+
+const BrowserTypeDescriptor &BrowserTypes::describe_new(const Type &type, bool batch_input) {
     if (descriptors_.size() >= std::numeric_limits<std::uint32_t>::max()) {
         throw std::length_error{"browser type descriptor ID space was exhausted"};
     }
     const auto first_id = descriptors_.size();
-    auto kind = BrowserTypeKind::opaque;
+    auto category = BrowserTypeCategory::opaque;
     if (const auto *scalar = type_cast<ScalarType>(&type)) {
-        kind = scalar_kind(*scalar);
-        if (kind == BrowserTypeKind::opaque) {
-            if (type_cast<ListScalarType>(scalar)) kind = BrowserTypeKind::list;
-            else if (type_cast<SetScalarType>(scalar)) kind = BrowserTypeKind::set;
-            else if (type_cast<DictScalarType>(scalar)) kind = BrowserTypeKind::dictionary;
-            else if (type_cast<TupleScalarType>(scalar)) kind = BrowserTypeKind::tuple;
-            else if (type_cast<StructScalarType>(scalar)) kind = BrowserTypeKind::structure;
-            else if (type_cast<HierarchicalScalarType>(scalar)) kind = BrowserTypeKind::record;
+        category = scalar_category(*scalar);
+        if (category == BrowserTypeCategory::opaque) {
+            if (type_cast<ListScalarType>(scalar)) category = BrowserTypeCategory::list;
+            else if (type_cast<SetScalarType>(scalar)) category = BrowserTypeCategory::set;
+            else if (type_cast<DictScalarType>(scalar)) category = BrowserTypeCategory::dictionary;
+            else if (type_cast<TupleScalarType>(scalar)) category = BrowserTypeCategory::tuple;
+            else if (type_cast<StructScalarType>(scalar)) category = BrowserTypeCategory::structure;
+            else if (type_cast<HierarchicalScalarType>(scalar)) category = BrowserTypeCategory::record;
         }
     } else if (type_cast<TimeSeriesValueType>(&type)) {
-        kind = BrowserTypeKind::time_series;
+        category = BrowserTypeCategory::time_series;
     } else if (type_cast<TimeSeriesBundleType>(&type)) {
-        kind = BrowserTypeKind::time_series_bundle;
+        category = BrowserTypeCategory::time_series_bundle;
     } else if (type_cast<TimeSeriesListType>(&type)) {
-        kind = BrowserTypeKind::time_series_list;
+        category = BrowserTypeCategory::time_series_list;
     } else if (type_cast<TimeSeriesSetType>(&type)) {
-        kind = BrowserTypeKind::time_series_set;
+        category = BrowserTypeCategory::time_series_set;
     } else if (type_cast<TimeSeriesDictionaryType>(&type)) {
-        kind = BrowserTypeKind::time_series_dictionary;
+        category = BrowserTypeCategory::time_series_dictionary;
     } else if (type_cast<TimeSeriesReferenceType>(&type)) {
-        kind = BrowserTypeKind::reference;
+        category = BrowserTypeCategory::reference;
     }
 
     auto descriptor = BrowserTypeDescriptor{};
     descriptor.id = static_cast<std::uint32_t>(descriptors_.size());
-    descriptor.kind = kind;
+    descriptor.category = category;
     descriptor.name = type.format_name();
     descriptors_.push_back(std::move(descriptor));
-    descriptor_types_.push_back(std::addressof(type));
     try {
-        descriptor_ids_.emplace(&type, static_cast<std::uint32_t>(descriptors_.size() - 1));
+        descriptor_types_.push_back(std::addressof(type));
+        scalar_runtimes_.push_back(nullptr);
+        descriptor_ids_.emplace(DescriptorKey{&type, batch_input}, static_cast<std::uint32_t>(descriptors_.size() - 1));
         auto &stored = descriptors_.back();
-        describe_children(type, stored);
+        describe_children(type, stored, batch_input);
 
         if (const auto *scalar = type_cast<ScalarType>(&type)) {
             const auto *operations = browser_scalar_dispatch().find(
@@ -384,10 +417,11 @@ void BrowserTypes::rollback_descriptors(std::size_t first_id) noexcept {
         descriptors_.pop_back();
     }
     descriptor_types_.resize(first_id);
+    scalar_runtimes_.resize(first_id);
 }
 
-void BrowserTypes::describe_children(const Type &type, BrowserTypeDescriptor &descriptor) {
-    const auto add_child = [&](const Type &child) { descriptor.children.push_back(describe(child).id); };
+void BrowserTypes::describe_children(const Type &type, BrowserTypeDescriptor &descriptor, bool batch_input) {
+    const auto add_child = [&](const Type &child) { descriptor.children.push_back(describe(child, batch_input).id); };
     if (const auto *list = type_cast<ListScalarType>(&type)) {
         add_child(list->item_type());
         return;
@@ -420,14 +454,16 @@ void BrowserTypes::describe_children(const Type &type, BrowserTypeDescriptor &de
         return;
     }
     if (const auto *value = type_cast<TimeSeriesValueType>(&type)) {
-        add_child(value->value_type());
+        const auto *list = batch_input ? type_cast<ListScalarType>(&value->value_type()) : nullptr;
+        add_child(list == nullptr ? value->value_type() : list->item_type());
         return;
     }
     if (const auto *bundle = type_cast<TimeSeriesBundleType>(&type)) {
         const auto &schema = static_cast<const Schema &>(bundle->schema_type());
         for (std::size_t index = 0; index != schema.field_count(); ++index) {
             const auto &field = schema.field(index);
-            descriptor.fields.push_back({std::string{field.name.text()}, describe(*field.type).id, field.optional});
+            descriptor.fields.push_back({std::string{field.name.text()}, describe(*field.type, batch_input).id,
+                                         field.optional});
         }
         return;
     }
@@ -488,16 +524,16 @@ ScalarValue<> BrowserTypes::construct_scalar(const ScalarRuntimeType &runtime_ty
     }
     auto target = std::addressof(runtime_type);
     if (&runtime_type.type() != actual_type) {
-        target = std::addressof(resolve_default_scalar_runtime_type(*actual_type));
+        target = std::addressof(source_scalar_runtime(value.descriptor_id));
     }
 
     const auto plan = resolve(*target, BrowserScalarOperation::construct);
     if (!is_scalar_composite(target->type()) || plan != nullptr) {
-        return construct_scalar_leaf(*target, value, values, memory);
+        return construct_scalar_leaf(*target, value, plan, values, memory);
     }
 
     auto builder = BrowserLiteralBuilder{};
-    const auto literal = construct_literal(*target, value, builder, values, memory);
+    const auto literal = construct_scalar_literal(*target, value, builder, values, memory);
     return ScalarValue<>::from_literal(*target, literal, memory);
 }
 
@@ -511,153 +547,274 @@ literal::TimeSeriesLiteral BrowserTypes::construct_literal(const ScalarRuntimeTy
     }
     auto target = std::addressof(runtime_type);
     if (&runtime_type.type() != actual_type) {
-        target = std::addressof(resolve_default_scalar_runtime_type(*actual_type));
-        auto actual_value = construct_scalar(*target, value, values, memory);
-        return builder.scalar(std::move(actual_value));
+        target = std::addressof(source_scalar_runtime(value.descriptor_id));
     }
 
     const auto plan = resolve(*target, BrowserScalarOperation::construct);
     if (!is_scalar_composite(target->type()) || plan != nullptr) {
-        return builder.scalar(construct_scalar_leaf(*target, value, values, memory));
+        return builder.scalar(construct_scalar_leaf(*target, value, plan, values, memory));
     }
 
-    if (type_cast<ListScalarType>(&target->type()) != nullptr) {
-        const auto &list = static_cast<const ScalarListRuntimeType &>(*target);
-        if (value.kind != BrowserPreparedValue::Kind::list) {
-            throw std::invalid_argument{"browser list value must be an array"};
-        }
-        const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
-        auto items = std::vector<literal::TimeSeriesLiteral>{};
-        items.reserve(prepared_items.size());
-        for (const auto &item : prepared_items) {
-            items.push_back(construct_literal(list.item_runtime_type(), item, builder, values, memory));
-        }
-        return builder.sequence(std::move(items));
+    if (target != std::addressof(runtime_type)) {
+        auto actual_value = ScalarValue<>::from_literal(
+            *target, construct_scalar_literal(*target, value, builder, values, memory), memory);
+        return builder.scalar(std::move(actual_value));
     }
 
-    if (type_cast<SetScalarType>(&target->type()) != nullptr) {
-        const auto &set = static_cast<const ScalarSetRuntimeType &>(*target);
-        if (value.kind != BrowserPreparedValue::Kind::set) {
-            throw std::invalid_argument{"browser set value must be a Set"};
-        }
-        const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
-        auto items = std::vector<literal::TimeSeriesLiteral>{};
-        items.reserve(prepared_items.size());
-        for (const auto &item : prepared_items) {
-            items.push_back(construct_literal(set.item_runtime_type(), item, builder, values, memory));
-        }
-        return builder.sequence(std::move(items));
-    }
+    return construct_scalar_literal(*target, value, builder, values, memory);
+}
 
-    if (type_cast<DictScalarType>(&target->type()) != nullptr) {
-        const auto &dictionary = static_cast<const ScalarDictRuntimeType &>(*target);
-        if (value.kind != BrowserPreparedValue::Kind::dictionary) {
-            throw std::invalid_argument{"browser dictionary value must contain key and value pairs"};
-        }
-        const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
-        if (prepared_items.size() % 2 != 0) {
-            throw std::invalid_argument{"browser dictionary value must contain key and value pairs"};
-        }
-        auto entries = std::vector<literal::TimeSeriesLiteral>{};
-        entries.reserve(prepared_items.size() / 2);
-        for (auto index = std::size_t{}; index != prepared_items.size(); index += 2) {
-            const auto key = construct_literal(dictionary.key_runtime_type(), prepared_items[index], builder, values,
-                                               memory);
-            const auto mapped = construct_literal(dictionary.mapped_runtime_type(), prepared_items[index + 1], builder,
-                                                  values, memory);
-            entries.push_back(builder.sequence({key, mapped}));
-        }
-        return builder.sequence(std::move(entries));
-    }
-
-    if (type_cast<TupleScalarType>(&target->type()) != nullptr) {
-        const auto &tuple = static_cast<const ScalarTupleRuntimeType &>(*target);
-        if (value.kind != BrowserPreparedValue::Kind::tuple) {
-            throw std::invalid_argument{"browser tuple value does not match its type"};
-        }
-        const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
-        if (prepared_items.size() != tuple.type().size()) {
-            throw std::invalid_argument{"browser tuple value does not match its type"};
-        }
-        auto items = std::vector<literal::TimeSeriesLiteral>{};
-        items.reserve(prepared_items.size());
-        for (auto index = std::size_t{}; index != prepared_items.size(); ++index) {
-            items.push_back(construct_literal(tuple.item_runtime_type(index), prepared_items[index], builder, values,
-                                              memory));
-        }
-        return builder.sequence(std::move(items));
-    }
-
-    const auto &descriptor = this->descriptor(value.descriptor_id);
-    const auto expected_kind = type_cast<StructScalarType>(&target->type()) != nullptr
-                                   ? BrowserPreparedValue::Kind::structure
-                                   : BrowserPreparedValue::Kind::record;
-    if (value.kind != expected_kind) {
-        throw std::invalid_argument{"browser structure value does not match its type"};
-    }
-    const auto &fields = std::get<BrowserPreparedValueItems>(value.payload);
-    if (fields.size() != descriptor.fields.size()) {
-        throw std::invalid_argument{"browser structure value does not match its type"};
-    }
-    auto entries = std::vector<literal::TimeSeriesLiteral>{};
-    entries.reserve(fields.size());
-    for (auto index = std::size_t{}; index != fields.size(); ++index) {
-        if (fields[index].kind == BrowserPreparedValue::Kind::missing) {
-            if (!descriptor.fields[index].optional) {
-                throw std::invalid_argument{"browser structure is missing a required field"};
+literal::TimeSeriesLiteral BrowserTypes::construct_scalar_literal(const ScalarRuntimeType &runtime_type,
+                                                                  const BrowserPreparedValue &value,
+                                                                  BrowserLiteralBuilder &builder,
+                                                                  BrowserValues &values,
+                                                                  allocator &memory) const {
+    return runtime_type.type().visit(
+        [&](const ListScalarType *) -> literal::TimeSeriesLiteral {
+            const auto &list = static_cast<const ScalarListRuntimeType &>(runtime_type);
+            if (value.category != BrowserPreparedValue::Category::list) {
+                throw std::invalid_argument{"browser list value must be an array"};
             }
-            continue;
-        }
-        const auto *field_type = type_cast<ScalarType>(&type(descriptor.fields[index].type_id));
-        if (field_type == nullptr) {
-            throw std::logic_error{"browser scalar field descriptor is not a scalar type"};
-        }
-        const auto &field_runtime_type = resolve_default_scalar_runtime_type(*field_type);
-        auto name_value = ScalarValue<util::symbol>{util::symbol{descriptor.fields[index].name}, memory};
-        const auto name = builder.scalar(ScalarValue<>{std::move(name_value)});
-        const auto field = construct_literal(field_runtime_type, fields[index], builder, values, memory);
-        entries.push_back(builder.sequence({name, field}));
+            const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
+            auto items = std::vector<literal::TimeSeriesLiteral>{};
+            items.reserve(prepared_items.size());
+            for (const auto &item : prepared_items) {
+                items.push_back(construct_literal(list.item_runtime_type(), item, builder, values, memory));
+            }
+            return builder.sequence(std::move(items));
+        },
+        [&](const SetScalarType *) -> literal::TimeSeriesLiteral {
+            const auto &set = static_cast<const ScalarSetRuntimeType &>(runtime_type);
+            if (value.category != BrowserPreparedValue::Category::set) {
+                throw std::invalid_argument{"browser set value must be a Set"};
+            }
+            const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
+            auto items = std::vector<literal::TimeSeriesLiteral>{};
+            items.reserve(prepared_items.size());
+            for (const auto &item : prepared_items) {
+                items.push_back(construct_literal(set.item_runtime_type(), item, builder, values, memory));
+            }
+            return builder.sequence(std::move(items));
+        },
+        [&](const DictScalarType *) -> literal::TimeSeriesLiteral {
+            const auto &dictionary = static_cast<const ScalarDictRuntimeType &>(runtime_type);
+            if (value.category != BrowserPreparedValue::Category::dictionary) {
+                throw std::invalid_argument{"browser dictionary value must contain key and value pairs"};
+            }
+            const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
+            if (prepared_items.size() % 2 != 0) {
+                throw std::invalid_argument{"browser dictionary value must contain key and value pairs"};
+            }
+            auto entries = std::vector<literal::TimeSeriesLiteral>{};
+            entries.reserve(prepared_items.size() / 2);
+            for (auto index = std::size_t{}; index != prepared_items.size(); index += 2) {
+                const auto key = construct_literal(dictionary.key_runtime_type(), prepared_items[index], builder,
+                                                   values, memory);
+                const auto mapped = construct_literal(dictionary.mapped_runtime_type(), prepared_items[index + 1],
+                                                      builder, values, memory);
+                entries.push_back(builder.pair(key, mapped));
+            }
+            return builder.sequence(std::move(entries));
+        },
+        [&](const TupleScalarType *) -> literal::TimeSeriesLiteral {
+            const auto &tuple = static_cast<const ScalarTupleRuntimeType &>(runtime_type);
+            if (value.category != BrowserPreparedValue::Category::tuple) {
+                throw std::invalid_argument{"browser tuple value does not match its type"};
+            }
+            const auto &prepared_items = std::get<BrowserPreparedValueItems>(value.payload);
+            if (prepared_items.size() != tuple.type().size()) {
+                throw std::invalid_argument{"browser tuple value does not match its type"};
+            }
+            auto items = std::vector<literal::TimeSeriesLiteral>{};
+            items.reserve(prepared_items.size());
+            for (auto index = std::size_t{}; index != prepared_items.size(); ++index) {
+                items.push_back(construct_literal(tuple.item_runtime_type(index), prepared_items[index], builder,
+                                                  values, memory));
+            }
+            return builder.sequence(std::move(items));
+        },
+        [&]<typename Composite>(const Composite *) -> literal::TimeSeriesLiteral
+            requires(std::same_as<Composite, StructScalarType> ||
+                     std::same_as<Composite, HierarchicalScalarType>) {
+            const auto &descriptor = this->descriptor(value.descriptor_id);
+            constexpr auto is_structure = std::same_as<Composite, StructScalarType>;
+            const auto expected_category = is_structure ? BrowserPreparedValue::Category::structure
+                                                        : BrowserPreparedValue::Category::record;
+            if (value.category != expected_category) {
+                throw std::invalid_argument{"browser structure value does not match its type"};
+            }
+            const auto &fields = std::get<BrowserPreparedValueItems>(value.payload);
+            if (fields.size() != descriptor.fields.size()) {
+                throw std::invalid_argument{"browser structure value does not match its type"};
+            }
+            auto entries = std::vector<literal::TimeSeriesLiteral>{};
+            entries.reserve(fields.size());
+            for (auto index = std::size_t{}; index != fields.size(); ++index) {
+                if (fields[index].category == BrowserPreparedValue::Category::missing) {
+                    if (!descriptor.fields[index].optional) {
+                        throw std::invalid_argument{"browser structure is missing a required field"};
+                    }
+                    continue;
+                }
+                const auto *field_type = type_cast<ScalarType>(&type(descriptor.fields[index].type_id));
+                if (field_type == nullptr) {
+                    throw std::logic_error{"browser scalar field descriptor is not a scalar type"};
+                }
+                const auto &field_runtime_type = source_scalar_runtime(descriptor.fields[index].type_id);
+                auto name_value = ScalarValue<util::symbol>{util::symbol{descriptor.fields[index].name}, memory};
+                const auto name = builder.scalar(ScalarValue<>{std::move(name_value)});
+                const auto field = construct_literal(field_runtime_type, fields[index], builder, values, memory);
+                entries.push_back(builder.pair(name, field));
+            }
+            return builder.sequence(std::move(entries));
+        },
+        []() -> literal::TimeSeriesLiteral {
+            throw std::logic_error{"browser scalar literal has no composite type handler"};
+        }).value();
+}
+
+literal::TimeSeriesLiteral BrowserTypes::construct_literal(const TimeSeriesRuntimeType &runtime_type,
+                                                           const BrowserPreparedValue &value,
+                                                           BrowserLiteralBuilder &builder, BrowserValues &values,
+                                                           allocator &memory) const {
+    if (value.category == BrowserPreparedValue::Category::null_value) {
+        return literal::TimeSeriesLiteral(literal::INVALID);
     }
-    return builder.sequence(std::move(entries));
+
+    return runtime_type.type().visit(
+        [&](const TimeSeriesValueType *) -> literal::TimeSeriesLiteral {
+            const auto &source_runtime = source_scalar_runtime(value.descriptor_id);
+            return builder.scalar(construct_scalar(source_runtime, value, values, memory));
+        },
+        [&]<typename Collection>(const Collection *collection) -> literal::TimeSeriesLiteral
+            requires(std::same_as<Collection, TimeSeriesListType> ||
+                     std::same_as<Collection, TimeSeriesBundleType>) {
+            constexpr auto is_list = std::same_as<Collection, TimeSeriesListType>;
+            if constexpr (is_list) {
+                if (value.category != BrowserPreparedValue::Category::time_series_list) {
+                    throw std::invalid_argument{"browser TSL value must contain indexed changes"};
+                }
+            } else if (value.category != BrowserPreparedValue::Category::time_series_bundle) {
+                throw std::invalid_argument{"browser TSB value must contain field changes"};
+            }
+
+            auto entries = std::vector<literal::TimeSeriesLiteral>{};
+            const auto &prepared_entries = std::get<BrowserPreparedValueEntries>(value.payload);
+            entries.reserve(prepared_entries.size());
+            for (const auto &entry : prepared_entries) {
+                if (entry.operation != BrowserPreparedValueEntry::Operation::tick ||
+                    entry.index >= collection->item_count()) {
+                    if constexpr (is_list) {
+                        throw std::invalid_argument{"browser TSL entry has an invalid index or operation"};
+                    } else {
+                        throw std::invalid_argument{"browser TSB entry has an invalid field or operation"};
+                    }
+                }
+
+                auto key = literal::TimeSeriesLiteral();
+                if constexpr (is_list) {
+                    auto index_value = ScalarValue<i64>{static_cast<i64>(entry.index), memory};
+                    key = builder.scalar(ScalarValue<>{std::move(index_value)});
+                } else {
+                    auto name_value = ScalarValue<util::symbol>{collection->item_name(entry.index), memory};
+                    key = builder.scalar(ScalarValue<>{std::move(name_value)});
+                }
+                const auto child = construct_literal(runtime_type.item_runtime_type(entry.index), entry.value, builder,
+                                                     values, memory);
+                entries.push_back(builder.pair(key, child));
+            }
+            return builder.sequence(std::move(entries));
+        },
+        [&](const TimeSeriesSetType *) -> literal::TimeSeriesLiteral {
+            if (value.category != BrowserPreparedValue::Category::time_series_set) {
+                throw std::invalid_argument{"browser TSS value must contain add and remove keys"};
+            }
+            const auto &set = static_cast<const details::TimeSeriesSetRuntimeType &>(runtime_type);
+            auto entries = std::vector<literal::TimeSeriesLiteral>{};
+            const auto &prepared_entries = std::get<BrowserPreparedValueEntries>(value.payload);
+            entries.reserve(prepared_entries.size());
+            for (const auto &entry : prepared_entries) {
+                if (entry.operation != BrowserPreparedValueEntry::Operation::add &&
+                    entry.operation != BrowserPreparedValueEntry::Operation::remove) {
+                    throw std::invalid_argument{"browser TSS entries must add or remove keys"};
+                }
+                const auto key = construct_literal(set.key_runtime_type(), entry.key, builder, values, memory);
+                entries.push_back(entry.operation == BrowserPreparedValueEntry::Operation::remove
+                                      ? builder.removed(key)
+                                      : key);
+            }
+            return builder.sequence(std::move(entries));
+        },
+        [&](const TimeSeriesDictionaryType *) -> literal::TimeSeriesLiteral {
+            if (value.category != BrowserPreparedValue::Category::time_series_dictionary) {
+                throw std::invalid_argument{"browser TSD value must contain add, update, and remove entries"};
+            }
+            const auto &dictionary = static_cast<const details::TimeSeriesDictionaryRuntimeType &>(runtime_type);
+            auto entries = std::vector<literal::TimeSeriesLiteral>{};
+            const auto &prepared_entries = std::get<BrowserPreparedValueEntries>(value.payload);
+            entries.reserve(prepared_entries.size());
+            for (const auto &entry : prepared_entries) {
+                if (entry.operation != BrowserPreparedValueEntry::Operation::add &&
+                    entry.operation != BrowserPreparedValueEntry::Operation::tick &&
+                    entry.operation != BrowserPreparedValueEntry::Operation::remove) {
+                    throw std::invalid_argument{"browser TSD entry has an invalid operation"};
+                }
+                const auto key = construct_literal(dictionary.key_runtime_type(), entry.key, builder, values, memory);
+                const auto item = entry.operation == BrowserPreparedValueEntry::Operation::remove
+                                      ? literal::TimeSeriesLiteral(literal::REMOVE)
+                                      : construct_literal(dictionary.item_runtime_type(), entry.value, builder,
+                                                          values, memory);
+                entries.push_back(builder.pair(key, item));
+            }
+            return builder.sequence(std::move(entries));
+        },
+        [&](const TimeSeriesReferenceType *) -> literal::TimeSeriesLiteral {
+            throw std::invalid_argument{"browser queues do not support reference time series"};
+        },
+        [&]() -> literal::TimeSeriesLiteral {
+            const auto *plan = resolve(runtime_type, BrowserTimeSeriesOperation::construct);
+            if (plan == nullptr) {
+                throw std::invalid_argument{"browser queue type is missing a construct operation"};
+            }
+            return plan->construct(runtime_type.type(), value, builder, values, memory);
+        }).value();
 }
 
 ScalarValue<> BrowserTypes::construct_scalar_leaf(const ScalarRuntimeType &runtime_type,
-                                                  const BrowserPreparedValue &value, BrowserValues &values,
-                                                  allocator &memory) const {
+                                                  const BrowserPreparedValue &value,
+                                                  const BrowserScalarOperations *operations,
+                                                  BrowserValues &values, allocator &memory) const {
     struct Context {
         const BrowserTypes *types;
         const BrowserPreparedValue *value;
+        const BrowserScalarOperations *operations;
         BrowserValues *values;
-    } context{this, std::addressof(value), std::addressof(values)};
+    } context{this, std::addressof(value), operations, std::addressof(values)};
     const auto construct = [](void *opaque, const ScalarRuntimeType &type, void *destination,
                               allocator &resource) {
         auto &context = *static_cast<Context *>(opaque);
-        context.types->construct_scalar_leaf_into(type, *context.value, *context.values, destination, resource);
+        context.types->construct_scalar_leaf_into(type, *context.value, context.operations, *context.values,
+                                                  destination, resource);
     };
     return ScalarValue<>::from_construction(runtime_type, {&context, construct}, memory);
 }
 
 void BrowserTypes::construct_scalar_leaf_into(const ScalarRuntimeType &runtime_type,
-                                              const BrowserPreparedValue &value, BrowserValues &values,
+                                              const BrowserPreparedValue &value,
+                                              const BrowserScalarOperations *operations, BrowserValues &values,
                                               void *destination, allocator &memory) const {
-    const auto *actual_type = type_cast<ScalarType>(&type(value.descriptor_id));
-    if (actual_type == nullptr || !runtime_type.type().accepts(*actual_type)) {
-        throw std::invalid_argument{"browser scalar descriptor does not match its input type"};
-    }
-
-    const auto plan = resolve(runtime_type, BrowserScalarOperation::construct);
-    if (plan != nullptr) {
+    if (operations != nullptr) {
         const auto &descriptor = this->descriptor(value.descriptor_id);
-        if (descriptor.codec_id.empty() || descriptor.codec_id != plan->codec_id ||
-            descriptor.encoding_version != plan->encoding_version) {
+        if (descriptor.codec_id.empty() || descriptor.codec_id != operations->codec_id ||
+            descriptor.encoding_version != operations->encoding_version) {
             throw std::invalid_argument{"browser scalar runtime codec does not match its descriptor"};
         }
-        auto constructed = plan->construct_value(runtime_type, value, values, memory);
+        auto constructed = operations->construct_value(runtime_type, value, values, memory);
         runtime_type.construct_from_input(destination, constructed, memory);
         return;
     }
 
-    if (value.kind == BrowserPreparedValue::Kind::handle) {
+    if (value.category == BrowserPreparedValue::Category::handle) {
         const auto source = values.get(std::get<BrowserValueHandle>(value.payload));
         runtime_type.construct_from_input(destination, source, memory);
         return;
@@ -666,52 +823,52 @@ void BrowserTypes::construct_scalar_leaf_into(const ScalarRuntimeType &runtime_t
     const auto construct_source = [&](auto source) {
         runtime_type.construct_from_input(destination, source, memory);
     };
-    const auto kind = scalar_kind(runtime_type.type());
-    if (kind == BrowserTypeKind::boolean && value.kind == BrowserPreparedValue::Kind::boolean) {
+    const auto category = scalar_category(runtime_type.type());
+    if (category == BrowserTypeCategory::boolean && value.category == BrowserPreparedValue::Category::boolean) {
         construct_source(ScalarValue<bool>{std::get<bool>(value.payload)});
         return;
     }
-    if (kind == BrowserTypeKind::byte && value.kind == BrowserPreparedValue::Kind::byte) {
+    if (category == BrowserTypeCategory::byte && value.category == BrowserPreparedValue::Category::byte) {
         construct_source(ScalarValue<byte>{static_cast<byte>(std::get<std::int64_t>(value.payload))});
         return;
     }
-    if (kind == BrowserTypeKind::integer && value.kind == BrowserPreparedValue::Kind::integer) {
+    if (category == BrowserTypeCategory::integer && value.category == BrowserPreparedValue::Category::integer) {
         construct_source(ScalarValue<int>{static_cast<int>(std::get<std::int64_t>(value.payload))});
         return;
     }
-    if (kind == BrowserTypeKind::integer64 && value.kind == BrowserPreparedValue::Kind::integer64) {
+    if (category == BrowserTypeCategory::integer64 && value.category == BrowserPreparedValue::Category::integer64) {
         construct_source(ScalarValue<i64>{std::get<std::int64_t>(value.payload)});
         return;
     }
-    if (kind == BrowserTypeKind::float32 && value.kind == BrowserPreparedValue::Kind::float32) {
+    if (category == BrowserTypeCategory::float32 && value.category == BrowserPreparedValue::Category::float32) {
         construct_source(ScalarValue<float>{static_cast<float>(std::get<double>(value.payload))});
         return;
     }
-    if (kind == BrowserTypeKind::float64 && value.kind == BrowserPreparedValue::Kind::float64) {
+    if (category == BrowserTypeCategory::float64 && value.category == BrowserPreparedValue::Category::float64) {
         construct_source(ScalarValue<double>{std::get<double>(value.payload)});
         return;
     }
-    if (kind == BrowserTypeKind::time && value.kind == BrowserPreparedValue::Kind::time) {
+    if (category == BrowserTypeCategory::time && value.category == BrowserPreparedValue::Category::time) {
         construct_source(ScalarValue<EvaluationTime>{EvaluationTime{
             std::chrono::microseconds{std::get<std::int64_t>(value.payload)}}});
         return;
     }
-    if (kind == BrowserTypeKind::duration && value.kind == BrowserPreparedValue::Kind::duration) {
+    if (category == BrowserTypeCategory::duration && value.category == BrowserPreparedValue::Category::duration) {
         construct_source(ScalarValue<std::chrono::microseconds>{
             std::chrono::microseconds{std::get<std::int64_t>(value.payload)}});
         return;
     }
-    if (kind == BrowserTypeKind::string && value.kind == BrowserPreparedValue::Kind::string) {
+    if (category == BrowserTypeCategory::string && value.category == BrowserPreparedValue::Category::string) {
         const auto source = std::string_view{std::get<std::string>(value.payload)};
         runtime_type.construct_from_value(destination, &source, memory);
         return;
     }
-    if (kind == BrowserTypeKind::bytes && value.kind == BrowserPreparedValue::Kind::bytes) {
+    if (category == BrowserTypeCategory::bytes && value.category == BrowserPreparedValue::Category::bytes) {
         const auto source = std::span<const std::byte>{std::get<std::vector<std::byte>>(value.payload)};
         runtime_type.construct_from_value(destination, &source, memory);
         return;
     }
-    if (kind == BrowserTypeKind::symbol && value.kind == BrowserPreparedValue::Kind::symbol) {
+    if (category == BrowserTypeCategory::symbol && value.category == BrowserPreparedValue::Category::symbol) {
         construct_source(ScalarValue<util::symbol>{util::symbol{std::get<std::string>(value.payload)}, memory});
         return;
     }
@@ -723,6 +880,13 @@ void BrowserTypes::validate_scalar_browser(const ScalarRuntimeType &runtime_type
                                            std::unordered_set<const ScalarRuntimeType *> &visited) {
     if (!visited.insert(std::addressof(runtime_type)).second) return;
     const auto &type = runtime_type.type();
+    if (operation == BrowserScalarOperation::construct) {
+        const auto &source_runtime = source_scalar_runtime(describe(type).id);
+        if (std::addressof(source_runtime) != std::addressof(runtime_type)) {
+            validate_scalar_queue(source_runtime);
+            validate_scalar_browser(source_runtime, operation, visited);
+        }
+    }
     const auto plan = resolve(runtime_type, operation);
     if (plan != nullptr) {
         const auto &descriptor = describe(type);
@@ -732,7 +896,7 @@ void BrowserTypes::validate_scalar_browser(const ScalarRuntimeType &runtime_type
         }
         return;
     }
-    if (scalar_kind(type) == BrowserTypeKind::opaque && !is_scalar_composite(type)) {
+    if (scalar_category(type) == BrowserTypeCategory::opaque && !is_scalar_composite(type)) {
         throw std::invalid_argument{"browser provider scalar is missing a required operation"};
     }
 

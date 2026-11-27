@@ -1114,6 +1114,18 @@ For each reusable node and graph, test:
 - frame bridge scalar snapshots and incremental changes through direct and worker APIs,
   nullable cells, omitted updates, symbol identity, row removals and remappings,
   retained typed-array lifetime, malformed input, and unsupported grouped schemas
+- native queue wake callbacks, callback removal before stop and disposal, terminal stop before start, startup failure,
+  and independent runtime state for concurrent hosts using one compiled graph
+
+### Browser remote transport
+
+- wire-compatible remote service calls against a native WebSocket server through direct and worker hosts
+- shared connections, independent receive and send dependencies, and reply-driven requests
+- reconnect, initial-message replay, ordered repeated messages, final-message delivery before disconnect,
+  client removal, and address removal
+- large binary messages copied directly into the buffer retained by the graph queue
+- message and send-buffer limits, malformed messages, and browser-compatible close codes
+- stop and disposal with pending input, detached socket callbacks, and independent sockets for repeated graph runs
 
 ### HTTP extension
 
@@ -1132,6 +1144,8 @@ For each reusable node and graph, test:
 - keep-alive, response framing, HEAD, and status codes that omit bodies
 - native static files and binary WebSockets on the same plain and TLS listener,
   MIME types, exact large-file bytes, empty files, and HTTP connection reuse
+- graph-managed static directories, browser asset MIME types, graph-route precedence,
+  coexistence with WebSocket routes, and missing-directory rejection
 - static prefix precedence, decoded UTF-8 paths, traversal and symlink containment,
   method rejection, registration lifetime, and missing files
 - mapped response lifetime across file replacement, disconnect and server stop
