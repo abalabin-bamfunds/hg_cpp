@@ -59,6 +59,7 @@ from ._hg import (
     _make_operator,
     _make_schema,
     _make_schema_group,
+    _snapshot_schema_metadata,
     _bundle_scalar_type,
     _specialize_python_schema,
     _register_python_schema,
@@ -968,6 +969,7 @@ def resolve_schemas(*schemas: type, namespace: MappingABC[str, Any] | None = Non
             template_arguments,
             None,
             base_index,
+            schema_type.__dict__["_schema_metadata"],
         ))
 
     optional_fields_by_schema = {}
@@ -1019,10 +1021,12 @@ def resolve_schemas(*schemas: type, namespace: MappingABC[str, Any] | None = Non
             )
 
 
-def schema(cls: type | None = None, *, name: str | None = None) -> type | Callable[[type], type]:
+def schema(
+    cls: type | None = None, *, name: str | None = None, metadata: dict[str, Any] | None = None
+) -> type | Callable[[type], type]:
     """Declare one scalar and time-series schema from an annotated class."""
     if cls is None:
-        return lambda schema_type: schema(schema_type, name=name)
+        return lambda schema_type: schema(schema_type, name=name, metadata=metadata)
 
     base = _schema_base(cls)
     template_parameters = tuple(getattr(cls, "__parameters__", ()))
@@ -1032,6 +1036,7 @@ def schema(cls: type | None = None, *, name: str | None = None) -> type | Callab
     cls._schema_qualified_name = name if name is not None else display_name
     cls._schema_base_class = base
     cls._schema_raw_annotations = inspect.get_annotations(cls, eval_str=False)
+    cls._schema_metadata = _snapshot_schema_metadata(metadata)
     if base is None:
         field_names = []
         optional_fields = {}
@@ -2920,8 +2925,6 @@ def _native_type_argument(value: Any, expected: _Type | None) -> _Type:
         native_type = _native_type(value)
     if _has_type_argument_modifiers(native_type):
         raise TypeError("type arguments cannot include annotation modifiers")
-    if not native_type.is_resolved:
-        raise TypeError("type arguments must be fully resolved")
     return native_type
 
 

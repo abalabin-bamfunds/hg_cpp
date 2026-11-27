@@ -160,7 +160,21 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
                                           "type variable has a non-type mapping"};
             }
             if (*mapped_type != candidate) {
-                return false;
+                if ((*mapped_type)->is_resolved()) {
+                    return false;
+                }
+                if (dynamic_cast<const Variable *>(*mapped_type) != nullptr) {
+                    return false;
+                }
+
+                trial_type_map.set(*this, candidate);
+                if (!(*mapped_type)->match(*candidate, trial_type_map, reference_limit)) {
+                    return false;
+                }
+
+                trial_type_map.set(*this, *mapped_type);
+                type_map.apply(std::move(trial_type_map));
+                return true;
             }
         }
 
@@ -260,7 +274,13 @@ class TypeVariableType final : public details::TypeVariableCategory<Category, Ty
                                       "type variable has a non-type mapping"};
         }
 
-        return **type;
+        if (*type == this || (*type)->is_resolved()) {
+            return **type;
+        }
+
+        auto resolution_type_map = type_map.with_identity_defaults();
+        resolution_type_map.set(*this, static_cast<const Type *>(this));
+        return (*type)->resolve(resolution_type_map);
     }
 
     std::span<const Category *const> alternatives() const noexcept { return alternatives_; }

@@ -9,6 +9,7 @@ behavior. These documents define the extension's implementation contracts.
 | Expressions | [Block operations](block-operations.md) and [computation nodes](expression-nodes.md) |
 | Pivot | [Incremental hierarchies](../../../../docs/development/design/frame-pivot.md) |
 | Frame construction | [Adding and replacing columns](with-columns.md) |
+| Collection conversion | [Dictionaries and keyed frames](collection-conversion.md) |
 | Selection | [Filtering](filtering.md) and [projection and library integration](projection-and-library.md) |
 | Joins | [Binary matching and publication](joins.md), [multi-table matching and publication](multi-table-joins.md) |
 | Column transfer | [Prepared batch copies](batch-copy.md) |

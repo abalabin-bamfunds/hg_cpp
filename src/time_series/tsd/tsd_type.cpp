@@ -196,7 +196,7 @@ const Type &GenericTimeSeriesDictionaryType::resolve(const TypeMap &type_map) co
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSD"},
                                   "time series dictionary components did not resolve to the required types"};
     }
-    if (!key_scalar->supports_hash()) {
+    if (key_scalar->is_resolved() && !key_scalar->supports_hash()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSD"},
                                   "time series dictionary key type does not support hashing"};
     }

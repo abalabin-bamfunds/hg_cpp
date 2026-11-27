@@ -6,10 +6,13 @@
 #include <hg/scalar/value.hpp>
 #include <hg/graph/wiring_parameter.hpp>
 #include <hg/graph/graph_argument.hpp>
+#include <hg/graph/wiring_arguments.hpp>
 #include <hg/node.hpp>
 #include <hg/scalar/bundle/scalar_type.hpp>
 #include <hg/time_series/time_series_type.hpp>
+#include <hg/time_series/tsd/tsd_type.hpp>
 #include <hg/time_series/tsl/tsl_type.hpp>
+#include <hg/time_series/tss/tss_type.hpp>
 #include <hg/type/scalar_type.hpp>
 #include <hg/type/schema.hpp>
 #include <hg/type/signature.hpp>
@@ -502,6 +505,62 @@ TEST_CASE("generic composite types match supplied type variables",
     CHECK(&partial_list_series == &supplied_list_series);
     CHECK_FALSE(partial_list_series.is_resolved());
     CHECK(&partial_list_series == &parameter_list_series.resolve(list_series_map));
+}
+
+TEST_CASE("partial composite resolution preserves signature resolvers and observed reads",
+          "[feature:type-system][declaration:generic]") {
+    using PARAMETER = ScalarVariable<"PARTIAL_RESOLVE_PARAMETER">;
+    using ITEM = ScalarVariable<"PARTIAL_RESOLVE_ITEM">;
+    using DEPENDENCY = ScalarVariable<"PARTIAL_RESOLVE_DEPENDENCY">;
+
+    auto resolver_calls = 0;
+    auto expected_dependency_type = static_cast<const Type *>(&float_type());
+    auto resolver_saw_expected_dependency = false;
+    auto resolvers = std::vector<VariableResolver>{};
+    resolvers.emplace_back(&ITEM::type(), [&](const TypeMap &type_map) -> TypeMapValue {
+        ++resolver_calls;
+        const auto *mapping = type_map.find(DEPENDENCY::type());
+        CHECK(mapping != nullptr);
+        const auto *dependency_type = mapping == nullptr ? nullptr : std::get_if<const Type *>(mapping);
+        resolver_saw_expected_dependency =
+            dependency_type != nullptr && *dependency_type == expected_dependency_type;
+        return static_cast<const Type *>(&int64_type());
+    });
+    const auto signature = Signature{util::symbol{"partial_composite"},
+                                     {{util::symbol{"value"}, &PARAMETER::type()},
+                                      {util::symbol{"other"}, &PARAMETER::type()}},
+                                     std::move(resolvers)};
+
+    auto type_map = TypeMap{};
+    type_map.set(PARAMETER::type(), &cpp_scalar_type<List<ITEM>>());
+    type_map.set(DEPENDENCY::type(), &float_type());
+    auto observed_type_variables = std::vector<const Variable *>{};
+    const auto resolved = signature.complete_resolution(type_map, nullptr, {}, &observed_type_variables);
+
+    CHECK(resolved.parameters[0].type == &cpp_scalar_type<List<i64>>());
+    CHECK(resolved.parameters[1].type == &cpp_scalar_type<List<i64>>());
+    CHECK(resolver_calls == 1);
+    CHECK(resolver_saw_expected_dependency);
+    CHECK(type_map.find(ITEM::type()) != nullptr);
+    CHECK(std::ranges::contains(observed_type_variables, &DEPENDENCY::type()));
+
+    resolver_calls = 0;
+    expected_dependency_type = &double_type();
+    resolver_saw_expected_dependency = false;
+    auto seed_type_map = TypeMap{};
+    seed_type_map.set(PARAMETER::type(), &cpp_scalar_type<List<ITEM>>());
+    seed_type_map.set(DEPENDENCY::type(), &float_type());
+    auto identity_type_map = seed_type_map.with_identity_defaults();
+    auto trial_type_map = identity_type_map.overlay();
+    trial_type_map.set(DEPENDENCY::type(), &double_type());
+    const auto trial_resolved = signature.complete_resolution(trial_type_map);
+
+    CHECK(trial_resolved.parameters[0].type == &cpp_scalar_type<List<i64>>());
+    CHECK(trial_resolved.parameters[1].type == &cpp_scalar_type<List<i64>>());
+    CHECK(resolver_calls == 1);
+    CHECK(resolver_saw_expected_dependency);
+    CHECK(trial_type_map.find(ITEM::type()) != nullptr);
+    CHECK(seed_type_map.find(ITEM::type()) == nullptr);
 }
 
 TEST_CASE("generic collection factories share descriptors across declarations",
@@ -1118,6 +1177,49 @@ TEST_CASE("set items and dictionary keys require hashing", "[type_system][scalar
     CHECK_THROWS_AS(dict_scalar_type(opaque, int64_type()), std::invalid_argument);
 }
 
+TEST_CASE("generic hash containers preserve unresolved scalar variables",
+          "[type_system][feature:type-system][declaration:generic]") {
+    using KEY = ScalarVariable<"DEFERRED_HASH_KEY">;
+    using VALUE = ScalarVariable<"DEFERRED_HASH_VALUE">;
+
+    const auto &key_variable = KEY::type();
+    const auto &value_variable = VALUE::type();
+    const auto &generic_scalar_set = cpp_scalar_type<Set<KEY>>();
+    const auto &generic_scalar_dict = cpp_scalar_type<Dict<KEY, VALUE>>();
+    const auto &generic_time_series_set = TSS<KEY>::type();
+    const auto &generic_time_series_dict = TSD<KEY, TS<VALUE>>::type();
+
+    auto partial_type_map = TypeMap{};
+    key_variable.map_to_self(partial_type_map);
+    value_variable.map_to_self(partial_type_map);
+
+    const auto &partial_scalar_set = type_cast<SetScalarType>(generic_scalar_set.resolve(partial_type_map));
+    const auto &partial_scalar_dict = type_cast<DictScalarType>(generic_scalar_dict.resolve(partial_type_map));
+    const auto &partial_time_series_set =
+        type_cast<TimeSeriesSetType>(generic_time_series_set.resolve(partial_type_map));
+    const auto &partial_time_series_dict =
+        type_cast<TimeSeriesDictionaryType>(generic_time_series_dict.resolve(partial_type_map));
+
+    CHECK_FALSE(partial_scalar_set.is_resolved());
+    CHECK_FALSE(partial_scalar_dict.is_resolved());
+    CHECK_FALSE(partial_time_series_set.is_resolved());
+    CHECK_FALSE(partial_time_series_dict.is_resolved());
+    CHECK(&partial_scalar_set.item_type() == &key_variable);
+    CHECK(&partial_scalar_dict.key_type() == &key_variable);
+    CHECK(&partial_time_series_set.item_type() == &key_variable);
+    CHECK(&partial_time_series_dict.key_type() == &key_variable);
+
+    const auto &opaque = cpp_scalar_type<Opaque<int>>();
+    auto invalid_type_map = TypeMap{};
+    invalid_type_map.set(key_variable, &opaque);
+    invalid_type_map.set(value_variable, &float_type());
+
+    CHECK_THROWS_AS(generic_scalar_set.resolve(invalid_type_map), TypeResolutionError);
+    CHECK_THROWS_AS(generic_scalar_dict.resolve(invalid_type_map), TypeResolutionError);
+    CHECK_THROWS_AS(generic_time_series_set.resolve(invalid_type_map), TypeResolutionError);
+    CHECK_THROWS_AS(generic_time_series_dict.resolve(invalid_type_map), TypeResolutionError);
+}
+
 TEST_CASE("a signature cannot use one schema variable in scalar and time-series schema roles",
           "[type_system][feature:type-system][schema]") {
     const auto &schema_variable = schema_type<SIGNATURE_SCHEMA>::type();
@@ -1307,4 +1409,46 @@ TEST_CASE("inferred and added signature outputs participate in schema role valid
     const auto scalar_signature = Signature{util::symbol{"added_schema_role"},
                                             {{util::symbol{"scalar"}, &scalar_bundle}}, TS<i64>::type()};
     CHECK_THROWS_AS(scalar_signature.with_output(time_series_bundle), std::invalid_argument);
+}
+
+TEST_CASE("graph output inference completes a partial output declaration",
+          "[type_system][feature:type-system][declaration:generic]") {
+    using OUTPUT = TimeSeriesVariable<"PARTIAL_GRAPH_OUTPUT">;
+
+    const auto &schema_variable = schema_type<SIGNATURE_SCHEMA>::type();
+    const auto &partial_output = generic_time_series_bundle_type(
+        schema_variable, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    const auto &output_variable = details::TimeSeriesVariableInstance<OUTPUT>::get();
+    const auto signature = Signature{util::symbol{"partial_graph_output"}, {}, output_variable};
+    const auto no_arguments = std::span<const details::WiringArgumentDescriptor>{};
+    auto seed_type_map = TypeMap{};
+    seed_type_map.set(output_variable, &partial_output);
+
+    auto strict_matches = signature.match_wiring_arguments({}, &seed_type_map);
+    REQUIRE(strict_matches.size() == 1);
+    const auto strict_arguments = WiringArguments{signature, seed_type_map, no_arguments};
+    CHECK_THROWS_AS(signature.complete_wiring_match(std::move(strict_matches.front()), strict_arguments),
+                    TypeResolutionError);
+
+    auto matches = signature.match_wiring_arguments({}, &seed_type_map);
+    REQUIRE(matches.size() == 1);
+    const auto arguments = WiringArguments{signature, seed_type_map, no_arguments};
+    auto completed = signature.complete_wiring_match(std::move(matches.front()), arguments, {}, nullptr, true);
+    CHECK(completed.resolution.infer_output);
+    CHECK(completed.resolution.signature.output == nullptr);
+
+    const auto no_fields = std::array<SchemaField, 0>{};
+    const auto &actual_schema = schema(util::symbol{"PartialGraphOutputActual"}, new_runtime_schema_id(), nullptr,
+                                       no_fields);
+    const auto &actual_output = generic_time_series_bundle_type(
+        actual_schema, GuaranteeParameter{TimeSeriesGuarantee::ordinary});
+    auto completed_type_map = std::move(completed.resolution.type_map);
+    const auto resolved = signature.complete_inferred_output(completed_type_map, actual_output, &arguments);
+    REQUIRE(resolved.output != nullptr);
+    CHECK(resolved.output->is_resolved());
+    CHECK(resolved.output->accepts(actual_output));
+
+    auto incompatible_type_map = seed_type_map.copy();
+    CHECK_THROWS_AS(signature.complete_inferred_output(incompatible_type_map, TS<i64>::type(), &arguments),
+                    TypeResolutionError);
 }

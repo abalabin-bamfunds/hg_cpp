@@ -92,7 +92,7 @@ const Type &GenericDictScalarType::resolve(const TypeMap &type_map) const {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"Dict"},
                                   "dictionary components did not resolve to scalar types"};
     }
-    if (!key_scalar->supports_hash()) {
+    if (key_scalar->is_resolved() && !key_scalar->supports_hash()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"Dict"},
                                   "dictionary key type does not support hashing"};
     }

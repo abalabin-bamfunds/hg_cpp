@@ -724,6 +724,12 @@ source[hg::type<RESULT> = hg::TS<hg::i64>::type()]();
 Named mappings also accept a runtime `const Type &` descriptor on the right
 side. Both forms use the same validation.
 
+An explicit type argument can be a partially resolved composite. It acts as a
+type pattern: matching checks its fixed components and binds its remaining
+variables from supplied arguments. Resolution applies those mappings through
+the composite. Signature completion still rejects unresolved parameter and
+output types.
+
 Guarantee variables accept an explicit `TimeSeriesGuarantee` in the same brackets:
 
 ```cpp

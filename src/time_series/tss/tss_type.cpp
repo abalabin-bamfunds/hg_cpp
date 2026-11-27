@@ -109,7 +109,7 @@ const Type &GenericTimeSeriesSetType::resolve(const TypeMap &type_map) const {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSS"},
                                   "time series set item did not resolve to a scalar type"};
     }
-    if (!scalar->supports_hash()) {
+    if (scalar->is_resolved() && !scalar->supports_hash()) {
         throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, util::symbol{"TSS"},
                                   "time series set item type does not support hashing"};
     }

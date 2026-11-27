@@ -318,6 +318,15 @@ class TimeSeriesDictionaryRuntimeType : public TimeSeriesRuntimeType {
                 storage.item_value(id, item_layout_, item_value_offset_)};
     }
 
+    MutableItem prepare_item_output(const OutputState &output, item_id_t id, allocator &memory) const {
+        auto &storage = *static_cast<time_series_dict_storage *>(output.mutable_data());
+        reset_change_tracking(storage, output.evaluation_time(), memory);
+        if (!key_live(&storage, id)) {
+            throw std::out_of_range{"time series dictionary item id was not found"};
+        }
+        return native_item(storage, id);
+    }
+
     void for_each_item_id(const void *value, void *context, ItemIdFunction function) const override {
         const auto &keys = static_cast<const time_series_dict_storage *>(value)->key_storage().value;
         for (const auto id : keys.live()) {

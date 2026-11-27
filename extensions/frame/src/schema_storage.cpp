@@ -842,15 +842,15 @@ NativeFrameFieldLayout native_frame_group_layout(const ScalarType &scalar) {
         const auto &group = *static_cast<const FrameFieldStorage *>(field);
         group.layout->bind(value, rows, identity);
     };
-    result.add_batch = [](void *field, std::span<const row_id_t> slots, const ColumnBatch<> &, allocator memory) {
+    result.add_batch = [](void *field, std::span<const row_id_t> slots, const void *, allocator memory) {
         const auto &group = *static_cast<FrameFieldStorage *>(field);
         group.layout->each_leaf(group.value(), [&](const FrameFieldLayout &layout, void *leaf) {
-            const auto width = visit_cell_type(*layout.scalar, []<typename Cell>(std::type_identity<Cell>) {
-                return packed_column_value<Cell> ? std::size_t{1} : sizeof(cell_stored_t<Cell>) * 8;
+            visit_cell_type(*layout.scalar, [&](auto identity) {
+                using Cell = typename decltype(identity)::type;
+                const auto batch = ColumnBatch<Cell>{0, slots.size(), nullptr,
+                                                    ColumnBatch<Cell>::Validity::all_invalid()};
+                layout.leaf.add_batch(leaf, slots, std::addressof(batch), memory);
             });
-            const auto batch = ColumnBatch<>{0, slots.size(), nullptr, 0, width,
-                                            ColumnBatchValidity::all_invalid()};
-            layout.leaf.add_batch(leaf, slots, batch, memory);
         });
     };
     result.add = [](void *field, NativeRows &rows, row_id_t id, const void *value, allocator memory) {

@@ -33,7 +33,16 @@ class TypeMap {
     TypeMap &operator=(TypeMap &&) = default;
 
     const TypeMapValue *find(const Variable &variable) const {
-        return find(variable, const_cast<TypeMap &>(*this));
+        auto &lookup_map = const_cast<TypeMap &>(*this);
+        if (const auto *value = find(variable, lookup_map); value != nullptr) {
+            return value;
+        }
+        if (!has_identity_defaults()) {
+            return nullptr;
+        }
+
+        variable.map_to_self(lookup_map);
+        return lookup_map.find(variable, lookup_map);
     }
 
     [[nodiscard]] TypeMap overlay() const { return TypeMap{this}; }
@@ -47,11 +56,10 @@ class TypeMap {
     }
 
     [[nodiscard]] TypeMap with_identity_defaults() const {
-        auto result = copy();
-        result.missing_mapping_handler(nullptr, [](void *, TypeMap &map, const Variable &variable) {
-            variable.map_to_self(map);
-            return map.find(variable);
-        });
+        // The result borrows this map and applies identity mappings after resolver lookup.
+        auto result = overlay();
+        result.matching_reference_target_ = matching_reference_target_;
+        result.identity_defaults_ = true;
         return result;
     }
 
@@ -125,12 +133,21 @@ class TypeMap {
         }
 
         if (parent_ != nullptr) {
-            return parent_->find(variable, lookup_map);
+            auto &parent_lookup_map = identity_defaults_ && &lookup_map == this
+                                          ? *const_cast<TypeMap *>(parent_)
+                                          : lookup_map;
+            if (const auto *value = parent_->find(variable, parent_lookup_map); value != nullptr) {
+                return value;
+            }
         }
 
         return missing_mapping_ == nullptr
                    ? nullptr
                    : missing_mapping_(missing_mapping_context_, lookup_map, variable);
+    }
+
+    bool has_identity_defaults() const noexcept {
+        return identity_defaults_ || (parent_ != nullptr && parent_->has_identity_defaults());
     }
 
     void missing_mapping_handler(void *context, MissingMappingFunction function) noexcept {
@@ -151,6 +168,7 @@ class TypeMap {
     std::unordered_map<const Variable *, TypeMapValue> values_;
     bool matching_structure_only_{};
     bool matching_reference_target_{};
+    bool identity_defaults_{};
     std::vector<const Variable *> *observed_reads_{};
     void *missing_mapping_context_{};
     MissingMappingFunction missing_mapping_{};

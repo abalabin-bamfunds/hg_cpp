@@ -64,6 +64,7 @@ assert hg.TSB[hg.TS_SCHEMA].schema_type == schema_marker
 assert hg._type_accepts(hg.TSB[hg.TS_SCHEMA], hg.TSB[Quote])
 
 SCHEMA = TypeVar("SCHEMA", Quote, Trade)
+hg.resolve_schemas(Other)
 scalar_projection = hg._schema_projection(SCHEMA, "scalar")
 time_series_projection = hg._schema_projection(SCHEMA, "time_series")
 assert scalar_projection.is_schema

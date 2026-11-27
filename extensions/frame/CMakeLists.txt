@@ -30,9 +30,12 @@ add_library(
     src/column.cpp
     src/column_expression.cpp
     src/comparison.cpp
+    src/conversion.cpp
     src/expression.cpp
     src/frame.cpp
     src/frame_output.cpp
+    src/snapshot_conversion.cpp
+    src/combine.cpp
     src/schema_storage.cpp
     src/group_by.cpp
     src/pivot.cpp
@@ -207,6 +210,16 @@ if(HG_FRAME_BUILD_PYTHON)
             PROPERTIES ENVIRONMENT_MODIFICATION "${frame_python_import_environment}"
         )
 
+        add_test(
+            NAME hg_frame_python_operator_conversions
+            COMMAND "${Python_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/python/tests/operator_conversions.py"
+        )
+        set_tests_properties(
+            hg_frame_python_operator_conversions
+            PROPERTIES ENVIRONMENT_MODIFICATION
+                "${frame_python_import_environment};HG_PYTHON_FRAME_TYPE=set:native"
+        )
+
         if(HG_FRAME_BUILD_ARROW)
             add_test(
                 NAME hg_frame_python_conversions
@@ -324,9 +337,21 @@ if(BUILD_TESTING)
     target_link_libraries(hg_frame_collection_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_collection_test COMMAND hg_frame_collection_test)
 
+    add_executable(hg_frame_conversion_test tests/conversion_test.cpp)
+    target_link_libraries(hg_frame_conversion_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_conversion_test COMMAND hg_frame_conversion_test)
+
     add_executable(hg_frame_copy_test tests/copy_test.cpp)
     target_link_libraries(hg_frame_copy_test PRIVATE hg::frame Catch2::Catch2WithMain)
     add_test(NAME hg_frame_copy_test COMMAND hg_frame_copy_test)
+
+    add_executable(hg_frame_snapshot_conversion_test tests/snapshot_conversion_test.cpp)
+    target_link_libraries(hg_frame_snapshot_conversion_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_snapshot_conversion_test COMMAND hg_frame_snapshot_conversion_test)
+
+    add_executable(hg_frame_combine_test tests/combine_test.cpp)
+    target_link_libraries(hg_frame_combine_test PRIVATE hg::frame Catch2::Catch2WithMain)
+    add_test(NAME hg_frame_combine_test COMMAND hg_frame_combine_test)
 
     add_executable(hg_frame_reference_sample_test tests/reference_sample_test.cpp)
     target_link_libraries(hg_frame_reference_sample_test PRIVATE hg::frame Catch2::Catch2WithMain)

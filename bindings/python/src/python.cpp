@@ -48,6 +48,7 @@
 #include <hg/type/type_of.hpp>
 #include <hg/type/type_map.hpp>
 #include <hg/type/schema.hpp>
+#include <hg/type/schema_metadata_values.hpp>
 #include <hg/type/signature.hpp>
 #include <hg/type/type_variable.hpp>
 #include <hg/type/variable_registry.hpp>
@@ -133,6 +134,62 @@ RequirementResult python_requirement(nb::handle function, const WiringArguments 
 }
 
 namespace {
+
+SchemaMetadata schema_metadata_from_python(nb::handle metadata) {
+    if (metadata.is_none()) {
+        return {};
+    }
+    if (!nb::isinstance<nb::dict>(metadata)) {
+        throw nb::type_error("schema metadata must be a dictionary");
+    }
+
+    const auto conversions = scalar_conversions().with_identity_cache(false);
+    const auto scalar_type = [&](nb::handle value) -> const ScalarType & {
+        const auto &type = conversions.type_from_python(value.type());
+        if (type_cast<BuiltinScalarType>(&type) == nullptr && type_cast<EnumScalarType>(&type) == nullptr) {
+            throw nb::type_error("schema metadata values must be primitive scalars, enums, or nonempty "
+                                 "homogeneous tuples or lists of primitive scalars or enums");
+        }
+        return type;
+    };
+
+    auto memory = allocator{};
+    auto values = std::vector<std::pair<std::string, ScalarValue<>>>{};
+    values.reserve(nb::len(metadata));
+    for (const auto [name, value] : nb::borrow<nb::dict>(metadata)) {
+        if (!nb::isinstance<nb::str>(name)) {
+            throw nb::type_error("schema metadata names must be strings");
+        }
+        if (!nb::isinstance<nb::tuple>(value) && !nb::isinstance<nb::list>(value)) {
+            values.emplace_back(nb::cast<std::string>(name),
+                                conversions.from_python(scalar_type(value), value, memory));
+            continue;
+        }
+
+        auto sequence = nb::steal<nb::tuple>(PySequence_Tuple(value.ptr()));
+        if (!sequence) {
+            nb::raise_python_error();
+        }
+        if (nb::len(sequence) == 0) {
+            throw nb::type_error("schema metadata sequences must be nonempty to infer their scalar item type");
+        }
+        const auto &item_type = scalar_type(sequence[0]);
+        for (const auto item : sequence) {
+            if (&scalar_type(item) != &item_type) {
+                throw nb::type_error("schema metadata sequences must have one scalar item type");
+            }
+        }
+        values.emplace_back(nb::cast<std::string>(name),
+                            conversions.from_python(list_scalar_type(item_type), sequence, memory));
+    }
+
+    auto entries = std::vector<SchemaMetadataEntry>{};
+    entries.reserve(values.size());
+    for (const auto &[name, value] : values) {
+        entries.push_back(schema_metadata_entry(name, value));
+    }
+    return make_schema_metadata(entries);
+}
 
 std::vector<TypeDescriptor> python_type_variables(nb::handle key) {
     const auto hgraph = nb::module_::import_("hgraph");
@@ -1454,6 +1511,9 @@ void bind_core(nb::module_ &module) {
         nb::raise_python_error();
     }
 
+    nb::class_<SchemaMetadata>(module, "_SchemaMetadata");
+    module.def("_snapshot_schema_metadata", &schema_metadata_from_python, "metadata"_a.none());
+
     bind_bytes_exporter(module);
     details::register_python_object_operators();
 
@@ -1752,14 +1812,15 @@ void bind_core(nb::module_ &module) {
     });
     using PythonSchemaRegistrationSpec =
         std::tuple<std::string, std::string, std::optional<TypeDescriptor>, std::optional<TypeDescriptor>,
-                   std::vector<TypeDescriptor>, std::optional<TypeDescriptor>, std::optional<std::size_t>>;
+                   std::vector<TypeDescriptor>, std::optional<TypeDescriptor>, std::optional<std::size_t>,
+                   SchemaMetadata>;
     const auto make_schema_group = [](const std::vector<PythonSchemaRegistrationSpec> &specifications,
                                       nb::callable field_builder) {
         auto registration = SchemaRegistration{};
         auto scalar_schemas = std::vector<Schema *>{};
         scalar_schemas.reserve(specifications.size());
         for (const auto &[name, qualified_name, base_scalar, base_time_series, template_arguments,
-                          schema_template, base_index] : specifications) {
+                          schema_template, base_index, metadata] : specifications) {
             const auto *scalar_base = base_scalar ? base_scalar->schema() : nullptr;
             if (base_index) {
                 if (*base_index >= scalar_schemas.size()) {
@@ -1794,7 +1855,7 @@ void bind_core(nb::module_ &module) {
 
             const auto name_symbol = util::symbol{name};
             const auto qualified_name_symbol = util::symbol{qualified_name};
-            auto &scalar_schema = registration.reserve_schema(name_symbol, identity, scalar_base, {},
+            auto &scalar_schema = registration.reserve_schema(name_symbol, identity, scalar_base, metadata,
                                                                qualified_name_symbol);
             scalar_schemas.push_back(&scalar_schema);
         }
@@ -1850,6 +1911,7 @@ void bind_core(nb::module_ &module) {
             const auto &qualified_name = std::get<1>(specification);
             const auto &base_time_series = std::get<3>(specification);
             const auto &base_index = std::get<6>(specification);
+            const auto &metadata = std::get<7>(specification);
             auto *time_series_base = base_time_series ? base_time_series->schema() : nullptr;
             if (base_index) {
                 time_series_base = schemas[*base_index].second.schema();
@@ -1859,7 +1921,7 @@ void bind_core(nb::module_ &module) {
             }
             const auto &time_series_schema = schema(
                 util::symbol{name}, scalar_schemas[index]->identity(), time_series_base,
-                time_series_fields_by_schema[index], {}, util::symbol{qualified_name});
+                time_series_fields_by_schema[index], metadata, util::symbol{qualified_name});
             schemas.emplace_back(TypeDescriptor{*scalar_schemas[index]}, TypeDescriptor{time_series_schema});
         }
         return schemas;
@@ -1873,7 +1935,7 @@ void bind_core(nb::module_ &module) {
                                          std::optional<TypeDescriptor> schema_template) {
         const auto specification = PythonSchemaRegistrationSpec{
             std::move(name), std::move(qualified_name), std::move(base_scalar), std::move(base_time_series),
-            template_arguments, std::move(schema_template), std::nullopt};
+            template_arguments, std::move(schema_template), std::nullopt, {}};
         const auto field_builder = nb::cast<nb::callable>(nb::cpp_function(
             [fields](const std::vector<TypeDescriptor> &) {
                 auto result = std::vector<std::vector<std::pair<std::string, TypeDescriptor>>>{1};
@@ -2411,6 +2473,17 @@ void bind_core(nb::module_ &module) {
         .def_prop_ro("is_schema", [](const TypeDescriptor &value) {
             return dynamic_cast<const SchemaType *>(&value.type()) != nullptr;
         })
+        .def("metadata", [](const TypeDescriptor &value, const std::string &name) {
+            const auto *schema = value.schema();
+            if (schema == nullptr) {
+                throw nb::type_error("metadata requires a schema descriptor");
+            }
+            const auto *entry = schema->metadata().find(name);
+            if (entry == nullptr) {
+                throw nb::key_error(name.c_str());
+            }
+            return scalar_conversions().with_identity_cache(false).to_python(Scalar<>::from(*entry));
+        }, "name"_a)
         .def_prop_ro("is_ts", [](const TypeDescriptor &value) {
             return type_cast<TimeSeriesValueType>(&value.type()) != nullptr;
         })

@@ -459,8 +459,16 @@ struct temporal_combine_overloads {
         return std::chrono::sys_days{calendar};
     }
 
+    static const TimeSeriesType *requested_result(const WiringArguments &arguments) {
+        const auto *mapping = arguments.type_map().find(::hg::details::type_parameter<OUT>());
+        const auto *requested_mapping = mapping == nullptr ? nullptr : std::get_if<const Type *>(mapping);
+        return requested_mapping == nullptr || *requested_mapping == nullptr
+                   ? nullptr
+                   : type_cast<TimeSeriesType>(*requested_mapping);
+    }
+
     static const TimeSeriesValueType *result_value_type(const WiringArguments &arguments) {
-        const auto *result = arguments.resolved_output_type();
+        const auto *result = requested_result(arguments);
         return result == nullptr ? nullptr : type_cast<TimeSeriesValueType>(&result->target_type());
     }
 

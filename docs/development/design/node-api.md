@@ -715,6 +715,8 @@ A TSD item view is valid until its item is erased or the node invocation ends.
 the callback with a borrowed `Out<TS_T>`. Its output state and path use stack
 storage. The callback must not retain the output; it is valid only during the
 callback. Item updates use the same setters and publication as indexing.
+`for_item_at(item_id, callback)` applies the same callback contract to an
+existing live item addressed by its item ID. It does not look up or insert a key.
 
 Python dictionary delta application uses `Out<TSD<K, TS_T>>::apply` to process
 entries in one runtime operation. It converts each key, checks removal, then

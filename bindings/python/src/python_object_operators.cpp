@@ -28,6 +28,7 @@
 #include <hg/type/schema.hpp>
 #include <hg/type/time_series_bundle_type.hpp>
 #include <hg/type/time_series_value_type.hpp>
+#include <hg/type/type_variable.hpp>
 
 #include <nanobind/nanobind.h>
 
@@ -35,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace nb = nanobind;
@@ -264,9 +266,26 @@ nb::object validate_dataclass_conversion(nb::handle python_class, const std::vec
     return nb::module_::import_("hgraph.reflection").attr("_conversion_binding_error")(python_class, names);
 }
 
-RequirementResult require_python_dataclass_output(const WiringArguments &arguments) {
+template <typename Output> RequirementResult require_python_dataclass_output(const WiringArguments &arguments) {
     const auto gil = GilScope{};
     gil.check_error();
+
+    const auto *mapping = arguments.type_map().find(::hg::details::type_parameter<Output>());
+    const auto *requested_type = mapping == nullptr ? nullptr : std::get_if<const Type *>(mapping);
+    const auto *requested_output = requested_type == nullptr || *requested_type == nullptr
+                                       ? nullptr
+                                       : type_cast<TimeSeriesType>(*requested_type);
+    const auto *requested_value_type = requested_output == nullptr
+                                          ? nullptr
+                                          : type_cast<TimeSeriesValueType>(&requested_output->target_type());
+    if (requested_value_type == nullptr) {
+        return reject("dataclass construction requires an explicit Python scalar result type");
+    }
+    const auto &requested_scalar_type = requested_value_type->value_type();
+    if (dynamic_cast<const TypeVariableType<ScalarType> *>(&requested_scalar_type) == nullptr &&
+        !scalar_conversions().python_object_class(requested_scalar_type)) {
+        return reject("dataclass construction requires an explicit Python scalar result type");
+    }
 
     const auto *output = arguments.resolved_output_type();
     const auto *value_type = output == nullptr ? nullptr : type_cast<TimeSeriesValueType>(&output->target_type());
@@ -407,7 +426,7 @@ RequirementResult require_python_dataclass_conversion(const WiringArguments &arg
     const auto gil = GilScope{};
     gil.check_error();
 
-    const auto output_result = require_python_dataclass_output(arguments);
+    const auto output_result = require_python_dataclass_output<CONVERT_RESULT>(arguments);
     if (!output_result.accepted()) {
         return output_result;
     }
@@ -704,7 +723,7 @@ void register_python_object_operators() {
         })};
 
     static const auto combine_dataclass = overload<operators::combine>{graph<OUT>(
-        require = require_python_dataclass_output,
+        require = require_python_dataclass_output<OUT>,
         [](const WiringArguments &arguments, wp<TSB<CONSTRUCTION_POSITIONAL>, var_args> positional,
            wp<TSB<CONSTRUCTION_NAMED>, var_kwargs> named) -> wp<OUT> {
             const auto gil = GilScope{};

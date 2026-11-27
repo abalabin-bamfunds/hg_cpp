@@ -11,6 +11,7 @@ from hgraph._hg_test_extension import (
     python_tuple_reuses_storage,
     race_python_string_cache_release,
     release_cached_python_scalar,
+    scalar_identity_cache_conversions,
 )
 
 
@@ -59,6 +60,56 @@ def test_scalar_collection_reads_reuse_python_materialization_for_live_storage()
     assert hg.run_graph(set_graph, [frozenset({1, 2})]) == [2]
     assert hg.run_graph(dictionary_graph, [{1: 2}]) == [1]
     assert hg.run_graph(tuple_graph, [(1, 2)]) == [2]
+
+
+@pytest.mark.parametrize(
+    "annotation,value",
+    [
+        (str, "scalar cache policy text"),
+        (tuple[str, ...], ("nested cache policy text",)),
+        (frozenset[str], frozenset({"set cache policy text"})),
+        (tuple[tuple[bytes, ...], ...], ((b"nested list",),)),
+        (tuple[tuple[bytes, ...], str], ((b"nested tuple",), "tuple cache policy text")),
+        (dict[int, tuple[bytes, ...]], {1: (b"nested dictionary",)}),
+    ],
+)
+def test_uncached_scalar_conversion_bypasses_existing_cache_and_does_not_populate_it(annotation, value):
+    descriptor = hg.TS[annotation].scalar_type_descriptor
+    cached, repeated, first, second, normalized = scalar_identity_cache_conversions(descriptor, value)
+
+    assert cached == first == second == normalized
+    assert cached is repeated
+    assert first is not cached
+    assert first is not second
+    assert normalized is not cached
+
+    if isinstance(cached, tuple):
+        assert first[0] is not cached[0]
+        assert first[0] is not second[0]
+        assert normalized[0] is not cached[0]
+    elif isinstance(cached, dict):
+        assert first[1] is not cached[1]
+        assert first[1] is not second[1]
+        assert normalized[1] is not cached[1]
+
+
+def test_uncached_schema_conversion_preserves_default_identity_and_copies_nested_fields():
+    @hg.schema
+    class Record:
+        values: tuple[bytes, ...]
+
+    value = Record((b"schema cache policy",))
+    descriptor = hg.TS[Record].scalar_type_descriptor
+    cached, repeated, first, second, normalized = scalar_identity_cache_conversions(descriptor, value)
+
+    assert cached is value
+    assert repeated is value
+    assert first is not value
+    assert second is not first
+    assert normalized is not value
+    assert first.values == second.values == normalized.values == value.values
+    assert first.values is not second.values
+    assert normalized.values is not cached.values
 
 
 def test_python_scalar_list_converts_primitive_items_during_construction():

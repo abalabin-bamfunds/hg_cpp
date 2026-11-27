@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <utility>
 
 using namespace hg;
 using namespace hg::literals;
@@ -89,6 +90,9 @@ template <template <typename, auto...> typename Field> struct CombineSingleColum
 template <template <typename, auto...> typename Field> struct CombineSingleColumnRow {
     Field<TS<i64>> values;
 };
+
+using PARTIAL_COMBINE_VALUE = ScalarVariable<"PARTIAL_COMBINE_VALUE">;
+using PARTIAL_COMBINE_SET_VALUE = ScalarVariable<"PARTIAL_COMBINE_SET_VALUE", Hashable>;
 
 const auto summarize_combine_columns = node([](In<TSD<i64, TSB<CombineColumnsRow>>, optional> rows) {
     if (!rows.valid()) {
@@ -691,6 +695,33 @@ TEST_CASE("convert invalidates a TSS snapshot when its scalar collection input i
 
     CHECK(hg::run_graph(convert_and_observe, hg::input<TS<List<i64>>>({{}, {}, literal::INVALID, {}}))
               .equals<bool>({true, std::nullopt, false, true}));
+}
+
+TEST_CASE("combine rejects partial output forms before resolving their children",
+          "[feature:operator][feature:wiring][series:generic][declaration:partially-generic]") {
+    const auto check_requirement_rejection = [](auto &&wire) {
+        try {
+            testing::test_wiring(std::forward<decltype(wire)>(wire));
+            FAIL("expected combine to reject the requested output form");
+        } catch (const WiringError &error) {
+            REQUIRE(error.diagnostic());
+            auto saw_requirement_rejection = false;
+            for (const auto &candidate : error.diagnostic()->candidates) {
+                CHECK(candidate.stage != WiringFailureStage::callback);
+                saw_requirement_rejection |= candidate.stage == WiringFailureStage::requirement;
+            }
+            CHECK(saw_requirement_rejection);
+        }
+    };
+
+    check_requirement_rejection([] {
+        (void)operators::combine[type<TSS<PARTIAL_COMBINE_SET_VALUE>>](
+            "year"_n = 2024, "month"_n = 1, "day"_n = 1);
+    });
+    check_requirement_rejection([] {
+        (void)operators::combine[type<TS<List<PARTIAL_COMBINE_VALUE>>>](
+            "year"_n = 2024, "month"_n = 1, "day"_n = 1);
+    });
 }
 
 TEST_CASE("combine captures homogeneous time-series arguments into a TSL",

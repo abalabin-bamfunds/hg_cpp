@@ -936,13 +936,62 @@ TEST_CASE("dictionary item callbacks preserve nested output paths and exception 
         output->value.set(*trigger);
         const auto raw_key = i64{1};
         const auto key = Scalar<i64>::from(raw_key);
-        output->dictionary.for_item(key, [&](auto item) { item.set(*trigger); });
+        if (*trigger == 10) {
+            output->dictionary.for_item(key, [&](auto item) { item.set(*trigger); });
+        } else {
+            const auto item_id = output->dictionary.item_id(key);
+            output->dictionary.for_item_at(item_id, [&](auto item) { item.set(*trigger); });
+        }
     });
 
     const auto bundle_graph = [&](wp<TS<i64>> trigger) { return make_bundle(trigger); };
     const auto bundle = hg::run_graph(bundle_graph, input<TS<i64>>({10, 20}));
     CHECK(bundle.equals({{{"value", 10}, {"dictionary", {{1, 10}}}},
                          {{"value", 20}, {"dictionary", {{1, 20}}}}}));
+}
+
+TEST_CASE("Out<TSD>::for_item_at mutates an existing item by its item ID",
+          "[evaluation][tsd][series:tsd][feature:collection-change][transition:update]") {
+    const auto source = node([](In<TS<i64>> trigger, Out<TSD<i64, TS<i64>>> output) {
+        if (*trigger == 0) {
+            output[1].set(10);
+            output[2].set(20);
+            return;
+        }
+
+        const auto item_id = output.item_id(2);
+        if (*trigger == 1) {
+            output.for_item_at(item_id, [](auto item) { item.set(21); });
+            return;
+        }
+
+        CHECK_THROWS_AS(output.for_item_at(999, [](auto) {}), std::out_of_range);
+    });
+    const auto read = node([](In<TSD<i64, TS<i64>>> input) { return *input[2]; });
+    const auto graph = [&](wp<TS<i64>> trigger) { return read(source(trigger)); };
+
+    CHECK(hg::run_graph(graph, {0, 1, 2}).equals<i64>({20, 21, std::nullopt}));
+}
+
+TEST_CASE("Out<TSD>::for_item_at marks the dictionary modified",
+          "[evaluation][tsd][series:tsd][feature:collection-change][transition:update]") {
+    const auto source = node([](In<TS<i64>> trigger, Out<TSD<i64, TS<i64>>> output) {
+        if (*trigger == 0) {
+            output[1].set(10);
+            return;
+        }
+
+        if (*trigger == 1) {
+            const auto item_id = output.item_id(1);
+            output.for_item_at(item_id, [](auto item) { item.set(11); });
+        }
+    });
+    const auto modified = node([](In<TSD<i64, TS<i64>>> input, In<TS<i64>>, Out<TS<bool>> output) {
+        output.set(input.modified());
+    });
+    const auto graph = [&](wp<TS<i64>> trigger) { return modified(source(trigger), trigger); };
+
+    CHECK(hg::run_graph(graph, {0, 1, 2}).equals<bool>({true, true, false}));
 }
 
 TEST_CASE("dictionary batch output preserves nested paths and callback cleanup",

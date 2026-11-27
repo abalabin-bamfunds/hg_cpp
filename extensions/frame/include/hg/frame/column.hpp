@@ -650,6 +650,8 @@ template <typename T = void> class ColumnView {
     explicit ColumnView(const ColumnReadSource<T> &source) noexcept : source_{std::addressof(source)} {}
     std::size_t size() const noexcept;
     cell_type cell(std::size_t position) const;
+    // Borrowed immutable snapshot access for frame construction; native and extension-backed views return null.
+    const ColumnSnapshot<T> *snapshot() const noexcept { return snapshot_; }
     bool is_native() const noexcept { return native_ != nullptr; }
     template <typename Function> void batches(Function &&function) const {
         if (native_ != nullptr) {

@@ -29,6 +29,9 @@ using namespace hg;
 using namespace hg::literals;
 
 using RESULT = TimeSeriesVariable<"RESULT">;
+using PARTIAL_OUTPUT = TimeSeriesVariable<"PARTIAL_OUTPUT">;
+using PARTIAL_ELEMENT = ScalarVariable<"PARTIAL_ELEMENT">;
+using PARTIAL_BOUNDED_ELEMENT = ScalarVariable<"PARTIAL_BOUNDED_ELEMENT", i64>;
 using KEY = ScalarVariable<"KEY", Hashable>;
 using VALUE = ScalarVariable<"VALUE">;
 using CANDIDATE_CONFIGURATION = TimeSeriesVariable<"CANDIDATE_CONFIGURATION">;
@@ -783,9 +786,104 @@ TEST_CASE("runtime type mappings reject unresolved, mismatched, and conflicting 
                                                               TimeSeriesGuarantee::ordinary);
 
     CHECK_FALSE(unresolved_type.is_resolved());
-    CHECK_THROWS_AS((source[type<RESULT> = unresolved_type]), TypeResolutionError);
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS((source[type<RESULT> = unresolved_type]()), TypeResolutionError);
+    });
     CHECK_THROWS_AS((source[type<RESULT> = cpp_scalar_type<i64>()]), TypeResolutionError);
     CHECK_THROWS_AS((source[type<RESULT> = type<TS<i64>>, type<RESULT> = dictionary_type]), TypeResolutionError);
+}
+
+TEST_CASE("an explicit partial node type binds nested variables from each source",
+          "[feature:wiring][feature:type-system][declaration:partially-generic]") {
+    const auto identity = node<PARTIAL_OUTPUT>([](In<PARTIAL_OUTPUT>, Out<PARTIAL_OUTPUT>) {});
+    const auto partial = identity[type<PARTIAL_OUTPUT> = TS<PARTIAL_ELEMENT>::type()];
+    const auto integer_source = node([](Out<TS<i64>>) {});
+    const auto float_source = node([](Out<TS<float>>) {});
+
+    testing::test_wiring([&] {
+        CHECK(&partial(integer_source()).type() == &TS<i64>::type());
+        CHECK(&partial(float_source()).type() == &TS<float>::type());
+    });
+}
+
+TEST_CASE("an explicit partial graph type infers its output from the source",
+          "[feature:wiring][feature:type-system][definition:function][declaration:partially-generic]") {
+    const auto identity = graph<PARTIAL_OUTPUT>([](wp<PARTIAL_OUTPUT> input) { return input; });
+    const auto source = node([](Out<TS<i64>>) {});
+
+    testing::test_wiring([&] {
+        const auto output = identity[type<PARTIAL_OUTPUT> = TS<PARTIAL_ELEMENT>::type()](source());
+        CHECK(&output.type() == &TS<i64>::type());
+    });
+}
+
+TEST_CASE("an explicit partial graph type infers an output-only variable from the body result",
+          "[feature:wiring][feature:type-system][definition:function][declaration:partially-generic]") {
+    const auto source = node([](Out<TS<i64>>) {});
+    const auto inferred = graph<PARTIAL_OUTPUT>("name"_n = "partial_output_only",
+                                                [=]() -> wp<PARTIAL_OUTPUT> { return wp<PARTIAL_OUTPUT>{source()}; });
+
+    testing::test_wiring([&] {
+        const auto output = inferred[type<PARTIAL_OUTPUT> = TS<PARTIAL_ELEMENT>::type()]();
+        CHECK(&output.type() == &TS<i64>::type());
+    });
+}
+
+TEST_CASE("an explicit partial operator type resolves through its selected overload",
+          "[feature:wiring][feature:type-system][feature:operator][declaration:partially-generic]") {
+    auto operation = operator_<PARTIAL_OUTPUT, auto(PARTIAL_OUTPUT) -> PARTIAL_OUTPUT>{"partial_identity",
+                                                                                     {"value"}};
+    operation.overload(graph<PARTIAL_OUTPUT>("name"_n = "partial_identity_graph",
+                                             [](wp<PARTIAL_OUTPUT> value) { return value; }));
+    const auto source = node([](Out<TS<i64>>) {});
+    const auto float_source = node([](Out<TS<float>>) {});
+    const auto partial = operation[type<PARTIAL_OUTPUT> = TS<PARTIAL_ELEMENT>::type()];
+
+    testing::test_wiring([&] {
+        const auto integer_output = partial(source());
+        const auto floating_output = partial(float_source());
+        const auto cached_integer_output = partial(source());
+        CHECK(&integer_output.type() == &TS<i64>::type());
+        CHECK(&floating_output.type() == &TS<float>::type());
+        CHECK(&cached_integer_output.type() == &TS<i64>::type());
+    });
+}
+
+TEST_CASE("partial type patterns retain fixed components and nested bounds",
+          "[feature:wiring][feature:type-system][declaration:partially-generic]") {
+    const auto identity = node<PARTIAL_OUTPUT>([](In<PARTIAL_OUTPUT>, Out<PARTIAL_OUTPUT>) {});
+    const auto partial = identity[type<PARTIAL_OUTPUT> = TSD<i64, TS<PARTIAL_BOUNDED_ELEMENT>>::type()];
+    const auto matching_source = node([](Out<TSD<i64, TS<i64>>>) {});
+    const auto wrong_key_source = node([](Out<TSD<symbol, TS<i64>>>) {});
+    const auto wrong_element_source = node([](Out<TSD<i64, TS<float>>>) {});
+
+    testing::test_wiring([&] {
+        CHECK(&partial(matching_source()).type() == &TSD<i64, TS<i64>>::type());
+        CHECK_THROWS_AS(partial(wrong_key_source()), TypeResolutionError);
+        CHECK_THROWS_AS(partial(wrong_element_source()), TypeResolutionError);
+    });
+}
+
+TEST_CASE("a repeated variable in a partial type pattern resolves consistently",
+          "[feature:wiring][feature:type-system][declaration:partially-generic]") {
+    const auto identity = node<PARTIAL_OUTPUT>([](In<PARTIAL_OUTPUT>, Out<PARTIAL_OUTPUT>) {});
+    const auto partial = identity[type<PARTIAL_OUTPUT> = TS<Tuple<PARTIAL_ELEMENT, PARTIAL_ELEMENT>>::type()];
+    const auto matching_source = node([](Out<TS<Tuple<i64, i64>>>) {});
+    const auto conflicting_source = node([](Out<TS<Tuple<i64, float>>>) {});
+
+    testing::test_wiring([&] {
+        CHECK(&partial(matching_source()).type() == &TS<Tuple<i64, i64>>::type());
+        CHECK_THROWS_AS(partial(conflicting_source()), TypeResolutionError);
+    });
+}
+
+TEST_CASE("unbound variables in a partial explicit output remain an error",
+          "[feature:wiring][feature:type-system][declaration:partially-generic]") {
+    const auto source = node<PARTIAL_OUTPUT>([](Out<PARTIAL_OUTPUT>) {});
+
+    testing::test_wiring([&] {
+        CHECK_THROWS_AS((source[type<PARTIAL_OUTPUT> = TS<PARTIAL_ELEMENT>::type()]()), TypeResolutionError);
+    });
 }
 
 TEST_CASE("an explicit type argument must agree with a supplied argument",

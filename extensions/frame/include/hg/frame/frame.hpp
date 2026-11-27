@@ -333,7 +333,7 @@ inline constexpr auto null_key_hash = std::size_t{0x9e3779b9};
 
 struct NativeFrameFieldLayout {
     using add_function = void (*)(void *, NativeRows &, row_id_t, const void *, allocator);
-    using add_batch_function = void (*)(void *, std::span<const row_id_t>, const ColumnBatch<>&, allocator);
+    using add_batch_function = void (*)(void *, std::span<const row_id_t>, const void *, allocator);
     using set_function = void (*)(void *, NativeRows &, row_id_t, const void *, allocator);
     using erase_function = void (*)(void *, row_id_t, row_id_t, allocator);
     using prepare_relocation_function = void (*)(void *, row_id_t, row_id_t, std::uint32_t, allocator);
@@ -1177,6 +1177,16 @@ template <cell_type Cell>
 void *copy_frame_snapshot_column(const FrameColumnReadBinding &source, std::size_t size, allocator memory) {
     if (source.cell_type != std::addressof(cpp_scalar_type<Cell>()) || source.bind_column_view == nullptr)
         throw std::invalid_argument{"frame snapshot column type does not match its schema"};
+    if (source.snapshot != nullptr) {
+        auto *snapshot = const_cast<ColumnSnapshot<Cell> *>(static_cast<const ColumnSnapshot<Cell> *>(source.snapshot));
+        if (snapshot->size() != size)
+            throw std::invalid_argument{"frame snapshot column has a different row count"};
+        if (&snapshot->memory().memory_resource() == &memory.memory_resource()) {
+            snapshot->retain();
+            return snapshot;
+        }
+    }
+
     auto column = ColumnView<Cell>{};
     source.bind_column_view(source.payload, std::addressof(column));
     auto *snapshot = ColumnSnapshot<Cell>::create(memory, size);
@@ -1593,8 +1603,10 @@ void bind_frame_view_column(const void *payload, void *destination) {
         *static_cast<const Schema<FrameViewColumn> *>(payload));
     if constexpr (hg::details::scalar_variable<Cell>) {
         *static_cast<ColumnView<Cell> *>(destination) = std::get<Index>(columns).template view<Cell>();
-    } else {
+    } else if constexpr (cell_type<Cell>) {
         *static_cast<ColumnView<Cell> *>(destination) = std::get<Index>(columns);
+    } else {
+        throw std::invalid_argument{"frame field is a column group"};
     }
 }
 
@@ -1609,7 +1621,9 @@ FrameColumnReadBinding frame_view_column_binding(const void *context, std::size_
     static constexpr std::array<binding_function, sizeof...(Index)> bindings{
         +[](const void *payload) -> FrameColumnReadBinding {
             using Cell = frame_schema_cell_t<Index, Schema>;
-            if constexpr (hg::details::scalar_variable<Cell>) {
+            if constexpr (!cell_type<Cell> && !hg::details::scalar_variable<Cell>) {
+                return {};
+            } else if constexpr (hg::details::scalar_variable<Cell>) {
                 const auto columns = frame_schema_reflection<Schema>::fields(
                     *static_cast<const Schema<FrameViewColumn> *>(payload));
                 const auto &column = std::get<Index>(columns);
@@ -1627,6 +1641,29 @@ FrameColumnReadBinding frame_view_column_binding(const void *context, std::size_
     return index < bindings.size() ? bindings[index](context) : FrameColumnReadBinding{};
 }
 
+template <template <template <typename, auto...> typename> typename Schema, std::size_t Index>
+FrameFieldView bind_frame_view_field(const void *payload) {
+    using Cell = frame_schema_cell_t<Index, Schema>;
+    if constexpr (!cell_type<Cell> && !hg::details::scalar_variable<Cell>) {
+        const auto columns = frame_schema_reflection<Schema>::fields(
+            *static_cast<const Schema<FrameViewColumn> *>(payload));
+        return std::get<Index>(columns);
+    } else {
+        throw std::invalid_argument{"frame view field is a column"};
+    }
+}
+
+template <template <template <typename, auto...> typename> typename Schema, std::size_t... Index>
+FrameFieldView frame_view_field_binding(const void *context, std::size_t index,
+                                        std::index_sequence<Index...>) {
+    using binding_function = FrameFieldView (*)(const void *);
+    static constexpr std::array<binding_function, sizeof...(Index)> bindings{
+        &bind_frame_view_field<Schema, Index>...};
+    if (index >= bindings.size())
+        throw std::out_of_range{"frame field index"};
+    return bindings[index](context);
+}
+
 template <template <template <typename, auto...> typename> typename Schema>
 FrameReadStorage frame_read_storage(const FrameView<Schema> &view, const RuntimeType *runtime) {
     constexpr auto count = frame_schema_reflection<Schema>::field_count;
@@ -1637,6 +1674,9 @@ FrameReadStorage frame_read_storage(const FrameView<Schema> &view, const Runtime
     result.columns_context = std::addressof(view.columns());
     result.column_binding = [](const void *context, std::size_t index) {
         return frame_view_column_binding<Schema>(context, index, std::make_index_sequence<count>{});
+    };
+    result.field_binding = [](const void *context, std::size_t index) {
+        return frame_view_field_binding<Schema>(context, index, std::make_index_sequence<count>{});
     };
     result.source_owner = std::addressof(view);
     result.source_runtime = runtime;
@@ -1816,6 +1856,9 @@ class NativeFrameStorage {
 
     HG_FRAME_EXPORT bool copy_from(const FrameReadStorage &input, EvaluationTime time, allocator memory,
                                    ScratchPad &scratch, bool full_copy);
+    // Replaces this frame from an immutable Frame scalar whose constructor enforces unique keys.
+    HG_FRAME_EXPORT bool replace_from_snapshot(const FrameReadStorage &input, EvaluationTime time, allocator memory,
+                                               std::pmr::memory_resource &scratch);
     bool copy_structured(const FrameReadStorage &input, EvaluationTime time, allocator memory, bool full_copy);
     void replay_copy_tick(NativeTickReadContext &reader, EvaluationTime time, allocator memory);
     void replay_copy_tick(WireTickReadContext &reader, EvaluationTime time, allocator memory);
@@ -1934,9 +1977,62 @@ class NativeFrameStorage {
             return false;
         return add_batch_impl(ids, time, memory, [&](std::size_t first, std::span<const row_id_t> destination_slots,
                                                      std::size_t count) {
-            for (std::size_t index = 0; index != batches.size(); ++index)
-                layout_->fields[index].add_batch(native_field(index), destination_slots,
-                                                 batches[index].subspan(first, count), memory);
+            for (std::size_t index = 0; index != batches.size(); ++index) {
+                const auto &field = layout_->fields[index];
+                if (field.structure != nullptr) {
+                    field.add_batch(native_field(index), destination_slots, nullptr, memory);
+                    continue;
+                }
+                visit_cell_type(*field.cell_type, [&](auto identity) {
+                    using Cell = typename decltype(identity)::type;
+                    const auto batch = batches[index].template as<Cell>().subspan(first, count);
+                    field.add_batch(native_field(index), destination_slots, std::addressof(batch), memory);
+                });
+            }
+        });
+    }
+
+    bool add_batch(std::span<const FrameColumnBatch> batches, std::span<row_id_t> ids,
+                   EvaluationTime time, allocator memory) {
+        if (batches.size() != layout_->fields.size())
+            throw std::invalid_argument{"frame batch column count does not match its schema"};
+        if (ids.empty())
+            return false;
+
+        for (std::size_t index = 0; index != batches.size(); ++index) {
+            const auto &column = batches[index];
+            const auto &field = layout_->fields[index];
+            if (column.field_index != index || column.positions)
+                throw std::invalid_argument{"frame addition requires complete columns in schema order"};
+            if (field.structure != nullptr)
+                throw std::invalid_argument{"frame batch addition does not support column groups"};
+
+            std::visit(
+                [&]<cell_type Cell>(const ColumnBatch<Cell> &batch) {
+                    if (field.cell_type != std::addressof(cpp_scalar_type<Cell>()))
+                        throw std::invalid_argument{"frame batch cell type does not match its schema"};
+                    if (batch.size != ids.size())
+                        throw std::invalid_argument{"frame batch length does not match its row IDs"};
+                    if (!batch.has_values())
+                        for (auto position = std::size_t{}; position != batch.size; ++position)
+                            if (batch.is_valid(position))
+                                throw std::invalid_argument{"frame batch has valid cells but no values"};
+                },
+                column.values);
+        }
+
+        return add_batch_impl(ids, time, memory,
+                              [&](std::size_t first, std::span<const row_id_t> destination_slots,
+                                  std::size_t count) {
+            for (std::size_t index = 0; index != batches.size(); ++index) {
+                const auto &field = layout_->fields[index];
+                std::visit(
+                    [&](const auto &batch) {
+                        const auto selected = batch.subspan(first, count);
+                        field.add_batch(native_field(index), destination_slots, std::addressof(selected), memory);
+                    },
+                    batches[index].values);
+            }
         });
     }
 
@@ -2882,8 +2978,10 @@ inline FrameColumnReadBinding runtime_frame_column_binding(const ColumnView<> &c
     const auto &type = column.cell_type();
     return visit_cell_type(type, [&](auto identity) {
         using Cell = typename decltype(identity)::type;
-        return FrameColumnReadBinding{std::addressof(type), std::addressof(column),
-                                      &bind_runtime_frame_column_view<Cell>, nullptr};
+        auto result = FrameColumnReadBinding{std::addressof(type), std::addressof(column),
+                                             &bind_runtime_frame_column_view<Cell>, nullptr};
+        result.snapshot = column.view<Cell>().snapshot();
+        return result;
     });
 }
 
@@ -3737,6 +3835,16 @@ class RuntimeFrameViewOutputStorage {
                          {});
     }
 
+    bool bind_projection_columns(const FrameReadStorage &input,
+                                 std::span<const details::FrameViewColumnInput> assigned_inputs,
+                                 EvaluationTime time, allocator memory) {
+        clear_assigned_fields(memory);
+        if (assigned_inputs.size() != layout->fields.size())
+            throw std::invalid_argument{"frame view projection column count does not match its output schema"};
+        return bind_impl(input, {}, false, std::span<const row_id_t>{}, ProjectionOperation{}, time, memory,
+                         assigned_inputs);
+    }
+
     template <std::ranges::input_range ChangedRows = std::span<const row_id_t>, typename Evaluator>
     bool bind_filter(const FrameReadStorage &input, std::span<const std::size_t> source_indices,
                      bool rebuild_predicate, const ChangedRows &changed_predicate_rows,
@@ -3790,10 +3898,10 @@ class RuntimeFrameViewOutputStorage {
             return source_field_index(input, source_indices, index);
         };
         const auto assigned_index = [&](std::size_t index) {
-            return with_columns
-                       ? assigned_fields[static_cast<util::contiguous_bunch<AssignedFieldMapping>::size_type>(index)]
-                             .assigned_index
-                       : AssignedFieldMapping::no_index;
+            if (with_columns)
+                return assigned_fields[static_cast<util::contiguous_bunch<AssignedFieldMapping>::size_type>(index)]
+                    .assigned_index;
+            return assigned_inputs.empty() ? AssignedFieldMapping::no_index : index;
         };
         validate_key_mapping(input, source_indices);
         const auto previous = previous_rows.source();
@@ -5515,6 +5623,18 @@ class HG_FRAME_EXPORT FrameOutput {
 
     frame::row_id_t add(std::span<const std::optional<Scalar<>>> row) const;
     void add_batch(std::span<const frame::ColumnBatch<>> batches, std::span<frame::row_id_t> ids) const;
+    void add_batch(std::span<const frame::FrameColumnBatch> batches, std::span<frame::row_id_t> ids) const;
+    template <template <template <typename, auto...> typename> typename Schema>
+    bool replace_snapshot(const Scalar<frame::Frame<Schema>> &source) const {
+        const auto &runtime = static_cast<const frame::FrameScalarRuntimeType &>(source.runtime_type());
+        const auto input = runtime.read_storage(::hg::details::scalar_data(source));
+        auto scratch = binding_->context().scratch().memory_resource();
+        const auto changed = native_storage().replace_from_snapshot(
+            input, binding_->context().evaluation_time(), binding_->allocator(), scratch);
+        if (changed)
+            binding_->publish();
+        return changed;
+    }
     void set(frame::row_id_t id, std::span<const std::pair<util::symbol, std::optional<Scalar<>>>> patch) const;
     void set_batch(std::span<const frame::FrameColumnBatch> batches,
                    std::span<const frame::row_id_t> ids) const;
@@ -5813,7 +5933,11 @@ class FrameViewOutputImplementation {
     bool bind_projection(
         const In<::hg::frame::TSF<SourceSchema, SeriesProperties...>, InputProperties...> &source,
         std::span<const std::size_t> source_indices) const {
-        const auto input = source.extension_descriptor();
+        return bind_projection(source.extension_descriptor(), source_indices);
+    }
+
+    bool bind_projection(const ::hg::frame::FrameReadStorage &input,
+                         std::span<const std::size_t> source_indices) const {
         auto &output = runtime_storage();
         if (input.schema == nullptr)
             throw std::logic_error{"TSF view has no resolved source schema"};
@@ -5836,6 +5960,29 @@ class FrameViewOutputImplementation {
         }
         const auto changed = output.bind_projection(input, source_indices,
                                                     binding_->context().evaluation_time(), binding_->allocator());
+        if (changed) {
+            for (auto index : output.changed_columns)
+                binding_->publish_item(
+                    static_cast<item_id_t>(index), output.child_state(std::addressof(output), index));
+            binding_->publish();
+        }
+        return changed;
+    }
+
+    bool bind_projection_columns(
+        const ::hg::frame::FrameReadStorage &input,
+        std::span<const ::hg::frame::details::FrameViewColumnInput> assigned_inputs) const {
+        auto &output = runtime_storage();
+        if (input.schema == nullptr)
+            throw std::logic_error{"TSF view has no resolved source schema"};
+        if (!input.valid) {
+            output.validate_key_mapping(input, {});
+            if (output.valid)
+                binding_->invalidate();
+            return false;
+        }
+        const auto changed = output.bind_projection_columns(
+            input, assigned_inputs, binding_->context().evaluation_time(), binding_->allocator());
         if (changed) {
             for (auto index : output.changed_columns)
                 binding_->publish_item(
@@ -6010,6 +6157,7 @@ class Out<frame::TSF<Schema, Properties...>, frame::view>
     using Base::valid;
     using Base::visit;
     using Base::bind_projection;
+    using Base::bind_projection_columns;
     using Base::bind_filter;
 
     template <template <template <typename, auto...> typename> typename SourceSchema,

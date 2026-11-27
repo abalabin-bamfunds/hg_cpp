@@ -148,6 +148,17 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
         for_item(details::make_scalar_source<K>(value), std::forward<Function>(function));
     }
 
+    // The callback's item output is borrowed and must not escape the call.
+    template <typename Function> void for_item_at(item_id_t id, Function &&function) const {
+        auto &runtime_type = dictionary_runtime_type();
+        auto memory = details::current_scalar_allocator();
+        const auto item = runtime_type.prepare_item_output(state_.get(), id, memory);
+        state_->with_item_output(item.runtime_type, id, item.last_updated, item.value, [&](OutputState &item_state) {
+            auto output = details::output_factory::make<Out<Item>>(TimeSeriesOutputBinding{item_state});
+            std::invoke(std::forward<Function>(function), std::move(output));
+        });
+    }
+
     item_id_t item_id(const Scalar<K> &key) const { return item_id(details::scalar_data(key)); }
 
     template <typename Source>
@@ -320,14 +331,8 @@ template <typename K, typename Item, auto... Properties> class Out<TSD<K, Item, 
     template <typename Function>
     void for_item(const details::ScalarData &key, Function &&function) const {
         auto memory = details::current_scalar_allocator();
-        auto &value = storage();
         const auto result = dictionary_runtime_type().insert_item(state_.get(), key, memory);
-        const auto item = dictionary_runtime_type().native_item(value, result.position);
-        state_->with_item_output(item.runtime_type, result.position, item.last_updated, item.value,
-                                [&](OutputState &item_state) {
-            auto output = details::output_factory::make<Out<Item>>(TimeSeriesOutputBinding{item_state});
-            std::invoke(std::forward<Function>(function), std::move(output));
-        });
+        for_item_at(result.position, std::forward<Function>(function));
     }
 
     TimeSeriesOutputBinding state_;

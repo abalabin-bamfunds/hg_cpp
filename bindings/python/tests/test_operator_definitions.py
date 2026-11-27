@@ -54,6 +54,25 @@ def test_operator_type_parameter_can_be_specialized_explicitly():
     assert hg.run_graph(graph, [1, 2]) == ["1", "2"]
 
 
+def test_operator_partial_explicit_composite_infers_nested_type_variable():
+    VALUE = TypeVar("VALUE")
+    ITEM = TypeVar("ITEM")
+
+    @hg.operator(type_params=(VALUE,))
+    def identity(value: hg.TS[VALUE]) -> hg.TS[VALUE]: ...
+
+    @identity.overload
+    @hg.compute_node
+    def identity_impl(value: hg.TS[VALUE]) -> hg.TS[VALUE]:
+        return value.value
+
+    @hg.graph
+    def graph(value: hg.TS[tuple[int, ...]]) -> hg.TS[tuple[int, ...]]:
+        return identity[tuple[ITEM, ...]](value)
+
+    assert hg.run_graph(graph, [[1, 2], [3]]) == [(1, 2), (3,)]
+
+
 def test_operator_defined_inside_graph_lives_through_deferred_compilation():
     @hg.graph
     def graph(value: hg.TS[int]) -> hg.TS[int]:

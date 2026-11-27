@@ -976,16 +976,19 @@ ResolvedSignature Signature::complete_resolution_impl(
     if (output_ != nullptr) {
         try {
             const Type &resolved_output = output_->resolve(type_map);
-            if (!resolved_output.is_resolved()) {
-                throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name_,
-                                          "output did not resolve to a concrete type"};
-            }
             if (!resolved_output.is_time_series()) {
                 throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name_,
                                           "output did not resolve to a time series type"};
             }
-
-            output = static_cast<const TimeSeriesType *>(&resolved_output);
+            if (!resolved_output.is_resolved()) {
+                if (infer_output == nullptr) {
+                    throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, name_,
+                                              "output did not resolve to a concrete type"};
+                }
+                *infer_output = true;
+            } else {
+                output = static_cast<const TimeSeriesType *>(&resolved_output);
+            }
         } catch (const details::ResolverTypeResolutionError &) {
             throw;
         } catch (const TypeResolutionError &error) {

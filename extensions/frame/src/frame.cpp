@@ -268,9 +268,10 @@ template <cell_type Cell> NativeFrameFieldLayout make_native_frame_field_layout(
             static_cast<NativeColumnData<Cell> *>(field)->add(
                 rows, id, *static_cast<const std::optional<cell_value_t<Cell>> *>(value), memory);
         },
-        .add_batch = [](void *field, std::span<const row_id_t> slots, const ColumnBatch<> &batch,
+        .add_batch = [](void *field, std::span<const row_id_t> slots, const void *batch,
                         allocator memory) {
-            static_cast<NativeColumnData<Cell> *>(field)->add_batch(slots, batch.as<Cell>(), memory);
+            static_cast<NativeColumnData<Cell> *>(field)->add_batch(
+                slots, *static_cast<const ColumnBatch<Cell> *>(batch), memory);
         },
         .set = [](void *field, NativeRows &rows, row_id_t id, const void *value, allocator memory) {
             static_cast<NativeColumnData<Cell> *>(field)->set(

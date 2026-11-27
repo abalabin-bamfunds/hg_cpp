@@ -301,6 +301,8 @@ graph compilation or evaluation.
   literal construction, shared ownership, and partial-construction cleanup
 - compound scalar metadata, native access, generic field access, nesting, equality, hashing, and invalid declarations
 - hierarchical scalar identity, schema metadata, inheritance, field narrowing, and container variance
+- Python schema metadata ownership, native scalar and homogeneous sequence conversion,
+  inherited replacement, recursive declarations, generic specialization, and both projections
 - schema-capturing hierarchical scalar views and construction, runtime field inspection through base annotations,
   shared-handle ownership, and programmatic field-count, type, and presence validation
 - provider-defined canonical and copy runtimes, borrowed read-view descriptors, generic source-runtime preservation,
@@ -902,6 +904,10 @@ For each reusable node and graph, test:
 
 ### Frame extension
 
+- dictionary-to-frame and frame-to-dictionary conversion with scalar Bundle and
+  TSB items, named and wiring-time schemas, scalar and composite keys, reordered
+  payload fields, null cells, invalid items, membership changes, invalidation,
+  revalidation, reference remapping, and incompatible schema diagnostics
 - `pivot`: horizontal source identity and grouped row levels, independent nullable
   category hierarchies, source-weighted aggregates, sparse combinations, empty
   totals, stable identities, category pruning, reference remapping, shared

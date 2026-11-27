@@ -39,6 +39,216 @@ fields and nested `Bundle<S>` fields. Their leaves remain columns with the same
 rows. See [column groups](frame-nodes.md#dictionary-and-bundle-column-groups) for
 native node access and the current integration limits.
 
+## Conversion and construction
+
+Use the standard library operators to connect frames to row dictionaries or
+complete scalar snapshots. Link `hg::frame` in C++; import `hg_frame` in Python
+to register the overloads. `convert` requires an output type parameter, such as
+`operators::convert[type<TSF<Quotes>>](source)` in C++ or
+`convert[TSF[Quotes]](source)` in Python.
+
+Dictionary-to-frame conversion can infer the output schema when the target contains
+a schema variable. The inferred schema places key columns first, then
+payload columns. A scalar key defaults to the name `key`; tuple keys default to
+`key_0`, `key_1`, and so on. Supply `key_names` to choose the ordered key column
+names. Supply one string for a scalar key or an ordered list of strings for a
+tuple key; Python also accepts a tuple. The number of names must match the key
+width, and names must be unique and non-empty. An explicit target schema keeps
+its declared key columns; supplied names must match them. A named schema bound
+requires that schema identity or a derived schema; dictionary inference creates
+an anonymous schema.
+
+Frame-to-dictionary conversion can infer the output key and payload schemas from
+the source schema. The source must declare `hg.frame.key`. Its ordered key
+columns determine the dictionary key types; one key column produces a scalar
+key unless the requested output uses a one-field Tuple, and multiple key columns
+produce a Tuple. The other frame columns become payload fields in frame column
+order. Inferred Bundle fields are optional, and inferred TSB fields have type
+`TS<T>`. The inferred payload keeps unrelated frame metadata and removes
+`hg.frame.key`. An explicit payload schema keeps its field order, optionality,
+and metadata; its fields map to all non-key columns by name. Both directions
+support flat scalar columns.
+
+Use type variables in the requested dictionary type to infer its key and Bundle
+payload schema during wiring:
+
+```python
+import hgraph as hg
+from typing import TypeVar
+from hg_frame import TSF
+
+KEY = TypeVar("KEY")
+PAYLOAD = TypeVar("PAYLOAD")
+
+@hg.graph
+def count_rows(frame: TSF[Quotes]) -> hg.TS[int]:
+    rows = hg.operators.convert[hg.TSD[KEY, hg.TS[hg.Bundle[PAYLOAD]]]](frame)
+    return hg.operators.len_(rows)
+```
+
+| Operation | Input | Output |
+| --- | --- | --- |
+| `convert` | `TSD<K, TS<Bundle<Row>>>` or `TSD<K, TSB<Row>>` | Keyed `TSF<Schema>` |
+| `convert` | Keyed `TSF<Schema>` | `TSD<K, TS<Bundle<Row>>>` or `TSD<K, TSB<Row>>` |
+| `convert` | `TS<Frame<Schema>>` | `TSF<Schema>` |
+| `convert` | `TSF<Schema>` | `TS<Frame<Schema>>` |
+| `convert` | `TS<Column<T>>` | `TSC<T>` |
+| `convert` | `TSC<T>` | `TS<Column<T>>` |
+| `combine` | Named `TSC` inputs | `TSF<Schema>` |
+| `combine` | Named scalar `Column` inputs | Scalar `Frame<Schema>` time series |
+| `collect` | `TS<Bundle<Row>>` or `TSB<Row>` row events | `TSF<Schema>` |
+
+Snapshot conversion infers the same schema from its source when the requested
+schema is a type variable. `TS<Frame<Schema>>` and `TSF<Schema>` therefore convert
+between a complete snapshot and a changing frame without repeating the schema.
+
+### Dictionaries of rows
+
+Declare the frame key in schema metadata. A scalar dictionary key supplies one
+key column; a scalar Tuple supplies the complete ordered key tuple. Payload
+fields supply the remaining columns by name. Their declaration order can differ
+from the frame column order. A payload field cannot also supply a key column.
+
+```python
+@schema
+class Payload:
+    price: float
+
+@schema(metadata={"hg.frame.key": ("id",)})
+class Quotes:
+    id: int
+    price: float
+
+@graph
+def as_frame(rows: TSD[int, TS[Bundle[Payload]]]) -> TSF[Quotes]:
+    return convert[TSF[Quotes]](rows)
+```
+
+```cpp
+template <template <typename, auto...> typename Field> struct Payload {
+    Field<double> price;
+};
+
+template <template <typename, auto...> typename Field> struct Quotes {
+    Field<i64> id;
+    Field<double> price;
+    static SchemaMetadata metadata() { return key_metadata<"id">(); }
+};
+
+const auto as_frame = graph([](wp<TSD<i64, TS<Bundle<Payload>>>> rows) {
+    return operators::convert[type<TSF<Quotes>>](rows);
+});
+```
+
+To infer a schema from a dictionary payload, use a schema variable as the target.
+`key_names` sets the key column names for scalar and tuple keys:
+
+```python
+import hgraph as hg
+from typing import TypeVar
+from hg_frame import TSF
+
+SCHEMA = TypeVar("SCHEMA")
+
+
+@hg.graph
+def as_inferred_frame(rows: hg.TSD[tuple[int, str], hg.TS[hg.Bundle[Payload]]]) -> TSF[SCHEMA]:
+    return hg.operators.convert[TSF[SCHEMA]](rows, key_names=("account", "venue"))
+```
+
+```cpp
+template <template <typename, auto...> typename Field>
+using InferredFrameSchema = SchemaVariableDeclaration<"INFERRED_FRAME_SCHEMA">;
+
+const auto as_inferred_frame = graph([](wp<TSD<Tuple<i64, string>, TS<Bundle<Payload>>>> rows) {
+    const auto key_names = std::array<std::string_view, 2>{"account", "venue"};
+    return operators::convert[type<TSF<InferredFrameSchema>>](rows, "key_names"_n = key_names);
+});
+```
+
+These conversions accept flat row schemas with the supported cell types.
+A present invalid dictionary item retains its row and produces null payload
+cells. Invalid TSB fields and absent optional Bundle fields also produce null
+cells. In reverse conversion, null invalidates a TSB field or omits an optional
+Bundle field. A null required Bundle field leaves the dictionary item present
+and invalid. A null key raises an evaluation error because dictionary keys
+cannot represent it. Root invalidation propagates in both directions.
+
+### Snapshots, columns, and row events
+
+Converting an incremental frame or column to a scalar creates an owning snapshot
+of its current value. Later source changes do not change that snapshot. This
+requires copying mutable column data. Copying an immutable snapshot can retain
+its owner. Scalar snapshots contain ordered values and nulls; they do not retain
+incremental row IDs. Importing a keyed frame snapshot reconciles rows by key;
+it preserves existing row IDs and does not promise to reproduce a later
+snapshot's row order. Importing an unkeyed snapshot replaces membership.
+
+`combine` with `TSC` inputs borrows the named columns into a `TSF` view. Every
+input must use the same row domain and complete visible row selection. Give a
+keyed result its schema explicitly. Its key metadata must name the complete
+ordered key tuple from the source frame, and the key columns must be borrowed
+from that same source:
+
+```python
+import hgraph as hg
+from hg_frame import TSF
+
+
+@hg.graph
+def rebuild(source: TSF[Quotes]) -> TSF[Quotes]:
+    return hg.operators.combine[TSF[Quotes]](id=source["id"], price=source["price"])
+```
+
+```cpp
+using namespace hg;
+using namespace hg::literals;
+
+const auto rebuild = graph([](wp<TSF<Quotes>> source) {
+    return operators::combine[type<TSF<Quotes>>]("id"_n = source["id"], "price"_n = source["price"]);
+});
+```
+
+The named arguments define column names. To infer an unkeyed schema while
+requesting a frame output, use `TSF[SCHEMA]` in Python or `TSF<SCHEMA>` in C++.
+The supplied column names and cell types define the output schema. An inferred
+schema has no key metadata; specify a concrete keyed schema when the result
+must preserve a key tuple.
+
+```python
+@hg.graph
+def infer_columns(source: TSF[Quotes]) -> TSF[SCHEMA]:
+    return hg.operators.combine[TSF[SCHEMA]](price=source["price"])
+```
+
+```cpp
+const auto infer_columns = graph([](wp<TSF<Quotes>> source) {
+    return operators::combine[type<TSF<SCHEMA>>]("price"_n = source["price"]);
+});
+```
+
+Pass a named bundle of columns as the positional argument when that form fits
+the graph. Its field names and cell types define the inferred output schema:
+
+```cpp
+const auto rebuilt = operators::combine(bundle("price"_n = source["price"]));
+```
+
+Scalar `Column` inputs align by position and must have equal lengths.
+
+`collect` accumulates complete row events. Use `collect[TSF[SCHEMA]]` in Python
+or `collect[type<TSF<SCHEMA>>]` in C++ to infer its columns from a `Bundle` or
+`TSB` row. It uses the row field names and cell types and preserves the row
+schema metadata. Optional Bundle fields become present nullable columns. TSB
+fields must be scalar time series and become present columns. Key behavior
+comes from the metadata on the actual row schema; a free TSB assembled from
+named arguments has no key metadata and therefore produces an unkeyed frame.
+
+Unkeyed collection appends each row. Keyed collection inserts or replaces the
+complete row. Source invalidation preserves accumulated rows. An optional reset
+clears the frame before applying a simultaneous valid row event; reset alone
+produces a valid empty frame.
+
 ## Scalar values
 
 For a complete column or table that updates as one value, use `Column<T>` or
@@ -121,6 +331,9 @@ pass a list of frames for a tick history.
 
 This conversion requires a flat frame schema. It applies to scalar `Frame[S]`
 values and `TS[Frame[S]]` ticks. `TSF[S]` uses incremental frame updates.
+Python graphs can use `TSF[S]` with native frame operators, but Python compute-node
+callbacks accept `TS[Frame[S]]` snapshots; use the [snapshot conversions](#conversion-and-construction)
+to pass a frame value to a callback.
 Arrow, Polars, and Pandas conversion requires `HG_FRAME_BUILD_ARROW=ON`;
 native representation requires only `HG_FRAME_BUILD_PYTHON=ON`.
 

@@ -614,6 +614,13 @@ class MarketData:
     venue: hgraph.TS[str]
 ```
 
+`@hgraph.schema(metadata=...)` supplies generic schema metadata using the
+[public metadata contract](../../user/reference/scalars.md#schema-metadata).
+The binding converts values to owned native scalars before schema registration
+and passes the same direct entries to the scalar and time-series projections.
+The native schema registry merges inherited entries and retains metadata through
+specialization. Core Python bindings do not interpret extension metadata names.
+
 Schemas support single inheritance. Each declaration has one identity shared by
 its scalar and TSB projections. The qualified Python name is descriptive.
 Generic declarations use Python type parameters or `typing.Generic`:
@@ -1063,6 +1070,12 @@ absent. Copies that share native storage share its cache entry. Equal values wit
 distinct storage have independent entries. Inline values and unique mutable
 collection storage do not use this cache.
 See [shared scalar storage lifetime](scalar-api.md#shared-scalar-storage-lifetime).
+
+`PythonScalarConversions::with_identity_cache(false)` returns a converter that
+bypasses this cache in both directions. Nested conversions retain that mode
+through the existing converter argument. Applying a node conversion context
+preserves the mode. Schema metadata construction and lookup use uncached
+conversion because registered schema values live for the process lifetime.
 
 Collection cache entries retain normalized Python materializations: tuples for
 Lists and fixed Tuples, frozensets for Sets, and dictionaries for Dicts. Converting

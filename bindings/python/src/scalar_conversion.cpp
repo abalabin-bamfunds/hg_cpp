@@ -1214,7 +1214,7 @@ class ScalarIdentityCache {
     template <typename T, typename Materialize>
     nanobind::object materialize(const Scalar<T> &value, const PythonScalarConversions &conversions,
                                  Materialize &&materialize) {
-        if (conversions.context_affects(value.type())) {
+        if (!conversions.identity_cache_enabled() || conversions.context_affects(value.type())) {
             return std::forward<Materialize>(materialize)();
         }
         return this->materialize(value, std::forward<Materialize>(materialize));
@@ -1442,9 +1442,11 @@ ScalarValue<> from_python_string(const ScalarType &, nanobind::handle value, all
     }
 
     const auto &runtime_type = cpp_scalar_runtime_type<string>();
-    auto cached = scalar_identity_cache().retain_python_value(string_value, runtime_type);
-    if (cached) {
-        return std::move(*cached);
+    if (conversions.identity_cache_enabled()) {
+        auto cached = scalar_identity_cache().retain_python_value(string_value, runtime_type);
+        if (cached) {
+            return std::move(*cached);
+        }
     }
 
     Py_ssize_t length{};
@@ -1455,7 +1457,9 @@ ScalarValue<> from_python_string(const ScalarType &, nanobind::handle value, all
 
     // Wiring may retain shared string storage after the conversion allocator expires.
     auto result = ScalarValue<>{ScalarValue<string>{std::string_view{bytes, static_cast<std::size_t>(length)}}};
-    scalar_identity_cache().remember(result, string_value);
+    if (conversions.identity_cache_enabled()) {
+        scalar_identity_cache().remember(result, string_value);
+    }
     return result;
 }
 
@@ -1502,7 +1506,7 @@ ScalarValue<> from_python_dict(const DictScalarType &type, nanobind::handle valu
     }
 
     const auto &runtime_type = static_cast<const ScalarDictRuntimeType &>(resolve_default_scalar_runtime_type(type));
-    if (!conversions.context_affects(type)) {
+    if (conversions.identity_cache_enabled() && !conversions.context_affects(type)) {
         if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
             return std::move(*cached);
         }
@@ -1544,7 +1548,7 @@ ScalarValue<> from_python_list(const ListScalarType &type, nanobind::handle valu
     }
 
     const auto &runtime_type = static_cast<const ScalarListRuntimeType &>(resolve_default_scalar_runtime_type(type));
-    if (!conversions.context_affects(type)) {
+    if (conversions.identity_cache_enabled() && !conversions.context_affects(type)) {
         if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
             return std::move(*cached);
         }
@@ -1596,7 +1600,7 @@ ScalarValue<> from_python_set(const SetScalarType &type, nanobind::handle value,
     }
 
     const auto &runtime_type = static_cast<const ScalarSetRuntimeType &>(resolve_default_scalar_runtime_type(type));
-    if (!conversions.context_affects(type)) {
+    if (conversions.identity_cache_enabled() && !conversions.context_affects(type)) {
         if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
             return std::move(*cached);
         }
@@ -1643,7 +1647,7 @@ ScalarValue<> from_python_tuple(const TupleScalarType &type, nanobind::handle va
     }
 
     const auto &runtime_type = static_cast<const ScalarTupleRuntimeType &>(resolve_default_scalar_runtime_type(type));
-    if (!conversions.context_affects(type)) {
+    if (conversions.identity_cache_enabled() && !conversions.context_affects(type)) {
         if (auto cached = scalar_identity_cache().retain_python_value(value, runtime_type)) {
             return std::move(*cached);
         }
@@ -1891,9 +1895,9 @@ nanobind::object to_python_timedelta(Scalar<> value, const PythonScalarConversio
     return timedelta(days, seconds, microseconds);
 }
 
-nanobind::object to_python_string(Scalar<> value, const PythonScalarConversions &) {
+nanobind::object to_python_string(Scalar<> value, const PythonScalarConversions &conversions) {
     const auto text = unchecked_scalar_cast<string>(value).value();
-    return scalar_identity_cache().materialize(value, [&] { return decode_string(text); });
+    return scalar_identity_cache().materialize(value, conversions, [&] { return decode_string(text); });
 }
 
 nanobind::object to_python_symbol(Scalar<> value, const PythonScalarConversions &conversions) {
@@ -2405,14 +2409,16 @@ PythonScalarConversions::PythonScalarConversions() : impl_{std::make_shared<Impl
     add_python_builtin(datetime.attr("timedelta"), timedelta_type());
 }
 
-PythonScalarConversions::PythonScalarConversions(
-    std::shared_ptr<Impl> impl, std::shared_ptr<const PythonScalarConversionContext> default_context,
-    std::shared_ptr<const PythonScalarConversionContext> context) noexcept
-    : impl_{std::move(impl)}, default_context_{std::move(default_context)}, context_{std::move(context)} {}
-
 PythonScalarConversions PythonScalarConversions::with_context(PythonScalarConversionContext context) const {
-    auto node_context = std::make_shared<const PythonScalarConversionContext>(std::move(context));
-    return PythonScalarConversions{impl_, default_context_, std::move(node_context)};
+    auto result = *this;
+    result.context_ = std::make_shared<const PythonScalarConversionContext>(std::move(context));
+    return result;
+}
+
+PythonScalarConversions PythonScalarConversions::with_identity_cache(bool enabled) const {
+    auto result = *this;
+    result.identity_cache_enabled_ = enabled;
+    return result;
 }
 
 void PythonScalarConversions::merge_default_context(const PythonScalarConversionContext &context) {
@@ -3524,7 +3530,7 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
                 resolve_default_scalar_runtime_type(actual));
         }
         const auto &runtime_type = *metadata.runtime_type;
-        if (!context_affects(type)) {
+        if (identity_cache_enabled_ && !context_affects(type)) {
             auto cached = scalar_identity_cache().retain_python_value(value, runtime_type);
             if (cached) {
                 return std::move(*cached);
@@ -3532,7 +3538,7 @@ ScalarValue<> PythonScalarConversions::from_python(const ScalarType &type, nanob
         }
 
         auto converted = from_python_hierarchical(schema, metadata.fields, value, *this);
-        if (!context_affects(type)) {
+        if (identity_cache_enabled_ && !context_affects(type)) {
             scalar_identity_cache().remember(converted, value);
         }
         return converted;

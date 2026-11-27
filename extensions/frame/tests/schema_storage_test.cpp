@@ -69,7 +69,8 @@ TEST_CASE("dictionary frame leaves share row membership", "[feature:time-series-
     CHECK_FALSE(total.cell(0).has_value());
     CHECK(total.cell(1) == i64{12});
     CHECK_THROWS_AS(group.field("total").size(), std::invalid_argument);
-    CHECK_THROWS_AS(frame.core().add_batch({}, {}, time, memory), std::invalid_argument);
+    CHECK_THROWS_AS(frame.core().add_batch(std::span<const ColumnBatch<>>{}, std::span<row_id_t>{}, time, memory),
+                    std::invalid_argument);
     CHECK_THROWS_AS(FrameView<Accounts>{}.field(0), std::logic_error);
     const auto child = storage.field(1);
     CHECK_THROWS_AS(child.at(i64{0}), std::invalid_argument);

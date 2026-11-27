@@ -216,6 +216,31 @@ For a resolved generic schema, `schema.qualified_name()` includes its resolved
 bindings, for example `market/Quote[VALUE=i64]`. The resolved descriptor retains
 these bindings through guarantee and reference transformations.
 
+### Schema metadata
+
+Use `@schema(metadata={...})` to attach extension configuration to a declaration:
+
+```python
+@schema(metadata={"extension.owner": "market", "extension.columns": ("bid", "ask")})
+class Quote:
+    bid: float
+    ask: float
+```
+
+Metadata names are strings. Values can be primitive scalars, native enums,
+or nonempty homogeneous tuples or lists of those values. Empty sequences,
+mixed item types, nested collections, `None`, and Python object scalars are
+unsupported. Values must compare equal to themselves, so NaN is rejected.
+Metadata owns its values; changing the original dictionary or list
+does not change the declaration. Sequences are returned as tuples.
+
+Both schema projections and generic specializations retain metadata. Derived
+declarations inherit base entries and replace entries supplied under the same
+name. HG leaves interpretation of extension names to the extension.
+
+Read an entry with `TSB[Quote].schema_type.metadata("extension.owner")`.
+A missing name raises `KeyError`.
+
 ## Python object scalars
 
 To pass an application object through a graph, use its Python class as a scalar

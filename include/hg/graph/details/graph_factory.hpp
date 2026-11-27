@@ -2,6 +2,7 @@
 
 #include <hg/graph/details/aggregate_graph.hpp>
 #include <hg/graph/graph_template.hpp>
+#include <hg/graph/requirement.hpp>
 #include <hg/graph/wiring_parameter.hpp>
 #include <hg/node/details/resolver.hpp>
 #include <hg/util/named_argument.hpp>
@@ -125,7 +126,29 @@ template <typename Definition, typename... TypeParameters, typename... Arguments
 
     using Function = aggregate_graph_function_t<Definition>;
     auto signature = aggregate_graph_signature<Definition>();
-    if constexpr (named_argument_count<"label", Arguments...> == 0) {
+    if constexpr (requires(const WiringArguments &wiring_arguments) {
+                      requirement_result(Definition::require(wiring_arguments));
+                  }) {
+        auto requirement = require = [](const WiringArguments &wiring_arguments) {
+            return Definition::require(wiring_arguments);
+        };
+
+        if constexpr (named_argument_count<"label", Arguments...> == 0) {
+            using Requirement = std::decay_t<decltype(requirement.function)>;
+            using Options = CallableGraphOptions<default_wiring_label, Requirement>;
+            return GraphTemplate<Function, Options, TypeParameters...>{
+                std::move(signature), Function{}, Options{default_wiring_label{}, std::move(requirement)}};
+        } else {
+            using Label = std::decay_t<decltype(named_argument_value<"label">(
+                std::forward<Arguments>(arguments)...))>;
+            using Requirement = std::decay_t<decltype(requirement.function)>;
+            using Options = CallableGraphOptions<Label, Requirement>;
+            return GraphTemplate<Function, Options, TypeParameters...>{
+                std::move(signature), Function{},
+                Options{named_argument_value<"label">(std::forward<Arguments>(arguments)...),
+                        std::move(requirement)}};
+        }
+    } else if constexpr (named_argument_count<"label", Arguments...> == 0) {
         return GraphTemplate<Function, default_wiring_label, TypeParameters...>{std::move(signature), Function{}};
     } else {
         using Label = std::decay_t<decltype(named_argument_value<"label">(

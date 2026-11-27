@@ -73,6 +73,28 @@ struct named_capture_collision_definition {
     void evaluate() const {}
 };
 
+struct aggregate_graph_requirement_source {
+    Out<TS<float>> output;
+
+    void evaluate() const { output.set(1.0F); }
+};
+
+struct aggregate_graph_requirement_definition {
+    wp<TS<float>> input;
+
+    inline static auto calls = 0;
+    inline static auto allow = false;
+
+    static RequirementResult require(const WiringArguments &arguments) {
+        ++calls;
+        CHECK(arguments.present("input"));
+        CHECK(&arguments.resolved_type("input") == &TS<float>::type());
+        return allow ? accept : reject("the aggregate graph is disabled");
+    }
+
+    wp<TS<float>> wire() const { return node<aggregate_graph_requirement_source>()(); }
+};
+
 TEST_CASE("an aggregate requirement can explain why it rejected an overload",
           "[feature:operator][feature:wiring][definition:aggregate]") {
     auto operation = operator_<auto(TS<float>) -> TS<float>>{"identity", {"value"}};
@@ -91,6 +113,35 @@ TEST_CASE("an aggregate requirement can explain why it rejected an overload",
         CHECK(error.diagnostic()->candidates.front().stage == WiringFailureStage::requirement);
         CHECK(std::string{error.what()}.contains("the test overload is disabled"));
     }
+}
+
+TEST_CASE("an aggregate graph requirement controls wiring and retains its label",
+          "[feature:wiring][definition:aggregate]") {
+    aggregate_graph_requirement_definition::calls = 0;
+    aggregate_graph_requirement_definition::allow = false;
+    const auto graph_template = graph<aggregate_graph_requirement_definition>(
+        "label"_n = [](wp<TS<float>>) { return "aggregate label"; });
+
+    try {
+        testing::test_wiring([&] { (void)graph_template(node<aggregate_graph_requirement_source>()()); });
+        FAIL("expected aggregate graph requirement rejection");
+    } catch (const WiringError &error) {
+        CHECK(std::string{error.what()}.contains("the aggregate graph is disabled"));
+    }
+    CHECK(aggregate_graph_requirement_definition::calls == 1);
+
+    aggregate_graph_requirement_definition::allow = true;
+    auto wiring = GraphWiring{};
+    {
+        const auto context = WiringContext{wiring};
+        (void)graph_template(node<aggregate_graph_requirement_source>()());
+    }
+    (void)wiring.complete_pending_wiring();
+
+    CHECK(aggregate_graph_requirement_definition::calls == 2);
+    REQUIRE_FALSE(wiring.nodes().empty());
+    REQUIRE(wiring.nodes().back().path().parent != nullptr);
+    CHECK(wiring.nodes().back().path().parent->label.text() == "aggregate label");
 }
 
 TEST_CASE("requirements see one flat positional argument sequence",

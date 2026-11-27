@@ -1179,6 +1179,35 @@ NB_MODULE(_hg_test_extension, module) {
         auto converted = conversions.from_python(type, value, memory);
         return conversions.to_python(converted.view());
     });
+    module.def("scalar_identity_cache_conversions", [](const hg::python::TypeDescriptor &descriptor,
+                                                       nanobind::handle value) {
+        const auto *type = hg::type_cast<hg::ScalarType>(&descriptor.type());
+        if (type == nullptr) {
+            throw nanobind::type_error("scalar conversion requires a scalar descriptor");
+        }
+        auto memory = hg::allocator{};
+        const auto &conversions = hg::python::scalar_conversions();
+        auto original = conversions.from_python(*type, value, memory);
+        auto cached = conversions.to_python(original.view());
+        auto repeated = conversions.to_python(original.view());
+        const auto uncached = conversions.with_identity_cache(false).with_context({});
+        auto first = uncached.to_python(original.view());
+        auto second = uncached.to_python(original.view());
+        auto independent = uncached.from_python(*type, cached, memory);
+        auto normalized = conversions.to_python(independent.view());
+        return nanobind::make_tuple(cached, repeated, first, second, normalized);
+    });
+    module.def("with_cached_python_scalar", [](const hg::python::TypeDescriptor &descriptor,
+                                               nanobind::handle value, nanobind::callable callback) {
+        const auto *type = hg::type_cast<hg::ScalarType>(&descriptor.type());
+        if (type == nullptr) {
+            throw nanobind::type_error("scalar conversion requires a scalar descriptor");
+        }
+        auto memory = hg::allocator{};
+        const auto &conversions = hg::python::scalar_conversions();
+        auto original = conversions.from_python(*type, value, memory);
+        callback(conversions.to_python(original.view()));
+    });
     module.def("read_python_schema_fields", [](nanobind::handle value) {
         auto &conversions = hg::python::scalar_conversions();
         auto memory = hg::allocator{};

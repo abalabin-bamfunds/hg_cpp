@@ -54,10 +54,6 @@ template <typename Declaration> const Type &mapping_value_type() {
 template <type_parameter_declaration Parameter> void add_type_mapping(TypeMap &type_map, const Type &supplied) {
     const auto &parameter = type_parameter<Parameter>();
 
-    if (!supplied.is_resolved()) {
-        throw TypeResolutionError{TypeResolutionErrorCode::invalid_type_map, parameter.name(),
-                                  "an explicit type argument must be resolved", &parameter, &supplied};
-    }
     if (!parameter.match(supplied, type_map)) {
         throw TypeResolutionError{TypeResolutionErrorCode::mismatch, parameter.name(),
                                   "an explicit type argument does not satisfy its type parameter", &parameter,

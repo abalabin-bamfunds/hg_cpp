@@ -187,6 +187,9 @@ class HG_PYTHON_API PythonScalarConversions {
                                     const hg::Schema &time_series_schema);
     // Node definitions retain an override context while using the shared converter registry.
     PythonScalarConversions with_context(PythonScalarConversionContext context) const;
+    // Enables or bypasses scalar identity caching in both directions, including nested conversions.
+    PythonScalarConversions with_identity_cache(bool enabled) const;
+    bool identity_cache_enabled() const noexcept { return identity_cache_enabled_; }
     void merge_default_context(const PythonScalarConversionContext &context);
     bool context_affects(const Type &type) const;
     // Releases registry-owned Python references while the GIL is held and all graphs are stopped.
@@ -219,9 +222,6 @@ class HG_PYTHON_API PythonScalarConversions {
     PythonToScalar from_python_handler(const ScalarType &type) const noexcept;
 
   private:
-    PythonScalarConversions(std::shared_ptr<Impl> impl,
-                            std::shared_ptr<const PythonScalarConversionContext> default_context,
-                            std::shared_ptr<const PythonScalarConversionContext> context) noexcept;
     ScalarDispatch<PythonScalarOperations> &operation_dispatch() noexcept;
     const ScalarType &add_python_enum(nanobind::handle python_type);
     static const ScalarRuntimeType &python_enum_runtime_type_for_type(const ScalarType &type);
@@ -230,6 +230,7 @@ class HG_PYTHON_API PythonScalarConversions {
     std::shared_ptr<Impl> impl_;
     std::shared_ptr<const PythonScalarConversionContext> default_context_;
     std::shared_ptr<const PythonScalarConversionContext> context_;
+    bool identity_cache_enabled_{true};
 };
 
 HG_PYTHON_API PythonScalarConversions &scalar_conversions();
