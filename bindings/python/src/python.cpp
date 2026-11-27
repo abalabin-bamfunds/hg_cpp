@@ -2690,6 +2690,7 @@ void bind_core(nb::module_ &module) {
         })
         .def("_as_optional", &PythonWiringPoint::as_optional)
         .def("_as_valid_items", &PythonWiringPoint::as_valid_items)
+        .def("_as_passive", &PythonWiringPoint::as_passive)
         .def("__enter__", [](nb::object self) {
             details::enter_context(self);
             return self;

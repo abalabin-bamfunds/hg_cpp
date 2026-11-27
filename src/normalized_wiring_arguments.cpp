@@ -37,6 +37,9 @@ void append_wiring_arguments(std::vector<WiringArgument> &result, WiringArgument
     result.reserve(result.size() + type->item_count());
     for (auto index = std::size_t{}; index < type->item_count(); ++index) {
         auto field = time_series_bundle_argument(expansion.bundle, index);
+        if ((expansion.annotations.passive || expansion.bundle.is_passive()) && field.is_scalar()) {
+            field = WiringArgument{time_series_bundle_field(expansion.bundle, index).with_passive_activity()};
+        }
         field.clear_variadic_capture_mode();
         if (expansion.mode == VariadicMode::named) {
             field.set_name(type->item_name(index));
@@ -51,6 +54,10 @@ void append_wiring_arguments(std::vector<WiringArgument> &result, WiringArgument
         }
         if (record == nullptr && expansion.annotations.valid_items && result.back().is_time_series()) {
             result.back().require_valid_items();
+        }
+        if ((expansion.annotations.passive || expansion.bundle.is_passive()) &&
+            (result.back().is_time_series() || result.back().is_scalar())) {
+            result.back().require_passive();
         }
     }
 }

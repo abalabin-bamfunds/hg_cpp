@@ -29,6 +29,7 @@ struct OperatorArgumentKey {
     std::optional<util::symbol> name;
     bool requires_optional{};
     bool requires_valid_items{};
+    bool requires_passive{};
     VariadicMode variadic_capture_mode{VariadicMode::none};
     bool has_default_materialisation{};
     std::vector<std::pair<const TimeSeriesType *, double>> materialisation_options;
@@ -38,6 +39,7 @@ struct OperatorArgumentKey {
         if (type != other.type || concrete_scalar_type != other.concrete_scalar_type || present != other.present ||
             name != other.name ||
             requires_optional != other.requires_optional || requires_valid_items != other.requires_valid_items ||
+            requires_passive != other.requires_passive ||
             variadic_capture_mode != other.variadic_capture_mode ||
             static_cast<bool>(graph_structures) != static_cast<bool>(other.graph_structures) ||
             has_default_materialisation != other.has_default_materialisation ||

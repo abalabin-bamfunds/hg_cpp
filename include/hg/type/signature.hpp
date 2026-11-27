@@ -49,7 +49,11 @@ struct VariableResolver {
     template <typename Function>
     VariableResolver(const Variable *variable, Function function, bool inference = false)
         : variable{variable}, inference{inference} {
-        if constexpr (std::invocable<Function, const TypeMap &, const WiringArguments &>) {
+        if constexpr (std::invocable<Function, const TypeMap &, const WiringArguments *>) {
+            resolve = [function = std::move(function)](const TypeMap &type_map, const WiringArguments *arguments) {
+                return std::invoke(function, type_map, arguments);
+            };
+        } else if constexpr (std::invocable<Function, const TypeMap &, const WiringArguments &>) {
             requires_arguments = true;
             resolve = [function = std::move(function)](const TypeMap &type_map, const WiringArguments *arguments) {
                 return std::invoke(function, type_map, *arguments);

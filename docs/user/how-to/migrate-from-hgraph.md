@@ -129,6 +129,13 @@ Replace collection `.from_ts` calls with `combine` and an explicit output type:
 | Construct a Python dataclass from changing arguments | `combine[TS[Model]](*args, **kwargs)` |
 | Convert a complete ordinary-field bundle to its dataclass | `convert[TS[Model]](bundle)` |
 
+Replace `hgraph.nodes.make_tsd(key, value)` with
+`collect[TSD[Key, Value]](key=passive(key), value=value)`. Import `collect` from
+`hgraph.operators` and `passive` from `hgraph`. `Value` can be a scalar or
+composite time series, such as `TSB[Price]`. Composite value updates contribute
+their changed fields and items to the selected key. Omitting `passive` also
+allows key-only updates to sample the current value.
+
 Use [`copy_with(value, field=replacement)`](../reference/library-collections.md#copy_with)
 to replace named fields without changing the original value. Python also accepts
 `value.copy_with(field=replacement)`. For a TSB, unchanged fields retain their

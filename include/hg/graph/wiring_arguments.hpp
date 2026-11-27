@@ -53,6 +53,17 @@ class WiringArguments {
 
     bool present(std::string_view name) const { return present(argument_index(name)); }
 
+    InputActivity input_activity(std::size_t index) const noexcept {
+        return signature_->parameter(index).activity == InputActivity::passive ||
+                       arguments_[index].annotations().passive
+                   ? InputActivity::passive
+                   : InputActivity::active;
+    }
+
+    InputActivity input_activity(util::symbol name) const { return input_activity(argument_index(name)); }
+
+    InputActivity input_activity(std::string_view name) const { return input_activity(argument_index(name)); }
+
     const Type &original_type(std::size_t index) const {
         if (&arguments_[index].type() == &untyped_absent_scalar_type() &&
             arguments_[index].variadic_mode() == details::VariadicMode::none) {

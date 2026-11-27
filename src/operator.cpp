@@ -379,6 +379,7 @@ bool append_argument_key(std::vector<ArgumentKey> &result,
                           .graph_structures = structures,
                           .present = true,
                           .name = argument.name(),
+                          .requires_passive = argument.annotations().passive,
                           .variadic_capture_mode = argument.variadic_capture_mode()});
         return true;
     }
@@ -404,6 +405,7 @@ bool append_argument_key(std::vector<ArgumentKey> &result,
                       .name = argument.name(),
                       .requires_optional = argument.requires_optional(),
                       .requires_valid_items = argument.annotations().valid_items,
+                      .requires_passive = argument.annotations().passive,
                       .variadic_capture_mode = argument.variadic_capture_mode(),
                       .has_default_materialisation = has_default_materialisation,
                       .materialisation_options = std::move(options),
@@ -438,6 +440,7 @@ bool append_argument_key(std::vector<ArgumentKey> &result,
                           .name = item.name(),
                           .requires_optional = item.requires_optional(),
                           .requires_valid_items = item.annotations().valid_items,
+                          .requires_passive = item.annotations().passive,
                           .variadic_capture_mode = item.variadic_mode()});
     }
     return true;

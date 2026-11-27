@@ -447,6 +447,12 @@ input passive. Omitting `active` keeps all inputs active; `active=()` selects no
 so input changes alone cannot run the node. C++ declares `active` or `passive` on
 each `In<>`, with `active` as the default.
 
+To select passive activity at a call site, use
+`reading_changed(reading, passive(offset))`. Offset updates then stop scheduling
+the node. Python imports `passive` from `hgraph`; C++ uses `hg::passive`.
+The modifier survives graph forwarding and affects only consumers of the
+annotated argument. It preserves validity requirements and adds no runtime node.
+
 The two versions below differ only in whether the passive reading is required.
 The first publishes only when a reading exists; the second can answer an earlier
 request with `-1` to indicate that no reading is available.

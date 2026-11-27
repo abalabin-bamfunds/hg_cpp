@@ -296,12 +296,14 @@ WiringPoint GraphWiring::materialisation_form(WiringPoint point, const TimeSerie
     if (!point.has_output() || &point.graph() != this || !point.record()->graph_owned()) {
         throw WiringError{"a selected materialisation form requires a graph-owned point"};
     }
+    const auto preserve_passive = point.is_passive();
+    point = point.without_passive_activity();
     const auto source_point = point;
     const auto *target_reference = type_cast<TimeSeriesReferenceType>(&target_type);
     const auto *source_reference = type_cast<TimeSeriesReferenceType>(&point.type());
     if (point.has_default_materialisation() && target_type.accepts(point.type()) &&
         (target_reference == nullptr || source_reference != nullptr)) {
-        return point;
+        return preserve_passive ? point.with_passive_activity() : point;
     }
 
     const auto options = point.materialisation_options();
@@ -357,7 +359,8 @@ WiringPoint GraphWiring::materialisation_form(WiringPoint point, const TimeSerie
         return entry.source == point.record() && entry.type == selected_type;
     });
     if (existing != selected_materialisation_forms_.end()) {
-        return details::WiringRecord::point(*existing->result);
+        auto result = details::WiringRecord::point(*existing->result);
+        return preserve_passive ? result.with_passive_activity() : result;
     }
 
     if (reference_source_target != nullptr) {
@@ -372,7 +375,7 @@ WiringPoint GraphWiring::materialisation_form(WiringPoint point, const TimeSerie
     auto result = register_record(std::make_unique<SelectedMaterialisationFormWiringRecord>(
         point, *selected_type, reference_source_target));
     selected_materialisation_forms_.push_back({source_point.record(), selected_type, result.record()});
-    return result;
+    return preserve_passive ? result.with_passive_activity() : result;
 }
 
 } // namespace hg

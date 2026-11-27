@@ -101,6 +101,12 @@ be adapted to REF by ordinary reference wiring. Both forms validate the declared
 subtype relationship during wiring, retain annotations, and enforce requested
 guarantee minima. Statically compatible requests use `cast` directly.
 
+`passive(point)` makes receiving node inputs passive. It preserves the time
+series type and source identity and survives graph forwarding and typed views.
+It changes only the receiving input's activity; other consumers of the source
+retain their activity. Wiring lowers the annotation into the node's resolved
+signature without adding a runtime node or runtime input storage.
+
 `point[key]` forwards to `operators::getitem` and returns its `wp<>` unchanged.
 The selected overload determines the result's semantic type, including its
 reference and target guarantees. A scalar index into a fixed TSL selects its

@@ -119,6 +119,7 @@ TEST_CASE("one constant serves active and passive consumers",
     const auto passive_sink = node([&](In<TS<i64, TimeSeriesGuarantee::const_>, passive>) {
         ++passive_evaluations;
     });
+    const auto plain_passive_sink = node([&](i64) { ++passive_evaluations; });
 
     auto wiring = GraphWiring{};
     {
@@ -126,11 +127,13 @@ TEST_CASE("one constant serves active and passive consumers",
         const auto value = operators::const_(i64{7});
         active_sink(value);
         passive_sink(value);
+        plain_passive_sink(passive(value));
+        plain_passive_sink(passive(passive(value)));
     }
 
     wiring.finalize();
     const auto compiled = CompiledGraph{wiring};
-    CHECK(compiled.node_count() == 2);
+    CHECK(compiled.node_count() == 4);
 
     auto runtime_global_state = GlobalState{};
     auto runtime = RuntimeGraph{compiled, runtime_global_state};

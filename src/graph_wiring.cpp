@@ -313,14 +313,14 @@ const GraphWiring &WiringPoint::graph() const {
     if (!has_output()) {
         throw WiringError{"a wiring point has no output"};
     }
-    return record_->wiring();
+    return record()->wiring();
 }
 
 const TimeSeriesType &WiringPoint::type() const {
     if (!has_output()) {
         throw WiringError{"a wiring point has no output"};
     }
-    return record_->type();
+    return record()->type();
 }
 
 WiringPoint WiringPoint::as(const Type &type) const {
@@ -329,10 +329,11 @@ WiringPoint WiringPoint::as(const Type &type) const {
     }
     const auto *reference = type_cast<TimeSeriesReferenceType>(&type);
     if (reference != nullptr && type_cast<TimeSeriesReferenceType>(&this->type()) == nullptr) {
-        if (const auto input = record_->input_binding(this->type()); input && input->is_borrowed()) {
+        if (const auto input = record()->input_binding(this->type()); input && input->is_borrowed()) {
             throw WiringError{"a borrowed input cannot be materialized as a reference"};
         }
-        return record_->wiring().materialisation_form(*this, *reference);
+        auto result = record()->wiring().materialisation_form(*this, *reference);
+        return is_passive() ? result.with_passive_activity() : result;
     }
     if (type.accepts(this->type())) {
         const auto *target_type = type_cast<TimeSeriesType>(&type);
@@ -340,11 +341,15 @@ WiringPoint WiringPoint::as(const Type &type) const {
         const auto *target_bundle = type_cast<TimeSeriesBundleType>(&type);
         if (source_bundle != nullptr && target_bundle != nullptr &&
             !details::has_matching_time_series_bundle_order(*source_bundle, *target_bundle)) {
-            return details::make_free_time_series_bundle(*this, *target_bundle);
+            const auto source = without_passive_activity();
+            auto result = details::make_free_time_series_bundle(source, *target_bundle);
+            return is_passive() ? result.with_passive_activity() : result;
         }
         if (target_type != nullptr && details::variadic_wiring_record(*this) != nullptr) {
-            return record_->wiring().register_record(
-                std::make_unique<details::CollectionWiringViewRecord>(*this));
+            const auto source = without_passive_activity();
+            auto result = source.record()->wiring().register_record(
+                std::make_unique<details::CollectionWiringViewRecord>(source));
+            return is_passive() ? result.with_passive_activity() : result;
         }
         return *this;
     }

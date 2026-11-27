@@ -758,7 +758,8 @@ WiringPoint GraphWiring::expand_materialisation(WiringPoint point, const TimeSer
         return entry.record == record && entry.type == &target_type;
     });
     if (existing != expanded_wiring_points_.end()) {
-        return details::WiringRecord::point(*existing->result);
+        auto result = details::WiringRecord::point(*existing->result);
+        return point.is_passive() ? result.with_passive_activity() : result;
     }
     ensure_open();
     if (std::ranges::any_of(active_materialisation_expansions_, [&](const auto &request) {
@@ -832,7 +833,7 @@ WiringPoint GraphWiring::expand_materialisation(WiringPoint point, const TimeSer
     }
 
     expanded_wiring_points_.push_back({record, &target_type, result.record()});
-    return result;
+    return point.is_passive() ? result.with_passive_activity() : result;
 }
 
 } // namespace hg

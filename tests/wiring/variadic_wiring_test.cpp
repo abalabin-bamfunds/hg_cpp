@@ -222,6 +222,37 @@ TEST_CASE("a positional variadic graph preserves its arguments",
     testing::test_wiring([&] { tested(1, 2); });
 }
 
+TEST_CASE("variadic expansions preserve passive scalar fields for plain callables",
+          "[feature:wiring][feature:variadic-wiring][series:tsb][activity:passive]") {
+    const auto copy = node([](i64 value) { return value; });
+
+    const auto positional = graph([=](wp<TSB<SCHEMA>> values) { return copy(args(passive(values))); });
+
+    const auto named = graph([=](wp<TSB<SCHEMA>> values) { return copy(kwargs(passive(values))); });
+
+    const auto captured = graph([=](wp<TSB<SCHEMA>, var_args> values) { return copy(args(passive(values))); });
+
+    const auto captured_named =
+        graph([=](wp<TSB<SCHEMA>, var_kwargs> values) { return copy(kwargs(passive(values))); });
+
+    testing::test_wiring([&] {
+        const auto field_name = copy.signature().parameter(0).name;
+        const auto fields = std::array{WiringArgument{field_name, i64{42}}};
+        const auto values = bundle(fields);
+        const auto positional_output = positional(values);
+        CHECK(&positional_output.type() == &TS<i64>::type());
+
+        const auto named_output = named(values);
+        CHECK(&named_output.type() == &TS<i64>::type());
+
+        const auto captured_output = captured(42);
+        CHECK(&captured_output.type() == &TS<i64>::type());
+
+        const auto captured_named_output = captured_named(fields.front());
+        CHECK(&captured_named_output.type() == &TS<i64>::type());
+    });
+}
+
 TEST_CASE("a resolution overlay owns variadic wiring records used by probing",
           "[feature:wiring][feature:variadic-wiring][series:tsb][schema:generic]") {
     const auto source = node([](Out<TS<hg::i64>>) {});

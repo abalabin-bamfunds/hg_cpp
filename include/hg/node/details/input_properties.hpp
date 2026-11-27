@@ -16,7 +16,9 @@ template <util::compile_time_string Text> struct is_compile_time_name<compile_ti
     static constexpr std::string_view text = Text.view();
 };
 
-template <typename T> inline constexpr bool is_activity = std::same_as<std::remove_cv_t<T>, InputActivity>;
+template <typename T>
+inline constexpr bool is_activity = std::same_as<std::remove_cv_t<T>, InputActivity> ||
+                                    std::same_as<std::remove_cv_t<T>, PassiveActivity>;
 
 template <typename T>
 inline constexpr bool is_validity = std::same_as<std::remove_cv_t<T>, InputValidity> ||

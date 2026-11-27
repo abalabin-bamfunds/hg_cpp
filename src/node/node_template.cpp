@@ -42,6 +42,7 @@ std::optional<std::size_t> node_hash(const NodeTemplate &node_template, const Re
     combine_pointer(result, signature.output);
     for (const auto &parameter : signature.parameters) {
         combine_pointer(result, parameter.type);
+        combine_hash(result, static_cast<std::size_t>(parameter.activity));
     }
     for (const auto input : inputs) {
         combine_hash(result, input.index());
@@ -151,6 +152,9 @@ std::optional<WiringPoint> NodeTemplate::bind(GraphWiring &wiring, ResolvedSigna
     for (auto index = std::size_t{}; index < arguments.size(); ++index) {
         const auto &argument = arguments[index];
         if (argument.is_time_series()) {
+            if (argument.time_series().is_passive() || argument.annotations().passive) {
+                signature.parameters[index].activity = InputActivity::passive;
+            }
             const auto &parameter = static_cast<const TimeSeriesType &>(*signature.parameters[index].type);
             inputs.push_back(wiring.wire_input(argument.time_series(), parameter));
         }

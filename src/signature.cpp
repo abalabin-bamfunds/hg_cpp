@@ -243,6 +243,7 @@ bool same_resolved_signature(const ResolvedSignature &left, const ResolvedSignat
     return std::ranges::equal(left.parameters, right.parameters,
                               [](const auto &left_parameter, const auto &right_parameter) {
                                   return left_parameter.type == right_parameter.type &&
+                                         left_parameter.activity == right_parameter.activity &&
                                          left_parameter.valid_items == right_parameter.valid_items;
                               });
 }

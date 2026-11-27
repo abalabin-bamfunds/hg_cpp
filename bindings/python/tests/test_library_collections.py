@@ -1,6 +1,61 @@
 import hgraph as hg
 
 
+def test_collect_forwards_composite_tsd_deltas_per_key():
+    @hg.schema
+    class Pair:
+        left: hg.TS[int]
+        right: hg.TS[int]
+
+    @hg.graph
+    def collect(key: hg.TS[int], value: hg.TSB[Pair]) -> hg.TSD[int, hg.TSB[Pair]]:
+        return hg.operators.collect[hg.TSD[int, hg.TSB[Pair]]](key=key, value=value)
+
+    assert hg.run_graph(
+        collect,
+        [1, None, 2, None],
+        [
+            {"left": 10, "right": 100},
+            {"left": 11},
+            {"left": 20, "right": 200},
+            {"right": 201},
+        ],
+    ) == [
+        {1: {"left": 10, "right": 100}},
+        {1: {"left": 11}},
+        {2: {"left": 20, "right": 200}},
+        {2: {"right": 201}},
+    ]
+
+
+def test_collect_keys_trigger_by_default_and_can_be_made_passive():
+    @hg.schema
+    class Pair:
+        left: hg.TS[int]
+        right: hg.TS[int]
+
+    @hg.graph
+    def active_collect(key: hg.TS[int], value: hg.TSB[Pair]) -> hg.TSD[int, hg.TSB[Pair]]:
+        return hg.operators.collect[hg.TSD[int, hg.TSB[Pair]]](key=key, value=value)
+
+    @hg.graph
+    def passive_collect(key: hg.TS[int], value: hg.TSB[Pair]) -> hg.TSD[int, hg.TSB[Pair]]:
+        return hg.operators.collect[hg.TSD[int, hg.TSB[Pair]]](key=hg.passive(key), value=value)
+
+    keys = [1, 2, 1]
+    values = [{"left": 10, "right": 100}, None, {"right": 101}]
+    assert hg.run_graph(active_collect, keys, values) == [
+        {1: {"left": 10, "right": 100}},
+        {2: {"left": 10, "right": 100}},
+        {1: {"right": 101}},
+    ]
+    assert hg.run_graph(passive_collect, keys, values) == [
+        {1: {"left": 10, "right": 100}},
+        None,
+        {1: {"right": 101}},
+    ]
+
+
 def test_scalar_dictionary_keys_reconcile_and_values_preserve_duplicates():
     @hg.graph
     def keys(value: hg.TS[dict[int, int]]) -> hg.TSS[int]:

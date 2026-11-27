@@ -107,6 +107,7 @@ specify imports and headers.
 | `opt` | [Reference](graph-code.md#optional-arguments) |
 | `or_` | [Reference](library-numeric.md#arithmetic) |
 | `partition` | [Reference](library-collections.md#dictionary-transforms) |
+| `passive` | [Guide](../guide/advanced-nodes/inputs.md#active-and-passive-inputs) |
 | `pass_through` | [Reference](higher-order.md#map) |
 | `pos` | [Reference](library-numeric.md#arithmetic) |
 | `pow` | [Reference](library-numeric.md#arithmetic) |

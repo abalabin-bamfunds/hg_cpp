@@ -17,6 +17,8 @@
 
 namespace hg::details {
 
+static_assert(alignof(WiringRecord) >= alignof(void *));
+
 WiringPoint WiringRecord::point(const WiringRecord &record) noexcept {
     return WiringPoint{record};
 }
@@ -88,7 +90,11 @@ const Literal &WiringArgument::literal() const {
 }
 
 WiringArgument::WiringArgument(WiringPoint point) : value_{TimeSeriesArgument{point}} {
+    annotations_.passive = point.is_passive();
     if (point.record() == nullptr) {
+        return;
+    }
+    if (annotations_.passive) {
         return;
     }
     if (const auto *source = point.record()->scalar_argument_source()) {
@@ -106,7 +112,7 @@ bool WiringArgument::is_scalar_lifted() const noexcept {
 }
 
 bool WiringPoint::has_default_materialisation() const noexcept {
-    return record_ != nullptr && record_->has_default_materialisation();
+    return record() != nullptr && record()->has_default_materialisation();
 }
 
 void WiringPoint::add_materialisation_option(const TimeSeriesType &target_type, double cost,
@@ -116,7 +122,7 @@ void WiringPoint::add_materialisation_option(const TimeSeriesType &target_type, 
         throw WiringError{"a materialisation option requires a wiring point"};
     }
 
-    record_->wiring().add_materialisation_option(*this, target_type, cost, std::move(input_signature),
+    record()->wiring().add_materialisation_option(*this, target_type, cost, std::move(input_signature),
                                                  std::move(builder));
 }
 
@@ -125,7 +131,7 @@ std::vector<WiringMaterialisationOption> WiringPoint::materialisation_options() 
         throw WiringError{"materialisation options require a wiring point"};
     }
 
-    return record_->wiring().materialisation_options(*this);
+    return record()->wiring().materialisation_options(*this);
 }
 
 WiringPoint GraphWiring::materialize(WiringPoint point, const TimeSeriesType &type) {
@@ -146,7 +152,7 @@ WiringPoint GraphWiring::materialize(WiringPoint point, const TimeSeriesType &ty
     });
     if (existing) {
         auto result = WiringRecord::point(*materialized_wiring_points_[*existing].result);
-        return result;
+        return point.is_passive() ? result.with_passive_activity() : result;
     }
     ensure_open();
 
@@ -187,7 +193,7 @@ WiringPoint GraphWiring::materialize(WiringPoint point, const TimeSeriesType &ty
         materialized_wiring_points_index_.insert(hash, position, fixed_memory_);
         materialized_wiring_points_.push_back({&record, &type, result.record()});
     }
-    return result;
+    return point.is_passive() ? result.with_passive_activity() : result;
 }
 
 } // namespace hg

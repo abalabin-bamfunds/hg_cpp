@@ -86,6 +86,7 @@ class HG_PYTHON_API PythonWiringPoint {
     WiringArgument argument(const GraphWiring &wiring) const;
     PythonWiringPoint as_optional() const;
     PythonWiringPoint as_valid_items() const;
+    PythonWiringPoint as_passive() const;
 
     bool has_output() const {
         lifetime_->check();

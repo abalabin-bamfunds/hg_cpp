@@ -5,6 +5,7 @@
 #include <hg/node/details/input_properties.hpp>
 #include <hg/time_series/time_series_variable.hpp>
 #include <hg/type/time_series_type.hpp>
+#include <hg/util/tagged_ptr.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -44,6 +45,7 @@ namespace details {
 struct WiringAnnotations {
     bool optional{};
     bool valid_items{};
+    bool passive{};
 
     constexpr bool operator==(const WiringAnnotations &) const noexcept = default;
 };
@@ -113,14 +115,25 @@ class WiringPoint {
   public:
     WiringPoint() noexcept = default;
 
-    bool has_output() const noexcept { return record_ != nullptr; }
+    bool has_output() const noexcept { return static_cast<bool>(record_); }
     explicit operator bool() const noexcept { return has_output(); }
+    bool is_passive() const noexcept { return record_.tag(); }
+    WiringPoint with_passive_activity() const noexcept {
+        auto result = *this;
+        result.record_.reset_tag(true);
+        return result;
+    }
+    WiringPoint without_passive_activity() const noexcept {
+        auto result = *this;
+        result.record_.reset_tag(false);
+        return result;
+    }
     bool has_default_materialisation() const noexcept;
 
     const GraphWiring &graph() const;
     const TimeSeriesType &type() const;
     WiringPoint as(const Type &type) const;
-    const details::WiringRecord *record() const noexcept { return record_; }
+    const details::WiringRecord *record() const noexcept { return record_.get<const details::WiringRecord>(); }
 
     // Extension API for registering an alternative representation with a declared input signature.
     void add_materialisation_option(const TimeSeriesType &target_type, double cost, Signature input_signature,
@@ -133,9 +146,10 @@ class WiringPoint {
     template <typename TimeSeries> wp<TimeSeries> as() const;
 
   private:
-    explicit WiringPoint(const details::WiringRecord &record) noexcept : record_(&record) {}
+    explicit WiringPoint(const details::WiringRecord &record) noexcept
+        : record_{&record} {}
 
-    const details::WiringRecord *record_{};
+    util::details::tagged_pointer_bits<alignof(void *), 1, bool> record_{};
 
     friend class details::WiringRecord;
 };
@@ -249,6 +263,16 @@ struct typed_wiring_point<wp<TimeSeries, Properties...>> : std::true_type {
 template <typename T> inline constexpr bool is_typed_wiring_point = typed_wiring_point<std::remove_cvref_t<T>>::value;
 
 } // namespace details
+
+template <typename Point> auto PassiveActivity::operator()(Point &&point) const {
+    using Source = std::remove_cvref_t<Point>;
+    auto annotated = static_cast<WiringPoint>(std::forward<Point>(point)).with_passive_activity();
+    if constexpr (details::is_typed_wiring_point<Source>) {
+        return Source::from_validated(annotated);
+    } else {
+        return annotated;
+    }
+}
 
 template <typename Point> auto ValidItems::operator()(Point &&point) const {
     using Source = std::remove_cvref_t<Point>;

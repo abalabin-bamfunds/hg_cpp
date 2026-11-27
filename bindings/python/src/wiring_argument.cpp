@@ -297,4 +297,13 @@ PythonWiringPoint PythonWiringPoint::as_valid_items() const {
     return {point_, lifetime_, requires_optional_, true};
 }
 
+PythonWiringPoint PythonWiringPoint::as_passive() const {
+    lifetime_->check();
+    if (!point_.has_output()) {
+        throw std::invalid_argument{"passive requires a Python wiring point with an output"};
+    }
+
+    return {point_.with_passive_activity(), lifetime_, requires_optional_, requires_valid_items_};
+}
+
 } // namespace hg::python

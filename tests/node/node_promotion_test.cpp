@@ -14,6 +14,10 @@
 
 using namespace hg;
 
+static_assert(passive == InputActivity::passive);
+static_assert(InputActivity::passive == passive);
+static_assert(passive == passive);
+
 namespace callable_test {
 struct no_equality_value {
     i64 value;
@@ -320,6 +324,20 @@ TEST_CASE("passive callable inputs lower the active input guarantee",
     };
 
     CHECK(hg::run_graph(graph, {1, 2, 3}).equals({std::nullopt, std::nullopt, 8}));
+}
+
+TEST_CASE("passive constant activity survives graph forwarding and lowers callable guarantees",
+          "[feature:node-api][graph_template][series:value][guarantee:ordinary][activity:passive]") {
+    const auto copy = node([](i64 value) { return value; });
+    const auto forward = graph("name"_n = "forward_passive_constant",
+                               [=](wp<TS<i64>> value) { return copy(value); });
+
+    auto wiring = GraphWiring{};
+    {
+        const auto context = WiringContext{wiring};
+        const auto output = forward(passive(operators::const_(i64{7})));
+        CHECK(&output.type() == &TS<i64>::type());
+    }
 }
 
 TEST_CASE("callable explicit output guarantee takes precedence over input inference",

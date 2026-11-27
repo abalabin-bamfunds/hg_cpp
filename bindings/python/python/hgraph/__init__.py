@@ -1202,6 +1202,13 @@ def opt(point: Any) -> Any:
     return point._as_optional()
 
 
+def passive(point: Any) -> Any:
+    """Make a time-series input passive at the receiving parameter."""
+    if not isinstance(point, _WiringPoint):
+        raise TypeError("passive expects a time-series wiring point")
+    return point._as_passive()
+
+
 def _map_arguments(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[Any, Any]:
     positional = tuple(
         (argument.value, True) if isinstance(argument, _PassThrough) else (argument, False)
@@ -3420,6 +3427,7 @@ __all__ = [
     "node",
     "opt",
     "operators",
+    "passive",
     "pass_through",
     "queue",
     "run_graph",

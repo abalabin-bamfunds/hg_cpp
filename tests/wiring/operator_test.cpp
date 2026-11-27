@@ -783,6 +783,22 @@ TEST_CASE("opt selects optional inputs and keeps that choice distinct in the cac
     });
 }
 
+TEST_CASE("operator cache distinguishes active and passive scalar-backed inputs",
+          "[feature:operator][feature:wiring][series:value][scalar:integer][activity:passive]") {
+    auto operation = operator_<auto(TS_T) -> TS_T>{"activity_cache", {"value"}};
+    operation.overload(node([](i64 value) { return value; }));
+
+    testing::test_wiring([&] {
+        const auto value = operators::const_(i64{7});
+
+        const auto active = operation(value);
+        CHECK(&active.type() == &TS<i64, TimeSeriesGuarantee::const_>::type());
+
+        const auto passive_value = operation(passive(value));
+        CHECK(&passive_value.type() == &TS<i64>::type());
+    });
+}
+
 TEST_CASE("valid_items selects capable overloads and prefers ordinary inputs otherwise",
           "[feature:operator][feature:wiring][feature:validity][series:tsd]"
           "[input-guarantee:valid-items]") {

@@ -832,10 +832,19 @@ valid ticks into a scalar List, scalar Set, or TSS. Dictionary results use `coll
 value=value, reset=...)` and support scalar Dict and TSD. C++ supplies `type<OUT>` and `_n` named
 arguments.
 
-Only value ticks insert entries. The key input is passive; an invalid key ignores
-that value tick. Invalidation preserves collected history. A valid reset tick clears
-history, and a simultaneous value contributes after the reset. Reset alone publishes
-a valid empty collection. Supported output guarantees are ordinary and deduplicated.
+Dictionary key and value ticks both trigger updates when both inputs are valid.
+Use `key=passive(key)` in Python or `"key"_n = passive(key)` in C++ to collect
+without scheduling on key-only updates. Import `passive` from `hgraph` in Python.
+Invalidation preserves collected history. A valid reset tick clears history,
+and simultaneous data contributes after the reset. Reset alone publishes a valid
+empty collection. Supported output guarantees are ordinary and deduplicated.
+
+TSD entries can contain scalar or composite time series, including TSB, TSL,
+TSS, and nested TSD values. A composite value tick contributes its current-cycle
+changes to the selected entry, including when the key also ticks. Unchanged fields
+and items retain their values; other keys retain their independently accumulated
+values. Nested removals apply to the selected entry. A key-only tick copies the
+value's current snapshot into the selected entry.
 
 If a downstream calculation processes one item at a time, use `emit(value)` to publish
 collection items as successive ordinary ticks. Scalar lists and sets contribute all

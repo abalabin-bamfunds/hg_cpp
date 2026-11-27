@@ -26,6 +26,7 @@ inline constexpr auto OUTPUT_G = guarantee_variable<"COLLECT_OUTPUT_G">;
 inline constexpr auto ITEM_G = guarantee_variable<"COLLECT_ITEM_G">;
 using KEY = ScalarVariable<"COLLECT_KEY", Hashable>;
 using VALUE = ScalarVariable<"COLLECT_VALUE">;
+using ITEM = TimeSeriesVariable<"COLLECT_ITEM">;
 
 struct collect_overloads {
     static const TimeSeriesType *requested_output(const WiringArguments &arguments) {
@@ -82,6 +83,14 @@ struct collect_overloads {
         return accept;
     }
 
+    static RequirementResult require_tsd_composite_output(const WiringArguments &arguments) {
+        const auto *value = type_cast<TimeSeriesType>(&arguments.resolved_type("value"));
+        if (value == nullptr || type_cast<TimeSeriesValueType>(value) != nullptr) {
+            return reject("collect composite TSD values require a non-scalar time-series input");
+        }
+        return require_tsd_output(arguments);
+    }
+
     template <typename V, typename Output>
     static void collect_list(const In<TS<V, INPUT_G>, optional> &value,
                              const In<SIGNAL, optional> *reset, const Output &output) {
@@ -128,11 +137,11 @@ struct collect_overloads {
     }
 
     template <typename K, typename V, typename Output>
-    static void collect_dict(const In<TS<K, INPUT_G>, optional, passive> &key,
+    static void collect_dict(const In<TS<K, INPUT_G>, optional> &key,
                              const In<TS<V, INPUT_G>, optional> &value,
                              const In<SIGNAL, optional> *reset, const Output &output) {
         const auto reset_history = reset != nullptr && reset->valid() && reset->modified();
-        const auto value_tick = key.valid() && value.valid() && value.modified();
+        const auto value_tick = key.valid() && value.valid() && (key.modified() || value.modified());
         if (!reset_history && !value_tick) {
             return;
         }
@@ -263,7 +272,7 @@ struct collect_overloads {
     overload<collect, collect_tss_reset_impl> collect_tss_with_reset;
 
     struct collect_dict_impl {
-        In<TS<KEY, INPUT_G>, optional, passive> key;
+        In<TS<KEY, INPUT_G>, optional> key;
         In<TS<VALUE, INPUT_G>, optional> value;
         Out<TS<Dict<KEY, VALUE>, OUTPUT_G>> output;
 
@@ -276,7 +285,7 @@ struct collect_overloads {
     };
 
     struct collect_dict_reset_impl {
-        In<TS<KEY, INPUT_G>, optional, passive> key;
+        In<TS<KEY, INPUT_G>, optional> key;
         In<TS<VALUE, INPUT_G>, optional> value;
         In<SIGNAL, optional> reset;
         Out<TS<Dict<KEY, VALUE>, OUTPUT_G>> output;
@@ -292,12 +301,17 @@ struct collect_overloads {
     overload<collect, collect_dict_impl> collect_dict_without_reset;
     overload<collect, collect_dict_reset_impl> collect_dict_with_reset;
 
-    struct collect_tsd_impl {
-        In<TS<KEY, INPUT_G>, optional, passive> key;
-        In<TS<VALUE, INPUT_G>, optional> value;
-        Out<TSD<KEY, TS<VALUE, ITEM_G>, OUTPUT_G>> output;
+    template <typename InputItem, typename OutputItem> struct collect_tsd_impl {
+        In<TS<KEY, INPUT_G>, optional> key;
+        In<InputItem, optional> value;
+        Out<TSD<KEY, OutputItem, OUTPUT_G>> output;
 
-        static RequirementResult require(const WiringArguments &arguments) { return require_tsd_output(arguments); }
+        static RequirementResult require(const WiringArguments &arguments) {
+            if constexpr (::hg::details::time_series_variable<InputItem>) {
+                return require_tsd_composite_output(arguments);
+            }
+            return require_tsd_output(arguments);
+        }
         static TimeSeriesGuarantee resolve(decltype(OUTPUT_G), const WiringArguments &arguments) {
             return output_guarantee(arguments);
         }
@@ -306,19 +320,33 @@ struct collect_overloads {
         }
 
         void evaluate() const {
-            if (value.valid() && value.modified() && key.valid()) {
+            if (!value.valid() || !key.valid() || (!key.modified() && !value.modified())) {
+                return;
+            }
+            if constexpr (::hg::details::time_series_variable<InputItem>) {
+                if (key.modified() && !value.modified()) {
+                    output[key.value_view()].copy(value);
+                } else {
+                    output[key.value_view()].copy_tick(value);
+                }
+            } else {
                 output[key.value_view()].copy(value);
             }
         }
     };
 
-    struct collect_tsd_reset_impl {
-        In<TS<KEY, INPUT_G>, optional, passive> key;
-        In<TS<VALUE, INPUT_G>, optional> value;
+    template <typename InputItem, typename OutputItem> struct collect_tsd_reset_impl {
+        In<TS<KEY, INPUT_G>, optional> key;
+        In<InputItem, optional> value;
         In<SIGNAL, optional> reset;
-        Out<TSD<KEY, TS<VALUE, ITEM_G>, OUTPUT_G>> output;
+        Out<TSD<KEY, OutputItem, OUTPUT_G>> output;
 
-        static RequirementResult require(const WiringArguments &arguments) { return require_tsd_output(arguments); }
+        static RequirementResult require(const WiringArguments &arguments) {
+            if constexpr (::hg::details::time_series_variable<InputItem>) {
+                return require_tsd_composite_output(arguments);
+            }
+            return require_tsd_output(arguments);
+        }
         static TimeSeriesGuarantee resolve(decltype(OUTPUT_G), const WiringArguments &arguments) {
             return output_guarantee(arguments);
         }
@@ -330,14 +358,29 @@ struct collect_overloads {
             if (reset.valid() && reset.modified()) {
                 output.clear();
             }
-            if (value.valid() && value.modified() && key.valid()) {
-                output[key.value_view()].copy(value);
+            if (value.valid() && key.valid() && (key.modified() || value.modified())) {
+                if constexpr (::hg::details::time_series_variable<InputItem>) {
+                    if (key.modified() && !value.modified()) {
+                        output[key.value_view()].copy(value);
+                    } else {
+                        output[key.value_view()].copy_tick(value);
+                    }
+                } else {
+                    output[key.value_view()].copy(value);
+                }
             }
         }
     };
 
-    overload<collect, collect_tsd_impl> collect_tsd_without_reset;
-    overload<collect, collect_tsd_reset_impl> collect_tsd_with_reset;
+    using collect_tsd_scalar_impl = collect_tsd_impl<TS<VALUE, INPUT_G>, TS<VALUE, ITEM_G>>;
+    using collect_tsd_composite_impl = collect_tsd_impl<ITEM::with<INPUT_G>, ITEM::with<ITEM_G>>;
+    using collect_tsd_scalar_reset_impl = collect_tsd_reset_impl<TS<VALUE, INPUT_G>, TS<VALUE, ITEM_G>>;
+    using collect_tsd_composite_reset_impl = collect_tsd_reset_impl<ITEM::with<INPUT_G>, ITEM::with<ITEM_G>>;
+
+    overload<collect, collect_tsd_scalar_impl> collect_tsd_without_reset;
+    overload<collect, collect_tsd_scalar_reset_impl> collect_tsd_with_reset;
+    overload<collect, collect_tsd_composite_impl> collect_tsd_composite_without_reset;
+    overload<collect, collect_tsd_composite_reset_impl> collect_tsd_composite_with_reset;
 };
 
 } // namespace

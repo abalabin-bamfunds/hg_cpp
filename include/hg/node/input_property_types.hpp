@@ -11,7 +11,14 @@ namespace hg {
 enum class InputActivity : std::uint8_t { active, passive };
 
 inline constexpr InputActivity active = InputActivity::active;
-inline constexpr InputActivity passive = InputActivity::passive;
+
+struct PassiveActivity {
+    constexpr operator InputActivity() const noexcept { return InputActivity::passive; }
+
+    template <typename Point> auto operator()(Point &&point) const;
+};
+
+inline constexpr PassiveActivity passive{};
 
 struct InputValidity {
     enum class Value : std::uint8_t { required, optional, all_valid };

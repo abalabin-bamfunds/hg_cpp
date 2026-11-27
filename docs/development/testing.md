@@ -428,6 +428,8 @@ graph compilation or evaluation.
   explicit mapping constraints, final compatibility checks, unchanged resolver
   fallback, forwarding, guarantees, and scalar-read cache separation
 - `opt` argument matching, required-input preference, cache separation, named arguments, and variadic forwarding
+- call-site passive activity through graph forwarding, typed views, scalar-backed
+  points, variadic expansion, output guarantee inference, and operator caches
 - required scalar preference over absence-accepting parameters, including
   promoted forms, absent arguments, type specificity, conflicting preferences,
   and mixed scalar and time series calls
@@ -808,7 +810,9 @@ For each reusable node and graph, test:
   rejection of unsupported targets
 - collection accumulation from value events into scalar lists, scalar sets,
   TSS, scalar dictionaries, and TSD, including equal ticks, invalidation,
-  optional reset, passive keys, output guarantees, and incompatible output types
+  optional reset, active and passive keys, output guarantees, and incompatible output types;
+  composite TSD item deltas, key-only snapshots, nested removals, references,
+  free bundles, and independently accumulated items
 - conversion between scalar lists and fixed TSL, scalar lists and TSS, scalar
   sets and TSS, scalar dictionaries and TSD, and named scalar Bundle/TSB
   schemas; test field-name mapping, free TSL/TSB construction, partial validity,

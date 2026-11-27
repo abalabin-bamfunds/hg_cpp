@@ -160,6 +160,10 @@ class WiringArgument {
     // Construct a time-series argument when the engine has just created a scalar-backed point for a selected
     // time-series binding. Normal WiringPoint construction recovers the scalar source for forwarding.
     static WiringArgument from_time_series(WiringPoint point, details::WiringAnnotations annotations = {}) {
+        annotations.passive |= point.is_passive();
+        if (annotations.passive) {
+            point = point.with_passive_activity();
+        }
         auto result = WiringArgument{point, time_series_argument_tag{}};
         result.annotations_ = annotations;
         return result;
@@ -399,7 +403,22 @@ class WiringArgument {
         }
         annotations_.valid_items = true;
     }
-    void replace_time_series(WiringPoint point) { std::get<TimeSeriesArgument>(value_).point = point; }
+    void require_passive() {
+        if (!is_time_series() && !is_scalar()) {
+            throw WiringError{"only a scalar or time-series wiring argument can require passive activity"};
+        }
+        annotations_.passive = true;
+        if (is_time_series()) {
+            replace_time_series(time_series().with_passive_activity());
+        }
+    }
+    void replace_time_series(WiringPoint point) {
+        annotations_.passive |= time_series().is_passive();
+        if (annotations_.passive) {
+            point = point.with_passive_activity();
+        }
+        std::get<TimeSeriesArgument>(value_).point = point;
+    }
     void set_resolution_type(const TimeSeriesType &type) {
         if (!type.accepts(time_series().type())) {
             throw WiringError{"a wiring argument is incompatible with its resolution type"};

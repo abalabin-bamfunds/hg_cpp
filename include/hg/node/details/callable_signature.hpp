@@ -157,13 +157,14 @@ VariableResolver callable_output_guarantee_resolver(std::vector<Parameter> param
     const auto *output_value_type = &scalar_type_for<Value>();
 
     return VariableResolver{
-        &variable,
-        [parameters = std::move(parameters), schedule_on_start, output_value_type](const TypeMap &type_map) {
+        &variable, [parameters = std::move(parameters), schedule_on_start,
+                    output_value_type](const TypeMap &type_map, const WiringArguments *arguments) {
             auto guarantee = TimeSeriesGuarantee::const_;
             auto has_active_time_series = false;
             auto all_scalar = true;
 
-            for (const auto &parameter : parameters) {
+            for (auto index = std::size_t{}; index < parameters.size(); ++index) {
+                const auto &parameter = parameters[index];
                 const auto &type = parameter.type->resolve(type_map);
                 if (type.is_scalar()) {
                     continue;
@@ -177,7 +178,8 @@ VariableResolver callable_output_guarantee_resolver(std::vector<Parameter> param
                 }
                 guarantee = weakest(guarantee, *resolved_guarantee);
                 all_scalar = false;
-                has_active_time_series = has_active_time_series || parameter.activity == active;
+                const auto activity = arguments == nullptr ? parameter.activity : arguments->input_activity(index);
+                has_active_time_series = has_active_time_series || activity == InputActivity::active;
             }
 
             const auto scheduled_on_start = schedule_on_start.value_or(all_scalar);
