@@ -13,6 +13,14 @@ include(GNUInstallDirs)
 
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
+# Release artifacts retain symbols for post-build debugging without changing generated optimization.
+if(MSVC)
+    add_compile_options($<$<CONFIG:Release>:/Zi>)
+    add_link_options($<$<CONFIG:Release>:/DEBUG>)
+else()
+    add_compile_options($<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:-g>)
+endif()
+
 option(HG_BUILD_LIBRARY "Build and install the HG standard library" ON)
 if(HG_BUILD_LIBRARY AND NOT EMSCRIPTEN)
     if(DEFINED ENV{CONDA_PREFIX})
