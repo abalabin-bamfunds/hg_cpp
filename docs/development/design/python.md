@@ -86,6 +86,8 @@ def forward(value: SERIES) -> SERIES:
     return value
 ```
 
+Use `hgraph.SIGNAL` as a reusable TypeVar with the same `TimeSeries` bound.
+
 A whole-time-series TypeVar captures the complete resolved type, including its
 root guarantee, so repeated occurrences require that same type. A concrete
 time-series bound or alternatives restrict the accepted category and component

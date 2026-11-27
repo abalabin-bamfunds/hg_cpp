@@ -81,6 +81,25 @@ def test_time_series_type_variable_forwarding():
     assert hg.run_graph(graph, [4, 8]) == [4, 8]
 
 
+def test_signal_type_variable_accepts_scalar_and_collection_inputs():
+    @hg.compute_node
+    def modified(value: hg.SIGNAL) -> hg.TS[bool]:
+        return value.modified
+
+    @hg.graph
+    def scalar_input(value: hg.TS[int]) -> hg.TS[bool]:
+        return modified(value)
+
+    @hg.graph
+    def collection_input(value: hg.TSD[int, hg.TS[int]]) -> hg.TS[bool]:
+        return modified(value)
+
+    assert hg.SIGNAL.__bound__ is hg.TimeSeries
+    assert "SIGNAL" in hg.__all__
+    assert hg.run_graph(scalar_input, [1, None, 2]) == [True, None, True]
+    assert hg.run_graph(collection_input, [{1: 1}, {1: 2}]) == [True, True]
+
+
 def test_time_series_type_variable_preserves_final_guarantee():
     SERIES = TypeVar("SERIES", bound=hg.TimeSeries)
 

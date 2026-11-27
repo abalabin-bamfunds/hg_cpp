@@ -372,6 +372,7 @@ class TimeSeries:
     """Typing marker for TypeVars that represent any time-series type."""
 
 
+SIGNAL = TypeVar("SIGNAL", bound=TimeSeries)
 _SCALAR_T = TypeVar("_SCALAR_T")
 _TIME_SERIES_T = TypeVar("_TIME_SERIES_T", bound=TimeSeries)
 _ITEM_T = TypeVar("_ITEM_T")
@@ -3353,6 +3354,7 @@ __all__ = [
     "KeyValue",
     "Scheduler",
     "ScheduleHandle",
+    "SIGNAL",
     "const_",
     "CONTEXT",
     "deduplicated",
